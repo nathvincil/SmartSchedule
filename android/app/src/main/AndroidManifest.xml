@@ -54,4 +54,8 @@
 
     <!-- Capture a schedule photo for import -->
     <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- Talk to the planner (voice conversation) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 </manifest>

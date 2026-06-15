@@ -27,6 +27,10 @@
 	<string>Fasti syncs your events with the device calendar so they stay in sync both ways.</string>
 	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
 	<string>Fasti adds your events to the device calendar.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Fasti uses your microphone so you can talk to the planner instead of typing.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Fasti transcribes what you say to the planner so it can act on it.</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
