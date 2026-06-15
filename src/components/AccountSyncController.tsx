@@ -83,22 +83,22 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
               <div>
                 <div className="text-[14px] font-semibold" style={{ color: "#ffb454" }}>Two devices changed your schedule</div>
                 <div className="text-[12.5px] mt-1 leading-relaxed" style={{ color: "var(--text-dim)" }}>
-                  Choose which progression to keep, or merge both. Merge keeps settings from this device and combines events, courses, goals, imports, and expenses from both devices.
+                  Choose one version to keep, or merge both together.
                 </div>
               </div>
             </div>
 
             <div className="grid grid-cols-2 gap-2">
-              <ChoiceCard icon={Smartphone} title="This device" sub="Keep the data here and upload it." onClick={() => resolve("local")} loading={busy === "local"} />
-              <ChoiceCard icon={Cloud} title="Cloud" sub="Use the version from Google sync." onClick={() => resolve("remote")} loading={busy === "remote"} />
+              <ChoiceCard icon={Smartphone} title="This device" sub="Keep what's here." onClick={() => resolve("local")} loading={busy === "local"} />
+              <ChoiceCard icon={Cloud} title="Cloud" sub="Keep the synced version." onClick={() => resolve("remote")} loading={busy === "remote"} />
             </div>
             <PrimaryButton loading={busy === "merge"} onClick={() => resolve("merge")}>
-              <span className="inline-flex items-center gap-2"><GitMerge size={16} /> Merge both progressions</span>
+              <span className="inline-flex items-center gap-2"><GitMerge size={16} /> Merge both</span>
             </PrimaryButton>
 
             {conflict.conflicts.length > 0 && (
               <div className="rounded-2xl p-3 text-[12.5px]" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
-                Merge preview found {conflict.conflicts.length} schedule conflict{conflict.conflicts.length === 1 ? "" : "s"}. After merging, you can delete individual events or whole imported groups here.
+                We found {conflict.conflicts.length} schedule conflict{conflict.conflicts.length === 1 ? "" : "s"}. After merging, you can clean them up here.
               </div>
             )}
           </div>
@@ -108,7 +108,7 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
       <Sheet open={liveScheduleConflicts.length > 0 && !conflict} onClose={() => setScheduleConflicts([])} title="Schedule conflicts">
         <div className="space-y-4 pb-2">
           <div className="text-[13px] leading-relaxed" style={{ color: "var(--text-dim)" }}>
-            These events overlap after sync. Delete the ones you do not want, remove an imported group, or open Calendar to adjust times manually.
+            These events overlap after sync. Remove what you do not want, or open Calendar to adjust the timing.
           </div>
           <div className="space-y-3">
             {liveScheduleConflicts.slice(0, 8).map((item) => (

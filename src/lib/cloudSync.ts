@@ -4,13 +4,27 @@ import { deleteDoc, doc, getDoc, onSnapshot, serverTimestamp, setDoc, type Unsub
 import dayjs from "dayjs";
 import { auth, db, firebaseReady } from "./firebase";
 import { useStore } from "./store";
-import type { SchedEvent } from "./types";
+import { expandEvents } from "./date";
+import { repairEventCollection, type EventRepairResult } from "./eventSanitize";
+import { isDuplicateLikeEvent } from "./eventIdentity";
+import type { EventLink, SchedEvent } from "./types";
+import { syncLog } from "./syncDebug";
+import { runSyncTransaction } from "./syncCoordinator";
 
 const STORAGE_KEY = "smartschedule-v1";
 const META_KEY = "smartschedule-sync-meta-v1";
 const DEVICE_KEY = "smartschedule-device-id";
 const SYNC_DOC_PATH = ["apps", "smartschedule", "users"] as const;
+const CLOUD_PUSH_QUIET_MS = 6500;
 
+// What syncs to the cloud = real cross-device DATA. Device-/UI-specific PREFERENCES are
+// deliberately NOT here: they live in this device's localStorage only. Syncing them caused the
+// "my settings reset to default when I reopen the app" bug — on launch the cloud copy (possibly
+// stale, or written by another device / an older build) would overwrite what the user just set.
+// Excluded on purpose: calendarSync + notifPrefs (per-device: each device has its own calendar
+// links and notification permissions — these must never be clobbered by another device), and
+// language/themeMode/accent/mapsProvider/widgetOrder (UI presets that should feel stable and
+// instant from local storage, never reverted by a cloud round-trip).
 const SYNC_KEYS = [
   "onboarded",
   "areas",
@@ -23,10 +37,6 @@ const SYNC_KEYS = [
   "courseSources",
   "courseItems",
   "tier",
-  "language",
-  "themeMode",
-  "accent",
-  "mapsProvider",
   "usage",
   "comments",
   "links",
@@ -34,11 +44,8 @@ const SYNC_KEYS = [
   "syllabi",
   "checkIns",
   "subscription",
-  "notifPrefs",
-  "calendarSync",
   "investmentProfile",
   "featurePrompts",
-  "widgetOrder",
 ] as const;
 
 type SyncKey = (typeof SYNC_KEYS)[number];
@@ -228,69 +235,77 @@ export function startRealtimeSync(
 
   emitStatus({ active: true, syncing: true, paused: false, userEmail: user.email || user.displayName || undefined, error: undefined });
 
-  const unsubscribeStore = useStore.subscribe(() => {
-    if (!ready || muted || pausedForConflict) return;
+  const schedulePushIfChanged = () => {
     if (debounce) clearTimeout(debounce);
     debounce = setTimeout(() => {
+      debounce = null;
       void pushIfChanged(user).catch((err) => emitStatus({ syncing: false, error: err instanceof Error ? err.message : "Sync failed" }));
-    }, 1200);
+    }, CLOUD_PUSH_QUIET_MS);
+  };
+
+  const unsubscribeStore = useStore.subscribe(() => {
+    if (!ready || muted || pausedForConflict) return;
+    syncLog("cloud.subscribe.fire");
+    schedulePushIfChanged();
   });
 
   const unsubscribeDoc = onSnapshot(
     ref,
     (snap) => {
-      const data = snap.data() as CloudDoc | undefined;
-      if (!snap.exists() || !data?.payload || !data.revision) {
+      void runSyncTransaction("cloud:snapshot", async () => {
+        const data = snap.data() as CloudDoc | undefined;
+        if (!snap.exists() || !data?.payload || !data.revision) {
+          ready = true;
+          await pushLocalStateUnsafe(user);
+          return;
+        }
+
+        const meta = getSyncMeta();
+        const remoteHash = hashPayload(data.payload);
+        const localPayload = currentSyncPayload();
+        const localHash = hashPayload(localPayload);
+        const fromThisDevice = data.deviceId === deviceId;
+
+        if (fromThisDevice && localHash !== remoteHash) {
+          ready = true;
+          setSyncMeta({ ...meta, lastAppliedRevision: data.revision, lastSyncedHash: remoteHash, lastSyncedAt: Date.now() });
+          schedulePushIfChanged();
+          return;
+        }
+
+        if (fromThisDevice || localHash === remoteHash) {
+          ready = true;
+          setSyncMeta({ ...meta, lastAppliedRevision: data.revision, lastSyncedHash: remoteHash, lastSyncedAt: Date.now() });
+          pausedForConflict = false;
+          emitStatus({ active: true, syncing: false, paused: false, lastSyncedAt: Date.now(), message: "Synced", error: undefined });
+          return;
+        }
+
+        const localChanged = !!meta.lastSyncedHash && localHash !== meta.lastSyncedHash;
+        const remoteChanged = data.revision !== meta.lastAppliedRevision;
+        if (!meta.lastSyncedHash || (localChanged && remoteChanged)) {
+          ready = true;
+          pausedForConflict = true;
+          const mergedPayload = mergePayloads(localPayload, data.payload);
+          handlers.onConflict({
+            remotePayload: data.payload,
+            remoteRevision: data.revision,
+            remoteDeviceId: data.deviceId,
+            remoteUpdatedAt: data.clientUpdatedAt,
+            localPayload,
+            localHash,
+            remoteHash,
+            conflicts: findScheduleConflicts(payloadEvents(mergedPayload)),
+          });
+          emitStatus({ active: true, syncing: false, paused: true, message: "Sync conflict", error: undefined });
+          return;
+        }
+
         ready = true;
-        void pushLocalState(user).catch((err) => emitStatus({ syncing: false, error: err instanceof Error ? err.message : "Sync failed" }));
-        return;
-      }
-
-      const meta = getSyncMeta();
-      const remoteHash = hashPayload(data.payload);
-      const localPayload = currentSyncPayload();
-      const localHash = hashPayload(localPayload);
-      const fromThisDevice = data.deviceId === deviceId;
-
-      if (fromThisDevice && localHash !== remoteHash) {
-        ready = true;
-        setSyncMeta({ ...meta, lastAppliedRevision: data.revision, lastSyncedHash: remoteHash, lastSyncedAt: Date.now() });
-        void pushIfChanged(user).catch((err) => emitStatus({ syncing: false, error: err instanceof Error ? err.message : "Sync failed" }));
-        return;
-      }
-
-      if (fromThisDevice || localHash === remoteHash) {
-        ready = true;
-        setSyncMeta({ ...meta, lastAppliedRevision: data.revision, lastSyncedHash: remoteHash, lastSyncedAt: Date.now() });
-        pausedForConflict = false;
-        emitStatus({ active: true, syncing: false, paused: false, lastSyncedAt: Date.now(), message: "Synced", error: undefined });
-        return;
-      }
-
-      const localChanged = !!meta.lastSyncedHash && localHash !== meta.lastSyncedHash;
-      const remoteChanged = data.revision !== meta.lastAppliedRevision;
-      if (!meta.lastSyncedHash || (localChanged && remoteChanged)) {
-        ready = true;
-        pausedForConflict = true;
-        const mergedPayload = mergePayloads(localPayload, data.payload);
-        handlers.onConflict({
-          remotePayload: data.payload,
-          remoteRevision: data.revision,
-          remoteDeviceId: data.deviceId,
-          remoteUpdatedAt: data.clientUpdatedAt,
-          localPayload,
-          localHash,
-          remoteHash,
-          conflicts: findScheduleConflicts(payloadEvents(mergedPayload)),
-        });
-        emitStatus({ active: true, syncing: false, paused: true, message: "Sync conflict", error: undefined });
-        return;
-      }
-
-      ready = true;
-      applyPayload(data.payload, data.revision, remoteHash);
-      const conflicts = findScheduleConflicts(payloadEvents(data.payload));
-      if (conflicts.length) handlers.onScheduleConflicts?.(conflicts);
+        applyPayloadUnsafe(data.payload, data.revision, remoteHash);
+        const conflicts = findScheduleConflicts(payloadEvents(data.payload));
+        if (conflicts.length) handlers.onScheduleConflicts?.(conflicts);
+      }).catch((err) => emitStatus({ active: true, syncing: false, paused: false, error: err instanceof Error ? err.message : "Sync failed" }));
     },
     (err) => emitStatus({ active: true, syncing: false, paused: false, error: err.message })
   );
@@ -304,6 +319,10 @@ export function startRealtimeSync(
 }
 
 export async function pushLocalState(user: User) {
+  return runSyncTransaction("cloud:push", () => pushLocalStateUnsafe(user));
+}
+
+async function pushLocalStateUnsafe(user: User) {
   if (!db) throw new Error("Cloud sync is not configured");
   const payload = currentSyncPayload();
   const hash = hashPayload(payload);
@@ -321,11 +340,16 @@ export async function pushLocalState(user: User) {
 }
 
 export async function pushIfChanged(user: User) {
+  return runSyncTransaction("cloud:push-if-changed", () => pushIfChangedUnsafe(user));
+}
+
+async function pushIfChangedUnsafe(user: User) {
   if (!db) throw new Error("Cloud sync is not configured");
   const meta = getSyncMeta();
   const payload = currentSyncPayload();
   const hash = hashPayload(payload);
-  if (hash === meta.lastSyncedHash) return;
+  if (hash === meta.lastSyncedHash) { syncLog("cloud.push.noop"); return; }
+  syncLog("cloud.push", { events: payloadEvents(payload).length });
 
   emitStatus({ active: true, syncing: true, paused: false, error: undefined });
   const snap = await getDoc(syncRef(user));
@@ -338,36 +362,40 @@ export async function pushIfChanged(user: User) {
       throw new Error("Cloud changed on another device. Review the sync conflict.");
     }
   }
-  await pushLocalState(user);
+  await pushLocalStateUnsafe(user);
 }
 
 export async function pullCloudState(user: User): Promise<boolean> {
-  if (!db) throw new Error("Cloud sync is not configured");
-  const snap = await getDoc(syncRef(user));
-  const data = snap.data() as CloudDoc | undefined;
-  if (!snap.exists() || !data?.payload || !data.revision) return false;
-  applyPayload(data.payload, data.revision, hashPayload(data.payload));
-  return true;
+  return runSyncTransaction("cloud:pull", async () => {
+    if (!db) throw new Error("Cloud sync is not configured");
+    const snap = await getDoc(syncRef(user));
+    const data = snap.data() as CloudDoc | undefined;
+    if (!snap.exists() || !data?.payload || !data.revision) return false;
+    applyPayloadUnsafe(data.payload, data.revision, hashPayload(data.payload));
+    return true;
+  });
 }
 
 export async function resolveSyncConflict(user: User, conflict: SyncConflict, resolution: "local" | "remote" | "merge") {
-  if (resolution === "remote") {
-    applyPayload(conflict.remotePayload, conflict.remoteRevision, conflict.remoteHash);
-    pausedForConflict = false;
-    return findScheduleConflicts(payloadEvents(conflict.remotePayload));
-  }
+  return runSyncTransaction("cloud:resolve-conflict", async () => {
+    if (resolution === "remote") {
+      applyPayloadUnsafe(conflict.remotePayload, conflict.remoteRevision, conflict.remoteHash);
+      pausedForConflict = false;
+      return findScheduleConflicts(payloadEvents(conflict.remotePayload));
+    }
 
-  if (resolution === "merge") {
-    const payload = mergePayloads(currentSyncPayload(), conflict.remotePayload);
-    applyPayload(payload, conflict.remoteRevision, hashPayload(payload));
-    await pushLocalState(user);
-    pausedForConflict = false;
-    return findScheduleConflicts(payloadEvents(payload));
-  }
+    if (resolution === "merge") {
+      const payload = mergePayloads(currentSyncPayload(), conflict.remotePayload);
+      applyPayloadUnsafe(payload, conflict.remoteRevision, hashPayload(payload));
+      await pushLocalStateUnsafe(user);
+      pausedForConflict = false;
+      return findScheduleConflicts(payloadEvents(payload));
+    }
 
-  await pushLocalState(user);
-  pausedForConflict = false;
-  return findScheduleConflicts(useStore.getState().events || []);
+    await pushLocalStateUnsafe(user);
+    pausedForConflict = false;
+    return findScheduleConflicts(useStore.getState().events || []);
+  });
 }
 
 export function findScheduleConflicts(events: SchedEvent[], horizonDays = 120): ScheduleConflict[] {
@@ -375,7 +403,7 @@ export function findScheduleConflicts(events: SchedEvent[], horizonDays = 120): 
   const start = dayjs().subtract(7, "day");
   const end = dayjs().add(horizonDays, "day");
   // Only timed blocks can clash — all-day events and reminders are header items.
-  const expanded = expandEventsForConflicts(events, start, end).filter((e) => !e.cancelled && !e.allDay && !e.reminder);
+  const expanded = expandEvents(events, start, end).filter((e) => !e.cancelled && !e.deviceDeletePending && !e.allDay && !e.reminder);
   const byDate = new Map<string, SchedEvent[]>();
   for (const event of expanded) byDate.set(event.date, [...(byDate.get(event.date) || []), event]);
 
@@ -386,7 +414,7 @@ export function findScheduleConflicts(events: SchedEvent[], horizonDays = 120): 
         const a = sorted[i];
         const b = sorted[j];
         if (toMin(b.start) >= toMin(a.end)) break;
-        if (a.id === b.id || isSoftOverlap(a, b)) continue;
+        if (a.id === b.id || isSoftOverlap(a, b) || isDuplicateLikeEvent(a, b)) continue;
         out.push({ id: `${date}-${a.id}-${b.id}`, date, a, b });
         if (out.length >= 20) return out;
       }
@@ -400,18 +428,91 @@ function syncRef(user: User) {
   return doc(db, ...SYNC_DOC_PATH, user.uid, "sync", "state");
 }
 
+/** Events mirrored from THIS device's OS calendar are per-device — they're re-derived from the
+ *  local calendar on every sync. Syncing them through the cloud makes them appear/disappear as
+ *  the cloud copy and the live calendar pull fight over the events array. Keep them out. */
+function isDeviceMirror(e: unknown): boolean {
+  return !!e && typeof e === "object" && (e as { origin?: string }).origin === "device";
+}
+
+/** Per-device calendar linkage (native ids + the dirty flag) must not sync: those ids only
+ *  mean anything on the device that created them, and the flag toggling true→false every
+ *  calendar sync would churn the cloud hash and trigger a needless push each run. */
+function stripDeviceLinkage(e: SchedEvent): SchedEvent {
+  if (e.extId === undefined && e.deviceSyncIds === undefined && !e.deviceDirty && !e.deviceDeletePending) return e;
+  const { extId: _x, deviceSyncIds: _d, deviceDirty: _dd, deviceDeletePending: _dp, ...rest } = e;
+  return rest as SchedEvent;
+}
+
+function writeMergedPersistedStore(syncState: SyncState, version = 0) {
+  try {
+    const existing = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+    const existingState = existing?.state && typeof existing.state === "object" ? existing.state : {};
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        ...existing,
+        version: existing.version ?? version,
+        state: { ...existingState, ...syncState },
+      }),
+    );
+  } catch {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: syncState, version }));
+  }
+}
+
 function currentSyncPayload() {
   const source = useStore.getState() as unknown as Record<string, unknown>;
   const state: SyncState = {};
   for (const key of SYNC_KEYS) state[key] = source[key];
+  if (Array.isArray(state.events)) {
+    const repaired = repairEventCollection((state.events as SchedEvent[]).filter((e) => !isDeviceMirror(e) && !e.deviceDeletePending).map(stripDeviceLinkage));
+    state.events = repaired.events;
+    if (Array.isArray(state.links)) state.links = rewireEventLinks(state.links as EventLink[], repaired);
+  }
   return JSON.stringify({ state, version: 0 });
 }
 
-function applyPayload(payload: string, revision?: string, hash?: string) {
+function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
   const parsed = parsePayload(payload);
   muted = true;
+  const localState = useStore.getState();
+  const localPromoActive = !!localState.promo && Date.now() < localState.promo.until;
+  const localOverrideActive =
+    !!localState.subscription &&
+    localState.subscription.status === "active" &&
+    localState.subscription.renewsAt > Date.now() &&
+    (localState.subscription.source === "debug" || localState.subscription.source === "promo");
+  if (localPromoActive || localOverrideActive) {
+    parsed.state.tier = localPromoActive ? "pro" : localState.tier;
+    parsed.state.subscription = localState.subscription;
+  }
+  // Keep this device's own calendar linkage. The cloud payload carries pure event CONTENT
+  // (no native ids, no device-mirror events). Re-attach local device-mirror events and graft
+  // local linkage back onto matching synced events — so applying the cloud copy never disturbs
+  // the calendar mirror. This is what stops the cloud↔calendar oscillation.
+  if ("events" in parsed.state) {
+    const localEvents = useStore.getState().events || [];
+    const localDevice = localEvents.filter((e) => isDeviceMirror(e));
+    const localTombstones = localEvents.filter((e) => e.deviceDeletePending);
+    const tombstoneIds = new Set(localTombstones.map((e) => e.id));
+    const localById = new Map(localEvents.map((e) => [e.id, e]));
+    const incoming = (Array.isArray(parsed.state.events) ? (parsed.state.events as SchedEvent[]) : [])
+      .filter((e) => !isDeviceMirror(e))
+      .filter((e) => !tombstoneIds.has(e.id))
+      .map((e) => {
+        const local = localById.get(e.id);
+        return local
+          ? { ...e, extId: local.extId, deviceSyncIds: local.deviceSyncIds, deviceDirty: local.deviceDirty, deviceDeletePending: local.deviceDeletePending }
+          : e;
+      });
+    const repaired = repairEventCollection([...incoming, ...localDevice, ...localTombstones]);
+    parsed.state.events = repaired.events;
+    if (Array.isArray(parsed.state.links)) parsed.state.links = rewireEventLinks(parsed.state.links as EventLink[], repaired);
+    syncLog("cloud.apply", { incoming: incoming.length, localDevice: localDevice.length, localTombstones: localTombstones.length });
+  }
   useStore.setState(parsed.state as never, false);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: parsed.state, version: parsed.version ?? 0 }));
+  writeMergedPersistedStore(parsed.state, parsed.version ?? 0);
   const nextHash = hash ?? hashPayload(payload);
   setSyncMeta({ ...getSyncMeta(), lastAppliedRevision: revision, lastSyncedHash: nextHash, lastSyncedAt: Date.now() });
   emitStatus({ active: true, syncing: false, paused: false, lastSyncedAt: Date.now(), message: "Synced", error: undefined });
@@ -434,8 +535,6 @@ function mergePayloads(localPayload: string, remotePayload: string) {
   const merged: SyncState = { ...remote, ...local };
 
   merged.goals = { ...(remote.goals as object | undefined), ...(local.goals as object | undefined) };
-  merged.notifPrefs = { ...(remote.notifPrefs as object | undefined), ...(local.notifPrefs as object | undefined) };
-  merged.calendarSync = { ...(remote.calendarSync as object | undefined), ...(local.calendarSync as object | undefined) };
   merged.investmentProfile = { ...(remote.investmentProfile as object | undefined), ...(local.investmentProfile as object | undefined) };
   merged.featurePrompts = { ...(remote.featurePrompts as object | undefined), ...(local.featurePrompts as object | undefined) };
   merged.syllabi = { ...(remote.syllabi as object | undefined), ...(local.syllabi as object | undefined) };
@@ -444,7 +543,9 @@ function mergePayloads(localPayload: string, remotePayload: string) {
     merged[key] = mergeRecords(remote[key], local[key]);
   }
   if (Array.isArray(merged.events)) {
-    merged.events = [...(merged.events as SchedEvent[])].sort((a, b) => (a.date + a.start + a.title).localeCompare(b.date + b.start + b.title));
+    const repaired = repairEventCollection(merged.events as SchedEvent[]);
+    merged.events = repaired.events.sort((a, b) => (a.date + a.start + a.title).localeCompare(b.date + b.start + b.title));
+    if (Array.isArray(merged.links)) merged.links = rewireEventLinks(merged.links as EventLink[], repaired);
   }
   return JSON.stringify({ state: merged, version: 0 });
 }
@@ -475,7 +576,25 @@ function recordKey(item: unknown) {
 
 function payloadEvents(payload: string): SchedEvent[] {
   const state = parsePayload(payload).state;
-  return Array.isArray(state.events) ? state.events as SchedEvent[] : [];
+  return Array.isArray(state.events) ? repairEventCollection(state.events as SchedEvent[]).events : [];
+}
+
+function rewireEventLinks(links: EventLink[], repair: EventRepairResult): EventLink[] {
+  if (!links.length || !repair.removedIds.length) return links;
+  const removed = new Set(repair.removedIds);
+  const seen = new Set<string>();
+  const out: EventLink[] = [];
+  for (const link of links) {
+    const dependentId = repair.mergedInto[link.dependentId] || link.dependentId;
+    const prerequisiteId = repair.mergedInto[link.prerequisiteId] || link.prerequisiteId;
+    if ((removed.has(link.dependentId) && !repair.mergedInto[link.dependentId]) || (removed.has(link.prerequisiteId) && !repair.mergedInto[link.prerequisiteId])) continue;
+    if (dependentId === prerequisiteId) continue;
+    const key = `${dependentId}|${prerequisiteId}|${link.kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...link, dependentId, prerequisiteId });
+  }
+  return out;
 }
 
 function getSyncMeta(): SyncMeta {
@@ -526,38 +645,4 @@ function toMin(hhmm: string) {
 
 function isSoftOverlap(a: SchedEvent, b: SchedEvent) {
   return a.cancelled || b.cancelled || (a.category === "other" && b.category === "other" && a.title === b.title);
-}
-
-function expandEventsForConflicts(events: SchedEvent[], from: dayjs.Dayjs, to: dayjs.Dayjs): SchedEvent[] {
-  const out: SchedEvent[] = [];
-  for (const e of events) {
-    const base = dayjs(e.date);
-    const seriesEnd = e.recurrenceEnd ? dayjs(e.recurrenceEnd).endOf("day") : null;
-    const step = e.recurrence === "daily" ? 1 : e.recurrence === "weekly" ? 7 : e.recurrence === "biweekly" ? 14 : 0;
-    const ex = new Set(e.exDates || []);
-    if (e.recurrence === "monthly") {
-      let cur = base;
-      while (cur.isAfter(from)) cur = cur.subtract(1, "month");
-      while (cur.isBefore(to.add(1, "day"))) {
-        const iso = cur.format("YYYY-MM-DD");
-        if (seriesEnd && cur.isAfter(seriesEnd)) break;
-        if (cur.isAfter(from.subtract(1, "day")) && !ex.has(iso)) out.push({ ...e, date: iso });
-        cur = cur.add(1, "month");
-      }
-      continue;
-    }
-    if (!step) {
-      if (base.isAfter(from.subtract(1, "day")) && base.isBefore(to.add(1, "day"))) out.push(e);
-      continue;
-    }
-    let cur = base;
-    while (cur.isAfter(from)) cur = cur.subtract(step, "day");
-    while (cur.isBefore(to.add(1, "day"))) {
-      const iso = cur.format("YYYY-MM-DD");
-      if (seriesEnd && cur.isAfter(seriesEnd)) break;
-      if (cur.isAfter(from.subtract(1, "day")) && !ex.has(iso)) out.push({ ...e, date: iso });
-      cur = cur.add(step, "day");
-    }
-  }
-  return out.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
 }

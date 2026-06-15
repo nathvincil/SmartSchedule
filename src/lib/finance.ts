@@ -43,19 +43,22 @@ export function projectWealth(
   weeklyCommission: number,
   profile: InvestmentProfile
 ): InvestmentProjection {
+  const startingBalance = safeNonNegative(profile.currentWealth);
+  const hourlyPay = safeNonNegative(weeklyHourlyPay);
+  const commission = safeNonNegative(weeklyCommission);
   const weeklyContribution =
-    weeklyHourlyPay * pct(profile.investPayPct) +
-    weeklyCommission * pct(profile.investCommissionPct);
+    hourlyPay * pct(profile.investPayPct) +
+    commission * pct(profile.investCommissionPct);
   const annualContribution = weeklyContribution * 52;
-  const weeks = Math.max(0, Math.round(profile.years * 52));
+  const weeks = Math.round(clampNumber(profile.years, 0, 80) * 52);
   const weeklyReturn = Math.pow(1 + pct(profile.annualReturnPct), 1 / 52) - 1;
 
-  let balance = Math.max(0, profile.currentWealth);
+  let balance = startingBalance;
   for (let i = 0; i < weeks; i++) {
     balance = balance * (1 + weeklyReturn) + weeklyContribution;
   }
 
-  const totalContributed = profile.currentWealth + weeklyContribution * weeks;
+  const totalContributed = startingBalance + weeklyContribution * weeks;
   return {
     weeklyContribution: roundMoney(weeklyContribution),
     annualContribution: roundMoney(annualContribution),
@@ -75,19 +78,19 @@ export function summarizeMoney(
 ): MoneySummary {
   const start = anchor.startOf("week");
   const end = anchor.endOf("week");
-  const expanded = expandExpenses(expenses, start, end);
+  const expanded = expandMoneyEntries(expenses, start, end);
   const outflow = expanded.filter((e) => e.flow !== "income");
   const inflow = expanded.filter((e) => e.flow === "income");
-  const weeklyExpenses = outflow.reduce((sum, e) => sum + e.amount, 0);
-  const extraIncome = inflow.reduce((sum, e) => sum + e.amount, 0);
+  const weeklyExpenses = outflow.reduce((sum, e) => sum + safeNonNegative(e.amount), 0);
+  const extraIncome = inflow.reduce((sum, e) => sum + safeNonNegative(e.amount), 0);
   const topExpense = outflow.reduce<Expense | null>((top, e) => (!top || e.amount > top.amount ? e : top), null);
   const resolvedPayRegion = resolvePayRegion(profile.payRegion);
   const learnedPayCutPct = learnPayCutPct(events, fallbackWage, profile);
-  const projectedPayCutPct = learnedPayCutPct ?? profile.customPayCutPct ?? PAY_REGION_CUTS[resolvedPayRegion];
-  const estimatedTakeHomePay = weeklyPay * (1 - projectedPayCutPct / 100) + extraIncome;
+  const projectedPayCutPct = clampPayCut(learnedPayCutPct ?? profile.customPayCutPct ?? PAY_REGION_CUTS[resolvedPayRegion]);
+  const estimatedTakeHomePay = safeNonNegative(weeklyPay) * (1 - projectedPayCutPct / 100) + extraIncome;
   const actualPayReceived = events
     .filter((e) => isPayEvent(e, profile) && inRange(dayjs(e.date), start, end))
-    .reduce((sum, e) => sum + (e.actualPayReceived ?? 0), 0);
+    .reduce((sum, e) => sum + safeNonNegative(e.actualPayReceived), 0);
   return {
     weeklyExpenses: roundMoney(weeklyExpenses),
     monthlyExpenses: roundMoney(weeklyExpenses * 4.33),
@@ -112,13 +115,36 @@ export function jobForEvent(e: SchedEvent, profile?: InvestmentProfile) {
 }
 
 export function grossPayForEvent(e: SchedEvent, fallbackWage: number, profile?: InvestmentProfile): number {
+  if (e.cancelled || e.allDay || e.reminder) return 0;
   const job = jobForEvent(e, profile);
-  return roundMoney(eventHours(e) * (e.payRate ?? job?.wage ?? fallbackWage) + (e.commission ?? 0));
+  if (job?.active === false) return 0;
+  return roundMoney(hourlyPayForEvent(e, fallbackWage, profile) + commissionForEvent(e));
+}
+
+export function hourlyPayForEvent(e: SchedEvent, fallbackWage: number, profile?: InvestmentProfile): number {
+  if (e.cancelled || e.allDay || e.reminder) return 0;
+  const job = jobForEvent(e, profile);
+  if (job?.active === false) return 0;
+  const rate = safeNonNegative(e.payRate ?? job?.wage ?? fallbackWage);
+  return roundMoney(eventHours(e) * rate);
+}
+
+export function commissionForEvent(e: SchedEvent): number {
+  if (e.cancelled || e.allDay || e.reminder) return 0;
+  return roundMoney(safeNonNegative(e.commission));
 }
 
 export function isPayEvent(e: SchedEvent, profile?: InvestmentProfile): boolean {
-  const job = jobForEvent(e, profile);
-  if (job && job.active !== false) return true;
+  if (e.cancelled || e.allDay || e.reminder) return false;
+  const jobs = profile?.workProfiles || [];
+  if (e.workProfileId) {
+    const explicitJob = jobs.find((job) => job.id === e.workProfileId);
+    return !!explicitJob && explicitJob.active !== false;
+  }
+  if (e.importLabel) {
+    const sourceJob = jobs.find((job) => (job.sourceLabels || []).includes(e.importLabel!));
+    if (sourceJob) return sourceJob.active !== false;
+  }
   const labels = profile?.payImportLabels?.map((l) => l.trim()).filter(Boolean) || [];
   if (!labels.length) return e.category === "work";
   if (e.importLabel) return labels.includes(e.importLabel);
@@ -138,11 +164,12 @@ export function payImportLabelCounts(events: SchedEvent[]): { label: string; cat
 
 function learnPayCutPct(events: SchedEvent[], fallbackWage: number, profile?: InvestmentProfile): number | null {
   const samples = events
-    .filter((e) => e.category === "work" && e.actualPayReceived != null)
+    .filter((e) => isPayEvent(e, profile) && e.actualPayReceived != null)
     .map((e) => {
       const gross = grossPayForEvent(e, fallbackWage, profile);
-      if (gross <= 0 || e.actualPayReceived == null || e.actualPayReceived < 0) return null;
-      return Math.max(0, Math.min(60, (1 - e.actualPayReceived / gross) * 100));
+      const actual = safeNonNegative(e.actualPayReceived);
+      if (gross <= 0 || actual < 0) return null;
+      return Math.max(0, Math.min(60, (1 - actual / gross) * 100));
     })
     .filter((n): n is number => n != null && Number.isFinite(n));
   if (!samples.length) return null;
@@ -150,34 +177,60 @@ function learnPayCutPct(events: SchedEvent[], fallbackWage: number, profile?: In
 }
 
 function eventHours(e: SchedEvent): number {
-  const [sh, sm] = e.start.split(":").map(Number);
-  const [eh, em] = e.end.split(":").map(Number);
-  let mins = eh * 60 + em - (sh * 60 + sm);
+  if (e.allDay || e.reminder) return 0;
+  const start = timeToMinutes(e.start);
+  const end = timeToMinutes(e.end);
+  if (start == null || end == null) return 0;
+  let mins = end - start;
   if (mins < 0) mins += 24 * 60;
-  return mins / 60;
+  if (mins <= 0) return 0;
+  return Math.min(24, mins / 60);
 }
 
-function expandExpenses(expenses: Expense[], from: dayjs.Dayjs, to: dayjs.Dayjs): Expense[] {
+export function expandMoneyEntries(expenses: Expense[], from: dayjs.Dayjs, to: dayjs.Dayjs): Expense[] {
   const out: Expense[] = [];
+  const start = from.startOf("day");
+  const end = to.endOf("day");
   for (const e of expenses) {
-    const base = dayjs(e.date);
-    if (!e.recurring || e.recurring === "none") {
-      if (base.isAfter(from.subtract(1, "day")) && base.isBefore(to.add(1, "day"))) out.push(e);
+    const base = dayjs(e.date).startOf("day");
+    if (!base.isValid()) continue;
+    const amount = safeNonNegative(e.amount);
+    if (amount <= 0) continue;
+    const normalized = { ...e, amount, flow: e.flow || "expense" };
+    const recurring = normalizedRecurring(e.recurring);
+
+    if (!recurring) {
+      if (inRange(base, start, end)) out.push({ ...normalized, date: base.format("YYYY-MM-DD") });
       continue;
     }
-    const unit = e.recurring === "weekly" ? "week" : e.recurring === "daily" ? "day" : "month";
-    let cur = base;
-    while (cur.isAfter(from)) cur = cur.subtract(1, unit);
-    while (cur.isBefore(to.add(1, "day"))) {
-      if (cur.isAfter(from.subtract(1, "day"))) out.push({ ...e, date: cur.format("YYYY-MM-DD") });
-      cur = cur.add(1, unit);
+
+    if (recurring === "monthly") {
+      let months = Math.max(0, start.startOf("month").diff(base.startOf("month"), "month"));
+      let cur = monthlyOccurrence(base, months);
+      if (cur.isBefore(base, "day")) cur = monthlyOccurrence(base, ++months);
+      if (cur.isBefore(start, "day")) cur = monthlyOccurrence(base, ++months);
+      while (!cur.isAfter(end, "day")) {
+        out.push({ ...normalized, date: cur.format("YYYY-MM-DD") });
+        cur = monthlyOccurrence(base, ++months);
+      }
+      continue;
+    }
+
+    const stepDays = recurring === "daily" ? 1 : recurring === "weekly" ? 7 : 14;
+    const diffDays = Math.max(0, start.diff(base, "day"));
+    let periods = Math.floor(diffDays / stepDays);
+    let cur = base.add(periods * stepDays, "day");
+    if (cur.isBefore(start, "day")) cur = cur.add(stepDays, "day");
+    while (!cur.isAfter(end, "day")) {
+      out.push({ ...normalized, date: cur.format("YYYY-MM-DD") });
+      cur = cur.add(stepDays, "day");
     }
   }
   return out;
 }
 
 export function resolvePayRegion(region: InvestmentProfile["payRegion"]): Exclude<PayRegion, "auto"> {
-  if (region && region !== "auto") return region;
+  if (region && region !== "auto" && region in PAY_REGION_CUTS) return region;
   try {
     const langs = typeof navigator !== "undefined" ? [navigator.language, ...(navigator.languages || [])].join(" ").toLowerCase() : "";
     const tz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone.toLowerCase() : "";
@@ -191,13 +244,46 @@ export function resolvePayRegion(region: InvestmentProfile["payRegion"]): Exclud
 }
 
 function inRange(d: dayjs.Dayjs, from: dayjs.Dayjs, to: dayjs.Dayjs) {
-  return d.isAfter(from.subtract(1, "day")) && d.isBefore(to.add(1, "day"));
+  return !d.isBefore(from, "day") && !d.isAfter(to, "day");
 }
 
 function pct(n: number) {
-  return Math.max(0, n) / 100;
+  return clampNumber(n, 0, 100) / 100;
+}
+
+export function safeNonNegative(n: number | null | undefined): number {
+  const value = Number(n);
+  return Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
+export function clampPayCut(n: number | null | undefined): number {
+  return clampNumber(n, 0, 95);
+}
+
+function clampNumber(n: number | null | undefined, min: number, max: number): number {
+  const value = Number(n);
+  if (!Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, value));
 }
 
 function roundMoney(n: number) {
-  return Math.round(n * 100) / 100;
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
+function normalizedRecurring(recurring: Expense["recurring"]): Exclude<Expense["recurring"], "none" | undefined> | null {
+  return recurring && recurring !== "none" && ["daily", "weekly", "biweekly", "monthly"].includes(recurring) ? recurring : null;
+}
+
+function monthlyOccurrence(base: dayjs.Dayjs, monthsFromBase: number): dayjs.Dayjs {
+  const month = base.startOf("month").add(monthsFromBase, "month");
+  return month.date(Math.min(base.date(), month.daysInMonth()));
+}
+
+function timeToMinutes(value?: string): number | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(value || "");
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
 }

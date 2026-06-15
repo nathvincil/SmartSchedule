@@ -1,4 +1,4 @@
-import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers } from "./types";
+import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers, CalendarSyncPrefs } from "./types";
 
 const VALID_CATS = new Set<Category>(["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"]);
 
@@ -7,25 +7,41 @@ export function toEventChange(c: any): EventChange | null {
   if (!c || !c.op) return null;
   if (c.op === "add" && c.event) {
     const e = c.event;
-    if (!e.title || !e.date || !e.start || !e.end) return null;
+    const reminder = !!e.reminder;
+    const allDay = !!e.allDay && !reminder;
+    const start = allDay ? "00:00" : e.start || (reminder ? "00:00" : "");
+    const end = allDay ? "23:59" : reminder ? start : e.end || "";
+    if (!e.title || !e.date || !start || !end) return null;
     return {
       type: "add",
       event: {
         title: String(e.title),
         category: VALID_CATS.has(e.category) ? e.category : "school",
         date: e.date,
-        start: e.start,
-        end: e.end,
+        start,
+        end,
+        allDay,
+        reminder,
         location: e.location || "",
         notes: e.notes || "",
         recurrence: e.recurrence || "none",
+        ...(typeof e.reminderLeadMinutes === "number" || e.reminderLeadMinutes === null ? { reminderLeadMinutes: e.reminderLeadMinutes } : {}),
       },
     };
   }
   if (c.op === "edit" && c.id) {
     const p: any = {};
-    for (const k of ["title", "category", "date", "start", "end", "location", "notes", "recurrence"]) {
+    for (const k of ["title", "category", "date", "start", "end", "location", "notes", "recurrence", "allDay", "reminder", "reminderLeadMinutes"]) {
       if (c.patch && c.patch[k] != null && c.patch[k] !== "") p[k] = c.patch[k];
+    }
+    if (p.allDay === true) {
+      p.reminder = false;
+      p.start = "00:00";
+      p.end = "23:59";
+    } else if (p.reminder === true) {
+      p.allDay = false;
+      p.start = p.start || "00:00";
+      p.end = p.start;
     }
     return { type: "edit", id: c.id, patch: p };
   }
@@ -35,6 +51,63 @@ export function toEventChange(c: any): EventChange | null {
 
 function mapChanges(raw: any[]): EventChange[] {
   return (raw || []).map(toEventChange).filter(Boolean) as EventChange[];
+}
+
+export function plannerEventSummary(e: SchedEvent) {
+  const calendarLinked = !!e.extId || Object.keys(e.deviceSyncIds || {}).length > 0;
+  const kind = e.reminder ? "reminder" : e.allDay ? "all-day" : "timed";
+  return {
+    id: e.id,
+    kind,
+    title: e.title,
+    category: e.category,
+    date: e.date,
+    start: e.start,
+    end: e.end,
+    allDay: !!e.allDay,
+    reminder: !!e.reminder,
+    recurrence: e.recurrence || "none",
+    recurrenceEnd: e.recurrenceEnd || "",
+    recurrenceStepDays: e.recurrenceStepDays || null,
+    cancelled: !!e.cancelled,
+    done: !!e.done,
+    doneDates: e.doneDates || [],
+    tasks: (e.tasks || []).map((task) => ({ text: task.text, done: !!task.done })).slice(0, 8),
+    location: e.location || "",
+    notes: e.notes || "",
+    importLabel: e.importLabel || "",
+    importCategory: e.importCategory || "",
+    courseId: e.courseId || "",
+    courseItemId: e.courseItemId || "",
+    courseComponent: e.courseComponent || "",
+    courseSection: e.courseSection || "",
+    sourceId: e.sourceId || "",
+    seriesKey: e.seriesKey || "",
+    reminderLeadMinutes: e.reminderLeadMinutes ?? null,
+    commuteMethod: e.commuteMethod || "",
+    payRate: e.payRate ?? null,
+    workProfileId: e.workProfileId || "",
+    commission: e.commission ?? null,
+    actualPayReceived: e.actualPayReceived ?? null,
+    origin: e.origin || "user",
+    calendarLinked,
+    deviceDirty: !!e.deviceDirty,
+  };
+}
+
+export function plannerSyncContext(events: SchedEvent[], calendarSync?: CalendarSyncPrefs) {
+  const linked = events.filter((e) => !!e.extId || Object.keys(e.deviceSyncIds || {}).length > 0).length;
+  const deviceMirrors = events.filter((e) => e.origin === "device").length;
+  return {
+    deviceCalendarSync: {
+      enabled: !!calendarSync?.enabled,
+      auto: !!calendarSync?.auto,
+      lastSync: calendarSync?.lastSync ?? null,
+      linkedEvents: linked,
+      deviceMirrorEvents: deviceMirrors,
+      policy: "Device-origin events are mirrors from the OS calendar. Prefer scheduling around them; edit/delete them only when the user explicitly asks to change the calendar copy.",
+    },
+  };
 }
 
 // On native (Capacitor) builds the dev origin won't exist, so allow an override.
@@ -234,6 +307,29 @@ export async function extractFromText(text: string, today: string, opts?: { mode
   });
 }
 
+const AUDIO_TRANSCRIBE_TIMEOUT_MS = 90_000;
+
+export async function transcribePlannerAudio(file: File, today: string): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), AUDIO_TRANSCRIBE_TIMEOUT_MS);
+  try {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("today", today);
+    const res = await fetch(`${API_BASE}/api/transcribe`, {
+      method: "POST",
+      headers: apiHeaders(),
+      body: fd,
+      signal: controller.signal,
+    });
+    if (!res.ok) throw await responseError(res, "transcribe");
+    const data = await res.json();
+    return String(data?.text || "").trim();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface SyllabusItem {
   type: "deadline" | "exam" | "quiz" | "lecture" | "lab" | "officeHours" | "reading" | "topic" | "grading";
   title: string;
@@ -292,6 +388,7 @@ export async function generateGamePlan(args: {
   priorSessions?: unknown;
   events: unknown;
   goals: unknown;
+  calendarSync?: unknown;
   today: string;
   lang: string;
 }): Promise<{ reply: string; courseName?: string; midtermDate?: string; changes: EventChange[] }> {
@@ -304,6 +401,7 @@ export async function checkinSuggest(args: {
   dayEvents: unknown;
   events: unknown;
   goals: unknown;
+  calendarSync?: unknown;
   today: string;
   lang: string;
 }): Promise<{ reply: string; changes: EventChange[] }> {
@@ -313,20 +411,24 @@ export async function checkinSuggest(args: {
 
 export async function diagnoseWeek(
   metrics: unknown,
-  events: unknown,
+  events: SchedEvent[] | unknown,
   goals: unknown,
-  lang = "en"
+  lang = "en",
+  calendarSync?: CalendarSyncPrefs
 ): Promise<Diagnosis> {
-  return postJSON("/api/diagnose", { metrics, events, goals, lang });
+  const eventContext = Array.isArray(events) ? events.map((e) => plannerEventSummary(e as SchedEvent)) : events;
+  return postJSON("/api/diagnose", { metrics, events: eventContext, goals, lang, ...plannerSyncContext(Array.isArray(events) ? events as SchedEvent[] : [], calendarSync) });
 }
 
 export async function getRecommendations(
   metrics: unknown,
-  events: unknown,
+  events: SchedEvent[] | unknown,
   goals: unknown,
-  lang = "en"
+  lang = "en",
+  calendarSync?: CalendarSyncPrefs
 ): Promise<Recommendation[]> {
-  const data = await postJSON<{ recommendations: Recommendation[] }>("/api/recommend", { metrics, events, goals, lang });
+  const eventContext = Array.isArray(events) ? events.map((e) => plannerEventSummary(e as SchedEvent)) : events;
+  const data = await postJSON<{ recommendations: Recommendation[] }>("/api/recommend", { metrics, events: eventContext, goals, lang, ...plannerSyncContext(Array.isArray(events) ? events as SchedEvent[] : [], calendarSync) });
   return data.recommendations || [];
 }
 
@@ -334,7 +436,10 @@ export async function detectLinks(
   newEvents: SchedEvent[],
   events: SchedEvent[]
 ): Promise<LinkSuggestion[]> {
-  const data = await postJSON<{ links: Omit<LinkSuggestion, "by">[] }>("/api/links", { newEvents, events });
+  const data = await postJSON<{ links: Omit<LinkSuggestion, "by">[] }>("/api/links", {
+    newEvents: newEvents.map(plannerEventSummary),
+    events: events.map(plannerEventSummary),
+  });
   return (data.links || []).map((l) => ({ ...l, by: "ai" as const }));
 }
 

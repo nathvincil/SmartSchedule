@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { motion } from "motion/react";
-import { Bell, BellRing, Moon, Sunrise, Send } from "lucide-react";
+import { Bell, BellRing, Moon, Sunrise, Send, Lightbulb } from "lucide-react";
 import { useStore } from "../lib/store";
 import { notifPermission, sendTestNotification, buildPlan } from "../lib/notify";
 import { payImportLabelCounts } from "../lib/finance";
@@ -91,6 +91,12 @@ export default function NotificationSettings() {
               <Toggle on={prefs.morningSummary} onClick={() => { setNotifPrefs({ morningSummary: !prefs.morningSummary }); haptics.selection(); }} />
             </Row>
             {prefs.morningSummary && <HourPicker value={prefs.summaryHour} options={[6, 7, 8, 9]} onChange={(h) => setNotifPrefs({ summaryHour: h })} />}
+
+            <Divider />
+            <Row icon={Lightbulb} label={t("notif.preday")} sub={t("notif.predaySub")}>
+              <Toggle on={prefs.predayReminders !== false} onClick={() => { setNotifPrefs({ predayReminders: prefs.predayReminders === false }); haptics.selection(); }} />
+            </Row>
+            {prefs.predayReminders !== false && <HourPicker value={prefs.predayHour ?? 20} options={[18, 19, 20, 21, 22]} onChange={(h) => setNotifPrefs({ predayHour: h })} />}
 
             <Divider />
             <Tap haptic="medium" onClick={async () => { const ok = await sendTestNotification(language); setGranted(ok); haptics.success(); }}

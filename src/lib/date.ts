@@ -31,6 +31,38 @@ export function isAllDay(e: Pick<SchedEvent, "allDay" | "reminder">): boolean {
   return !!e?.allDay && !e?.reminder;
 }
 
+function calendarNoiseTitle(title?: string): string {
+  return (title || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function calendarNoiseKey(e: Pick<SchedEvent, "date" | "title">): string {
+  return `${e.date}|${calendarNoiseTitle(e.title)}`;
+}
+
+function isDeviceCalendarMirror(e: Pick<SchedEvent, "origin" | "importLabel">): boolean {
+  return e.origin === "device" || e.importLabel === "Device calendar";
+}
+
+function withoutAllDayTimedCalendarTwins(events: SchedEvent[]): SchedEvent[] {
+  const allDayByDayTitle = new Set(
+    events
+      .filter((e) => isAllDay(e) && !e.cancelled && !e.deviceDeletePending)
+      .map((e) => calendarNoiseKey(e)),
+  );
+  if (!allDayByDayTitle.size) return events;
+  return events.filter((e) => {
+    if (!isDeviceCalendarMirror(e) || !isTimedEvent(e) || e.reminder) return true;
+    if (durationH(e) > 3) return true;
+    return !allDayByDayTitle.has(calendarNoiseKey(e));
+  });
+}
+
 export function toMin(hhmm: string): number {
   if (!hhmm || !hhmm.includes(":")) return 0;
   const [h, m] = hhmm.split(":").map(Number);
@@ -94,9 +126,13 @@ export function overlapMinutes(aStart: string, aEnd: string, bStart: string, bEn
  * expanded for that day, the candidate itself is excluded, and all-day / cancelled
  * events are ignored. Returns the clashing occurrences, earliest first. */
 export function conflictsFor(
-  cand: { id?: string; date: string; start: string; end: string },
+  cand: { id?: string; date: string; start: string; end: string; allDay?: boolean; reminder?: boolean },
   all: SchedEvent[],
 ): SchedEvent[] {
+  // An all-day event or reminder owns no slice of the clock — it can't clash with
+  // anything (not with timed events, and not with another all-day event). Bailing here
+  // is what stops "00:00–23:59" from reading as overlapping the entire day.
+  if (cand.allDay || cand.reminder) return [];
   if (!cand.date || !cand.start || !cand.end) return [];
   const day = dayjs(cand.date);
   return expandEvents(all, day.startOf("day"), day.endOf("day")).filter(
@@ -128,18 +164,20 @@ export function expandEvents(events: SchedEvent[], from: dayjs.Dayjs, to: dayjs.
     // An explicit step (set by A/B(/C) rotating imports) wins over the recurrence enum
     // so a 14- or 21-day cycle can be expressed without inventing new recurrence values.
     const defaultStep = e.recurrence === "daily" ? 1 : e.recurrence === "weekly" ? 7 : e.recurrence === "biweekly" ? 14 : 0;
-    const step = e.recurrence && e.recurrence !== "none" && e.recurrence !== "monthly" && e.recurrenceStepDays && e.recurrenceStepDays > 0
+    // Monthly / yearly walk by calendar unit (so month-ends and leap years behave) — not a day step.
+    const calUnit: "month" | "year" | null = e.recurrence === "monthly" ? "month" : e.recurrence === "yearly" ? "year" : null;
+    const step = e.recurrence && e.recurrence !== "none" && !calUnit && e.recurrenceStepDays && e.recurrenceStepDays > 0
       ? e.recurrenceStepDays
       : defaultStep;
-    if (e.recurrence === "monthly") {
+    if (calUnit) {
       const ex = new Set(e.exDates || []);
       let cur = base;
-      while (cur.isAfter(from)) cur = cur.subtract(1, "month");
+      while (cur.isAfter(from)) cur = cur.subtract(1, calUnit);
       while (cur.isBefore(to.add(1, "day"))) {
         const iso = cur.format("YYYY-MM-DD");
         if (seriesEnd && cur.isAfter(seriesEnd)) break;
         if (cur.isAfter(from.subtract(1, "day")) && !ex.has(iso)) out.push({ ...e, date: iso, done: occurrenceDone(e, iso) });
-        cur = cur.add(1, "month");
+        cur = cur.add(1, calUnit);
       }
       continue;
     }
@@ -160,5 +198,5 @@ export function expandEvents(events: SchedEvent[], from: dayjs.Dayjs, to: dayjs.
       cur = cur.add(step, "day");
     }
   }
-  return out.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+  return withoutAllDayTimedCalendarTwins(out.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)));
 }

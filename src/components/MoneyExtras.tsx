@@ -285,9 +285,17 @@ function DebtSheet({ open, debt, onClose }: { open: boolean; debt: Debt | null; 
     setMonthlyBudget(debt?.monthlyBudget != null ? String(debt.monthlyBudget) : "");
   }, [open, debt]);
 
-  const num = (v: string) => (v.trim() === "" ? undefined : Math.max(0, Number(v) || 0));
+  const num = (v: string, max = Number.POSITIVE_INFINITY) => {
+    if (v.trim() === "") return undefined;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return undefined;
+    return Math.max(0, Math.min(max, n));
+  };
+  const balanceValue = num(balance);
+  const canSave = balance.trim() !== "" && balanceValue != null;
   const save = () => {
-    const payload = { kind, name: name.trim() || t(`debt.kind.${kind}`), balance: num(balance) || 0, apr: num(apr), minPayment: num(minPayment), monthlyBudget: num(monthlyBudget) };
+    if (!canSave) return;
+    const payload = { kind, name: name.trim() || t(`debt.kind.${kind}`), balance: balanceValue || 0, apr: num(apr, 100), minPayment: num(minPayment), monthlyBudget: num(monthlyBudget) };
     if (debt) updateDebt(debt.id, payload); else addDebt(payload);
     haptics.success();
     onClose();
@@ -309,14 +317,14 @@ function DebtSheet({ open, debt, onClose }: { open: boolean; debt: Debt | null; 
         </div>
         <label className="block"><Label>{t("debt.name")}</Label><input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("debt.namePh")} className="money-input" /></label>
         <div className="grid grid-cols-2 gap-2">
-          <label className="block"><Label>{t("debt.balance")}</Label><input type="number" inputMode="decimal" value={balance} onChange={(e) => setBalance(e.target.value)} placeholder="0" className="money-input" /></label>
-          <label className="block"><Label>{t("debt.apr")}</Label><input type="number" inputMode="decimal" value={apr} onChange={(e) => setApr(e.target.value)} placeholder="0" className="money-input" /></label>
+          <label className="block"><Label>{t("debt.balance")}</Label><input type="number" inputMode="decimal" min={0} value={balance} onChange={(e) => setBalance(e.target.value)} placeholder="0" className="money-input" /></label>
+          <label className="block"><Label>{t("debt.apr")}</Label><input type="number" inputMode="decimal" min={0} max={100} value={apr} onChange={(e) => setApr(e.target.value)} placeholder="0" className="money-input" /></label>
         </div>
         <div className="grid grid-cols-2 gap-2">
-          <label className="block"><Label>{t("debt.min")}</Label><input type="number" inputMode="decimal" value={minPayment} onChange={(e) => setMinPayment(e.target.value)} placeholder="0" className="money-input" /></label>
-          <label className="block"><Label>{t("debt.budget")}</Label><input type="number" inputMode="decimal" value={monthlyBudget} onChange={(e) => setMonthlyBudget(e.target.value)} placeholder="0" className="money-input" /></label>
+          <label className="block"><Label>{t("debt.min")}</Label><input type="number" inputMode="decimal" min={0} value={minPayment} onChange={(e) => setMinPayment(e.target.value)} placeholder="0" className="money-input" /></label>
+          <label className="block"><Label>{t("debt.budget")}</Label><input type="number" inputMode="decimal" min={0} value={monthlyBudget} onChange={(e) => setMonthlyBudget(e.target.value)} placeholder="0" className="money-input" /></label>
         </div>
-        <PrimaryButton disabled={!balance.trim()} onClick={save}>{debt ? t("common.save") : t("debt.add")}</PrimaryButton>
+        <PrimaryButton disabled={!canSave} onClick={save}>{debt ? t("common.save") : t("debt.add")}</PrimaryButton>
       </div>
       <MoneyInputStyles />
     </Sheet>

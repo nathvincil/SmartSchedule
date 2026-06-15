@@ -2,7 +2,7 @@ import dayjs from "dayjs";
 import { useStore } from "./store";
 import { TIERS } from "./tiers";
 import { inferCategory } from "./links";
-import { expandEvents } from "./date";
+import { expandEvents, fmtTime } from "./date";
 import {
   calendarPlatformSupported,
   hasCalendarAccess,
@@ -13,37 +13,231 @@ import {
   deleteDeviceEvent,
   commitCalendarChanges,
 } from "./deviceCalendar";
-import type { SchedEvent } from "./types";
+import type { DeviceEvent } from "./deviceCalendar";
+import type { CalMatch, Recurrence, SchedEvent } from "./types";
+import { looksLikeAllDayRange } from "./eventSanitize";
+import { isDuplicateLikeEvent, normalizeEventTitleForMatch } from "./eventIdentity";
+import { syncLog } from "./syncDebug";
+import { runSyncTransaction } from "./syncCoordinator";
+
+/*
+ * ── Calendar sync, rebuilt on identity ──────────────────────────────────────────────────
+ *
+ * The old sync tried to be clever: infer recurrence from spacing, rebuild series, dedup by a
+ * content fingerprint over one window while a separate pass removed content-dups over ANOTHER
+ * window. Those passes disagreed and ping-ponged the event list forever.
+ *
+ * This version has ONE rule: every device occurrence has a stable encoded identity
+ *   key = "v2:" + encodeURIComponent(nativeId) + ":" + date + "T" + start
+ * (iOS/Android give every occurrence its own start, so this is unique and stable per run).
+ * We mirror each occurrence 1:1 by that key. Adds are additionally gated so we never mirror a
+ * device event whose content the app already shows; removes happen ONLY when a mirror's key is
+ * gone from the device. There is no content-based REMOVE anywhere, so add/remove can't fight —
+ * the reconcile is idempotent: run it twice on the same inputs and the second run changes
+ * nothing. That is the whole fix.
+ */
 
 const PULL_BACK_DAYS = 7;
 const PULL_FWD_DAYS = 45;
 const MAX_PUSH_PER_RUN = 40;
-// Hard wall-clock budget for a single run, so the UI spinner can never hang for
-// minutes if the OS calendar is slow to write events one by one.
+// Hard wall-clock budget for a single run, so the UI spinner can never hang for minutes.
 const RUN_BUDGET_MS = 20000;
+// Auto (non-forced) sync can't fire more often than this — a foreground-storm guard. Forced
+// syncs (manual button / a real user event edit) are allowed through because the reconcile is
+// idempotent: an extra run is a harmless no-op, so there's nothing to protect against.
+const MIN_AUTO_GAP_MS = 8000;
+const ROUND_TRIP_LEDGER_KEY = "fasti-calendar-roundtrip-v1";
+const ROUND_TRIP_TTL_MS = 21 * 24 * 60 * 60 * 1000;
+const ROUND_TRIP_MAX = 600;
 
 let _running = false;
 let _runStartedAt = 0;
+let _lastRunAt = 0;
 
-function syncKey(nativeId: string, e: Pick<DeviceEventLike, "date" | "start">): string {
-  return `${nativeId}:${e.date}T${e.start}`;
+type RoundTripAction = "pulled" | "adopted" | "pushed" | "updated" | "skipped";
+interface RoundTripClaim {
+  sig: string;
+  nativeId?: string;
+  eventId?: string;
+  action: RoundTripAction;
+  ts: number;
+}
+
+/** A device event that spans a whole day (00:00–23:59) but lacks the OS all-day flag should
+ *  still be treated as all-day so it never falsely "overlaps" timed events. */
+function coerceDeviceAllDay(d: { start?: string; end?: string; allDay?: boolean }): boolean {
+  return !!d.allDay || looksLikeAllDayRange(d.start, d.end);
+}
+
+const LEGACY_SYNC_KEY_RE = /^(.*):(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})$/;
+const V2_SYNC_KEY_RE = /^v2:(.*):(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})$/;
+
+/** Stable per-occurrence identity. Native calendar ids can contain colons, so encode them. */
+function syncKey(nativeId: string, e: { date: string; start: string }): string {
+  return `v2:${encodeURIComponent(nativeId)}:${e.date}T${e.start}`;
 }
 
 function nativeIdFromSyncKey(key?: string): string | null {
   if (!key) return null;
+  const v2 = key.match(V2_SYNC_KEY_RE);
+  if (v2) {
+    try {
+      return decodeURIComponent(v2[1]);
+    } catch {
+      return v2[1];
+    }
+  }
+  // Backward compatibility for old keys. Use the final ":YYYY-MM-DDTHH:mm" suffix,
+  // not the first colon, because EventKit/Android ids may themselves contain colons.
+  const legacy = key.match(LEGACY_SYNC_KEY_RE);
+  if (legacy) return legacy[1];
   const idx = key.indexOf(":");
   return idx > 0 ? key.slice(0, idx) : null;
 }
 
-type DeviceEventLike = {
-  nativeId: string;
-  title: string;
-  date: string;
-  start: string;
-  end: string;
-  location?: string;
-  notes?: string;
-};
+function nativeIdsOf(event: Pick<SchedEvent, "extId" | "deviceSyncIds">): string[] {
+  return [event.extId, ...Object.values(event.deviceSyncIds || {})]
+    .map((key) => nativeIdFromSyncKey(key))
+    .filter(Boolean) as string[];
+}
+
+function normTitle(s?: string): string {
+  return normalizeEventTitleForMatch(s);
+}
+/** Content fingerprint: same day + loose title + same kind/time. Used ONLY to skip adding a
+ *  mirror of something already shown — never to remove anything. */
+function contentSig(e: { date: string; title?: string; start?: string; allDay?: boolean; reminder?: boolean }): string {
+  const kind = e.allDay ? "ad" : e.reminder ? "rem" : (e.start || "");
+  return `${e.date}|${normTitle(e.title)}|${kind}`;
+}
+
+function dayTitleSig(e: { date: string; title?: string }): string {
+  return `${e.date}|${normTitle(e.title)}`;
+}
+
+function durationMin(e: { start?: string; end?: string }): number {
+  if (!e.start || !e.end) return 0;
+  const start = Number(e.start.slice(0, 2)) * 60 + Number(e.start.slice(3, 5));
+  const end = Number(e.end.slice(0, 2)) * 60 + Number(e.end.slice(3, 5));
+  return Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : 0;
+}
+
+function hasAllDayCompanion(
+  d: { date: string; title?: string; start?: string; end?: string; allDay?: boolean },
+  dAllDay: boolean,
+  heldAllDayTitles: Set<string>,
+  deviceAllDayTitles: Set<string>,
+): boolean {
+  if (dAllDay) return false;
+  if (durationMin(d) > 3 * 60) return false;
+  const sig = dayTitleSig(d);
+  return heldAllDayTitles.has(sig) || deviceAllDayTitles.has(sig);
+}
+
+function readRoundTripLedger(now = Date.now()): RoundTripClaim[] {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(ROUND_TRIP_LEDGER_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x): x is RoundTripClaim =>
+        !!x &&
+        typeof x === "object" &&
+        typeof x.sig === "string" &&
+        typeof x.ts === "number" &&
+        now - x.ts <= ROUND_TRIP_TTL_MS,
+      )
+      .slice(0, ROUND_TRIP_MAX);
+  } catch {
+    return [];
+  }
+}
+
+function writeRoundTripLedger(claims: RoundTripClaim[]): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const now = Date.now();
+    localStorage.setItem(
+      ROUND_TRIP_LEDGER_KEY,
+      JSON.stringify(claims.filter((x) => now - x.ts <= ROUND_TRIP_TTL_MS).slice(0, ROUND_TRIP_MAX)),
+    );
+  } catch { /* localStorage may be unavailable in private/locked contexts */ }
+}
+
+function rememberRoundTrip(
+  event: { date: string; title?: string; start?: string; allDay?: boolean; reminder?: boolean },
+  meta: { nativeId?: string | null; eventId?: string; action: RoundTripAction },
+): void {
+  const sig = contentSig(event);
+  const nativeId = meta.nativeId || undefined;
+  const claim: RoundTripClaim = { sig, nativeId, eventId: meta.eventId, action: meta.action, ts: Date.now() };
+  const sameClaim = (x: RoundTripClaim) =>
+    x.sig === claim.sig &&
+    (claim.nativeId ? x.nativeId === claim.nativeId : true) &&
+    (claim.eventId ? x.eventId === claim.eventId : true);
+  writeRoundTripLedger([claim, ...readRoundTripLedger().filter((x) => !sameClaim(x))]);
+}
+
+function deviceAsSchedEvent(d: { nativeId: string; date: string; start: string; end: string; title: string; allDay?: boolean }): SchedEvent {
+  return {
+    id: `device:${d.nativeId}:${d.date}:${d.start}`,
+    title: d.title,
+    category: inferCategory(d.title) ?? "other",
+    date: d.date,
+    start: d.start,
+    end: d.end,
+    allDay: d.allDay,
+    origin: "device",
+  };
+}
+
+function findRoundTripTwin(
+  d: { nativeId: string; date: string; start: string; end: string; title: string; allDay?: boolean },
+  events: SchedEvent[],
+  claimed: Set<string>,
+): SchedEvent | null {
+  const sig = contentSig(d);
+  const claims = readRoundTripLedger().filter((claim) => claim.nativeId === d.nativeId || claim.sig === sig);
+  if (!claims.length) return null;
+  const deviceEvent = deviceAsSchedEvent(d);
+  for (const claim of claims) {
+    if (!claim.eventId) continue;
+    const direct = events.find((event) => event.id === claim.eventId);
+    if (direct && !direct.cancelled && !claimed.has(direct.id) && isDuplicateLikeEvent(direct, deviceEvent)) return direct;
+  }
+  const matches = events.filter((event) => !event.cancelled && !claimed.has(event.id) && isDuplicateLikeEvent(event, deviceEvent));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function findReusableDeviceNativeId(
+  occurrence: SchedEvent,
+  deviceEvents: Array<{ nativeId: string; date: string; start: string; end: string; title: string; allDay?: boolean }>,
+  usedNativeIds: Set<string>,
+): string | null {
+  const exactSig = contentSig(occurrence);
+  const exact = deviceEvents.find((d) => !usedNativeIds.has(d.nativeId) && contentSig({ ...d, allDay: coerceDeviceAllDay(d) }) === exactSig);
+  if (exact) return exact.nativeId;
+  const fuzzy = deviceEvents.find((d) =>
+    !usedNativeIds.has(d.nativeId) &&
+    isDuplicateLikeEvent(occurrence, deviceAsSchedEvent({ ...d, allDay: coerceDeviceAllDay(d) })),
+  );
+  return fuzzy?.nativeId ?? null;
+}
+
+/** Is a device event effectively the same event the user already has? Day + loose title +
+ *  near-identical start (or both all-day). Used only to re-link, never to add/remove. */
+function looksLikeSame(local: SchedEvent, d: { date: string; start: string; end: string; title: string; allDay?: boolean }): boolean {
+  return isDuplicateLikeEvent(local, {
+    id: `device:${d.date}:${d.start}:${d.title}`,
+    title: d.title,
+    category: inferCategory(d.title) ?? local.category ?? "other",
+    date: d.date,
+    start: d.start,
+    end: d.end,
+    allDay: d.allDay,
+  });
+}
 
 function timeBounds(e: Pick<SchedEvent, "date" | "start" | "end">): { startMs: number; endMs: number } {
   const startMs = dayjs(`${e.date}T${e.start || "00:00"}`).valueOf();
@@ -52,17 +246,147 @@ function timeBounds(e: Pick<SchedEvent, "date" | "start" | "end">): { startMs: n
   return { startMs, endMs };
 }
 
+// EventKit / Android CalendarContract have no event-priority or tag fields, so we carry
+// urgency + tags out to the OS calendar as a small labelled footer in the description.
+// The divider lets us strip a previous footer before re-adding one, so repeated pushes are
+// idempotent (a dirty event re-modified many times never accumulates duplicate footers).
+const DEVICE_NOTE_DIVIDER = "— Fasti —";
+function priorityMarker(p?: SchedEvent["priority"]): string | null {
+  if (p === "urgent") return "Urgent";
+  if (p === "important") return "Important";
+  return null;
+}
+/** Remove a Fasti-written priority/tag footer from a device description, leaving the user's own
+ *  notes. MUST be applied whenever device notes flow back INTO an app event, or the footer
+ *  (which we add on push) would round-trip into the app's notes field and read as duplicated
+ *  text alongside the priority/tag chips. A device event we never decorated is returned as-is. */
+function stripDeviceFooter(notes?: string | null): string {
+  return (notes || "").split(DEVICE_NOTE_DIVIDER)[0].replace(/\s+$/, "");
+}
+/** Build the device-calendar description for an event, embedding priority/tags. */
+function deviceNotes(e: Pick<SchedEvent, "notes" | "priority" | "tags">): string | undefined {
+  const base = stripDeviceFooter(e.notes);
+  const lines: string[] = [];
+  const marker = priorityMarker(e.priority);
+  if (marker) lines.push(marker);
+  if (e.tags && e.tags.length) lines.push(`Tags: ${e.tags.join(", ")}`);
+  if (!lines.length) return base || undefined;
+  const footer = `${DEVICE_NOTE_DIVIDER}\n${lines.join("\n")}`;
+  return base ? `${base}\n\n${footer}` : footer;
+}
+
+interface DeviceSeriesGroup {
+  first: DeviceEvent;
+  events: DeviceEvent[];
+  recurrence: Recurrence;
+  recurrenceStepDays?: number;
+  recurrenceEnd?: string;
+  allDay: boolean;
+  deviceSyncIds: Record<string, string>;
+}
+
+function diffDays(a: string, b: string): number {
+  return dayjs(b).startOf("day").diff(dayjs(a).startOf("day"), "day");
+}
+
+function inferDeviceSeriesCadence(dates: string[]): { recurrence: Recurrence; recurrenceStepDays?: number } | null {
+  if (dates.length < 2) return null;
+  const diffs = dates.slice(1).map((date, i) => diffDays(dates[i], date));
+  if (!diffs.length || diffs.some((d) => d <= 0)) return null;
+  const same = diffs.every((d) => d === diffs[0]);
+  if (same && diffs[0] >= 1 && diffs[0] <= 6) {
+    return { recurrence: "daily", recurrenceStepDays: diffs[0] === 1 ? undefined : diffs[0] };
+  }
+  if (same && diffs[0] % 7 === 0 && diffs[0] <= 56) {
+    if (diffs[0] === 14) return { recurrence: "biweekly" };
+    return { recurrence: "weekly", recurrenceStepDays: diffs[0] === 7 ? undefined : diffs[0] };
+  }
+  const sameMonthDay = dates.every((date) => dayjs(date).date() === dayjs(dates[0]).date());
+  const monthly = sameMonthDay && dates.slice(1).every((date, i) => dayjs(date).diff(dayjs(dates[i]), "month") === 1);
+  if (monthly) return { recurrence: "monthly" };
+  const yearly = dates.slice(1).every((date, i) => dayjs(date).diff(dayjs(dates[i]), "year") === 1);
+  if (yearly) return { recurrence: "yearly" };
+  return null;
+}
+
+function recurrenceCadenceDays(recurrence: Recurrence, stepDays?: number): number {
+  if (stepDays && stepDays > 0) return stepDays;
+  if (recurrence === "daily") return 1;
+  if (recurrence === "weekly") return 7;
+  if (recurrence === "biweekly") return 14;
+  if (recurrence === "monthly") return 31;
+  if (recurrence === "yearly") return 366;
+  return 7;
+}
+
+function buildDeviceSeriesGroups(deviceEvents: DeviceEvent[], toMs: number): DeviceSeriesGroup[] {
+  // Group both timed AND all-day occurrences. Recurring all-day events (birthdays, weekly
+  // bin day, monthly rent, anniversaries) were previously dropped from grouping, so their
+  // recurrence was never saved — the device just spat out one loose occurrence per date.
+  const bySeries = new Map<string, DeviceEvent[]>();
+  for (const d of deviceEvents) {
+    if (d.isDetached) continue;
+    const ad = coerceDeviceAllDay(d);
+    const key = [
+      d.nativeId,
+      normTitle(d.title),
+      ad ? "allday" : d.start,
+      ad ? "allday" : d.end,
+      (d.location || "").trim().toLowerCase(),
+    ].join("|");
+    bySeries.set(key, [...(bySeries.get(key) || []), d]);
+  }
+  const groups: DeviceSeriesGroup[] = [];
+  for (const events of bySeries.values()) {
+    const allDay = coerceDeviceAllDay(events[0]);
+    const byDate = new Map<string, DeviceEvent>();
+    for (const d of events) if (!byDate.has(d.date)) byDate.set(d.date, d);
+    const sorted = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+    const cadence = inferDeviceSeriesCadence(sorted.map((d) => d.date));
+    if (!cadence) continue;
+    // A single multi-day all-day span (e.g. a 3-day trip) flattens to consecutive days that
+    // look exactly like a "daily" series. Only accept all-day series at weekly+ cadence,
+    // which a contiguous span can never produce — so we never mistake one trip for a daily repeat.
+    if (allDay && cadence.recurrence === "daily") continue;
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    const reachesWindowEdge = dayjs(toMs).startOf("day").diff(dayjs(last.date).startOf("day"), "day") <= recurrenceCadenceDays(cadence.recurrence, cadence.recurrenceStepDays) + 1;
+    groups.push({
+      first,
+      events: sorted,
+      recurrence: cadence.recurrence,
+      recurrenceStepDays: cadence.recurrenceStepDays,
+      recurrenceEnd: reachesWindowEdge ? undefined : last.date,
+      allDay,
+      deviceSyncIds: Object.fromEntries(sorted.map((d) => [d.date, syncKey(d.nativeId, d)])),
+    });
+  }
+  return groups;
+}
+
 /**
  * Two-way sync between the app and the OS calendar.
- * PULL: device events in the window → app (deduped by a stable native key).
- * PUSH: in-app active events that were never synced → device. Recurring app
- * events are expanded into concrete occurrences inside the sync window.
+ *  PULL: each device occurrence → one local mirror, keyed by `syncKey`.
+ *  PUSH: in-app events the user owns → device (create / update / delete).
  * Returns counts, or null if sync isn't enabled / available / permitted.
  */
-export async function runCalendarSync(opts?: { force?: boolean }): Promise<{ pulled: number; pushed: number } | null> {
-  // Guard against a stuck run wedging the flag forever (belt & suspenders — the
-  // finally below clears it, but a stale flag must never block a manual sync).
-  if (_running && Date.now() - _runStartedAt < RUN_BUDGET_MS + 10000) return null;
+export async function runCalendarSync(
+  opts?: { force?: boolean; reason?: "user-edit" | "manual" | "permission" },
+): Promise<{ pulled: number; pushed: number; deviceDupsRemoved: number } | null> {
+  return runSyncTransaction(`calendar:${opts?.reason || "auto"}`, () => runCalendarSyncUnsafe(opts));
+}
+
+async function runCalendarSyncUnsafe(
+  opts?: { force?: boolean; reason?: "user-edit" | "manual" | "permission" },
+): Promise<{ pulled: number; pushed: number; deviceDupsRemoved: number } | null> {
+  if (_running && Date.now() - _runStartedAt < RUN_BUDGET_MS + 10000) {
+    syncLog("cal.skip.running");
+    return null;
+  }
+  if (!opts?.force && Date.now() - _lastRunAt < MIN_AUTO_GAP_MS) {
+    syncLog("cal.skip.cooldown", { sinceMs: Date.now() - _lastRunAt });
+    return null;
+  }
   const st = useStore.getState();
   if (!opts?.force && !st.calendarSync.enabled) return null;
   if (!TIERS[st.tier].limits.calendarSync) return null; // entitlement revoked → no sync
@@ -70,6 +394,8 @@ export async function runCalendarSync(opts?: { force?: boolean }): Promise<{ pul
 
   _running = true;
   _runStartedAt = Date.now();
+  _lastRunAt = _runStartedAt;
+  syncLog("cal.run.start", { force: !!opts?.force, reason: opts?.reason, events: st.events.length });
   const deadline = _runStartedAt + RUN_BUDGET_MS;
   try {
     const ok = (await hasCalendarAccess()) || (await requestCalendarAccess());
@@ -79,99 +405,422 @@ export async function runCalendarSync(opts?: { force?: boolean }): Promise<{ pul
     const fromMs = now.subtract(PULL_BACK_DAYS, "day").startOf("day").valueOf();
     const toMs = now.add(PULL_FWD_DAYS, "day").endOf("day").valueOf();
 
-    // ── PULL: device → app
+    // Idempotent heal of duplicate calendar/import copies a previous build may have left behind.
+    // The repair keeps the richer/local event, adopts device sync ids, and normalizes full-day
+    // 00:00-23:59 style items into all-day events.
+    const before = useStore.getState().events.length;
+    useStore.getState().dedupeContentEvents();
+    const healed = before - useStore.getState().events.length;
+    let repairedCount = Math.max(0, healed);
+    if (healed > 0) syncLog("cal.heal", { removed: healed });
+
+    // ── PULL: reconcile device occurrences → local mirrors, purely by identity.
     const deviceEvents = await listDeviceEvents(fromMs, toMs);
-    const eventsBeforePull = useStore.getState().events;
-    const knownExt = new Set(
-      eventsBeforePull.flatMap((e) => [e.extId, ...Object.values(e.deviceSyncIds || {})]).filter(Boolean) as string[]
-    );
+    const deviceKeys = new Set(deviceEvents.map((d) => syncKey(d.nativeId, d)));
+    const seenNativeIds = new Set(deviceEvents.map((d) => d.nativeId));
+    const events = useStore.getState().events;
+
+    // Index every native key the app already holds (a mirror's extId, or a recurring app
+    // event's per-occurrence deviceSyncIds), so a known occurrence is recognized, never re-added.
+    const byKey = new Map<string, SchedEvent>();
     const byNativeId = new Map<string, SchedEvent>();
-    for (const e of eventsBeforePull) {
-      for (const key of [e.extId, ...Object.values(e.deviceSyncIds || {})]) {
-        const nativeId = nativeIdFromSyncKey(key);
+    for (const e of events) {
+      for (const k of [e.extId, ...Object.values(e.deviceSyncIds || {})]) {
+        if (!k) continue;
+        if (!byKey.has(k)) byKey.set(k, e);
+        const nativeId = nativeIdFromSyncKey(k);
         if (nativeId && !byNativeId.has(nativeId)) byNativeId.set(nativeId, e);
       }
     }
+    // Content the app ALREADY shows (own events + every in-window occurrence of recurring
+    // events). A device occurrence matching this is never mirrored — that's how the user's own
+    // imported class and its device copy don't both appear. Add-only: nothing here removes.
+    const heldSigs = new Set<string>();
+    const heldAllDayTitles = new Set<string>();
+    for (const e of events) {
+      if (e.cancelled) continue;
+      if (e.recurrence && e.recurrence !== "none") {
+        for (const occ of expandEvents([e], dayjs(fromMs), dayjs(toMs))) {
+          heldSigs.add(contentSig(occ));
+          if (occ.allDay) heldAllDayTitles.add(dayTitleSig(occ));
+        }
+      } else {
+        heldSigs.add(contentSig(e));
+        if (e.allDay) heldAllDayTitles.add(dayTitleSig(e));
+      }
+    }
+    const deviceAllDayTitles = new Set(
+      deviceEvents
+        .filter((d) => coerceDeviceAllDay(d))
+        .map((d) => dayTitleSig(d)),
+    );
+
+    const claimedTwins = new Set<string>();
     const toAdd: Omit<SchedEvent, "id">[] = [];
-    for (const d of deviceEvents) {
-      const key = syncKey(d.nativeId, d);
-      const existing = byNativeId.get(d.nativeId);
-      if (existing) {
-        knownExt.add(key);
-        const linkedToDevice = !!existing.extId || Object.keys(existing.deviceSyncIds || {}).length > 0;
-        // Pull device edits for imported events and for anything we've already
-        // pushed out, unless the app has pending local edits to push first.
-        const pullFromDevice = !existing.deviceDirty && (existing.importLabel === "Device calendar" || linkedToDevice);
-        if (pullFromDevice) {
-          useStore.getState().updateEvent(existing.id, {
-            title: d.title,
-            category: inferCategory(d.title) ?? existing.category,
-            date: d.date,
-            start: d.start,
-            end: d.end,
-            location: d.location || "",
-            notes: d.notes || "",
-            extId: key,
-            deviceDirty: false,
-          });
+    const seriesGroups = buildDeviceSeriesGroups(deviceEvents, toMs);
+    const groupedDeviceKeys = new Set(seriesGroups.flatMap((group) => group.events.map((d) => syncKey(d.nativeId, d))));
+
+    for (const group of seriesGroups) {
+      const first = group.first;
+      const groupKeys = new Set(Object.values(group.deviceSyncIds));
+      const existing =
+        group.events.map((d) => byKey.get(syncKey(d.nativeId, d))).find(Boolean) ||
+        byNativeId.get(first.nativeId) ||
+        null;
+
+      const basePatch = (target: SchedEvent): Partial<SchedEvent> => {
+        // A pending local edit (deviceDirty) must win over the device, even for device-origin
+        // series. Previously device-origin events were ALWAYS mirrored, so editing a recurring
+        // device event (e.g. to all-day) was reverted on the next pull. When dirty, we skip
+        // mirroring the device fields AND keep the dirty flag so the edit still pushes out.
+        const safeToMirrorFields = !target.deviceDirty;
+        return {
+          ...(safeToMirrorFields ? {
+            title: first.title,
+            category: inferCategory(first.title) ?? target.category ?? "personal",
+            date: first.date,
+            start: first.start,
+            end: first.end,
+            allDay: group.allDay,
+            location: first.location || "",
+            notes: stripDeviceFooter(first.notes),
+          } : {}),
+          recurrence: group.recurrence,
+          recurrenceStepDays: group.recurrenceStepDays,
+          recurrenceEnd: group.recurrenceEnd,
+          extId: undefined,
+          deviceSyncIds: { ...(target.deviceSyncIds || {}), ...group.deviceSyncIds },
+          ...(target.origin === "device" ? { origin: "device" as const, importLabel: "Device calendar" } : {}),
+          deviceDirty: !!target.deviceDirty, // keep a pending edit pending; don't clear it on pull
+        };
+      };
+
+      const adoptSeries = (target: SchedEvent, action: RoundTripAction) => {
+        useStore.getState().updateEvent(target.id, basePatch(target));
+        for (const d of group.events) {
+          const K = syncKey(d.nativeId, d);
+          byKey.set(K, target);
+          byNativeId.set(d.nativeId, target);
+          heldSigs.add(contentSig({ ...d, allDay: group.allDay }));
+          rememberRoundTrip({ date: d.date, title: d.title, start: d.start, allDay: group.allDay }, { nativeId: d.nativeId, eventId: target.id, action });
+        }
+        for (const other of useStore.getState().events) {
+          if (other.id === target.id || other.origin !== "device" || !other.extId || !groupKeys.has(other.extId)) continue;
+          useStore.getState().deleteEvent(other.id, { localOnly: true });
+        }
+      };
+
+      if (existing && existing.id !== "__pending__") {
+        adoptSeries(existing, existing.origin === "device" ? "pulled" : "adopted");
+        continue;
+      }
+
+      const twin = events.find((x) =>
+        !claimedTwins.has(x.id) &&
+        !x.cancelled &&
+        looksLikeSame(x, first) &&
+        ((x.recurrence && x.recurrence !== "none") || !x.origin),
+      );
+      if (twin) {
+        claimedTwins.add(twin.id);
+        adoptSeries(twin, "adopted");
+        syncLog("cal.series.adopt", { eventId: twin.id, nativeId: first.nativeId, count: group.events.length });
+        continue;
+      }
+
+      if (group.events.every((d) => heldSigs.has(contentSig({ ...d, allDay: group.allDay })))) {
+        for (const d of group.events) {
+          rememberRoundTrip({ date: d.date, title: d.title, start: d.start, allDay: group.allDay }, { nativeId: d.nativeId, action: "skipped" });
         }
         continue;
       }
-      if (knownExt.has(key)) continue;
-      knownExt.add(key);
+
+      for (const d of group.events) {
+        const K = syncKey(d.nativeId, d);
+        byKey.set(K, { id: "__pending__" } as SchedEvent);
+        heldSigs.add(contentSig({ ...d, allDay: group.allDay }));
+      }
+      toAdd.push({
+        title: first.title,
+        category: inferCategory(first.title) ?? "personal",
+        date: first.date,
+        start: first.start,
+        end: first.end,
+        allDay: group.allDay,
+        location: first.location || "",
+        notes: stripDeviceFooter(first.notes),
+        recurrence: group.recurrence,
+        recurrenceStepDays: group.recurrenceStepDays,
+        recurrenceEnd: group.recurrenceEnd,
+        deviceSyncIds: group.deviceSyncIds,
+        origin: "device",
+        importLabel: "Device calendar",
+      });
+      syncLog("cal.series.pull", { nativeId: first.nativeId, recurrence: group.recurrence, count: group.events.length });
+    }
+
+    for (const d of deviceEvents) {
+      const K = syncKey(d.nativeId, d);
+      if (groupedDeviceKeys.has(K)) continue;
+      const dAllDay = coerceDeviceAllDay(d);
+      const hit = byKey.get(K) || byNativeId.get(d.nativeId);
+      const suppressedByAllDayCompanion = hasAllDayCompanion(d, dAllDay, heldAllDayTitles, deviceAllDayTitles);
+      // Never delete an event with a pending local edit. When the user converts THIS event to
+      // all-day, its own now-all-day copy registers as a "companion" of the still-timed device
+      // occurrence — without this guard the suppression would self-delete the user's change
+      // before it can be pushed out.
+      if (suppressedByAllDayCompanion && hit?.origin === "device" && !hit.deviceDirty) {
+        useStore.getState().deleteEvent(hit.id, { localOnly: true });
+        rememberRoundTrip({ date: d.date, title: d.title, start: d.start, allDay: dAllDay }, { nativeId: d.nativeId, eventId: hit.id, action: "skipped" });
+        syncLog("cal.skip.timedAllDayTwin", { nativeId: d.nativeId, title: d.title, date: d.date });
+        continue;
+      }
+      if (hit) {
+        // Known occurrence. If the native calendar item moved, its start-based key changes; match
+        // by native id too, then update the stored key instead of pulling a duplicate mirror.
+        const patch: Partial<SchedEvent> = {};
+        if (hit.recurrence && hit.recurrence !== "none") {
+          if (hit.deviceSyncIds?.[d.date] !== K) patch.deviceSyncIds = { ...(hit.deviceSyncIds || {}), [d.date]: K };
+        } else if (hit.extId !== K) {
+          patch.extId = K;
+        }
+
+        // Mirror device-side field edits onto linked one-off events when there is no local pending
+        // edit. That makes calendar-app changes truly two-way instead of appearing as duplicates.
+        if (!hit.deviceDirty && (!hit.recurrence || hit.recurrence === "none")) {
+          const changed =
+            hit.title !== d.title ||
+            hit.date !== d.date ||
+            hit.start !== d.start ||
+            hit.end !== d.end ||
+            !!hit.allDay !== dAllDay ||
+            (hit.location || "") !== (d.location || "") ||
+            (hit.notes || "") !== stripDeviceFooter(d.notes);
+          if (changed) {
+            Object.assign(patch, {
+              title: d.title,
+              category: inferCategory(d.title) ?? hit.category,
+              date: d.date,
+              start: d.start,
+              end: d.end,
+              allDay: dAllDay,
+              location: d.location || "",
+              notes: stripDeviceFooter(d.notes),
+              deviceDirty: false,
+            } satisfies Partial<SchedEvent>);
+          }
+        }
+        if (Object.keys(patch).length) useStore.getState().updateEvent(hit.id, patch);
+        rememberRoundTrip(
+          { date: d.date, title: d.title, start: d.start, allDay: dAllDay },
+          { nativeId: d.nativeId, eventId: hit.id, action: hit.origin === "device" ? "pulled" : "updated" },
+        );
+        byKey.set(K, hit);
+        byNativeId.set(d.nativeId, hit);
+        continue;
+      }
+
+      const sig = contentSig({ date: d.date, title: d.title, start: d.start, allDay: dAllDay });
+
+      if (suppressedByAllDayCompanion) {
+        rememberRoundTrip({ date: d.date, title: d.title, start: d.start, allDay: dAllDay }, { nativeId: d.nativeId, action: "skipped" });
+        syncLog("cal.skip.timedAllDayTwin", { nativeId: d.nativeId, title: d.title, date: d.date });
+        continue;
+      }
+
+      // Round-trip guard: if a calendar item looks like something Fasti just pulled/adopted/
+      // pushed, silently re-link it to that existing event instead of showing a second card.
+      const roundTripTwin = findRoundTripTwin({ ...d, allDay: dAllDay }, events, claimedTwins);
+      if (roundTripTwin) {
+        claimedTwins.add(roundTripTwin.id);
+        if (roundTripTwin.recurrence && roundTripTwin.recurrence !== "none") {
+          useStore.getState().updateEvent(roundTripTwin.id, {
+            deviceSyncIds: { ...(roundTripTwin.deviceSyncIds || {}), [d.date]: K },
+            ...(roundTripTwin.deviceDirty ? {} : { deviceDirty: false }),
+          });
+        } else {
+          useStore.getState().updateEvent(roundTripTwin.id, {
+            extId: K,
+            ...(roundTripTwin.deviceDirty ? {} : { deviceDirty: false }),
+          });
+        }
+        rememberRoundTrip({ date: d.date, title: d.title, start: d.start, allDay: dAllDay }, { nativeId: d.nativeId, eventId: roundTripTwin.id, action: "adopted" });
+        byKey.set(K, roundTripTwin);
+        byNativeId.set(d.nativeId, roundTripTwin);
+        heldSigs.add(sig);
+        syncLog("cal.roundtrip.adopt", { eventId: roundTripTwin.id, nativeId: d.nativeId });
+        continue;
+      }
+
+      // Re-link (never add): adopt an unlinked user look-alike, or re-point an event whose
+      // device id changed (all its linked native ids vanished). This changes no event count.
+      const twin = events.find((x) => {
+        if (claimedTwins.has(x.id) || x.cancelled || !looksLikeSame(x, d)) return false;
+        const ids = nativeIdsOf(x);
+        if (!ids.length) return !x.origin; // unlinked AND the user's own → adopt
+        return ids.every((id) => !seenNativeIds.has(id)); // every prior link is gone → re-point
+      });
+      if (twin) {
+        claimedTwins.add(twin.id);
+        if (twin.recurrence && twin.recurrence !== "none") {
+          useStore.getState().updateEvent(twin.id, {
+            deviceSyncIds: { ...(twin.deviceSyncIds || {}), [d.date]: K },
+            ...(twin.deviceDirty ? {} : { deviceDirty: false }),
+          });
+        } else {
+          useStore.getState().updateEvent(twin.id, { extId: K, ...(twin.deviceDirty ? {} : { deviceDirty: false }) });
+        }
+        rememberRoundTrip({ date: d.date, title: d.title, start: d.start, allDay: dAllDay }, { nativeId: d.nativeId, eventId: twin.id, action: "adopted" });
+        byKey.set(K, twin);
+        byNativeId.set(d.nativeId, twin);
+        heldSigs.add(sig);
+        continue;
+      }
+
+      // The app already shows this content (a user event / a recurring occurrence) → don't mirror.
+      if (heldSigs.has(sig)) {
+        rememberRoundTrip({ date: d.date, title: d.title, start: d.start, allDay: dAllDay }, { nativeId: d.nativeId, action: "skipped" });
+        continue;
+      }
+
+      heldSigs.add(sig);
+      byKey.set(K, { id: "__pending__" } as SchedEvent); // reserve so identical entries don't double-add
       toAdd.push({
         title: d.title,
         category: inferCategory(d.title) ?? "personal",
         date: d.date,
         start: d.start,
         end: d.end,
-        allDay: d.allDay,
+        allDay: dAllDay,
         location: d.location || "",
-        notes: d.notes || "",
+        notes: stripDeviceFooter(d.notes),
         recurrence: "none",
-        extId: key,
+        extId: K,
+        origin: "device",
         importLabel: "Device calendar",
       });
     }
-    if (toAdd.length) useStore.getState().addEvents(toAdd);
+    if (toAdd.length) {
+      useStore.getState().addEvents(toAdd);
+      for (const event of toAdd) {
+        const nativeId = nativeIdFromSyncKey(event.extId) || nativeIdFromSyncKey(Object.values(event.deviceSyncIds || {})[0]);
+        rememberRoundTrip(event, { nativeId, action: "pulled" });
+      }
+    }
+    const pulled = toAdd.length;
 
-    // ── PUSH: app → device
+    // ── DELETE stale mirrors: a device-origin mirror inside the pulled window whose key is no
+    // longer on the device means that occurrence was deleted/edited away on the device. Pure
+    // identity — we never delete based on content, so this can't fight the add step above.
+    for (const e of useStore.getState().events) {
+      if (e.origin !== "device" || e.deviceDirty || !e.extId) continue;
+      const inWindow = dayjs(e.date).valueOf() >= fromMs && dayjs(e.date).valueOf() <= toMs;
+      const nativeId = nativeIdFromSyncKey(e.extId);
+      if (inWindow && !deviceKeys.has(e.extId) && (!nativeId || !seenNativeIds.has(nativeId))) {
+        useStore.getState().deleteEvent(e.id, { localOnly: true });
+      }
+    }
+    for (const e of useStore.getState().events) {
+      if (e.origin !== "device" || e.deviceDirty || !e.deviceSyncIds || e.extId) continue;
+      const inWindowKeys = Object.entries(e.deviceSyncIds).filter(([date]) => {
+        const ms = dayjs(date).valueOf();
+        return ms >= fromMs && ms <= toMs;
+      });
+      if (!inWindowKeys.length) continue;
+      const nativeIds = nativeIdsOf(e);
+      const missingEveryKnownOccurrence = inWindowKeys.every(([, key]) => !deviceKeys.has(key));
+      const nativeSeriesGone = nativeIds.length === 0 || nativeIds.every((id) => !seenNativeIds.has(id));
+      if (missingEveryKnownOccurrence && nativeSeriesGone) {
+        useStore.getState().deleteEvent(e.id, { localOnly: true });
+      }
+    }
+
+    const beforePostPull = useStore.getState().events.length;
+    useStore.getState().dedupeContentEvents();
+    const postPullHealed = beforePostPull - useStore.getState().events.length;
+    repairedCount += Math.max(0, postPullHealed);
+    if (postPullHealed > 0) syncLog("cal.heal.postPull", { removed: postPullHealed });
+
+    // ── Ambiguous look-alikes: a pulled calendar event matching an event the user already had
+    // (same day + title) but at a DIFFERENT time. Surface for a merge/replace/keep-both choice.
+    try {
+      const after = useStore.getState();
+      const dismissed = new Set(after.dismissedMatchKeys);
+      const pendingKeys = new Set(after.pendingCalMatches.map((m) => m.pairKey));
+      const devEvents = after.events.filter((e) => e.origin === "device" && e.extId);
+      const mineUnlinked = after.events.filter((e) => !e.origin && !e.extId && !Object.keys(e.deviceSyncIds || {}).length);
+      const dayLabel = (e: SchedEvent) => (dayjs(e.date).isSame(dayjs(), "day") ? "Today" : dayjs(e.date).format("ddd, MMM D"));
+      const suggestions: CalMatch[] = [];
+      for (const dev of devEvents) {
+        const mine = mineUnlinked.find((u) => u.date === dev.date && normTitle(u.title) && normTitle(u.title) === normTitle(dev.title));
+        if (!mine || !dev.extId) continue;
+        const pairKey = `${mine.id}|${nativeIdFromSyncKey(dev.extId) || dev.id}`;
+        if (dismissed.has(pairKey) || pendingKeys.has(pairKey)) continue;
+        suggestions.push({
+          id: `cm_${dev.id}`,
+          pairKey,
+          localId: mine.id,
+          deviceEventId: dev.id,
+          deviceKey: dev.extId,
+          title: dev.title,
+          mineDetail: `${dayLabel(mine)} · ${mine.allDay ? "All day" : fmtTime(mine.start)}`,
+          theirsDetail: `${dayLabel(dev)} · ${dev.allDay ? "All day" : fmtTime(dev.start)} · from Calendar`,
+        });
+      }
+      if (suggestions.length) after.addCalMatches(suggestions);
+    } catch { /* matching is best-effort */ }
+
+    // ── PUSH: app → device.
     let pushed = 0;
     const appEvents = useStore.getState().events;
 
-    // DELETE: cancelled in-app events that were linked to the device calendar.
+    // DELETE: cancelled/tombstoned in-app events that were linked to the device calendar.
     for (const e of appEvents) {
       if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) break;
-      if (!e.cancelled) continue;
-      const nativeId = nativeIdFromSyncKey(e.extId);
-      if (nativeId && await deleteDeviceEvent(nativeId)) {
-        useStore.getState().updateEvent(e.id, { extId: undefined, deviceSyncIds: {}, deviceDirty: false });
-        pushed++;
+      if (!e.cancelled && !e.deviceDeletePending) continue;
+      const nativeIds = [...new Set(nativeIdsOf(e))];
+      if (!nativeIds.length) {
+        if (e.deviceDeletePending) useStore.getState().deleteEvent(e.id, { localOnly: true });
+        continue;
+      }
+      let deleted = 0;
+      const deleteSpan = e.recurrence && e.recurrence !== "none" ? "future" : "this";
+      for (const nativeId of nativeIds) {
+        if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) break;
+        if (await deleteDeviceEvent(nativeId, deleteSpan)) {
+          rememberRoundTrip(e, { nativeId, eventId: e.id, action: "pushed" });
+          deleted++;
+          pushed++;
+        }
+      }
+      if (deleted === nativeIds.length) {
+        if (e.deviceDeletePending) {
+          useStore.getState().deleteEvent(e.id, { localOnly: true });
+        } else {
+          useStore.getState().updateEvent(e.id, { extId: undefined, deviceSyncIds: {}, deviceDirty: false });
+        }
       }
     }
 
     const activeEvents = appEvents.filter((e) => !e.cancelled);
 
-    // UPDATE: in-app events already linked to device calendar should keep their
-    // native event in step instead of being skipped forever after first export.
+    // UPDATE: only events with genuine pending edits (deviceDirty). Device mirrors are never
+    // created again; dirty linked mirrors are modified in-place on the built-in calendar.
     for (const e of activeEvents) {
       if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) break;
-      if (e.importLabel === "Device calendar" && !e.deviceDirty) continue;
+      if (!e.deviceDirty || e.deviceDeletePending) continue;
       if (e.recurrence && e.recurrence !== "none") {
-        const occurrences = expandEvents([e], dayjs(fromMs), dayjs(toMs));
         let modified = false;
-        for (const occurrence of occurrences) {
+        for (const occurrence of expandEvents([e], dayjs(fromMs), dayjs(toMs))) {
           if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) break;
           const nativeId = nativeIdFromSyncKey(e.deviceSyncIds?.[occurrence.date]);
           if (!nativeId) continue;
           const { startMs, endMs } = timeBounds(occurrence);
-          if (await modifyDeviceEvent(nativeId, {
-            title: occurrence.title,
-            startMs,
-            endMs,
-            location: occurrence.location,
-            notes: occurrence.notes,
-          })) {
+          if (await modifyDeviceEvent(nativeId, { title: occurrence.title, startMs, endMs, allDay: occurrence.allDay, location: occurrence.location, notes: deviceNotes(occurrence) })) {
+            const nextIds = { ...(e.deviceSyncIds || {}), [occurrence.date]: syncKey(nativeId, occurrence) };
+            useStore.getState().updateEvent(e.id, { deviceSyncIds: nextIds, deviceDirty: false });
+            e.deviceSyncIds = nextIds;
+            rememberRoundTrip(occurrence, { nativeId, eventId: e.id, action: "pushed" });
             modified = true;
             pushed++;
           }
@@ -182,20 +831,20 @@ export async function runCalendarSync(opts?: { force?: boolean }): Promise<{ pul
       const nativeId = nativeIdFromSyncKey(e.extId);
       if (!nativeId) continue;
       const { startMs, endMs } = timeBounds(e);
-      if (await modifyDeviceEvent(nativeId, {
-        title: e.title,
-        startMs,
-        endMs,
-        location: e.location,
-        notes: e.notes,
-      })) {
-        useStore.getState().updateEvent(e.id, { deviceDirty: false });
+      if (await modifyDeviceEvent(nativeId, { title: e.title, startMs, endMs, allDay: e.allDay, location: e.location, notes: deviceNotes(e) })) {
+        rememberRoundTrip(e, { nativeId, eventId: e.id, action: "pushed" });
+        useStore.getState().updateEvent(e.id, { extId: syncKey(nativeId, e), deviceDirty: false });
         pushed++;
       }
     }
 
+    // CREATE: the user's own events that aren't on the device yet. Reuse an existing identical
+    // device event (by content) instead of creating a second copy, so a re-import / round-trip
+    // never duplicates on the device side.
+    const usedNativeIds = new Set<string>();
     const pushable = activeEvents
       .flatMap((e) => {
+        if (e.origin === "device") return []; // already lives on the device
         if (!e.recurrence || e.recurrence === "none") return !e.extId ? [{ base: e, occurrence: e }] : [];
         return expandEvents([e], dayjs(fromMs), dayjs(toMs))
           .filter((occurrence) => !e.deviceSyncIds?.[occurrence.date])
@@ -205,33 +854,37 @@ export async function runCalendarSync(opts?: { force?: boolean }): Promise<{ pul
     for (const { base, occurrence } of pushable) {
       if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) break;
       const { startMs, endMs } = timeBounds(occurrence);
-      const nativeId = await createDeviceEvent({
-        title: occurrence.title,
-        startMs,
-        endMs,
-        allDay: occurrence.allDay,
-        location: occurrence.location,
-        notes: occurrence.notes,
-      });
+      let nativeId: string | null = findReusableDeviceNativeId(occurrence, deviceEvents, usedNativeIds);
       if (nativeId) {
-        // store the SAME key format a pull would produce, so re-pull dedups it
+        syncLog("cal.push.reuse", { eventId: base.id, nativeId });
+        usedNativeIds.add(nativeId);
+      } else {
+        nativeId = await createDeviceEvent({ title: occurrence.title, startMs, endMs, allDay: occurrence.allDay, location: occurrence.location, notes: deviceNotes(occurrence) });
+        if (nativeId) usedNativeIds.add(nativeId);
+      }
+      if (nativeId) {
         const key = syncKey(nativeId, occurrence);
         if (base.recurrence && base.recurrence !== "none") {
-          useStore.getState().updateEvent(base.id, {
-            deviceSyncIds: { ...(base.deviceSyncIds || {}), [occurrence.date]: key },
-            deviceDirty: false,
-          });
-          base.deviceSyncIds = { ...(base.deviceSyncIds || {}), [occurrence.date]: key };
+          const nextIds = { ...(base.deviceSyncIds || {}), [occurrence.date]: key };
+          useStore.getState().updateEvent(base.id, { deviceSyncIds: nextIds, deviceDirty: false });
+          base.deviceSyncIds = nextIds;
         } else {
           useStore.getState().updateEvent(base.id, { extId: key, deviceDirty: false });
         }
+        rememberRoundTrip(occurrence, { nativeId, eventId: base.id, action: "pushed" });
         pushed++;
       }
     }
 
     await commitCalendarChanges();
+    const beforeFinalHeal = useStore.getState().events.length;
+    useStore.getState().dedupeContentEvents();
+    const finalHealed = beforeFinalHeal - useStore.getState().events.length;
+    repairedCount += Math.max(0, finalHealed);
+    if (finalHealed > 0) syncLog("cal.heal.final", { removed: finalHealed });
     useStore.getState().setCalendarSync({ lastSync: Date.now() });
-    return { pulled: toAdd.length, pushed };
+    syncLog("cal.run.done", { pulled, pushed, events: useStore.getState().events.length });
+    return { pulled, pushed, deviceDupsRemoved: repairedCount };
   } finally {
     _running = false;
   }

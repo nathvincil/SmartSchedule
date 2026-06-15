@@ -17,10 +17,12 @@ import multer from "multer";
 import sharp from "sharp";
 import { GoogleGenAI as PlanningProviderClient, Type } from "@google/genai";
 import { Firestore, FieldValue } from "@google-cloud/firestore";
+import { OAuth2Client } from "google-auth-library";
 import { createHash, randomBytes } from "node:crypto";
 
 const PORT = Number(process.env.PORT || 8787);
 const PROJECT = process.env.GOOGLE_CLOUD_PROJECT || "ai-studio-applet-webapp-b5618";
+const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || PROJECT;
 const LOCATION = process.env.GOOGLE_CLOUD_LOCATION || "us-central1";
 const MODEL = process.env.PLANNING_MODEL || process.env.VERTEX_MODEL || "gemini-2.5-flash";
 // Upload extraction is the product moat — accuracy matters more than cost/latency.
@@ -68,6 +70,15 @@ async function prepImageBuffer(buf: Buffer, mimetype: string): Promise<{ data: B
   }
 }
 
+const TEXT_UPLOAD_RE = /\.(txt|csv|ics|md|markdown|json)$/i;
+function isTextUpload(file: Express.Multer.File): boolean {
+  return file.mimetype.startsWith("text/") || TEXT_UPLOAD_RE.test(file.originalname || "");
+}
+
+function decodeTextUpload(file: Express.Multer.File): string {
+  return file.buffer.toString("utf8").replace(/^\uFEFF/, "").trim();
+}
+
 let planningProvider: PlanningProviderClient | null = null;
 function aiClient(): PlanningProviderClient {
   if (!planningProvider) {
@@ -100,7 +111,7 @@ const ALLOWED_ORIGINS = new Set([
 app.use(
   cors({
     origin: (origin, cb) => cb(null, !origin || ALLOWED_ORIGINS.has(origin)),
-    allowedHeaders: ["Content-Type", "X-SS-Key", "X-SS-Install", "X-SS-Tier", "X-SS-Persona"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-SS-Key", "X-SS-Install", "X-SS-Tier", "X-SS-Persona", "X-SS-Admin", "X-SS-Version"],
   }),
 );
 app.use(express.json({ limit: "12mb" }));
@@ -112,12 +123,15 @@ const upload = multer({
 // ── App-key gate. The client sends a shared key in X-SS-Key. This filters out
 // random internet traffic; rate limiting + the Cloud Run max-instances ceiling
 // are what actually bound abuse (a client-embedded key is, by nature, extractable).
-const APP_KEY = process.env.APP_API_KEY || "";
+const APP_KEY = process.env.APP_API_KEY || process.env.VITE_APP_API_KEY || "";
+const FEEDBACK_ADMIN_KEY = process.env.FEEDBACK_ADMIN_KEY || process.env.ADMIN_VIEW_KEY || "";
 const PUBLIC_API_PATHS = new Set(["/api/health", "/api/billing/checkout"]);
 if (!APP_KEY) console.warn("[security] APP_API_KEY not set — API is UNAUTHENTICATED (ok for local dev only)");
+if (!FEEDBACK_ADMIN_KEY) console.warn("[feedback] FEEDBACK_ADMIN_KEY not set — admin feedback inbox disabled");
 if (!process.env.GOOGLE_MAPS_API_KEY) console.warn("[maps] GOOGLE_MAPS_API_KEY not set — /api/directions live traffic disabled");
 app.use((req, res, next) => {
   if (req.method === "OPTIONS" || PUBLIC_API_PATHS.has(req.path)) return next();
+  if (req.path.startsWith("/api/portal/")) return next();
   if (!APP_KEY) return next(); // not configured (local dev) → allow
   if (req.get("x-ss-key") === APP_KEY) return next();
   return res.status(401).json({ error: "unauthorized" });
@@ -152,11 +166,70 @@ app.use(rateLimit({ windowMs: 60_000, max: 120 }));
 const aiLimit = rateLimit({ windowMs: 60_000, max: 15 });
 const billingLimit = rateLimit({ windowMs: 60_000, max: 20 });
 
-const AI_ROUTE_PATHS = ["/api/extract", "/api/syllabus", "/api/assistant", "/api/gameplan", "/api/checkin", "/api/diagnose", "/api/recommend", "/api/links"];
+const AI_ROUTE_PATHS = ["/api/extract", "/api/syllabus", "/api/transcribe", "/api/assistant", "/api/gameplan", "/api/checkin", "/api/diagnose", "/api/recommend", "/api/links"];
 type ServerTier = "free" | "plus" | "pro";
 type QuotaBucket = "uploads" | "planner" | "auto";
 type QuotaRecord = { month: string; uploads: number; planner: number; auto: number };
 type QuotaChargeMeta = { key: string; bucket: QuotaBucket; month: string };
+type FeedbackEntry = {
+  id: string;
+  message: string;
+  email: string;
+  createdAt: string;
+  installId: string;
+  installHash: string;
+  tier: ServerTier;
+  persona: string;
+  appVersion: string;
+  platform: string;
+  page: string;
+  status: "new";
+};
+type PortalRole = "partner" | "admin";
+type PortalUserRecord = {
+  email: string;
+  displayName: string;
+  role: PortalRole;
+  status: "active" | "pending" | "inactive";
+  referralCode: string;
+  referralPath: string;
+  niche: string;
+  country: string;
+  commissionRate: number;
+  commissionMonths: number;
+  currentTier: string;
+  notes: string;
+  metrics: {
+    clicksToday: number;
+    clicks7d: number;
+    clicks30d: number;
+    visits30d: number;
+    signups30d: number;
+    imports30d: number;
+    paid30d: number;
+    activePaid: number;
+    attributedMrr: number;
+    nextTierDelta: number;
+  };
+  payouts: {
+    estimatedNext: number;
+    pending: number;
+    confirmed: number;
+    paidOut: number;
+  };
+  assets: Array<{ title: string; type: string; value: string }>;
+  createdAt: string;
+  updatedAt: string;
+};
+type PortalAuth = {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: PortalRole | null;
+  isAdmin: boolean;
+  hasAccess: boolean;
+  profile: PortalUserRecord | null;
+};
 
 const SERVER_QUOTAS: Record<ServerTier, Record<QuotaBucket, number>> = {
   free: { uploads: 2, planner: 5, auto: 30 },
@@ -180,6 +253,25 @@ function quotaStore(): Firestore | null {
     console.warn("[quota] Firestore init failed — using in-memory guard:", e?.message || e);
   }
   return firestore;
+}
+
+const feedbackMemory = new Map<string, FeedbackEntry>();
+const portalMemory = new Map<string, PortalUserRecord>();
+const oauthClient = new OAuth2Client();
+const CEO_EMAILS = new Set(
+  ["essoussena@gmail.com", "getfasti.support@gmail.com", ...(process.env.PORTAL_ADMIN_EMAILS || "").split(",")]
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean),
+);
+const FIREBASE_CERT_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
+let firebaseCertCache: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+function feedbackStore(): Firestore | null {
+  return quotaStore();
+}
+
+function portalStore(): Firestore | null {
+  return quotaStore();
 }
 
 type QuotaCheck = { ok: boolean; remaining: number };
@@ -258,9 +350,381 @@ function normalizeServerTier(raw: string | undefined): ServerTier {
   return raw === "plus" || raw === "pro" ? raw : "free";
 }
 
+function cleanPortalText(value: unknown, max = 240): string {
+  return String(value ?? "").trim().slice(0, max);
+}
+
+function normalizeEmail(value: unknown): string {
+  return cleanPortalText(value, 320).toLowerCase();
+}
+
+/** Canonical Fasti creator-partner tier ladder (matches fasti_creator_partner_platform_plan.md).
+ *  Qualification is the count of new paid subscribers in the rolling 60-day window. */
+const FASTI_TIERS: Array<{ name: string; minPaid: number; rate: number; months: number }> = [
+  { name: "Starter", minPaid: 0, rate: 25, months: 3 },
+  { name: "Growth", minPaid: 10, rate: 30, months: 3 },
+  { name: "Pro Partner", minPaid: 25, rate: 30, months: 6 },
+  { name: "Elite", minPaid: 50, rate: 35, months: 6 },
+];
+
+/** Derive tier, commission rate/duration, and the gap to the next tier from a
+ *  rolling-60-day paid-subscriber count, so the dashboard always reflects the plan
+ *  without admins hand-entering rates. */
+function deriveTierInfo(paidRolling60: number): {
+  tier: string; rate: number; months: number; nextTier: string | null; nextTierDelta: number;
+} {
+  const paid = Math.max(0, Math.floor(paidRolling60) || 0);
+  let idx = 0;
+  for (let i = 0; i < FASTI_TIERS.length; i++) {
+    if (paid >= FASTI_TIERS[i].minPaid) idx = i;
+  }
+  const current = FASTI_TIERS[idx];
+  const next = FASTI_TIERS[idx + 1] || null;
+  return {
+    tier: current.name,
+    rate: current.rate,
+    months: current.months,
+    nextTier: next ? next.name : null,
+    nextTierDelta: next ? Math.max(0, next.minPaid - paid) : 0,
+  };
+}
+
+function defaultPortalAssets(referralCode: string, referralPath: string): Array<{ title: string; type: string; value: string }> {
+  const origin = "https://getfasti.com";
+  const fullLink = `${origin}${referralPath}`;
+  return [
+    { title: "Referral link", type: "link", value: fullLink },
+    { title: "Promo code", type: "code", value: referralCode },
+    { title: "Partner application email", type: "email", value: "getfasti.support@gmail.com" },
+  ];
+}
+
+function defaultPortalRecord(email: string, patch?: Partial<PortalUserRecord>): PortalUserRecord {
+  const local = email.split("@")[0] || "partner";
+  const referralCode = cleanPortalText(patch?.referralCode, 64) || `FASTI-${local.replace(/[^a-z0-9]/gi, "").toUpperCase().slice(0, 10) || "PARTNER"}`;
+  const referralPath = cleanPortalText(patch?.referralPath, 128) || `/creators.html?ref=${encodeURIComponent(referralCode)}`;
+  return {
+    email,
+    displayName: cleanPortalText(patch?.displayName, 120) || local,
+    role: patch?.role === "admin" ? "admin" : "partner",
+    status: patch?.status === "pending" || patch?.status === "inactive" ? patch.status : "active",
+    referralCode,
+    referralPath,
+    niche: cleanPortalText(patch?.niche, 120) || "Creator partner",
+    country: cleanPortalText(patch?.country, 80) || "",
+    commissionRate: typeof patch?.commissionRate === "number" ? patch.commissionRate : 25,
+    commissionMonths: typeof patch?.commissionMonths === "number" ? patch.commissionMonths : 3,
+    currentTier: cleanPortalText(patch?.currentTier, 80) || "Starter",
+    notes: cleanPortalText(patch?.notes, 2000),
+    metrics: {
+      clicksToday: Number(patch?.metrics?.clicksToday) || 0,
+      clicks7d: Number(patch?.metrics?.clicks7d) || 0,
+      clicks30d: Number(patch?.metrics?.clicks30d) || 0,
+      visits30d: Number(patch?.metrics?.visits30d) || 0,
+      signups30d: Number(patch?.metrics?.signups30d) || 0,
+      imports30d: Number(patch?.metrics?.imports30d) || 0,
+      paid30d: Number(patch?.metrics?.paid30d) || 0,
+      activePaid: Number(patch?.metrics?.activePaid) || 0,
+      attributedMrr: Number(patch?.metrics?.attributedMrr) || 0,
+      nextTierDelta: Number(patch?.metrics?.nextTierDelta) || 0,
+    },
+    payouts: {
+      estimatedNext: Number(patch?.payouts?.estimatedNext) || 0,
+      pending: Number(patch?.payouts?.pending) || 0,
+      confirmed: Number(patch?.payouts?.confirmed) || 0,
+      paidOut: Number(patch?.payouts?.paidOut) || 0,
+    },
+    assets: Array.isArray(patch?.assets) && patch.assets.length ? patch.assets.map((asset) => ({
+      title: cleanPortalText(asset?.title, 80),
+      type: cleanPortalText(asset?.type, 40),
+      value: cleanPortalText(asset?.value, 400),
+    })) : defaultPortalAssets(referralCode, referralPath),
+    createdAt: patch?.createdAt || isoNow(),
+    updatedAt: isoNow(),
+  };
+}
+
+async function firebaseCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (firebaseCertCache && firebaseCertCache.expiresAt > now + 10_000) return firebaseCertCache.certs;
+  const res = await fetch(FIREBASE_CERT_URL);
+  if (!res.ok) throw new Error("firebase_certs_unavailable");
+  const certs = await res.json() as Record<string, string>;
+  const cacheControl = res.headers.get("cache-control") || "";
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAge = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 60 * 60 * 1000;
+  firebaseCertCache = { certs, expiresAt: now + maxAge };
+  return certs;
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email: string; name: string }> {
+  const certs = await firebaseCerts();
+  const ticket = await oauthClient.verifySignedJwtWithCertsAsync(
+    idToken,
+    certs,
+    FIREBASE_PROJECT_ID,
+    [`https://securetoken.google.com/${FIREBASE_PROJECT_ID}`],
+  );
+  const payload = ticket.getPayload();
+  const email = normalizeEmail(payload?.email);
+  if (!payload?.sub || !email) throw new Error("invalid_firebase_token");
+  return {
+    uid: payload.sub,
+    email,
+    name: cleanPortalText(payload.name || payload.email, 120) || email,
+  };
+}
+
+function portalCollection() {
+  const fs = portalStore();
+  return fs ? fs.collection("partner_portal_users") : null;
+}
+
+function portalDocToRecord(email: string, raw: any): PortalUserRecord {
+  return defaultPortalRecord(email, {
+    ...raw,
+    email,
+    createdAt:
+      typeof raw?.createdAt?.toDate === "function"
+        ? raw.createdAt.toDate().toISOString()
+        : cleanPortalText(raw?.createdAt, 64) || isoNow(),
+    updatedAt:
+      typeof raw?.updatedAt?.toDate === "function"
+        ? raw.updatedAt.toDate().toISOString()
+        : cleanPortalText(raw?.updatedAt, 64) || isoNow(),
+  });
+}
+
+async function getPortalRecord(email: string): Promise<PortalUserRecord | null> {
+  const key = normalizeEmail(email);
+  const fsCol = portalCollection();
+  if (!fsCol) return portalMemory.get(key) || null;
+  const snap = await fsCol.doc(key).get();
+  return snap.exists ? portalDocToRecord(key, snap.data()) : null;
+}
+
+async function savePortalRecord(email: string, patch: Partial<PortalUserRecord>): Promise<PortalUserRecord> {
+  const key = normalizeEmail(email);
+  const existing = await getPortalRecord(key);
+  const next = defaultPortalRecord(key, existing ? { ...existing, ...patch } : patch);
+  const fsCol = portalCollection();
+  if (!fsCol) {
+    portalMemory.set(key, next);
+    return next;
+  }
+  await fsCol.doc(key).set({
+    ...next,
+    email: key,
+    updatedAt: FieldValue.serverTimestamp(),
+    createdAt: existing ? next.createdAt : FieldValue.serverTimestamp(),
+  }, { merge: true });
+  return next;
+}
+
+async function listPortalRecords(): Promise<PortalUserRecord[]> {
+  const fsCol = portalCollection();
+  if (!fsCol) return [...portalMemory.values()].sort((a, b) => a.email.localeCompare(b.email));
+  const snap = await fsCol.get();
+  return snap.docs.map((doc) => portalDocToRecord(doc.id, doc.data())).sort((a, b) => a.email.localeCompare(b.email));
+}
+
+async function ensureCeoPortalRecord(email: string, displayName = "CEO"): Promise<PortalUserRecord> {
+  const existing = await getPortalRecord(email);
+  if (existing && existing.role === "admin") return existing;
+  return savePortalRecord(email, { displayName, role: "admin", status: "active", currentTier: "CEO", commissionRate: 0, commissionMonths: 0 });
+}
+
+async function portalAuthFromRequest(req: Request): Promise<PortalAuth> {
+  const header = req.get("authorization") || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  if (!token) throw new Error("missing_bearer_token");
+  const verified = await verifyFirebaseIdToken(token);
+  const isAdminEmail = CEO_EMAILS.has(verified.email);
+  if (isAdminEmail) {
+    const profile = await ensureCeoPortalRecord(verified.email, verified.name);
+    return { uid: verified.uid, email: verified.email, displayName: verified.name, role: "admin", isAdmin: true, hasAccess: true, profile };
+  }
+  const profile = await getPortalRecord(verified.email);
+  const role = profile?.status === "active" ? profile.role : null;
+  const hasAccess = !!role;
+  return { uid: verified.uid, email: verified.email, displayName: verified.name, role, isAdmin: role === "admin", hasAccess, profile };
+}
+
+async function requirePortalUser(req: Request, res: Response, next: NextFunction) {
+  try {
+    const auth = await portalAuthFromRequest(req);
+    (res.locals as any).portalAuth = auth;
+    return next();
+  } catch (e: any) {
+    return res.status(401).json({ error: "portal_auth_failed", message: e?.message || "Authentication failed" });
+  }
+}
+
+async function requirePortalAccess(req: Request, res: Response, next: NextFunction) {
+  await requirePortalUser(req, res, () => {});
+  const auth = (res.locals as any).portalAuth as PortalAuth | undefined;
+  if (!auth) return;
+  if (!auth.hasAccess) return res.status(403).json({ error: "portal_not_invited", message: "This account is not approved for the partner portal yet." });
+  return next();
+}
+
+async function requirePortalAdmin(req: Request, res: Response, next: NextFunction) {
+  await requirePortalAccess(req, res, () => {});
+  const auth = (res.locals as any).portalAuth as PortalAuth | undefined;
+  if (!auth) return;
+  if (!auth.isAdmin) return res.status(403).json({ error: "portal_admin_only" });
+  return next();
+}
+
+function requireFeedbackAdmin(req: Request, res: Response, next: NextFunction) {
+  if (!FEEDBACK_ADMIN_KEY) return res.status(503).json({ error: "feedback_admin_not_configured" });
+  if (req.get("x-ss-admin") === FEEDBACK_ADMIN_KEY) return next();
+  return res.status(401).json({ error: "unauthorized_admin" });
+}
+
+function cleanFeedbackText(value: unknown, max = 4000): string {
+  return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+function isoNow(): string {
+  return new Date().toISOString();
+}
+
+function feedbackCollection() {
+  const fs = feedbackStore();
+  return fs ? fs.collection("feedback") : null;
+}
+
+function feedbackDocToEntry(id: string, raw: any): FeedbackEntry {
+  const createdAtRaw = raw?.createdAt;
+  const createdAt =
+    typeof createdAtRaw?.toDate === "function"
+      ? createdAtRaw.toDate().toISOString()
+      : typeof createdAtRaw === "string"
+        ? createdAtRaw
+        : isoNow();
+  return {
+    id,
+    message: cleanFeedbackText(raw?.message, 4000),
+    email: cleanFeedbackText(raw?.email, 240),
+    createdAt,
+    installId: cleanFeedbackText(raw?.installId, 160),
+    installHash: cleanFeedbackText(raw?.installHash, 64),
+    tier: normalizeServerTier(raw?.tier),
+    persona: cleanFeedbackText(raw?.persona, 64) || "general",
+    appVersion: cleanFeedbackText(raw?.appVersion, 64),
+    platform: cleanFeedbackText(raw?.platform, 64),
+    page: cleanFeedbackText(raw?.page, 80),
+    status: "new",
+  };
+}
+
+async function saveFeedback(entry: Omit<FeedbackEntry, "id">): Promise<FeedbackEntry> {
+  const fsCol = feedbackCollection();
+  if (!fsCol) {
+    const id = `feedback_${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
+    const stored = { id, ...entry };
+    feedbackMemory.set(id, stored);
+    return stored;
+  }
+  const ref = fsCol.doc();
+  await ref.set({
+    ...entry,
+    createdAt: FieldValue.serverTimestamp(),
+  });
+  return { id: ref.id, ...entry };
+}
+
+async function listFeedback(limit = 200): Promise<FeedbackEntry[]> {
+  const fsCol = feedbackCollection();
+  if (!fsCol) {
+    return [...feedbackMemory.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit);
+  }
+  const snap = await fsCol.orderBy("createdAt", "desc").limit(Math.max(1, Math.min(limit, 500))).get();
+  return snap.docs.map((doc) => feedbackDocToEntry(doc.id, doc.data()));
+}
+
+async function summarizeFeedbackWithAI(entries: FeedbackEntry[]): Promise<{ summary: string; sentiment: string; themes: string[] }> {
+  const sample = entries.slice(0, 80).map((entry, idx) => ({
+    n: idx + 1,
+    createdAt: entry.createdAt,
+    tier: entry.tier,
+    platform: entry.platform,
+    message: entry.message,
+  }));
+  const response = await aiClient().models.generateContent({
+    model: MODEL,
+    contents: [
+      {
+        role: "user",
+        parts: [{
+          text:
+            `You are summarizing app feedback for the Fasti product owner.\n` +
+            `Return compact JSON with keys: summary, sentiment, themes.\n` +
+            `sentiment must be one of: very_positive, positive, mixed, negative, very_negative.\n` +
+            `themes must be an array of 3-6 short issue/opportunity labels.\n` +
+            `Focus on repeated patterns, not one-off noise.\n\n` +
+            `Feedback entries:\n${JSON.stringify(sample)}`,
+        }],
+      },
+    ],
+    config: {
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          summary: { type: Type.STRING },
+          sentiment: { type: Type.STRING },
+          themes: { type: Type.ARRAY, items: { type: Type.STRING } },
+        },
+        required: ["summary", "sentiment", "themes"],
+      },
+    },
+  });
+  return safeJsonParse(response.text, {
+    summary: "Feedback volume is high, but the AI summary could not be generated.",
+    sentiment: "mixed",
+    themes: [],
+  });
+}
+
+async function buildFeedbackFixPrompt(entries: FeedbackEntry[]): Promise<{ prompt: string }> {
+  const sample = entries.slice(0, 100).map((entry, idx) => ({
+    n: idx + 1,
+    createdAt: entry.createdAt,
+    tier: entry.tier,
+    platform: entry.platform,
+    message: entry.message,
+  }));
+  const response = await aiClient().models.generateContent({
+    model: MODEL,
+    contents: [
+      {
+        role: "user",
+        parts: [{
+          text:
+            `You are preparing a handoff prompt for a coding AI agent.\n` +
+            `Based on the feedback below, write a single prompt the product owner can paste into an AI coding agent.\n` +
+            `The prompt must:\n` +
+            `1. Group likely issues into clear problem areas.\n` +
+            `2. Prioritize them in order of user pain and likely product impact.\n` +
+            `3. Call out quick wins, regression risks, and suggested verification.\n` +
+            `4. Be concrete and action-oriented, not vague.\n` +
+            `5. Avoid mentioning that you are an AI.\n\n` +
+            `Feedback entries:\n${JSON.stringify(sample)}`,
+        }],
+      },
+    ],
+    config: {
+      temperature: 0.4,
+    },
+  });
+  return { prompt: (response.text || "").trim() || "Review recent user feedback, group issues by theme, prioritize by user impact, propose fixes, and include validation steps." };
+}
+
 function quotaBucket(path: string): QuotaBucket | null {
   if (path === "/api/extract" || path === "/api/syllabus") return "uploads";
-  if (path === "/api/assistant" || path === "/api/gameplan" || path === "/api/checkin") return "planner";
+  if (path === "/api/transcribe" || path === "/api/assistant" || path === "/api/gameplan" || path === "/api/checkin") return "planner";
   if (path === "/api/diagnose" || path === "/api/recommend" || path === "/api/links") return "auto";
   return null;
 }
@@ -368,6 +832,230 @@ app.post("/api/quota/reset", async (req, res) => {
   }
 });
 
+app.post("/api/feedback", async (req, res) => {
+  try {
+    const message = cleanFeedbackText(req.body?.message, 4000);
+    const email = cleanFeedbackText(req.body?.email, 240);
+    const platform = cleanFeedbackText(req.body?.platform, 64);
+    const page = cleanFeedbackText(req.body?.page, 80);
+    const appVersion = cleanFeedbackText(req.get("x-ss-version") || req.body?.appVersion, 64);
+    if (message.length < 8) {
+      return res.status(400).json({ error: "feedback_too_short", message: "Please share a bit more detail." });
+    }
+    const installId = (req.get("x-ss-install") || req.ip || req.get("x-forwarded-for") || "unknown").slice(0, 160);
+    const entry = await saveFeedback({
+      message,
+      email,
+      createdAt: isoNow(),
+      installId,
+      installHash: hashId(installId),
+      tier: normalizeServerTier(req.get("x-ss-tier")),
+      persona: cleanFeedbackText(req.get("x-ss-persona"), 64) || "general",
+      appVersion,
+      platform,
+      page,
+      status: "new",
+    });
+    return res.json({ ok: true, id: entry.id });
+  } catch (e: any) {
+    console.error("[feedback] submit failed:", e?.message || e);
+    return res.status(500).json({ error: "feedback_submit_failed" });
+  }
+});
+
+app.get("/api/feedback/admin", requireFeedbackAdmin, async (req, res) => {
+  try {
+    const limit = Math.max(1, Math.min(Number(req.query.limit) || 100, 250));
+    const entries = await listFeedback(limit);
+    return res.json({ ok: true, count: entries.length, entries });
+  } catch (e: any) {
+    console.error("[feedback] list failed:", e?.message || e);
+    return res.status(500).json({ error: "feedback_list_failed" });
+  }
+});
+
+app.post("/api/feedback/admin/summary", requireFeedbackAdmin, async (_req, res) => {
+  try {
+    const entries = await listFeedback(150);
+    if (entries.length <= 10) {
+      return res.json({
+        ok: true,
+        count: entries.length,
+        summary: null,
+        sentiment: null,
+        themes: [],
+        message: "Need more than 10 feedback entries before AI summary runs.",
+      });
+    }
+    const summary = await summarizeFeedbackWithAI(entries);
+    return res.json({ ok: true, count: entries.length, ...summary });
+  } catch (e: any) {
+    console.error("[feedback] summary failed:", e?.message || e);
+    return res.status(500).json({ error: "feedback_summary_failed" });
+  }
+});
+
+app.post("/api/feedback/admin/priorities", requireFeedbackAdmin, async (_req, res) => {
+  try {
+    const entries = await listFeedback(150);
+    if (!entries.length) return res.status(400).json({ error: "no_feedback" });
+    const result = await buildFeedbackFixPrompt(entries);
+    return res.json({ ok: true, count: entries.length, ...result });
+  } catch (e: any) {
+    console.error("[feedback] priorities failed:", e?.message || e);
+    return res.status(500).json({ error: "feedback_priorities_failed" });
+  }
+});
+
+app.get("/api/portal/session", requirePortalUser, async (_req, res) => {
+  const auth = (res.locals as any).portalAuth as PortalAuth;
+  return res.json({
+    ok: true,
+    user: {
+      email: auth.email,
+      displayName: auth.displayName,
+      role: auth.role,
+      isAdmin: auth.isAdmin,
+      hasAccess: auth.hasAccess,
+      profile: auth.profile,
+    },
+  });
+});
+
+app.get("/api/portal/dashboard", requirePortalAccess, async (_req, res) => {
+  const auth = (res.locals as any).portalAuth as PortalAuth;
+  const profile = auth.profile || defaultPortalRecord(auth.email, { displayName: auth.displayName, role: auth.role || "partner" });
+  // Plan-driven tier: derive from rolling-60-day paid subscribers so rate/duration and the
+  // "N more to next tier" message always match the published ladder. Admin-stored values
+  // win when explicitly set (non-default), so manual overrides remain possible.
+  const rolling60Paid = Number(profile.metrics.paid30d) || 0;
+  const tierInfo = deriveTierInfo(rolling60Paid);
+  const effectiveRate = profile.commissionRate > 0 ? profile.commissionRate : tierInfo.rate;
+  const effectiveMonths = profile.commissionMonths > 0 ? profile.commissionMonths : tierInfo.months;
+  const effectiveTier = profile.currentTier && profile.currentTier !== "Starter" ? profile.currentTier : tierInfo.tier;
+  return res.json({
+    ok: true,
+    dashboard: {
+      overview: profile.metrics,
+      payouts: profile.payouts,
+      profile: { ...profile, currentTier: effectiveTier, commissionRate: effectiveRate, commissionMonths: effectiveMonths },
+      tiers: FASTI_TIERS,
+      milestones: {
+        tier: effectiveTier,
+        nextTier: tierInfo.nextTier,
+        nextTierDelta: tierInfo.nextTierDelta,
+        commissionRate: effectiveRate,
+        commissionMonths: effectiveMonths,
+      },
+    },
+  });
+});
+
+app.get("/api/portal/admin/partners", requirePortalAdmin, async (_req, res) => {
+  try {
+    const partners = await listPortalRecords();
+    return res.json({
+      ok: true,
+      partners,
+      summary: {
+        total: partners.length,
+        active: partners.filter((partner) => partner.status === "active").length,
+        admins: partners.filter((partner) => partner.role === "admin").length,
+      },
+    });
+  } catch (e: any) {
+    console.error("[portal] list partners failed:", e?.message || e);
+    return res.status(500).json({ error: "portal_partner_list_failed" });
+  }
+});
+
+app.post("/api/portal/admin/partners", requirePortalAdmin, async (req, res) => {
+  try {
+    const email = normalizeEmail(req.body?.email);
+    if (!email) return res.status(400).json({ error: "partner_email_required" });
+    const saved = await savePortalRecord(email, {
+      displayName: cleanPortalText(req.body?.displayName, 120),
+      role: req.body?.role === "admin" ? "admin" : "partner",
+      status: req.body?.status === "pending" || req.body?.status === "inactive" ? req.body.status : "active",
+      referralCode: cleanPortalText(req.body?.referralCode, 64),
+      referralPath: cleanPortalText(req.body?.referralPath, 128),
+      niche: cleanPortalText(req.body?.niche, 120),
+      country: cleanPortalText(req.body?.country, 80),
+      commissionRate: Number(req.body?.commissionRate) || 0,
+      commissionMonths: Number(req.body?.commissionMonths) || 0,
+      currentTier: cleanPortalText(req.body?.currentTier, 80),
+      notes: cleanPortalText(req.body?.notes, 2000),
+      metrics: {
+        clicksToday: Number(req.body?.metrics?.clicksToday) || 0,
+        clicks7d: Number(req.body?.metrics?.clicks7d) || 0,
+        clicks30d: Number(req.body?.metrics?.clicks30d) || 0,
+        visits30d: Number(req.body?.metrics?.visits30d) || 0,
+        signups30d: Number(req.body?.metrics?.signups30d) || 0,
+        imports30d: Number(req.body?.metrics?.imports30d) || 0,
+        paid30d: Number(req.body?.metrics?.paid30d) || 0,
+        activePaid: Number(req.body?.metrics?.activePaid) || 0,
+        attributedMrr: Number(req.body?.metrics?.attributedMrr) || 0,
+        nextTierDelta: Number(req.body?.metrics?.nextTierDelta) || 0,
+      },
+      payouts: {
+        estimatedNext: Number(req.body?.payouts?.estimatedNext) || 0,
+        pending: Number(req.body?.payouts?.pending) || 0,
+        confirmed: Number(req.body?.payouts?.confirmed) || 0,
+        paidOut: Number(req.body?.payouts?.paidOut) || 0,
+      },
+      assets: Array.isArray(req.body?.assets) ? req.body.assets : undefined,
+    });
+    return res.json({ ok: true, partner: saved });
+  } catch (e: any) {
+    console.error("[portal] save partner failed:", e?.message || e);
+    return res.status(500).json({ error: "portal_partner_save_failed" });
+  }
+});
+
+app.get("/api/portal/admin/feedback", requirePortalAdmin, async (req, res) => {
+  try {
+    const limit = Math.max(1, Math.min(Number(req.query.limit) || 100, 250));
+    const entries = await listFeedback(limit);
+    return res.json({ ok: true, count: entries.length, entries });
+  } catch (e: any) {
+    console.error("[portal] feedback list failed:", e?.message || e);
+    return res.status(500).json({ error: "portal_feedback_list_failed" });
+  }
+});
+
+app.post("/api/portal/admin/feedback/summary", requirePortalAdmin, async (_req, res) => {
+  try {
+    const entries = await listFeedback(150);
+    if (entries.length <= 10) {
+      return res.json({
+        ok: true,
+        count: entries.length,
+        summary: null,
+        sentiment: null,
+        themes: [],
+        message: "Need more than 10 feedback entries before AI summary runs.",
+      });
+    }
+    const summary = await summarizeFeedbackWithAI(entries);
+    return res.json({ ok: true, count: entries.length, ...summary });
+  } catch (e: any) {
+    console.error("[portal] feedback summary failed:", e?.message || e);
+    return res.status(500).json({ error: "portal_feedback_summary_failed" });
+  }
+});
+
+app.post("/api/portal/admin/feedback/priorities", requirePortalAdmin, async (_req, res) => {
+  try {
+    const entries = await listFeedback(150);
+    if (!entries.length) return res.status(400).json({ error: "no_feedback" });
+    const result = await buildFeedbackFixPrompt(entries);
+    return res.json({ ok: true, count: entries.length, ...result });
+  } catch (e: any) {
+    console.error("[portal] feedback priorities failed:", e?.message || e);
+    return res.status(500).json({ error: "portal_feedback_priorities_failed" });
+  }
+});
+
 const LANG_NAMES: Record<string, string> = {
   en: "English",
   es: "Spanish",
@@ -439,6 +1127,46 @@ async function generateRobust(
     }
   }
   throw lastErr || new Error("generation failed");
+}
+
+async function transcribeScheduleAudio(file: Express.Multer.File, todayISO: string): Promise<string> {
+  const response = await generateRobust(
+    {
+      contents: [{
+        role: "user",
+        parts: [
+          { inlineData: { mimeType: file.mimetype || "audio/webm", data: file.buffer.toString("base64") } },
+          {
+            text: `Today is ${todayISO}. Transcribe this audio exactly enough for a planner schedule import.
+Capture dates, weekdays, times, AM/PM, course/work titles, locations, recurrence words, and reminders. If the speaker gives schedule instructions, preserve them as plain text. Return only the transcript.`,
+          },
+        ],
+      }],
+      config: { temperature: 0 },
+    },
+    [EXTRACT_FAST_MODEL, EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL],
+  );
+  return String(response.text || "").trim();
+}
+
+async function transcribePlannerAudio(file: Express.Multer.File, todayISO: string): Promise<string> {
+  const response = await generateRobust(
+    {
+      contents: [{
+        role: "user",
+        parts: [
+          { inlineData: { mimeType: file.mimetype || "audio/webm", data: file.buffer.toString("base64") } },
+          {
+            text: `Today is ${todayISO}. Transcribe this voice message for a planner chat.
+Return ONLY what the user said, as plain text. Preserve dates, times, names, punctuation, and corrections. Do not extract events, do not create a schedule, and do not add commentary.`,
+          },
+        ],
+      }],
+      config: { temperature: 0 },
+    },
+    [EXTRACT_FAST_MODEL, EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL],
+  );
+  return String(response.text || "").trim();
 }
 
 // ── Deterministic post-processing so the model's output can never reach the app malformed
@@ -533,15 +1261,21 @@ function normalizeEvents(raw: any, todayISO: string): any[] {
     const title = String(e.title ?? "").trim();
     if (!title) continue;
     const date = normalizeDate(e.date, todayISO) || todayISO;
-    const start = normalizeTime(e.start) || "09:00";
-    let end = normalizeTime(e.end);
+    const reminder = e.reminder === true;
+    const explicitAllDay = e.allDay === true && !reminder;
+    const start = normalizeTime(e.start) || (explicitAllDay || reminder ? "00:00" : "09:00");
+    let end = explicitAllDay ? "23:59" : normalizeTime(e.end);
     let conf = typeof e.confidence === "number" ? Math.max(0, Math.min(1, e.confidence)) : 0.6;
-    if (!end) { end = fromMin(toMin(start) + 60); conf = Math.min(conf, 0.5); }
+    if (reminder) end = end || start;
+    else if (!end) { end = fromMin(toMin(start) + 60); conf = Math.min(conf, 0.5); }
     else if (toMin(end) <= toMin(start)) { end = fromMin(toMin(start) + 60); conf = Math.min(conf, 0.55); }
+    const allDay = explicitAllDay || (!reminder && start === "00:00" && toMin(end) >= 23 * 60 + 45);
     const ev: any = {
       title,
       category: clampEnum(e.category, CATEGORIES, "other", CATEGORY_SYNONYMS),
       date, start, end,
+      allDay,
+      reminder,
       recurrence: clampEnum(e.recurrence, RECURRENCES, "none"),
       confidence: Math.round(conf * 100) / 100,
     };
@@ -549,6 +1283,7 @@ function normalizeEvents(raw: any, todayISO: string): any[] {
     const notes = e.notes ? String(e.notes).trim() : "";
     if (loc) ev.location = loc;
     if (notes) ev.notes = notes;
+    if (typeof e.reminderLeadMinutes === "number") ev.reminderLeadMinutes = e.reminderLeadMinutes;
     const key = `${ev.date}|${ev.start}|${ev.end}|${title.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -614,6 +1349,23 @@ function concreteGridOccurrences(events: any[]): any[] {
   return events.map((e) => ({ ...e, recurrence: "none" }));
 }
 
+const APP_EVENT_KIND_POLICY = `Fasti event-kind policy:
+- A normal timed event has allDay=false and reminder=false. It appears as a time block and must have a real start/end.
+- An all-day event has allDay=true and reminder=false. Use it for birthdays, holidays, all-day deadlines, travel days, conferences, "all day" plans, and anything that belongs in the day header. Set start="00:00" and end="23:59".
+- A reminder/to-do has reminder=true. It appears in the reminder/header area, never as a big timeline block. Use it for "remind me to...", tasks, nudges, due-date reminders, bring/buy/call/pay/check items, and reminders without a duration. If a time is given, set start=end to that time; if no time is given or the user says all-day reminder, set start=end="00:00".
+- Never represent all-day items or reminders as a 00:00-23:59 timed block. Use the allDay/reminder booleans instead.
+- For deadlines with a specific due time, prefer reminder=true at that time unless the user asks for a work session.`;
+
+const FASTI_APP_MODEL_POLICY = `Fasti app model:
+- The calendar has three surfaces: timed timeline blocks, all-day header items, and reminder/to-do header items. Only timed events consume clock time or create overlap conflicts.
+- Event fields are meaningful. category drives area grouping; courseId/courseComponent/courseSection/sourceId tie items to Course Hub; importLabel/importCategory/importJobId identify imported batches; seriesKey/recurrence/recurrenceStepDays describe recurring or rotating schedules.
+- cancelled=true means dropped/skipped; do not count it as load/pay/free-time conflict. done/doneDates/tasks describe progress and should inform check-ins and advice without deleting the event.
+- Work/pay intelligence uses category="work", payRate, workProfileId, commission, actualPayReceived, goals.wage, and payProfile/paySchedule. Money advice should reference pay periods and known amounts when available.
+- commuteMethod and location matter for travel suggestions. If a location exists, leave buffers should be short timed events or reminders before the trip, not edits to unrelated events.
+- Use recurrence carefully: editing one occurrence vs the whole series is a product decision the app may ask the user about. When unsure, prefer adding a separate helper event/reminder over mutating a recurring source event.
+- Be conservative with destructive changes. Prefer add/edit targeted helpers, study sessions, buffers, or reminders over deleting user data.
+- For imports and Course Hub, preserve labels and course context. Do not strip useful course codes, sections, rooms, or source notes.`;
+
 // ── Shared schema for an extracted / created event
 const EVENT_SCHEMA = {
   type: Type.OBJECT,
@@ -624,11 +1376,14 @@ const EVENT_SCHEMA = {
       description: "one of: school, work, fitness, personal, health, social, family, project, other",
     },
     date: { type: Type.STRING, description: "ISO date YYYY-MM-DD" },
-    start: { type: Type.STRING, description: "24h time HH:mm" },
-    end: { type: Type.STRING, description: "24h time HH:mm" },
+    start: { type: Type.STRING, description: "24h time HH:mm. For all-day use 00:00. For reminders with no time use 00:00." },
+    end: { type: Type.STRING, description: "24h time HH:mm. For all-day use 23:59. For reminders use the same value as start." },
+    allDay: { type: Type.BOOLEAN, description: "true for all-day header items; not a timed block" },
+    reminder: { type: Type.BOOLEAN, description: "true for reminders/tasks/to-dos; shown in the reminder/header area" },
     location: { type: Type.STRING },
     notes: { type: Type.STRING },
     recurrence: { type: Type.STRING, description: "none | daily | weekly | biweekly" },
+    reminderLeadMinutes: { type: Type.NUMBER, description: "optional notification lead time in minutes; null/omit for app default" },
     confidence: { type: Type.NUMBER, description: "0-1 extraction confidence" },
   },
   required: ["title", "category", "date", "start", "end", "confidence"],
@@ -687,9 +1442,12 @@ const PATCH_SCHEMA = {
     date: { type: Type.STRING },
     start: { type: Type.STRING },
     end: { type: Type.STRING },
+    allDay: { type: Type.BOOLEAN },
+    reminder: { type: Type.BOOLEAN },
     location: { type: Type.STRING },
     notes: { type: Type.STRING },
     recurrence: { type: Type.STRING },
+    reminderLeadMinutes: { type: Type.NUMBER },
   },
 };
 const CHANGE_SCHEMA = {
@@ -703,6 +1461,13 @@ const CHANGE_SCHEMA = {
   },
   required: ["op"],
 };
+
+const PLANNER_SYNC_POLICY = `Calendar sync policy:
+- Events may include origin="device", calendarLinked=true, and deviceDirty flags. origin="device" means the item is a mirror pulled from the user's OS calendar.
+- Treat device-origin events as real busy time when finding free slots, diagnosing load, and avoiding overlaps.
+- Do not edit or delete device-origin/calendar mirror events unless the user explicitly asks to change the calendar copy itself. Prefer scheduling around them or creating a new user-owned event.
+- Do not suggest duplicate cleanup by creating replacement events. The app's sync layer already dedupes local/device duplicates, throttles forced syncs, and keeps cloud sync from syncing per-device native ids.
+- For user-owned calendarLinked events, edits are okay when the user asks; the app will mark them dirty and push the change to the OS calendar.`;
 
 // ── Syllabus intelligence: typed course items + course context
 const COURSE_ITEM_SCHEMA = {
@@ -745,6 +1510,39 @@ const SYLLABUS_SCHEMA = {
 app.get("/api/health", async (_req, res) => {
   // Public probe — don't leak project / region / model to the open internet.
   res.json({ ok: true });
+});
+
+// ───────────────────────────────────────── Promo / review access codes
+// A small allowlist of codes that unlock the app for a window. The App Store review
+// code grants 30 days, capped at 15 total redemptions (counted in Firestore so the
+// cap holds across instances). Returns { ok, days, remaining }.
+const PROMO_CODES: Record<string, { days: number; maxUses: number }> = {
+  PleaseApproveMyapp2026: { days: 30, maxUses: 15 },
+};
+app.post("/api/promo", express.json(), async (req, res) => {
+  const code = String(req.body?.code || "").trim();
+  const def = PROMO_CODES[code];
+  if (!def) return res.status(400).json({ ok: false, message: "That code isn't valid." });
+  const fs = quotaStore();
+  if (!fs) {
+    // No counter store available — honor the grant rather than block a reviewer.
+    return res.json({ ok: true, days: def.days, remaining: def.maxUses });
+  }
+  try {
+    const ref = fs.collection("promo_codes").doc(code);
+    const result = await fs.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const used = (snap.exists ? Number((snap.data() as any)?.uses) : 0) || 0;
+      if (used >= def.maxUses) return { ok: false as const, used };
+      tx.set(ref, { uses: used + 1, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      return { ok: true as const, used: used + 1 };
+    });
+    if (!result.ok) return res.status(429).json({ ok: false, message: "This code has reached its limit." });
+    return res.json({ ok: true, days: def.days, remaining: Math.max(0, def.maxUses - result.used) });
+  } catch (e: any) {
+    console.error("[promo] error:", e?.message || e);
+    return res.status(500).json({ ok: false, message: "Couldn't redeem right now." });
+  }
 });
 
 // ───────────────────────────────────────── Web subscriptions (Square)
@@ -844,17 +1642,41 @@ Be thorough but do not invent dates you cannot infer. Return ONLY JSON matching 
   }
 });
 
+// ───────────────────────────────────────── voice message transcription for planner chat
+app.post("/api/transcribe", upload.single("file"), async (req, res) => {
+  try {
+    const todayISO: string = req.body?.today || new Date().toISOString().slice(0, 10);
+    if (!req.file || !req.file.mimetype.startsWith("audio/")) {
+      return res.status(400).json({ error: "audio_required", message: "Please attach an audio recording." });
+    }
+    const text = await transcribePlannerAudio(req.file, todayISO);
+    res.json({ text });
+  } catch (err: any) {
+    console.error("[transcribe] error:", err?.message || err);
+    res.status(500).json({ error: "transcription failed", text: "" });
+  }
+});
+
 // ───────────────────────────────────────── extract events from image / pdf / text
 app.post("/api/extract", upload.single("file"), async (req, res) => {
   try {
-    const text: string | undefined = req.body?.text;
+    let text: string | undefined = req.body?.text;
     const todayISO: string = req.body?.today || new Date().toISOString().slice(0, 10);
     const mode: "schedule" | "syllabus" = req.body?.mode === "syllabus" ? "syllabus" : "schedule";
 
-    const prepped = req.file ? await prepImageBuffer(req.file.buffer, req.file.mimetype) : null;
-    const imagePart = prepped
-      ? { inlineData: { mimeType: prepped.mimeType, data: prepped.data.toString("base64") } }
-      : null;
+    let imagePart: { inlineData: { mimeType: string; data: string } } | null = null;
+    if (req.file) {
+      if (req.file.mimetype.startsWith("audio/")) {
+        const transcript = await transcribeScheduleAudio(req.file, todayISO);
+        text = [text, `AUDIO TRANSCRIPT (${req.file.originalname || "recording"}):\n${transcript}`].filter(Boolean).join("\n\n");
+      } else if (isTextUpload(req.file)) {
+        const fileText = decodeTextUpload(req.file);
+        text = [text, `ATTACHED TEXT (${req.file.originalname || "file"}):\n${fileText}`].filter(Boolean).join("\n\n");
+      } else {
+        const prepped = await prepImageBuffer(req.file.buffer, req.file.mimetype);
+        imagePart = { inlineData: { mimeType: prepped.mimeType, data: prepped.data.toString("base64") } };
+      }
+    }
     const TIME_RULES = `TIME PRECISION — this is the most important part, be exact:
 - Read the exact START and END time of every event, to the minute. NEVER round to the nearest hour or half hour (a class from 10:30 to 11:45 must be "10:30"–"11:45", not "10:00"–"12:00").
 - In a timetable / grid, align each block to the precise time-axis labels and the gridlines it spans. A block that starts on the 9:35 line and ends on the 10:50 line is 09:35–10:50. Count rows/slots carefully so you never shift a class up or down by a row.
@@ -870,8 +1692,10 @@ ${mode === "syllabus"
   ? "Extract useful app-ready calendar items from the syllabus: class meeting times, exams, quizzes, assignment deadlines, project milestones, office hours, and important course logistics. Put non-date course details into notes on the most relevant event. Ignore boilerplate policies unless they create a date or actionable reminder."
   : `Extract every distinct calendar event you can find from the provided ${req.file ? "document/image" : "text"}. Read carefully and do not merge or drop classes.`}
 ${TIME_RULES}
+${APP_EVENT_KIND_POLICY}
+${FASTI_APP_MODEL_POLICY}
 For each event return title, category, date (resolve relative dates against today), start/end in 24h HH:mm,
-location, notes, recurrence, and a confidence score 0-1 (lower it when a time is ambiguous or inferred). If a year is missing assume the nearest future date.
+allDay, reminder, location, notes, recurrence, and a confidence score 0-1 (lower it when a time is ambiguous or inferred). If a year is missing assume the nearest future date.
 Also set scheduleCount = the number of DISTINCT separate schedules/timetables in the source — 1 normally, 2+ only if the image clearly contains multiple separate schedules (e.g. two people's timetables, or two different weeks side by side).
 Return ONLY JSON matching the schema.${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`;
 
@@ -892,7 +1716,7 @@ Return ONLY JSON matching the schema.${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`
     // image INDEPENDENTLY — the grid pass doesn't consume pass 1's output, it re-reads
     // the picture from scratch. So we run them CONCURRENTLY and merge, which removes a
     // whole model round-trip from the critical path with zero change to either result.
-    const gridEnabled = !!imagePart && mode === "schedule";
+    const gridEnabled = !!imagePart && mode === "schedule" && !!req.file?.mimetype.startsWith("image/");
     const pass1Parts: any[] = [];
     if (imagePart) pass1Parts.push(imagePart);
     pass1Parts.push({ text: instruction });
@@ -983,6 +1807,8 @@ Carefully RE-READ the source and AUDIT the draft for every kind of mistake:
 - WRONG times — re-check each block against the time axis & gridlines and fix any row-shift, AM/PM, or rounding error to the exact minute.
 - Wrong date/weekday/recurrence, or events that were wrongly merged or duplicated.
 ${TIME_RULES}
+${APP_EVENT_KIND_POLICY}
+${FASTI_APP_MODEL_POLICY}
 ${imagePart && mode === "schedule" ? `\nFor visual week calendars, first reconstruct the week header, day columns, time axis, and every visible colored block. Preserve each visible block as its own dated occurrence with recurrence "none". Do not collapse Tue/Thu or Mon/Wed copies into one recurring event. Use quarter-hour/sub-hour gridlines when block edges fall between printed hour labels.\n${gridDraft ? `\nGRID RECONSTRUCTION DRAFT:\n${JSON.stringify(gridDraft)}` : ""}` : ""}
 Return the COMPLETE corrected list (every event, not just the changes) as JSON matching the schema (an object with "events" and "scheduleCount"). If the draft is already correct, return it unchanged.
 
@@ -1033,7 +1859,11 @@ ${allowEdits
 - op "add" with an "event"; op "edit" with the target "id" and a "patch" of only the fields that change; op "delete" with "id".
 - Resolve relative dates against today. Avoid clashing with existing events. Keep "reply" a short confirmation of what you changed.`
   : `Do NOT return any changes — answer in words only.`}
+${APP_EVENT_KIND_POLICY}
+${FASTI_APP_MODEL_POLICY}
+${PLANNER_SYNC_POLICY}
 Use the diagnostics and any expense records to ground claims about study load, pay, expenses, net cash, sleep, commute and busy days.
+If USER CONTEXT includes plannerState, treat it as the app's live operating snapshot: today's header items, timed blocks, synced calendar ownership, active background imports, capabilities, and inferred user intent. Use it to choose whether to answer, create a reminder, create an all-day item, create a timed block, schedule around synced mirrors, or wait for an import to finish.
 You also have a "financial" object: weekly take-home, expenses, discretionary cash, a paySchedule object when configured (cadence, pay delay, current work period, next payday, expected amount), upcoming paydays (date + amount + covered period), debts (balances, APR, monthly paydown, payoff months), recurring expenses with an afford verdict, and a money health verdict. Use it to answer money questions with real numbers — whether they'll make rent/bills before the next payday, if money is tight in the current pay period, if they can afford a week off work, whether a recurring purchase (coffee, etc.) is affordable today/this week, and concrete suggestions (pick up a shift before the covered period ends, trim a recurring cost, raise a debt payment). Reference actual dollar amounts, paycheck dates, and pay-period windows. Treat every label, course, importLabel and category as meaningful context — they tell you what each item really is.
 
 USER CONTEXT (JSON):
@@ -1075,14 +1905,18 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
 // ───────────────────────────────────────── weekly narrative diagnosis
 app.post("/api/diagnose", async (req, res) => {
   try {
-    const { metrics, events, goals, lang } = req.body || {};
+    const { metrics, events, goals, lang, calendarSync, deviceCalendarSync } = req.body || {};
     const prompt = `Given these computed weekly metrics, events and goals, write a short, punchy weekly diagnosis.
 ${personaLine(req)} Be specific and reference real numbers. Lead with the single most important insight.
 Then give 2-4 crisp, actionable bullet insights. Warm but honest. No markdown headers.
 Write ALL text (headline, summary, insight text) in ${langName(lang)}.
+${APP_EVENT_KIND_POLICY}
+${FASTI_APP_MODEL_POLICY}
+${PLANNER_SYNC_POLICY}
 
 METRICS: ${JSON.stringify(metrics ?? {})}
 GOALS: ${JSON.stringify(goals ?? {})}
+DEVICE CALENDAR SYNC: ${JSON.stringify(deviceCalendarSync ?? calendarSync ?? {})}
 EVENTS: ${JSON.stringify((events ?? []).slice(0, 60))}`;
 
     const response = await aiClient().models.generateContent({
@@ -1129,15 +1963,19 @@ EVENTS: ${JSON.stringify((events ?? []).slice(0, 60))}`;
 // ───────────────────────────────────────── rolling personalized recommendations
 app.post("/api/recommend", async (req, res) => {
   try {
-    const { metrics, events, goals, lang } = req.body || {};
+    const { metrics, events, goals, lang, calendarSync, deviceCalendarSync } = req.body || {};
     const prompt = `You are a schedule coach. From the user's week, produce 3-5 short, fresh, actionable
 recommendations or tips tailored to THEIR specific data (study gap, pay, sleep, busy days, commutes, balance).
 ${personaLine(req)}
 Each: a 2-4 word title and one concise sentence. Vary them; be practical and encouraging.
 Write ALL text in ${langName(lang)}.
+${APP_EVENT_KIND_POLICY}
+${FASTI_APP_MODEL_POLICY}
+${PLANNER_SYNC_POLICY}
 
 METRICS: ${JSON.stringify(metrics ?? {})}
 GOALS: ${JSON.stringify(goals ?? {})}
+DEVICE CALENDAR SYNC: ${JSON.stringify(deviceCalendarSync ?? calendarSync ?? {})}
 EVENTS: ${JSON.stringify((events ?? []).slice(0, 50))}`;
 
     const response = await aiClient().models.generateContent({
@@ -1187,9 +2025,12 @@ Only return links where at least one event is in NEW_EVENTS. Use the exact "id" 
 For each dependency set kind="requires" with dependentId (the event that needs the other) and
 prerequisiteId (the one that must come first). Use kind="related" only for clearly connected events
 with no strict order. Give a short human reason and a confidence 0-1. Be conservative — skip weak guesses.
+${APP_EVENT_KIND_POLICY}
+${FASTI_APP_MODEL_POLICY}
+${PLANNER_SYNC_POLICY}
 
-NEW_EVENTS: ${JSON.stringify((newEvents ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, category: e.category })))}
-EXISTING_EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, category: e.category })))}`;
+NEW_EVENTS: ${JSON.stringify((newEvents ?? []).map((e: any) => ({ id: e.id, kind: e.kind, title: e.title, date: e.date, start: e.start, end: e.end, category: e.category, allDay: e.allDay, reminder: e.reminder, courseComponent: e.courseComponent, importLabel: e.importLabel, origin: e.origin, calendarLinked: e.calendarLinked })))}
+EXISTING_EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, kind: e.kind, title: e.title, date: e.date, start: e.start, end: e.end, category: e.category, allDay: e.allDay, reminder: e.reminder, courseComponent: e.courseComponent, importLabel: e.importLabel, origin: e.origin, calendarLinked: e.calendarLinked })))}`;
 
     const response = await aiClient().models.generateContent({
       model: MODEL,
@@ -1231,7 +2072,7 @@ EXISTING_EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, ti
 // ───────────────────────────────────────── Study "game plan" (Pro)
 app.post("/api/gameplan", async (req, res) => {
   try {
-    const { request, courseName, midtermDate, syllabus, priorSessions, events, goals, today, lang } = req.body || {};
+    const { request, courseName, midtermDate, syllabus, priorSessions, events, goals, calendarSync, today, lang } = req.body || {};
     const prompt = `You are a focused-prep planner. ${personaLine(req)}
 Build (or REVISE) a "game plan" of concrete prep/study sessions
 leading up to an exam/midterm, returned as calendar events in "changes" (all op "add").
@@ -1240,17 +2081,22 @@ Rules:
 - Spread the syllabus topics EVENLY across the available days from today up to (and not past) the exam date.
 - Put each session in the user's FREE time — never overlap existing events. Sessions are 60–120 min.
 - Title each session like "Study: <Course> — <topic>" and put the topic in notes too. category = "school".
+- Study sessions are normal timed events (allDay=false, reminder=false). If you add a due-date nudge instead of a work session, make it reminder=true.
 - Honor the user's instructions EXACTLY and dynamically: number of days to cram into, more/less time on weekends,
   specific hours on specific weekdays, moving a topic to a chosen day, etc.
 - If revising a prior plan, keep what still fits and only adjust per the new instruction.
 - Today is ${today}. Write "reply" (a one-line summary) in ${langName(lang)}.
+${APP_EVENT_KIND_POLICY}
+${FASTI_APP_MODEL_POLICY}
+${PLANNER_SYNC_POLICY}
 
 REQUEST: ${request}
 COURSE: ${courseName || "(infer from request)"}
 EXAM/MIDTERM DATE: ${midtermDate || "(infer from request)"}
 SYLLABUS / TOPICS: ${syllabus || "(not provided — infer a sensible topic breakdown for this course and note it)"}
 PRIOR PLAN SESSIONS: ${JSON.stringify(priorSessions ?? [])}
-EXISTING EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end })))}
+CALENDAR SYNC: ${JSON.stringify(calendarSync ?? {})}
+EXISTING EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty })))}
 GOALS: ${JSON.stringify(goals ?? {})}`;
 
     const response = await aiClient().models.generateContent({
@@ -1281,7 +2127,7 @@ GOALS: ${JSON.stringify(goals ?? {})}`;
 // ───────────────────────────────────────── end-of-day check-in → suggestions (Plus+)
 app.post("/api/checkin", async (req, res) => {
   try {
-    const { answers, dayEvents, events, goals, today, lang } = req.body || {};
+    const { answers, dayEvents, events, goals, calendarSync, today, lang } = req.body || {};
     const prompt = `The user just did an end-of-day reflection. Turn it into a SHORT, empathetic note plus concrete
 calendar fixes returned in "changes".
 ${personaLine(req)}
@@ -1290,13 +2136,18 @@ Guidance:
 - If events were MISSED, reschedule them to the soonest realistic free slot (op "edit" with the id + a patch of date/start/end),
   or if recurring/optional, suggest it gently. Prefer edits over deletes.
 - If they needed more commute time, propose a small earlier "leave-by"/buffer (a short op "add" event before the trip, or shift the event's start a bit).
+- For a reminder/to-do/check item, add reminder=true so it appears in the reminder header, not as a timeline block.
 - If the day felt rough/overloaded, lighten the next day where possible.
 - Keep it minimal — only the few changes that matter. Write "reply" in ${langName(lang)} (2-3 warm sentences).
 - Today is ${today}.
+${APP_EVENT_KIND_POLICY}
+${FASTI_APP_MODEL_POLICY}
+${PLANNER_SYNC_POLICY}
 
 REFLECTION: ${JSON.stringify(answers ?? {})}
-TODAY'S EVENTS (with ids): ${JSON.stringify((dayEvents ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, location: e.location })))}
-UPCOMING EVENTS: ${JSON.stringify((events ?? []).slice(0, 40).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end })))}
+CALENDAR SYNC: ${JSON.stringify(calendarSync ?? {})}
+TODAY'S EVENTS (with ids): ${JSON.stringify((dayEvents ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, location: e.location, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty })))}
+UPCOMING EVENTS: ${JSON.stringify((events ?? []).slice(0, 40).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty })))}
 GOALS: ${JSON.stringify(goals ?? {})}`;
 
     const response = await aiClient().models.generateContent({
@@ -1324,6 +2175,7 @@ GOALS: ${JSON.stringify(goals ?? {})}`;
 
 // ───────────────────────────────────────── geocoding (OpenStreetMap Nominatim, no key)
 const geoCache = new Map<string, { lat: number; lon: number; label: string } | null>();
+const reverseGeoCache = new Map<string, { countryCode: string; country: string | null; label: string | null } | null>();
 app.get("/api/geocode", async (req, res) => {
   try {
     const q = String(req.query.q || "").trim();
@@ -1332,9 +2184,20 @@ app.get("/api/geocode", async (req, res) => {
     const cacheKey = near ? `${q}|${near.lat.toFixed(2)},${near.lon.toFixed(2)}` : q;
     if (geoCache.has(cacheKey)) return res.json({ result: geoCache.get(cacheKey) });
 
-    const arr = near
-      ? await nominatimSearch(q, near, true).then((hits) => hits.length ? hits : nominatimSearch(q, near, false))
-      : await nominatimSearch(q, null, false);
+    let arr: SearchHit[] = [];
+    try {
+      arr = near
+        ? await nominatimSearch(q, near, true).then((hits) => hits.length ? hits : nominatimSearch(q, near, false))
+        : await nominatimSearch(q, null, false);
+    } catch (err: any) {
+      console.warn("[geocode] nominatim fallback:", err?.message || err);
+    }
+    if (!arr.length) {
+      arr = await googleGeocodeSearch(q, near).catch((err: any) => {
+        console.warn("[geocode] google fallback:", err?.message || err);
+        return [];
+      });
+    }
     const picked = near && arr.length
       ? arr.slice().sort((a, b) => serverDistanceKm(near, a) - serverDistanceKm(near, b))[0]
       : arr[0];
@@ -1345,6 +2208,40 @@ app.get("/api/geocode", async (req, res) => {
     res.json({ result: hit });
   } catch (err: any) {
     console.error("[geocode] error:", err?.message || err);
+    res.json({ result: null });
+  }
+});
+
+app.get("/api/reverse-geocode", async (req, res) => {
+  try {
+    const point = parseNear(req.query.lat, req.query.lng);
+    if (!point) return res.json({ result: null });
+    const cacheKey = `${point.lat.toFixed(2)},${point.lon.toFixed(2)}`;
+    if (reverseGeoCache.has(cacheKey)) return res.json({ result: reverseGeoCache.get(cacheKey) });
+
+    const params = new URLSearchParams({
+      format: "jsonv2",
+      lat: String(point.lat),
+      lon: String(point.lon),
+      zoom: "3",
+      addressdetails: "1",
+    });
+    const r = await fetchWithServerTimeout(`https://nominatim.openstreetmap.org/reverse?${params.toString()}`, {
+      headers: { "User-Agent": "Fasti/0.1 (schedule app)" },
+    }, 7000);
+    const data: any = r.ok ? await r.json() : {};
+    const countryCode = String(data?.address?.country_code || "").trim().toUpperCase();
+    const hit = countryCode
+      ? {
+          countryCode,
+          country: typeof data?.address?.country === "string" ? data.address.country : null,
+          label: typeof data?.display_name === "string" ? data.display_name : null,
+        }
+      : null;
+    reverseGeoCache.set(cacheKey, hit);
+    res.json({ result: hit });
+  } catch (err: any) {
+    console.error("[reverse-geocode] error:", err?.message || err);
     res.json({ result: null });
   }
 });
@@ -1372,11 +2269,38 @@ async function nominatimSearch(q: string, near: ServerPoint | null, bounded: boo
     if (bounded) params.set("bounded", "1");
   }
   const url = `https://nominatim.openstreetmap.org/search?${params.toString()}`;
-  const r = await fetch(url, { headers: { "User-Agent": "Fasti/0.1 (schedule app)" } });
+  const r = await fetchWithServerTimeout(url, { headers: { "User-Agent": "Fasti/0.1 (schedule app)" } }, 7000);
   const arr: any[] = r.ok ? await r.json() : [];
   return arr
     .map((x) => ({ lat: Number(x.lat), lon: Number(x.lon), label: String(x.display_name || q) }))
     .filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lon));
+}
+
+async function googleGeocodeSearch(q: string, near: ServerPoint | null): Promise<SearchHit[]> {
+  const key = process.env.GOOGLE_MAPS_API_KEY;
+  if (!key) return [];
+  const params = new URLSearchParams({ address: q, key });
+  if (near) {
+    params.set("location", `${near.lat},${near.lon}`);
+    params.set("radius", "50000");
+  }
+  const url = `https://maps.googleapis.com/maps/api/geocode/json?${params.toString()}`;
+  const r = await fetchWithServerTimeout(url, undefined, 7000);
+  const data: any = r.ok ? await r.json() : {};
+  const results: any[] = Array.isArray(data?.results) ? data.results : [];
+  return results
+    .map((x) => ({
+      lat: Number(x?.geometry?.location?.lat),
+      lon: Number(x?.geometry?.location?.lng),
+      label: String(x?.formatted_address || q),
+    }))
+    .filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lon));
+}
+
+function fetchWithServerTimeout(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1], timeoutMs = 8000): Promise<globalThis.Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
 function serverDistanceKm(a: ServerPoint, b: ServerPoint): number {

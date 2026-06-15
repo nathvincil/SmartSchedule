@@ -3,21 +3,41 @@ import { useStore } from "../lib/store";
 import { TIERS } from "../lib/tiers";
 import { runCalendarSync } from "../lib/calendarSync";
 import { calendarPlatformSupported } from "../lib/deviceCalendar";
+import { syncLog } from "../lib/syncDebug";
+
+const USER_SYNC_QUIET_MS = 6500;
+const FOREGROUND_SYNC_QUIET_MS = 6500;
 
 /**
  * Automated two-way calendar sync.
- * - Full sync on mount and whenever the app returns to the foreground
+ * - Quiet sync on mount and whenever the app returns to the foreground
  *   (visibilitychange fires when the native webview resumes).
- * - Debounced push when in-app events change, so newly created events
- *   reach the OS calendar without waiting for the next foreground.
+ * - Debounced push when in-app events change, so imports / deletes / conflict
+ *   repairs can settle before the OS calendar sees one final state.
  * No-ops on web and when sync is disabled (guarded inside runCalendarSync).
  */
 export default function CalendarSyncController() {
   const enabled = useStore((s) => s.calendarSync.enabled);
   const auto = useStore((s) => s.calendarSync.auto);
   const entitled = useStore((s) => TIERS[s.tier].limits.calendarSync);
-  const events = useStore((s) => s.events);
+  // CRITICAL: trigger auto-sync only when the USER'S OWN events change — never from sync's
+  // own writes. A sync mutates `events` (pulls in device-origin events, sets extId /
+  // deviceSyncIds / deviceDirty, dedupes). Depending on the raw `events` array re-fired this
+  // effect on every such write → another sync → another write → an infinite loop where events
+  // visibly appear, disappear, and reappear. This signature ignores normal device-origin
+  // mirrors, but DOES include delete tombstones: those are real user intent and must push out
+  // to the OS calendar after the quiet window.
+  const userEventsSig = useStore((s) =>
+    s.events
+      .filter((e) => e.origin !== "device" || e.deviceDeletePending)
+      .map((e) => e.deviceDeletePending
+        ? `delete:${e.id}:${e.extId || ""}:${Object.values(e.deviceSyncIds || {}).join(",")}`
+        : `${e.id}:${e.title}:${e.date}:${e.start}:${e.end}:${e.allDay ? 1 : 0}:${e.reminder ? 1 : 0}:${e.cancelled ? 1 : 0}:${e.recurrence || "none"}:${e.priority || ""}:${(e.tags || []).join(",")}`)
+      .join("|"),
+  );
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const foregroundDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sigSeen = useRef<string | null>(null);
   const active = enabled && auto && entitled; // downgrading (entitled=false) stops sync
 
   // foreground / mount sync
@@ -25,16 +45,23 @@ export default function CalendarSyncController() {
     if (!active) return;
     let removeAppListener: (() => void) | null = null;
     let disposed = false;
-    runCalendarSync().catch(() => {});
+    const scheduleForegroundSync = () => {
+      if (foregroundDebounce.current) clearTimeout(foregroundDebounce.current);
+      foregroundDebounce.current = setTimeout(() => {
+        foregroundDebounce.current = null;
+        runCalendarSync().catch(() => {});
+      }, FOREGROUND_SYNC_QUIET_MS);
+    };
+    scheduleForegroundSync();
     const onVis = () => {
-      if (document.visibilityState === "visible") runCalendarSync().catch(() => {});
+      if (document.visibilityState === "visible") scheduleForegroundSync();
     };
     document.addEventListener("visibilitychange", onVis);
     if (calendarPlatformSupported()) {
       import("@capacitor/app")
         .then(async ({ App }) => {
           const sub = await App.addListener("appStateChange", ({ isActive }) => {
-            if (isActive) runCalendarSync().catch(() => {});
+            if (isActive) scheduleForegroundSync();
           });
           if (disposed) sub.remove();
           else removeAppListener = () => sub.remove();
@@ -43,20 +70,38 @@ export default function CalendarSyncController() {
     }
     return () => {
       disposed = true;
+      if (foregroundDebounce.current) {
+        clearTimeout(foregroundDebounce.current);
+        foregroundDebounce.current = null;
+      }
       document.removeEventListener("visibilitychange", onVis);
       removeAppListener?.();
     };
   }, [active]);
 
-  // debounced sync when events change (pushes new in-app events)
+  // debounced sync when the user's own events change (pushes new in-app events)
   useEffect(() => {
     if (!active) return;
+    // Skip the first observation — the mount effect already syncs; only react to real changes.
+    if (sigSeen.current === null) { sigSeen.current = userEventsSig; return; }
+    if (sigSeen.current === userEventsSig) return;
+    sigSeen.current = userEventsSig;
+    syncLog("ctl.userEventsChanged");
     if (debounce.current) clearTimeout(debounce.current);
     debounce.current = setTimeout(() => {
-      runCalendarSync().catch(() => {});
-    }, 2500);
-    return () => { if (debounce.current) clearTimeout(debounce.current); };
-  }, [events, active]);
+      debounce.current = null;
+      // force: a genuine user edit should push after the quiet window, bypassing only the
+      // foreground cooldown. Safe because this signature ignores sync's own writes and hidden
+      // tombstones, so Calendar cleanup cannot self-retrigger into a loop.
+      runCalendarSync({ force: true, reason: "user-edit" }).catch(() => {});
+    }, USER_SYNC_QUIET_MS);
+    return () => {
+      if (debounce.current) {
+        clearTimeout(debounce.current);
+        debounce.current = null;
+      }
+    };
+  }, [userEventsSig, active]);
 
   return null;
 }

@@ -121,9 +121,18 @@ export interface DeviceEvent {
   location?: string;
   notes?: string;
   allDay?: boolean;
+  isDetached?: boolean;
 }
 
-/** Read events from the OS calendar within a window. All-day items are represented as timed full-day events. */
+/**
+ * Read events from the OS calendar within a window.
+ *
+ * iOS/Android already expand a repeating series into one entry per occurrence in the range
+ * (each shares the series' native id but has its own start). We return each occurrence as-is
+ * and let the sync mirror it 1:1, keyed by `nativeId + date + start`. No recurrence inference,
+ * no series grouping — that cleverness is exactly what made the old sync oscillate. A weekly
+ * class simply shows as one event per week, which is precisely what the device calendar holds.
+ */
 export async function listDeviceEvents(fromMs: number, toMs: number): Promise<DeviceEvent[]> {
   const wrapped = await plugin();
   const c = wrapped?.p;
@@ -131,15 +140,19 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
   try {
     const res = await callCalendar<any>(c, "listEventsInRange", { from: fromMs, to: toMs });
     const arr: any[] = res?.result ?? res?.events ?? [];
-    return arr
-      .filter((e) => e && e.startDate && e.endDate)
-      .flatMap((e) => {
-        const s = dayjs(e.startDate);
-        const en = dayjs(e.endDate);
-        if (e.isAllDay) {
-          const days = Math.max(1, en.startOf("day").diff(s.startOf("day"), "day"));
-          return Array.from({ length: days }, (_, i) => ({
-            nativeId: String(e.id),
+    const out: DeviceEvent[] = [];
+    for (const e of arr) {
+      if (!e || !e.startDate || !e.endDate) continue;
+      const id = String(e.id);
+      const s = dayjs(e.startDate);
+      const en = dayjs(e.endDate);
+      const allDay = !!(e.isAllDay ?? e.allDay);
+      if (allDay) {
+        // A multi-day all-day span becomes one per-day occurrence so each day mirrors cleanly.
+        const dayCount = Math.max(1, en.startOf("day").diff(s.startOf("day"), "day"));
+        for (let i = 0; i < dayCount; i++) {
+          out.push({
+            nativeId: id,
             title: e.title || "Event",
             date: s.add(i, "day").format("YYYY-MM-DD"),
             start: "00:00",
@@ -147,10 +160,12 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
             location: e.location || undefined,
             notes: e.description || undefined,
             allDay: true,
-          } as DeviceEvent));
+            isDetached: !!e.isDetached,
+          });
         }
-        return [{
-          nativeId: String(e.id),
+      } else {
+        out.push({
+          nativeId: id,
           title: e.title || "Event",
           date: s.format("YYYY-MM-DD"),
           start: s.format("HH:mm"),
@@ -158,8 +173,11 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
           location: e.location || undefined,
           notes: e.description || undefined,
           allDay: false,
-        } as DeviceEvent];
-      });
+          isDetached: !!e.isDetached,
+        });
+      }
+    }
+    return out;
   } catch {
     return [];
   }
@@ -194,7 +212,7 @@ export async function commitCalendarChanges(): Promise<void> {
 /** Update an existing OS calendar event. Returns false on unsupported/missing events or timeout. */
 export async function modifyDeviceEvent(
   id: string,
-  e: { title: string; startMs: number; endMs: number; location?: string; notes?: string }
+  e: { title: string; startMs: number; endMs: number; location?: string; notes?: string; allDay?: boolean }
 ): Promise<boolean> {
   const wrapped = await plugin();
   const c = wrapped?.p;
@@ -204,6 +222,7 @@ export async function modifyDeviceEvent(
     title: e.title,
     startDate: e.startMs,
     endDate: e.endMs,
+    isAllDay: e.allDay,
     location: e.location || undefined,
     description: e.notes || undefined,
   });
@@ -213,11 +232,11 @@ export async function modifyDeviceEvent(
 }
 
 /** Delete an OS calendar event by native id. */
-export async function deleteDeviceEvent(id: string): Promise<boolean> {
+export async function deleteDeviceEvent(id: string, span: "this" | "future" = "this"): Promise<boolean> {
   const wrapped = await plugin();
   const c = wrapped?.p;
   if (!c) return false;
-  const r = await callCalendar<void | null>(c, "deleteEvent", { id });
+  const r = await callCalendar<void | null>(c, "deleteEvent", { id, span: span === "future" ? 1 : 0 });
   if (r === null) return false;
   if (Capacitor.getPlatform() === "ios") await commitCalendarChanges();
   return true;

@@ -28,6 +28,12 @@ export default function NotificationController() {
         handle = await LocalNotifications.addListener("localNotificationActionPerformed", (action) => {
           const notification = action.notification as any;
           const extra = notification?.extra || notification?.data?.extra || notification?.data || {};
+          // Night-before reminder → jump Home to that day so the user lands on what they might forget.
+          if (extra?.kind === "preday" && typeof extra.date === "string") {
+            useStore.getState().touchRetentionDay();
+            window.dispatchEvent(new CustomEvent("fasti-open-day", { detail: { date: extra.date } }));
+            return;
+          }
           if (extra?.kind !== "retention") return;
           useStore.getState().touchRetentionDay();
           if (action.actionId === "done" && typeof extra.actionId === "string") {
@@ -116,6 +122,12 @@ export default function NotificationController() {
     }
   }, [events, goals, prefs, language, tier, userProfile]);
 
+  // Keep a stable handle to the latest syncNow so the lifecycle listeners below can be
+  // subscribed ONCE — otherwise they tore down and re-subscribed (and re-ran scheduling +
+  // geolocation) on every events change, amplifying any churn into a storm.
+  const syncNowRef = useRef(syncNow);
+  syncNowRef.current = syncNow;
+
   useEffect(() => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => { void syncNow(); }, 800);
@@ -123,7 +135,7 @@ export default function NotificationController() {
   }, [syncNow]);
 
   useEffect(() => {
-    const run = () => { void syncNow(); };
+    const run = () => { void syncNowRef.current(); };
     document.addEventListener("visibilitychange", run);
     let removed = false;
     let handles: Array<{ remove: () => Promise<void> }> = [];
@@ -144,7 +156,7 @@ export default function NotificationController() {
       document.removeEventListener("visibilitychange", run);
       handles.forEach((h) => h.remove().catch(() => {}));
     };
-  }, [syncNow]);
+  }, []);
 
   return null;
 }

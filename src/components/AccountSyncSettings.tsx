@@ -56,15 +56,19 @@ export default function AccountSyncSettings() {
           </div>
           <div className="min-w-0 flex-1">
             <div className="text-[14px] font-semibold">{user ? user.displayName || user.email : t("sync.signedOut")}</div>
-            <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{locked && !user ? t("tier.plusFeature") : firebaseReady ? t("sync.realtimeSub") : t("sync.missing")}</div>
+            <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>
+              {!firebaseReady
+                ? t("sync.missing")
+                : locked
+                  ? user
+                    ? "Account connected. Upgrade when you're ready to sync across devices."
+                    : "Sign in now, then upgrade when you want sync across devices."
+                  : t("sync.realtimeSub")}
+            </div>
           </div>
         </div>
 
-        {locked && !user ? (
-          <PrimaryButton onClick={() => { setPaywall(true); haptics.warning(); }}>
-            <span className="inline-flex items-center gap-2"><Lock size={15} /> {t("sync.unlock", { tier: TIERS.plus.name })}</span>
-          </PrimaryButton>
-        ) : !user ? (
+        {!user ? (
           <div className="space-y-2">
             {appleSignInEnabled && (
               <PrimaryButton disabled={!firebaseReady || busy === "apple"} loading={busy === "apple"} onClick={() => run("apple", signInWithApple, t("sync.signedIn"))}>
@@ -79,32 +83,68 @@ export default function AccountSyncSettings() {
           </div>
         ) : (
           <>
-            <div className="rounded-2xl p-3 flex items-center gap-3" style={{ background: syncStatus.paused ? "rgba(255,180,84,0.12)" : "var(--fill)", border: `1px solid ${syncStatus.paused ? "rgba(255,180,84,0.35)" : "var(--card-border)"}` }}>
-              <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}>
-                {syncStatus.paused ? <AlertTriangle size={15} color="#ffb454" /> : <RefreshCw size={15} color="var(--accent-soft)" className={syncStatus.syncing ? "animate-spin" : ""} />}
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="text-[13px] font-semibold">{syncStatus.paused ? t("sync.conflict") : syncStatus.syncing ? t("sync.syncing") : t("sync.realtime")}</div>
-                <div className="text-[11.5px] truncate" style={{ color: "var(--text-dim)" }}>
-                  {syncStatus.lastSyncedAt ? t("sync.lastSynced", { when: dayjs(syncStatus.lastSyncedAt).format("MMM D, h:mm A") }) : t("sync.waiting")}
+            {locked ? (
+              <>
+                <div className="rounded-2xl p-3.5 flex items-start gap-3" style={{ background: "rgba(255,180,84,0.12)", border: "1px solid rgba(255,180,84,0.35)" }}>
+                  <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "rgba(255,180,84,0.16)" }}>
+                    <Lock size={15} color="#ffb454" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <div className="text-[13px] font-semibold">Sync locked</div>
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em]"
+                        style={{ background: "rgba(255,180,84,0.18)", color: "#ffb454", border: "1px solid rgba(255,180,84,0.35)" }}
+                      >
+                        <Lock size={10} /> {TIERS.plus.name}
+                      </span>
+                    </div>
+                    <div className="text-[11.5px] mt-1 leading-snug" style={{ color: "var(--text-dim)" }}>
+                      Your account is ready. Sync across devices unlocks with Plus.
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <Tap haptic="medium" onClick={() => run("push", () => pushLocalState(user), t("sync.pushed"))}
-                className="py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
-                <Upload size={14} /> {t("sync.syncNow")}
-              </Tap>
-              <Tap haptic="medium" onClick={() => run("pull", () => pullCloudState(user), t("sync.pulled"))}
-                className="py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
-                <Download size={14} /> {t("sync.download")}
-              </Tap>
-              <Tap haptic="heavy" onClick={() => run("out", signOutCloud, t("sync.signedOut"))}
-                className="col-span-2 py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}>
-                <LogOut size={14} /> {t("sync.signOut")}
-              </Tap>
-            </div>
+                <div className="space-y-2">
+                  <PrimaryButton onClick={() => { setPaywall(true); haptics.warning(); }}>
+                    <span className="inline-flex items-center gap-2"><Lock size={15} /> {t("sync.unlock", { tier: TIERS.plus.name })}</span>
+                  </PrimaryButton>
+                  <Tap haptic="heavy" onClick={() => run("out", signOutCloud, t("sync.signedOut"))}
+                    className="w-full py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}>
+                    <LogOut size={14} /> {t("sync.signOut")}
+                  </Tap>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="rounded-2xl p-3 flex items-center gap-3" style={{ background: syncStatus.paused ? "rgba(255,180,84,0.12)" : "var(--fill)", border: `1px solid ${syncStatus.paused ? "rgba(255,180,84,0.35)" : "var(--card-border)"}` }}>
+                  <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}>
+                    {syncStatus.paused ? <AlertTriangle size={15} color="#ffb454" /> : <RefreshCw size={15} color="var(--accent-soft)" className={syncStatus.syncing ? "animate-spin" : ""} />}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[13px] font-semibold">{syncStatus.paused ? t("sync.conflict") : syncStatus.syncing ? t("sync.syncing") : t("sync.realtime")}</div>
+                    <div className="text-[11.5px] truncate" style={{ color: "var(--text-dim)" }}>
+                      {syncStatus.lastSyncedAt ? t("sync.lastSynced", { when: dayjs(syncStatus.lastSyncedAt).format("MMM D, h:mm A") }) : t("sync.waiting")}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <Tap haptic="medium" onClick={() => run("push", () => pushLocalState(user), t("sync.pushed"))}
+                    className="py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
+                    <Upload size={14} /> {t("sync.syncNow")}
+                  </Tap>
+                  <Tap haptic="medium" onClick={() => run("pull", () => pullCloudState(user), t("sync.pulled"))}
+                    className="py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
+                    <Download size={14} /> {t("sync.download")}
+                  </Tap>
+                  <Tap haptic="heavy" onClick={() => run("out", signOutCloud, t("sync.signedOut"))}
+                    className="col-span-2 py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}>
+                    <LogOut size={14} /> {t("sync.signOut")}
+                  </Tap>
+                </div>
+              </>
+            )}
 
             {/* Permanent account deletion (App Store / Play requirement) */}
             {!confirmDelete ? (

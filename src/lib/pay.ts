@@ -1,9 +1,9 @@
 import dayjs from "dayjs";
 import type { Debt, Expense, InvestmentProfile, MoneyPeriod, PayFrequency, PaySchedule, SchedEvent } from "./types";
-import { grossPayForEvent, isPayEvent, summarizeMoney, type MoneySummary } from "./finance";
+import { grossPayForEvent, isPayEvent, safeNonNegative, summarizeMoney, type MoneySummary } from "./finance";
 import { expandEvents } from "./date";
 
-function round(n: number) { return Math.round(n * 100) / 100; }
+function round(n: number) { return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0; }
 
 export function defaultPaySchedule(): PaySchedule {
   return { enabled: false, frequency: "biweekly", anchorDate: dayjs().format("YYYY-MM-DD"), semiDays: [15, 31], monthlyDay: 1, lagDays: 0 };
@@ -29,9 +29,12 @@ export function normalizePaySchedule(schedule?: PaySchedule | null): PaySchedule
   const frequency: PayFrequency = (["weekly", "biweekly", "semimonthly", "monthly"] as const).includes(s.frequency)
     ? s.frequency
     : "biweekly";
-  const semiDays = [...(s.semiDays || base.semiDays)].map(clampDay).sort((a, b) => a - b) as [number, number];
-  if (semiDays.length < 2) semiDays[1] = semiDays[0] === 31 ? 15 : 31;
-  if (semiDays[0] === semiDays[1]) semiDays[1] = semiDays[0] === 31 ? 30 : Math.min(31, semiDays[0] + 1);
+  const rawSemiDays = Array.isArray(s.semiDays) ? s.semiDays : base.semiDays;
+  const sortedSemiDays = rawSemiDays.map(clampDay).sort((a, b) => a - b);
+  const firstSemiDay = sortedSemiDays[0] ?? base.semiDays[0];
+  let secondSemiDay = sortedSemiDays[1] ?? (firstSemiDay === 31 ? 15 : 31);
+  if (firstSemiDay === secondSemiDay) secondSemiDay = firstSemiDay === 31 ? 30 : Math.min(31, firstSemiDay + 1);
+  const semiDays = [Math.min(firstSemiDay, secondSemiDay), Math.max(firstSemiDay, secondSemiDay)] as [number, number];
   return {
     enabled: !!s.enabled,
     frequency,
@@ -160,9 +163,10 @@ export function upcomingPaydays(
   anchor = dayjs()
 ): Payday[] {
   const schedule = normalizePaySchedule(scheduleInput);
+  const requestedCount = Math.max(0, Math.min(24, Math.round(Number(count) || 0)));
   const start = anchor.startOf("day");
-  const searchEnd = anchor.add(schedule.frequency === "monthly" ? Math.max(18, count + 4) : Math.max(12, count * 3), "month");
-  const pays = paydaysBetween(schedule, start, searchEnd).slice(0, count);
+  const searchEnd = anchor.add(schedule.frequency === "monthly" ? Math.max(18, requestedCount + 4) : Math.max(12, requestedCount * 3), "month");
+  const pays = paydaysBetween(schedule, start, searchEnd).slice(0, requestedCount);
   const cutPct = summarizeMoney(0, [], profile, events, wage, anchor).projectedPayCutPct;
 
   const out: Payday[] = [];
@@ -196,11 +200,11 @@ export interface DebtSummary {
 }
 
 export function debtSummary(debts: Debt[]): DebtSummary {
-  const totalOwed = round(debts.reduce((s, d) => s + Math.max(0, d.balance), 0));
-  const totalMonthlyBudget = round(debts.reduce((s, d) => s + Math.max(0, d.monthlyBudget || 0), 0));
-  const totalMinPayment = round(debts.reduce((s, d) => s + Math.max(0, d.minPayment || 0), 0));
+  const totalOwed = round(debts.reduce((s, d) => s + safeNonNegative(d.balance), 0));
+  const totalMonthlyBudget = round(debts.reduce((s, d) => s + safeNonNegative(d.monthlyBudget), 0));
+  const totalMinPayment = round(debts.reduce((s, d) => s + safeNonNegative(d.minPayment), 0));
   const monthlyToward = Math.max(totalMonthlyBudget, totalMinPayment);
-  const weightedApr = totalOwed > 0 ? round(debts.reduce((s, d) => s + Math.max(0, d.balance) * (d.apr || 0), 0) / totalOwed) : 0;
+  const weightedApr = totalOwed > 0 ? round(debts.reduce((s, d) => s + safeNonNegative(d.balance) * clampApr(d.apr), 0) / totalOwed) : 0;
 
   // interest-aware payoff estimate (cap at 600 months)
   let payoffMonths: number | null = null;
@@ -212,7 +216,7 @@ export function debtSummary(debts: Debt[]): DebtSummary {
   }
 
   const kinds = new Map<Debt["kind"], number>();
-  for (const d of debts) kinds.set(d.kind, (kinds.get(d.kind) || 0) + Math.max(0, d.balance));
+  for (const d of debts) kinds.set(d.kind, (kinds.get(d.kind) || 0) + safeNonNegative(d.balance));
   return {
     totalOwed, totalMonthlyBudget, totalMinPayment, monthlyToward, weightedApr, payoffMonths,
     byKind: [...kinds.entries()].map(([kind, total]) => ({ kind, total: round(total) })),
@@ -251,7 +255,7 @@ export interface Affordability {
 
 /** Discretionary cash after committed expenses and debt paydown. */
 export function affordability(summary: MoneySummary, monthlyDebtPaydown: number): Affordability {
-  const weeklyDebt = monthlyDebtPaydown / 4.33;
+  const weeklyDebt = safeNonNegative(monthlyDebtPaydown) / 4.33;
   const weeklyLeftover = round(summary.estimatedTakeHomePay - summary.weeklyExpenses - weeklyDebt);
   return { weeklyLeftover, dailyLeftover: round(weeklyLeftover / 7) };
 }
@@ -259,9 +263,10 @@ export function affordability(summary: MoneySummary, monthlyDebtPaydown: number)
 export type AffordVerdict = "yes" | "tight" | "no";
 
 /** Can the user afford a recurring item right now, given their discretionary cash? */
-export function canAfford(amount: number, cadence: "daily" | "weekly" | "monthly", aff: Affordability): AffordVerdict {
-  const need = cadence === "daily" ? amount : cadence === "weekly" ? amount / 7 : amount / 30;
-  const have = aff.dailyLeftover;
+export function canAfford(amount: number, cadence: "daily" | "weekly" | "biweekly" | "monthly", aff: Affordability): AffordVerdict {
+  const safeAmount = safeNonNegative(amount);
+  const need = cadence === "daily" ? safeAmount : cadence === "weekly" ? safeAmount / 7 : cadence === "biweekly" ? safeAmount / 14 : safeAmount / 30;
+  const have = Number.isFinite(aff.dailyLeftover) ? aff.dailyLeftover : 0;
   if (have >= need * 1.5) return "yes";
   if (have >= need) return "tight";
   return "no";
@@ -278,7 +283,7 @@ export interface MoneyHealth {
 }
 
 export function moneyHealth(summary: MoneySummary, debts: DebtSummary, aff: Affordability): MoneyHealth {
-  const monthlyNet = round(summary.estimatedTakeHomePay * 4.33 - summary.weeklyExpenses * 4.33 - debts.monthlyToward);
+  const monthlyNet = round(summary.estimatedTakeHomePay * 4.33 - summary.weeklyExpenses * 4.33 - safeNonNegative(debts.monthlyToward));
   const verdict: MoneyHealth["verdict"] = monthlyNet > 200 ? "good" : monthlyNet >= -50 ? "tight" : "behind";
   return {
     verdict,
@@ -288,6 +293,10 @@ export function moneyHealth(summary: MoneySummary, debts: DebtSummary, aff: Affo
     debtPayoffMonths: debts.payoffMonths,
     canAffordWeekOff: monthlyNet >= summary.estimatedTakeHomePay,
   };
+}
+
+function clampApr(value: number | null | undefined): number {
+  return Math.max(0, Math.min(100, safeNonNegative(value)));
 }
 
 /** Compact, labeled financial picture handed to the assistant so it can reason

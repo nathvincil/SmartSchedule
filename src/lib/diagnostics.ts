@@ -4,9 +4,16 @@ import { isBufferEvent } from "./eventMeta";
 import { durationH, expandEvents, minutes, toMin, weekRange } from "./date";
 import { compareEventTimes } from "./eventSanitize";
 import { CATEGORY_META } from "./theme";
-import { isPayEvent } from "./finance";
+import { commissionForEvent, grossPayForEvent, hourlyPayForEvent, isPayEvent, safeNonNegative } from "./finance";
 
 const STUDY_MULTIPLIER = 1.7; // outside-study hours per class hour (uni default)
+
+/** Timeline hours an event commits. All-day events and reminders are NOT time blocks (an
+ *  all-day event reads as ~24h), so they commit zero hours toward load / budgets. */
+function committedH(e: SchedEvent): number {
+  if (e.allDay || e.reminder) return 0;
+  return durationH(e);
+}
 
 export interface WeekMetrics {
   classHours: number;
@@ -45,16 +52,16 @@ export function computeWeek(
   let actualPayReceived = 0;
 
   for (const e of wk) {
-    const h = durationH(e);
+    const h = committedH(e);
     if (e.category === "school") classHours += h;
     if (isPayEvent(e, profile)) {
       workHours += h;
-      const hourlyPay = h * (e.payRate ?? goals.wage);
-      const commission = e.commission ?? 0;
+      const hourlyPay = hourlyPayForEvent(e, goals.wage, profile);
+      const commission = commissionForEvent(e);
       estHourlyPay += hourlyPay;
       estCommission += commission;
-      estPay += hourlyPay + commission;
-      actualPayReceived += e.actualPayReceived ?? 0;
+      estPay += grossPayForEvent(e, goals.wage, profile);
+      actualPayReceived += safeNonNegative(e.actualPayReceived);
     }
     if (e.category === "fitness") fitnessHours += h;
   }
@@ -65,7 +72,7 @@ export function computeWeek(
   const perDay = days.map((d) => {
     const iso = d.format("YYYY-MM-DD");
     const dayEvents = wk.filter((e) => e.date === iso);
-    const load = dayEvents.reduce((s, e) => s + durationH(e), 0);
+    const load = dayEvents.reduce((s, e) => s + committedH(e), 0);
     return { date: iso, load: Math.round(load * 10) / 10, events: dayEvents.length };
   });
   const busiestDay = perDay.reduce<{ date: string; load: number } | null>(
@@ -102,10 +109,10 @@ export function computeWeek(
     requiredStudy: round(requiredStudy),
     busiestDay,
     tightTransitions,
-    estPay: Math.round(estPay * 100) / 100,
-    estCommission: Math.round(estCommission * 100) / 100,
-    estHourlyPay: Math.round(estHourlyPay * 100) / 100,
-    actualPayReceived: Math.round(actualPayReceived * 100) / 100,
+    estPay: roundMoney(estPay),
+    estCommission: roundMoney(estCommission),
+    estHourlyPay: roundMoney(estHourlyPay),
+    actualPayReceived: roundMoney(actualPayReceived),
     weeklyLoad: round(weeklyLoad),
     freeHours: round(freeHours),
     sleepFeasible,
@@ -115,6 +122,10 @@ export function computeWeek(
 
 function round(n: number) {
   return Math.round(n * 10) / 10;
+}
+
+function roundMoney(n: number) {
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
 }
 
 export interface TimeSegment {
@@ -136,13 +147,19 @@ export interface TimeBudget {
 
 const SPECIAL = {
   sleep: { label: "Sleep", emoji: "😴", color: "#5b6ee1" },
-  study: { label: "Study", emoji: "📚", color: "#c084fc" },
-  free: { label: "Free", emoji: "🌿", color: "rgba(255,255,255,0.16)" },
+  study: { label: "Study", emoji: "📚", color: "#7c3aed" },
+  free: { label: "Free", emoji: "✨", color: "rgba(255,255,255,0.16)" },
 };
 
 function categoryHoursWithoutDoubleCounting(events: SchedEvent[]): Record<string, number> {
   const byDate: Record<string, SchedEvent[]> = {};
-  for (const e of events) (byDate[e.date] ||= []).push(e);
+  // All-day events and reminders are day labels / point-in-time nudges, NOT timeline blocks.
+  // Counting their nominal span (an all-day event reads as 00:00–23:59 ≈ 24h) would eat the
+  // whole ring and read as 100% used — so they're excluded from time-budget accounting.
+  for (const e of events) {
+    if (e.allDay || e.reminder) continue;
+    (byDate[e.date] ||= []).push(e);
+  }
 
   const byCat: Record<string, number> = {};
   for (const dayEvents of Object.values(byDate)) {

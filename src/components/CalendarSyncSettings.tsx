@@ -21,12 +21,11 @@ export default function CalendarSyncSettings() {
   const [denied, setDenied] = useState(false);
   const [error, setError] = useState("");
   const [paywall, setPaywall] = useState(false);
-  const [result, setResult] = useState<{ pulled: number; pushed: number } | null>(null);
+  const [result, setResult] = useState<{ pulled: number; pushed: number; deviceDupsRemoved: number } | null>(null);
 
   const toggleMaster = async () => {
     if (locked) { setPaywall(true); haptics.warning(); return; }
     const next = !prefs.enabled;
-    setCalendarSync({ enabled: next });
     setError("");
     haptics.impact("light");
     if (next) {
@@ -42,8 +41,9 @@ export default function CalendarSyncSettings() {
       } else {
         setDenied(false);
       }
-      if (supported) syncNow();
+      setCalendarSync({ enabled: true });
     } else {
+      setCalendarSync({ enabled: false });
       setDenied(false);
       setResult(null);
     }
@@ -58,7 +58,7 @@ export default function CalendarSyncSettings() {
       // Backstop: never let the spinner run longer than this, even if a native
       // calendar write stalls. The sync itself is also internally time-budgeted.
       const r = await Promise.race([
-        runCalendarSync({ force: true }),
+        runCalendarSync({ force: true, reason: "manual" }),
         new Promise<"timeout">((res) => setTimeout(() => res("timeout"), 25000)),
       ]);
       if (r === "timeout") {
@@ -115,7 +115,14 @@ export default function CalendarSyncSettings() {
               </motion.span>
               {busy ? t("calsync.syncing") : t("calsync.syncNow")}
             </Tap>
-            {result && <div className="text-[11.5px] text-center pt-1.5" style={{ color: "var(--text-dim)" }}>{t("calsync.result", { pulled: result.pulled, pushed: result.pushed })}</div>}
+            {result && (
+              <div className="text-[11.5px] text-center pt-1.5" style={{ color: "var(--text-dim)" }}>
+                {t("calsync.result", { pulled: result.pulled, pushed: result.pushed })}
+                {result.deviceDupsRemoved > 0 && (
+                  <span style={{ color: "var(--accent-soft)" }}> · {t("calsync.deduped", { count: result.deviceDupsRemoved })}</span>
+                )}
+              </div>
+            )}
             {(denied || error) && <div className="text-[11.5px] text-center pt-1.5" style={{ color: error ? "#ff9b9b" : "#ffb454" }}>{error || (supported ? t("calsync.denied") : t("calsync.webOnly"))}</div>}
           </>
         )}

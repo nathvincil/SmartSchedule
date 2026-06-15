@@ -1,7 +1,7 @@
 import dayjs from "dayjs";
 import type { SchedEvent, Expense, MoneyPeriod, InvestmentProfile } from "./types";
 import { expandEvents } from "./date";
-import { grossPayForEvent, isPayEvent, summarizeMoney } from "./finance";
+import { commissionForEvent, expandMoneyEntries, grossPayForEvent, hourlyPayForEvent, isPayEvent, safeNonNegative, summarizeMoney } from "./finance";
 import { payScheduleRangeForPeriod } from "./pay";
 
 export function periodRange(period: MoneyPeriod, anchor = dayjs(), profile?: InvestmentProfile): { start: dayjs.Dayjs; end: dayjs.Dayjs; payDate?: string } {
@@ -33,33 +33,13 @@ export interface MoneyItem {
 
 export interface PeriodMoney {
   gross: number;
+  hourlyGross: number;
+  commission: number;
   takeHome: number;
   expenses: number;
   net: number;
   cutPct: number;
   items: MoneyItem[];
-}
-
-function expandExpenses(expenses: Expense[], from: dayjs.Dayjs, to: dayjs.Dayjs): Expense[] {
-  const out: Expense[] = [];
-  for (const e of expenses) {
-    const base = dayjs(e.date);
-    // `to` is already the end-of-period instant (e.g. last day 23:59), so compare
-    // against it directly — adding a day would leak the 1st of the next period in.
-    if (!e.recurring || e.recurring === "none") {
-      if (base.isAfter(from.subtract(1, "day")) && base.isBefore(to)) out.push(e);
-      continue;
-    }
-    const unit = e.recurring === "weekly" || e.recurring === "biweekly" ? "week" : e.recurring === "daily" ? "day" : "month";
-    const step = e.recurring === "biweekly" ? 2 : 1; // biweekly = every 2 weeks, anchored to the entry's date
-    let cur = base;
-    while (cur.isAfter(from)) cur = cur.subtract(step, unit);
-    while (cur.isBefore(to)) {
-      if (cur.isAfter(from.subtract(1, "day"))) out.push({ ...e, date: cur.format("YYYY-MM-DD") });
-      cur = cur.add(step, unit);
-    }
-  }
-  return out;
 }
 
 export function periodMoney(
@@ -77,28 +57,38 @@ export function periodMoney(
   const shifts = expandEvents(events, start, end).filter((e) => isPayEvent(e, profile) && !e.cancelled);
   const items: MoneyItem[] = [];
   let gross = 0;
+  let hourlyGross = 0;
+  let commission = 0;
   for (const e of shifts) {
     const pay = grossPayForEvent(e, wage, profile);
+    const hourly = hourlyPayForEvent(e, wage, profile);
+    const shiftCommission = commissionForEvent(e);
     gross += pay;
-    items.push({ id: e.id + e.date, srcId: e.id, title: e.title, date: e.date, amount: pay, kind: "shift", meta: e.location });
+    hourlyGross += hourly;
+    commission += shiftCommission;
+    if (pay > 0) {
+      items.push({ id: `${e.id}:${e.date}:shift`, srcId: e.id, title: e.title, date: e.date, amount: pay, kind: "shift", meta: e.location });
+    }
   }
 
-  const exp = expandExpenses(expenses, start, end);
+  const exp = expandMoneyEntries(expenses, start, end);
   let expenseTotal = 0;
   let extraIncome = 0;
   for (const e of exp) {
+    const amount = safeNonNegative(e.amount);
+    if (amount <= 0) continue;
     if (e.flow === "income") {
-      extraIncome += e.amount;
-      items.push({ id: e.id + e.date, srcId: e.id, title: e.title, date: e.date, amount: e.amount, kind: "income" });
+      extraIncome += amount;
+      items.push({ id: `${e.id}:${e.date}:income`, srcId: e.id, title: e.title, date: e.date, amount, kind: "income", category: e.category });
     } else {
-      expenseTotal += e.amount;
-      items.push({ id: e.id + e.date, srcId: e.id, title: e.title, date: e.date, amount: -e.amount, kind: "expense", category: e.category });
+      expenseTotal += amount;
+      items.push({ id: `${e.id}:${e.date}:expense`, srcId: e.id, title: e.title, date: e.date, amount: -amount, kind: "expense", category: e.category });
     }
   }
 
   items.sort((a, b) => b.date.localeCompare(a.date));
   const takeHome = round(gross * (1 - cutPct / 100) + extraIncome);
-  return { gross: round(gross), takeHome, expenses: round(expenseTotal), net: round(takeHome - expenseTotal), cutPct: round(cutPct), items };
+  return { gross: round(gross), hourlyGross: round(hourlyGross), commission: round(commission), takeHome, expenses: round(expenseTotal), net: round(takeHome - expenseTotal), cutPct: round(cutPct), items };
 }
 
 export interface SeriesPoint {
@@ -173,5 +163,5 @@ export function projectMoney(events: SchedEvent[], expenses: Expense[], wage: nu
 }
 
 function round(n: number) {
-  return Math.round(n * 100) / 100;
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
 }

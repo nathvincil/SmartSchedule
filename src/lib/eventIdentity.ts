@@ -1,0 +1,267 @@
+import type { SchedEvent } from "./types";
+
+const FULL_DAY_END_MIN = 23 * 60 + 45;
+const STOP_WORDS = new Set(["a", "an", "and", "at", "for", "from", "in", "of", "on", "the", "to", "with"]);
+
+function minOf(hhmm?: string | null): number {
+  if (!hhmm || !hhmm.includes(":")) return 0;
+  const [h, m] = hhmm.split(":").map(Number);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
+  return h * 60 + m;
+}
+
+function durationMin(e: Pick<SchedEvent, "start" | "end">): number {
+  const start = minOf(e.start);
+  const end = minOf(e.end);
+  return Math.max(0, end - start);
+}
+
+function overlapMin(a: Pick<SchedEvent, "start" | "end">, b: Pick<SchedEvent, "start" | "end">): number {
+  return Math.max(0, Math.min(minOf(a.end), minOf(b.end)) - Math.max(minOf(a.start), minOf(b.start)));
+}
+
+function isFullDayShape(e: Pick<SchedEvent, "start" | "end" | "allDay">): boolean {
+  return !!e.allDay || (minOf(e.start) === 0 && minOf(e.end) >= FULL_DAY_END_MIN);
+}
+
+export function normalizeEventTitleForMatch(title?: string): string {
+  return (title || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/\.\.\./g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function titleTokens(title?: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const token of normalizeEventTitleForMatch(title).split(" ")) {
+    if (!token || STOP_WORDS.has(token) || seen.has(token)) continue;
+    seen.add(token);
+    out.push(token);
+  }
+  return out;
+}
+
+export function eventTitleSimilarity(a?: string, b?: string): number {
+  const A = normalizeEventTitleForMatch(a);
+  const B = normalizeEventTitleForMatch(b);
+  if (!A || !B) return 0;
+  if (A === B) return 1;
+  const shorter = A.length <= B.length ? A : B;
+  const longer = A.length > B.length ? A : B;
+  if (shorter.length >= 8 && longer.includes(shorter)) return Math.max(0.86, shorter.length / longer.length);
+
+  const aTokens = titleTokens(a);
+  const bTokens = titleTokens(b);
+  if (!aTokens.length || !bTokens.length) return 0;
+  const aSet = new Set(aTokens);
+  const bSet = new Set(bTokens);
+  let shared = 0;
+  for (const token of aSet) if (bSet.has(token)) shared++;
+  const union = new Set([...aTokens, ...bTokens]).size || 1;
+  const coverage = shared / Math.min(aSet.size, bSet.size);
+  const jaccard = shared / union;
+  return Math.max(jaccard, coverage * 0.9);
+}
+
+function hasDifferentCourseIdentity(a: SchedEvent, b: SchedEvent): boolean {
+  if (a.courseId && b.courseId && a.courseId === b.courseId && a.courseComponent && b.courseComponent && a.courseComponent !== b.courseComponent) {
+    return true;
+  }
+  if (a.seriesKey && b.seriesKey && a.seriesKey !== b.seriesKey && eventTitleSimilarity(a.title, b.title) < 0.98) {
+    return true;
+  }
+  if (a.courseItemId && b.courseItemId && a.courseItemId !== b.courseItemId && eventTitleSimilarity(a.title, b.title) < 0.96) {
+    return true;
+  }
+  return false;
+}
+
+function sameDeviceIdentity(a: SchedEvent, b: SchedEvent): boolean {
+  if (a.extId && b.extId && a.extId === b.extId) return true;
+  const aIds = new Set(Object.values(a.deviceSyncIds || {}));
+  for (const id of Object.values(b.deviceSyncIds || {})) if (aIds.has(id)) return true;
+  return false;
+}
+
+function isDeviceMirror(e: SchedEvent): boolean {
+  return e.origin === "device" || e.importLabel === "Device calendar";
+}
+
+function isLikelyAllDayTimedCalendarTwin(a: SchedEvent, b: SchedEvent, titleScore: number): boolean {
+  const aAllDay = isFullDayShape(a);
+  const bAllDay = isFullDayShape(b);
+  if (aAllDay === bAllDay) return false;
+  if (titleScore < 0.9) return false;
+  if (!isDeviceMirror(a) && !isDeviceMirror(b)) return false;
+  const timed = aAllDay ? b : a;
+  if (timed.reminder) return false;
+  // Many device calendars emit both an all-day card and a short timed reminder for
+  // the same thing (statements, recycling, birthdays). Treat the reminder as a
+  // mirror twin so it does not become a fake scheduled conflict.
+  return durationMin(timed) <= 3 * 60;
+}
+
+export function isDuplicateLikeEvent(a: SchedEvent, b: SchedEvent): boolean {
+  if (!a || !b || a.id === b.id) return false;
+  if (sameDeviceIdentity(a, b)) return true;
+  if (a.date !== b.date) return false;
+  if (hasDifferentCourseIdentity(a, b)) return false;
+
+  const titleScore = eventTitleSimilarity(a.title, b.title);
+  if (titleScore < 0.82) return false;
+
+  const aAllDay = isFullDayShape(a);
+  const bAllDay = isFullDayShape(b);
+  if (aAllDay || bAllDay) {
+    if (aAllDay && bAllDay) return titleScore >= 0.82;
+    return isLikelyAllDayTimedCalendarTwin(a, b, titleScore);
+  }
+
+  if (a.reminder || b.reminder) {
+    return !!a.reminder === !!b.reminder && Math.abs(minOf(a.start) - minOf(b.start)) <= 15 && titleScore >= 0.9;
+  }
+
+  const aDur = durationMin(a);
+  const bDur = durationMin(b);
+  if (aDur <= 0 || bDur <= 0) return false;
+  const startDiff = Math.abs(minOf(a.start) - minOf(b.start));
+  const endDiff = Math.abs(minOf(a.end) - minOf(b.end));
+  const overlapRatio = overlapMin(a, b) / Math.max(1, Math.min(aDur, bDur));
+
+  if (startDiff <= 5 && endDiff <= 5) return titleScore >= 0.82;
+  if (startDiff <= 15 && endDiff <= 30 && overlapRatio >= 0.75) return titleScore >= 0.86;
+  if (titleScore >= 0.96 && startDiff <= 30 && overlapRatio >= 0.65) return true;
+  return titleScore >= 0.9 && overlapRatio >= 0.86;
+}
+
+function eventQuality(e: SchedEvent, originalIndex: number): number {
+  let score = 1000 - originalIndex / 1000;
+  if (!e.cancelled) score += 30;
+  if (e.origin !== "device") score += 24;
+  if (e.deviceDirty) score += 10;
+  if (e.recurrence && e.recurrence !== "none") score += 12;
+  if (e.courseId) score += 7;
+  if (e.courseItemId) score += 5;
+  if (e.seriesKey) score += 5;
+  if (e.importJobId) score += 3;
+  if (e.location?.trim()) score += 3;
+  if (e.notes?.trim()) score += 3;
+  if (e.tasks?.length) score += Math.min(5, e.tasks.length);
+  if (e.title.includes("...")) score -= 8;
+  score += Math.min(6, normalizeEventTitleForMatch(e.title).length / 12);
+  return score;
+}
+
+function choosePrimary(a: SchedEvent, b: SchedEvent): SchedEvent {
+  const qa = eventQuality(a, 0);
+  const qb = eventQuality(b, 1);
+  if (Math.abs(qa - qb) > 0.01) return qa >= qb ? a : b;
+  return a.id <= b.id ? a : b;
+}
+
+function betterTitle(primary: SchedEvent, secondary: SchedEvent): string {
+  const p = primary.title.trim();
+  const s = secondary.title.trim();
+  if (!p) return s || "Untitled";
+  if (!s) return p;
+  const P = normalizeEventTitleForMatch(p);
+  const S = normalizeEventTitleForMatch(s);
+  if (P && S && P !== S) {
+    if (S.includes(P) && s.length > p.length && !s.includes("...")) return s;
+    if (P.includes(S) && p.length > s.length && !p.includes("...")) return p;
+  }
+  if (p.includes("...") && !s.includes("...")) return s;
+  if (s.includes("...") && !p.includes("...")) return p;
+  return p.length >= s.length ? p : s;
+}
+
+function mergeText(a?: string, b?: string): string | undefined {
+  const A = (a || "").trim();
+  const B = (b || "").trim();
+  if (!A) return B || undefined;
+  if (!B) return A;
+  if (normalizeEventTitleForMatch(A) === normalizeEventTitleForMatch(B)) return A;
+  return `${A}\n\n${B}`;
+}
+
+function mergeTasks(a?: SchedEvent["tasks"], b?: SchedEvent["tasks"]): SchedEvent["tasks"] | undefined {
+  const byText = new Map<string, NonNullable<SchedEvent["tasks"]>[number]>();
+  for (const task of [...(a || []), ...(b || [])]) {
+    const key = normalizeEventTitleForMatch(task.text);
+    if (!key) continue;
+    const existing = byText.get(key);
+    byText.set(key, existing ? { ...existing, done: existing.done || task.done } : task);
+  }
+  const tasks = [...byText.values()];
+  return tasks.length ? tasks : undefined;
+}
+
+function uniqueStrings(a?: string[], b?: string[]): string[] | undefined {
+  const values = [...new Set([...(a || []), ...(b || [])].filter(Boolean))];
+  return values.length ? values : undefined;
+}
+
+function pickImportLabel(primary: SchedEvent, secondary: SchedEvent): string | undefined {
+  const p = primary.importLabel;
+  const s = secondary.importLabel;
+  if (p && p !== "Device calendar") return p;
+  if (s && s !== "Device calendar") return s;
+  return primary.origin === "device" && secondary.origin === "device" ? p || s : undefined;
+}
+
+function pickTimeOwner(primary: SchedEvent, secondary: SchedEvent): SchedEvent {
+  if (primary.origin !== "device" && secondary.origin === "device") return primary;
+  if (secondary.origin !== "device" && primary.origin === "device" && !primary.deviceDirty) return secondary;
+  return primary;
+}
+
+export function mergeDuplicateEventPair(a: SchedEvent, b: SchedEvent): { event: SchedEvent; keptId: string; removedId: string } {
+  const primary = choosePrimary(a, b);
+  const secondary = primary.id === a.id ? b : a;
+  const timeOwner = pickTimeOwner(primary, secondary);
+  const allDay = isFullDayShape(primary) || isFullDayShape(secondary);
+  const mergedSyncIds = { ...(secondary.deviceSyncIds || {}), ...(primary.deviceSyncIds || {}) };
+  if (primary.recurrence && primary.recurrence !== "none" && secondary.extId && secondary.date) mergedSyncIds[secondary.date] = mergedSyncIds[secondary.date] || secondary.extId;
+  if (secondary.recurrence && secondary.recurrence !== "none" && primary.extId && primary.date) mergedSyncIds[primary.date] = mergedSyncIds[primary.date] || primary.extId;
+  const hasSyncIds = Object.keys(mergedSyncIds).length > 0;
+
+  const event: SchedEvent = {
+    ...secondary,
+    ...primary,
+    title: betterTitle(primary, secondary),
+    category: primary.category || secondary.category || "other",
+    date: primary.date || secondary.date,
+    start: allDay ? "00:00" : timeOwner.start,
+    end: allDay ? "23:59" : timeOwner.end,
+    allDay,
+    reminder: allDay ? false : !!(primary.reminder || secondary.reminder),
+    origin: primary.origin === "device" && secondary.origin === "device" ? "device" : undefined,
+    extId: primary.extId || secondary.extId,
+    deviceSyncIds: hasSyncIds ? mergedSyncIds : undefined,
+    deviceDirty: !!(primary.deviceDirty || secondary.deviceDirty) || undefined,
+    deviceDeletePending: !!primary.deviceDeletePending && !!secondary.deviceDeletePending || undefined,
+    cancelled: !!primary.cancelled && !!secondary.cancelled,
+    done: !!primary.done || !!secondary.done || undefined,
+    doneDates: uniqueStrings(primary.doneDates, secondary.doneDates),
+    exDates: uniqueStrings(primary.exDates, secondary.exDates),
+    tasks: mergeTasks(primary.tasks, secondary.tasks),
+    location: primary.location?.trim() || secondary.location?.trim() || undefined,
+    notes: mergeText(primary.notes, secondary.notes),
+    importLabel: pickImportLabel(primary, secondary),
+    importJobId: primary.importJobId || secondary.importJobId,
+    importCategory: primary.importCategory || secondary.importCategory,
+    courseId: primary.courseId || secondary.courseId,
+    courseItemId: primary.courseItemId || secondary.courseItemId,
+    sourceId: primary.sourceId || secondary.sourceId,
+    courseComponent: primary.courseComponent || secondary.courseComponent,
+    courseSection: primary.courseSection || secondary.courseSection,
+    seriesKey: primary.seriesKey || secondary.seriesKey,
+  };
+
+  return { event, keptId: primary.id, removedId: secondary.id };
+}

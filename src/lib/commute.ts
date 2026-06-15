@@ -6,7 +6,7 @@ export const COMMUTE_METHODS: Record<CommuteMethod, { label: string; emoji: stri
   bike: { label: "Bike", emoji: "🚲", kmh: 15, overheadMin: 2 },
   transit: { label: "Transit", emoji: "🚌", kmh: 18, overheadMin: 8 }, // includes wait/walk overhead
   car: { label: "Car", emoji: "🚗", kmh: 32, overheadMin: 4 }, // urban average incl. parking
-  uber: { label: "Uber", emoji: "🚕", kmh: 32, overheadMin: 11, rideShare: true }, // includes pickup wait
+  uber: { label: "Uber", emoji: "🚘", kmh: 32, overheadMin: 11, rideShare: true }, // includes pickup wait
   lyft: { label: "Lyft", emoji: "🚕", kmh: 32, overheadMin: 11, rideShare: true },
 };
 
@@ -45,12 +45,23 @@ export interface CommuteEstimate {
   byMethod: Record<CommuteMethod, number>; // minutes
 }
 
-const cache = new Map<string, CommuteEstimate | null>();
+// A successful estimate is a haversine distance — it effectively never changes, so it can be
+// cached for a long time. A failure (geocode/network blip) MUST NOT be cached permanently, or a
+// single transient error would pin a route to "unavailable" until the app restarts. We keep
+// negative results only briefly so the next refresh retries.
+const cache = new Map<string, { est: CommuteEstimate | null; ts: number }>();
+const POSITIVE_TTL_MS = 12 * 60 * 60 * 1000;
+const NEGATIVE_TTL_MS = 45 * 1000;
 
-/** Estimate travel between two place strings for every method. Cached. */
+/** Estimate travel between two place strings for every method. Cached (failures retried). */
 export async function estimateCommute(from: string, to: string): Promise<CommuteEstimate | null> {
   const key = `${from.trim().toLowerCase()}=>${to.trim().toLowerCase()}`;
-  if (cache.has(key)) return cache.get(key)!;
+  const hit = cache.get(key);
+  if (hit) {
+    const ttl = hit.est ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS;
+    if (Date.now() - hit.ts < ttl) return hit.est;
+    cache.delete(key);
+  }
   const fromPoint = parseLatLng(from);
   const toPoint = parseLatLng(to);
   const [a, b] = await Promise.all([
@@ -58,13 +69,14 @@ export async function estimateCommute(from: string, to: string): Promise<Commute
     resolveGeo(to, fromPoint),
   ]);
   if (!a || !b) {
+    cache.set(key, { est: null, ts: Date.now() }); // short-lived negative cache → retryable
     return null;
   }
   const km = haversineKm(a, b) * ROUTE_FACTOR;
   const byMethod = {} as Record<CommuteMethod, number>;
   for (const m of METHOD_ORDER) byMethod[m] = travelMinutes(km, m);
   const est: CommuteEstimate = { km: Math.round(km * 10) / 10, byMethod };
-  cache.set(key, est);
+  cache.set(key, { est, ts: Date.now() });
   return est;
 }
 

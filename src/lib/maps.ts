@@ -104,6 +104,19 @@ export async function geocode(query: string, near?: LatLng | null): Promise<GeoP
   }
 }
 
+export async function reverseGeocodeRegion(point: LatLng): Promise<string | null> {
+  try {
+    const params = new URLSearchParams({ lat: String(point.lat), lng: String(point.lng) });
+    const res = await fetchWithTimeout(`${API_BASE}/api/reverse-geocode?${params.toString()}`, { headers: apiHeaders() });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const code = data?.result?.countryCode;
+    return typeof code === "string" ? code : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface LiveCommute {
   normalMin: number;
   liveMin: number;

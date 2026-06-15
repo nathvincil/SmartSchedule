@@ -259,7 +259,7 @@ async function runCourseSyllabusImport(opts: {
   }
 }
 
-/** Progress for background syllabus reads — shown in the Course Hub so the user can
+/** Progress for background syllabus reads — shown in the Workspace so the user can
  *  see/dismiss reads that are running or just finished (they keep going off-screen). */
 function CourseImportBanner({ imports, onDismiss }: { imports: CourseImportJob[]; onDismiss: (id: string) => void }) {
   const active = imports.filter((j) => !j.dismissed);
@@ -286,7 +286,7 @@ function CourseImportBanner({ imports, onDismiss }: { imports: CourseImportJob[]
             <span className="shrink-0 flex">{reading ? <Spinner size={14} /> : <Check size={15} />}</span>
             <span className="flex-1 min-w-0 truncate">
               {reading
-                ? `Reading ${j.courseLabel} in the background…`
+                ? `Reading ${j.courseLabel}…`
                 : error
                   ? `Couldn't read ${j.courseLabel} — saved for manual review.`
                   : `${j.courseLabel}: added ${count} item${count === 1 ? "" : "s"} to review.`}
@@ -391,7 +391,7 @@ export default function CourseHubScreen() {
       linkCourseItemEvents(item.id, [id]);
       created += 1;
     }
-    setNotice(created ? `Added ${created} course date${created === 1 ? "" : "s"} to Calendar.` : "Nothing new to add.");
+    setNotice(created ? `Added ${created} workspace date${created === 1 ? "" : "s"} to Calendar.` : "Nothing new to add.");
     haptics.success();
   };
 
@@ -411,7 +411,7 @@ export default function CourseHubScreen() {
   };
 
   const removeCourse = () => {
-    if (!selectedCourse || !confirm(`Delete ${courseLabel(selectedCourse)} from Course Hub? Calendar events stay, but course links are removed.`)) return;
+    if (!selectedCourse || !confirm(`Delete ${courseLabel(selectedCourse)} from Workspace? Calendar events stay, but workspace links are removed.`)) return;
     deleteCourse(selectedCourse.id);
     setSelectedCourseId(null);
     haptics.warning();
@@ -533,7 +533,7 @@ export default function CourseHubScreen() {
 
         <Section title="Next up">
           {nextItems.length === 0 ? (
-            <EmptyCard text="No upcoming course items yet. Add a source or create one manually." />
+            <EmptyCard text="No upcoming workspace items yet. Add a source or create one manually." />
           ) : (
             <div className="space-y-2.5">
               {nextItems.map((item) => (
@@ -616,7 +616,7 @@ export default function CourseHubScreen() {
 
         <Section title="Linked calendar events">
           {selectedEvents.length === 0 ? (
-            <EmptyCard text="Published course events and study sessions will appear here." />
+            <EmptyCard text="Published workspace events and study sessions will appear here." />
           ) : (
             <div className="space-y-2">
               {selectedEvents.slice().sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)).map((event) => (
@@ -651,7 +651,7 @@ export default function CourseHubScreen() {
 
         <Tap haptic="heavy" onClick={removeCourse} className="w-full py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-2 mb-2"
           style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}>
-          <Trash2 size={15} /> Delete course
+          <Trash2 size={15} /> Delete workspace
         </Tap>
 
         <CourseFormSheet open={courseSheetOpen} onClose={() => setCourseSheetOpen(false)} initial={editingCourse} onSave={saveCourse} />
@@ -668,14 +668,14 @@ export default function CourseHubScreen() {
             // Close immediately and read the syllabus in the background — the user can
             // keep using the app (or leave) while it works; results land as review drafts.
             setSourceOpen(false);
-            setNotice(`Reading ${courseLabelStr} in the background…`);
+            setNotice(`Reading ${courseLabelStr}…`);
             haptics.success();
             void runCourseSyllabusImport({
               jobId,
               courseId,
               sourceId,
               courseLabelStr,
-              fallbackTitle: source.fileName ? `Review ${source.fileName}` : "Review course source",
+              fallbackTitle: source.fileName ? `Review ${source.fileName}` : "Review workspace source",
               text,
               file,
             });
@@ -734,13 +734,13 @@ export default function CourseHubScreen() {
     <div className="px-5 space-y-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-[26px] font-bold tracking-tight">Course Hub</h1>
+          <h1 className="text-[26px] font-bold tracking-tight">Workspace</h1>
           <p className="text-[13px] mt-1 max-w-[34rem]" style={{ color: "var(--text-dim)" }}>
-            Import a school schedule and your courses build themselves — lectures, labs and tutorials grouped, no duplicates. Add syllabi for deadlines and study blocks.
+            Import a schedule or source material and build one organized workspace for classes, projects, deadlines, meetings, and study blocks.
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <Tap haptic="medium" onClick={() => { syncCoursesFromSchedule(); setNotice("Synced courses from your schedule."); haptics.success(); }}
+          <Tap haptic="medium" onClick={() => { syncCoursesFromSchedule(); setNotice("Synced workspace entries from your schedule."); haptics.success(); }}
             className="w-11 h-11 rounded-full glass flex items-center justify-center" aria-label="Sync from schedule">
             <RefreshCw size={18} color="var(--accent-soft)" />
           </Tap>
@@ -761,7 +761,7 @@ export default function CourseHubScreen() {
       <CourseImportBanner imports={courseImports} onDismiss={dismissCourseImport} />
 
       <div className="grid grid-cols-3 gap-2">
-        <Metric label="Courses" value={courses.length} />
+        <Metric label="Workspaces" value={courses.length} />
         <Metric label="Review" value={pendingCount} />
         <Metric label="Sources" value={courseSources.length} />
       </div>
@@ -771,11 +771,11 @@ export default function CourseHubScreen() {
           <div className="w-14 h-14 rounded-2xl mx-auto flex items-center justify-center mb-3" style={{ background: "var(--fill)" }}>
             <GraduationCap size={25} color="var(--accent-soft)" />
           </div>
-          <div className="text-[16px] font-bold">Build your first course</div>
+          <div className="text-[16px] font-bold">Build your first workspace</div>
           <div className="text-[12.5px] mt-1 mb-4" style={{ color: "var(--text-dim)" }}>
-            Add a class, attach a syllabus, review the extracted items, then publish what matters.
+            Add a class, project, or track, attach source material, review the extracted items, then publish what matters.
           </div>
-          <PrimaryButton onClick={openNewCourse}>Add course</PrimaryButton>
+          <PrimaryButton onClick={openNewCourse}>Add workspace</PrimaryButton>
         </div>
       ) : (
         <div className="space-y-3">
@@ -860,12 +860,12 @@ function CourseFormSheet({
 
   const disabled = !name.trim() && !code.trim();
   return (
-    <Sheet open={open} onClose={onClose} title={initial ? "Edit course" : "New course"}>
+    <Sheet open={open} onClose={onClose} title={initial ? "Edit workspace" : "New workspace"}>
       <div className="space-y-4 pb-2">
         <div className="grid grid-cols-1 gap-3">
-          <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Course code, ex. COEN 244" className="course-input" />
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Course name" className="course-input" />
-          <input value={term} onChange={(e) => setTerm(e.target.value)} placeholder="Term, ex. Winter 2026" className="course-input" />
+          <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Short label, ex. COEN 244 or Client A" className="course-input" />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Workspace name" className="course-input" />
+          <input value={term} onChange={(e) => setTerm(e.target.value)} placeholder="Season, timeframe, or year" className="course-input" />
         </div>
         <div>
           <div className="course-label">Color</div>
@@ -905,7 +905,7 @@ function CourseFormSheet({
           instructor: instructor.trim() || undefined,
           location: location.trim() || undefined,
         })}>
-          {initial ? "Save course" : "Create course"}
+          {initial ? "Save workspace" : "Create workspace"}
         </PrimaryButton>
       </div>
       <CourseStyles />
@@ -990,17 +990,17 @@ function SourceSheet({
         <textarea
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Or paste syllabus text — deadlines, exams, grading, office hours, readings…"
+          placeholder="Or paste source text — deadlines, exams, grading, office hours, readings, project notes…"
           rows={7}
           className="course-input resize-none"
         />
         <PrimaryButton disabled={!canSubmit || busy} loading={busy} onClick={submit}>
           <span className="inline-flex items-center justify-center gap-2">
-            {busy ? <><Spinner size={15} /> Reading syllabus…</> : <><FileText size={15} /> Read my syllabus</>}
+            {busy ? <><Spinner size={15} /> Reading source…</> : <><FileText size={15} /> Read my source</>}
           </span>
         </PrimaryButton>
         <div className="text-[11.5px] text-center" style={{ color: "var(--text-dim)" }}>
-          The planner finds dates, exams and study load, then organizes them for you.
+          The planner finds dates, deadlines and workload, then organizes them for you.
         </div>
       </div>
       <CourseStyles />
@@ -1043,7 +1043,7 @@ function CourseItemSheet({
   }, [open, item]);
 
   return (
-    <Sheet open={open} onClose={onClose} title="Edit course item">
+    <Sheet open={open} onClose={onClose} title="Edit workspace item">
       <div className="space-y-4 pb-2">
         <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(102px, 1fr))" }}>
           {ITEM_TYPES.map((it) => <Chip key={it} active={type === it} onClick={() => setType(it)}>{labelForItemType(it)}</Chip>)}

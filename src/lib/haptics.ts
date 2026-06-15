@@ -8,6 +8,27 @@ import { Capacitor } from "@capacitor/core";
 let _haptics: typeof import("@capacitor/haptics") | null = null;
 let _loading: Promise<void> | null = null;
 const native = Capacitor?.isNativePlatform?.() ?? false;
+const USER_GESTURE_HAPTIC_WINDOW_MS = 1800;
+let lastUserGestureAt = 0;
+let gestureListenersAttached = false;
+
+function markUserGesture() {
+  lastUserGestureAt = Date.now();
+}
+
+function attachGestureListeners() {
+  if (gestureListenersAttached || typeof window === "undefined") return;
+  gestureListenersAttached = true;
+  const opts: AddEventListenerOptions = { capture: true, passive: true };
+  for (const event of ["pointerdown", "touchstart", "mousedown", "click", "keydown"]) {
+    window.addEventListener(event, markUserGesture, opts);
+  }
+}
+
+function canBuzz() {
+  attachGestureListeners();
+  return Date.now() - lastUserGestureAt <= USER_GESTURE_HAPTIC_WINDOW_MS;
+}
 
 async function load() {
   if (_haptics || !native) return;
@@ -27,6 +48,7 @@ type Style = "light" | "medium" | "heavy";
 
 export const haptics = {
   async impact(style: Style = "light") {
+    if (!canBuzz()) return;
     if (native) {
       await load();
       const { Haptics, ImpactStyle } = _haptics!;
@@ -37,6 +59,7 @@ export const haptics = {
     }
   },
   async selection() {
+    if (!canBuzz()) return;
     if (native) {
       await load();
       _haptics!.Haptics.selectionStart().catch(() => {});
@@ -47,6 +70,7 @@ export const haptics = {
     }
   },
   async success() {
+    if (!canBuzz()) return;
     if (native) {
       await load();
       const { Haptics, NotificationType } = _haptics!;
@@ -56,6 +80,7 @@ export const haptics = {
     }
   },
   async warning() {
+    if (!canBuzz()) return;
     if (native) {
       await load();
       const { Haptics, NotificationType } = _haptics!;
@@ -65,6 +90,7 @@ export const haptics = {
     }
   },
   async error() {
+    if (!canBuzz()) return;
     if (native) {
       await load();
       const { Haptics, NotificationType } = _haptics!;
@@ -74,3 +100,5 @@ export const haptics = {
     }
   },
 };
+
+attachGestureListeners();

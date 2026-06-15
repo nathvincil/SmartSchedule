@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import dayjs from "dayjs";
-import { sanitizeEventDraft, sanitizeStoredEvents } from "./eventSanitize";
+import { sanitizeEventDraft, repairEventCollection, type EventRepairResult } from "./eventSanitize";
 import type {
   SchedEvent,
   Goals,
@@ -29,10 +29,11 @@ import type {
   CourseItem,
   CourseItemStatus,
   CourseComponent,
+  CalMatch,
 } from "./types";
 import { accentUnlocked, type Tier, type Accent } from "./tiers";
 import { detectLang, type Lang } from "./i18n";
-import { DEFAULT_INVESTMENT_PROFILE } from "./finance";
+import { DEFAULT_INVESTMENT_PROFILE, clampPayCut, safeNonNegative } from "./finance";
 import type { ImportJob, ImportJobMeta, CourseImportJob } from "./importJob";
 import { deriveCourseGroups, inferTerm, pickCourseColor } from "./courseSync";
 import type { StoreEntitlement } from "./billing";
@@ -41,6 +42,10 @@ import type { RetentionProgress } from "./retention";
 const MAX_IMPORT_JOBS = 12;
 const IMPORT_STALE_MS = 12 * 60 * 60 * 1000;
 const MAX_CHAT_MESSAGES = 60; // assistant thread cap (well beyond "last 5 exchanges")
+const EXPENSE_CATEGORIES = new Set(["food", "groceries", "coffee", "transport", "housing", "bills", "subscription", "shopping", "entertainment", "health", "school", "fun", "other"]);
+const INCOME_CATEGORIES = new Set(["wage", "tips", "bonus", "commission", "refund", "sale", "gift", "other"]);
+const RECURRING_OPTIONS = new Set(["none", "daily", "weekly", "biweekly", "monthly"]);
+const DEBT_KINDS = new Set(["credit_card", "line_of_credit", "loan", "friend", "other"]);
 
 function uid() {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
@@ -48,6 +53,75 @@ function uid() {
 
 function uniq<T>(values: T[]): T[] {
   return Array.from(new Set(values));
+}
+
+function roundMoney(n: number) {
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
+function clampPercent(n: number | null | undefined) {
+  return Math.max(0, Math.min(100, safeNonNegative(n)));
+}
+
+function clampYears(n: number | null | undefined) {
+  return Math.max(0, Math.min(80, safeNonNegative(n)));
+}
+
+function sanitizeExpense(e: Expense): Expense {
+  const flow = e.flow === "income" ? "income" : "expense";
+  const validCats = flow === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+  const fallbackCategory = flow === "income" ? "wage" : "other";
+  const date = dayjs(e.date).isValid() ? dayjs(e.date).format("YYYY-MM-DD") : dayjs().format("YYYY-MM-DD");
+  const recurring = RECURRING_OPTIONS.has(e.recurring || "none") ? e.recurring || "none" : "none";
+  return {
+    ...e,
+    title: e.title?.trim() || (flow === "income" ? "Income" : "Expense"),
+    amount: roundMoney(safeNonNegative(e.amount)),
+    category: (validCats.has(String(e.category)) ? e.category : fallbackCategory) as Expense["category"],
+    date,
+    recurring,
+    flow,
+  };
+}
+
+function sanitizeDebt(d: Debt): Debt {
+  return {
+    ...d,
+    kind: (DEBT_KINDS.has(d.kind) ? d.kind : "other") as Debt["kind"],
+    name: d.name?.trim() || "Debt",
+    balance: roundMoney(safeNonNegative(d.balance)),
+    apr: d.apr == null ? undefined : roundMoney(Math.min(100, safeNonNegative(d.apr))),
+    minPayment: d.minPayment == null ? undefined : roundMoney(safeNonNegative(d.minPayment)),
+    monthlyBudget: d.monthlyBudget == null ? undefined : roundMoney(safeNonNegative(d.monthlyBudget)),
+    createdAt: Number.isFinite(d.createdAt) ? d.createdAt : Date.now(),
+    updatedAt: Number.isFinite(d.updatedAt) ? d.updatedAt : Date.now(),
+  };
+}
+
+function normalizeInvestmentProfile(profile: InvestmentProfile): InvestmentProfile {
+  const payRegion = ["auto", "quebec", "canada", "us", "other"].includes(profile.payRegion || "auto") ? profile.payRegion || "auto" : "auto";
+  const workProfiles = (profile.workProfiles || []).map((job, i) => ({
+    ...job,
+    id: job.id || uid(),
+    name: job.name?.trim() || `Job ${i + 1}`,
+    color: job.color || "#5b8cff",
+    wage: job.wage == null ? undefined : roundMoney(safeNonNegative(job.wage)),
+    sourceLabels: uniq((job.sourceLabels || []).map((label) => label.trim()).filter(Boolean)),
+    active: job.active !== false,
+  }));
+  return {
+    ...DEFAULT_INVESTMENT_PROFILE,
+    ...profile,
+    currentWealth: roundMoney(safeNonNegative(profile.currentWealth)),
+    payRegion,
+    customPayCutPct: profile.customPayCutPct == null ? undefined : roundMoney(clampPayCut(profile.customPayCutPct)),
+    payImportLabels: uniq((profile.payImportLabels || []).map((label) => label.trim()).filter(Boolean)),
+    workProfiles,
+    investPayPct: roundMoney(clampPercent(profile.investPayPct)),
+    investCommissionPct: roundMoney(clampPercent(profile.investCommissionPct)),
+    annualReturnPct: roundMoney(clampPercent(profile.annualReturnPct)),
+    years: roundMoney(clampYears(profile.years)),
+  };
 }
 
 /** Event ids created by assistant batches (chat / game plan / check-in) — the link
@@ -86,6 +160,8 @@ interface State {
   courseSources: CourseSource[];
   courseItems: CourseItem[];
   courseImports: CourseImportJob[]; // background syllabus reads in progress / recently done
+  pendingCalMatches: CalMatch[]; // calendar-sync look-alikes awaiting a merge decision (transient)
+  dismissedMatchKeys: string[]; // pairKeys the user chose to keep separate (transient)
   // preferences
   tier: Tier;
   language: Lang;
@@ -135,12 +211,15 @@ interface State {
   addCourseImport: (meta: { courseId: string; courseLabel: string }) => string;
   updateCourseImport: (id: string, patch: Partial<CourseImportJob>) => void;
   dismissCourseImport: (id: string) => void;
+  addCalMatches: (matches: CalMatch[]) => void;
+  resolveCalMatch: (id: string, keep: "mine" | "theirs" | "both") => void;
+  dedupeContentEvents: () => void;
   markCourseItems: (ids: string[], status: CourseItemStatus) => void;
   linkCourseItemEvents: (itemId: string, eventIds: string[]) => void;
   syncCoursesFromSchedule: () => void; // auto-derive/link courses from school events
 
   updateEvent: (id: string, patch: Partial<SchedEvent>) => void;
-  deleteEvent: (id: string) => void;
+  deleteEvent: (id: string, opts?: { localOnly?: boolean }) => void;
   deleteEventsByImportJob: (jobId: string, fallbackLabel?: string) => void;
   deleteEventsByImportLabel: (label: string) => void;
   addDebt: (d: Omit<Debt, "id" | "createdAt" | "updatedAt">) => string;
@@ -154,6 +233,10 @@ interface State {
   deleteUserGoal: (id: string) => void;
   contributeToGoal: (id: string, amount: number) => void;
   setTier: (t: Tier) => void;
+  /** Review/promo access grant — unlocks all features (and admin powers) for a window.
+   *  Reverts to the prior tier on expiry. */
+  promo: { until: number; priorTier: Tier } | null;
+  applyPromoGrant: (days: number) => void;
   applyStoreEntitlement: (entitlement: StoreEntitlement) => void;
   subscribe: (tier: "plus" | "pro", interval: BillingInterval) => void;
   changeInterval: (interval: BillingInterval) => void;
@@ -234,6 +317,16 @@ function normalizeFeaturePrompts(value: unknown): Record<string, boolean> {
 function normalizeTier(value: unknown): Tier {
   return typeof value === "string" && VALID_TIERS.has(value as Tier) ? (value as Tier) : "free";
 }
+
+function tierFromPersistedAccess(p: Partial<State>, fallback: Tier): Tier {
+  const base = normalizeTier(p.tier ?? fallback);
+  const now = Date.now();
+  if (p.promo && typeof p.promo.until === "number" && now < p.promo.until) return "pro";
+  const sub = p.subscription;
+  if (sub?.status === "active" && sub.renewsAt > now) return normalizeTier(sub.tier);
+  return base;
+}
+
 const DEFAULT_BOTTOM_TABS: BottomDockTab[] = ["home", "calendar", "assistant"];
 const VALID_BOTTOM_TABS = new Set<BottomDockTab>(["home", "calendar", "courses", "money", "assistant"]);
 
@@ -244,7 +337,7 @@ function sanitizeBottomTabs(ids?: BottomDockTab[] | string[]): BottomDockTab[] {
   return [...uniqTabs, ...required].slice(0, 5);
 }
 
-const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "date", "start", "end", "location", "notes", "cancelled"];
+const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "date", "start", "end", "allDay", "reminder", "location", "notes", "cancelled", "priority", "tags"];
 
 function eventPatchMarksDeviceDirty(event: SchedEvent, patch: Partial<SchedEvent>): boolean {
   if (!(event.extId || Object.keys(event.deviceSyncIds || {}).length)) return false;
@@ -256,6 +349,85 @@ function entitlementPatch(tier: Tier, accent: Accent): Partial<State> {
   const patch: Partial<State> = {};
   if (!accentUnlocked(accent, tier)) patch.accent = "default";
   return patch;
+}
+
+function hasCalendarLink(e: SchedEvent): boolean {
+  return !!e.extId || Object.keys(e.deviceSyncIds || {}).length > 0 || !!e.deviceDirty;
+}
+
+function calendarLinkKeys(e: SchedEvent): string[] {
+  return [e.extId, ...Object.values(e.deviceSyncIds || {})].filter(Boolean) as string[];
+}
+
+function calendarLinkClaimedByOther(events: SchedEvent[], event: SchedEvent): boolean {
+  const keys = new Set(calendarLinkKeys(event));
+  if (!keys.size) return false;
+  return events.some((other) => other.id !== event.id && calendarLinkKeys(other).some((key) => keys.has(key)));
+}
+
+function shouldTombstoneForDeviceDelete(events: SchedEvent[], event: SchedEvent, opts?: { localOnly?: boolean }): boolean {
+  return !opts?.localOnly && hasCalendarLink(event) && !calendarLinkClaimedByOther(events, event);
+}
+
+function deviceDeleteTombstone(event: SchedEvent): SchedEvent {
+  return {
+    ...event,
+    cancelled: true,
+    done: false,
+    deviceDirty: true,
+    deviceDeletePending: true,
+  };
+}
+
+function isPureDeviceCalendarMirror(e: SchedEvent): boolean {
+  return (e.origin === "device" || e.importLabel === "Device calendar") && !e.deviceDirty;
+}
+
+function detachCalendarEvent(e: SchedEvent): SchedEvent {
+  const { extId: _extId, deviceSyncIds: _deviceSyncIds, deviceDirty: _deviceDirty, deviceDeletePending: _deviceDeletePending, origin: _origin, ...rest } = e;
+  if (rest.importLabel === "Device calendar") rest.importLabel = undefined;
+  return rest as SchedEvent;
+}
+
+function rewireEventLinks(links: EventLink[], repair: EventRepairResult, extraRemoved: Set<string> = new Set()): EventLink[] {
+  if (!links.length && !repair.removedIds.length && !extraRemoved.size) return links;
+  const removed = new Set([...repair.removedIds, ...extraRemoved]);
+  const seen = new Set<string>();
+  const out: EventLink[] = [];
+  for (const link of links) {
+    const dependentId = repair.mergedInto[link.dependentId] || link.dependentId;
+    const prerequisiteId = repair.mergedInto[link.prerequisiteId] || link.prerequisiteId;
+    if ((removed.has(link.dependentId) && !repair.mergedInto[link.dependentId]) || (removed.has(link.prerequisiteId) && !repair.mergedInto[link.prerequisiteId])) continue;
+    if (dependentId === prerequisiteId) continue;
+    const key = `${dependentId}|${prerequisiteId}|${link.kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...link, dependentId, prerequisiteId });
+  }
+  return out;
+}
+
+function lockedFeaturePatch(tier: Tier, s: State): Partial<State> {
+  if (tier !== "free") return {};
+  const dropped = new Set<string>();
+  const repaired = repairEventCollection(s.events.flatMap((event) => {
+    if (isPureDeviceCalendarMirror(event)) {
+      dropped.add(event.id);
+      return [];
+    }
+    return hasCalendarLink(event) || event.origin === "device" ? [detachCalendarEvent(event)] : [event];
+  }));
+  const patch: Partial<State> = {
+    calendarSync: { ...s.calendarSync, enabled: false, lastSync: null },
+    pendingCalMatches: [],
+    events: repaired.events,
+    links: rewireEventLinks(s.links, repaired, dropped),
+  };
+  return patch;
+}
+
+function tierStatePatch(tier: Tier, s: State): Partial<State> {
+  return { ...entitlementPatch(tier, s.accent), ...lockedFeaturePatch(tier, s) };
 }
 
 function normalizeGoals(goals?: Partial<Goals>): Goals {
@@ -300,7 +472,10 @@ export const useStore = create<State>()(
       courseSources: [],
       courseItems: [],
       courseImports: [],
+      pendingCalMatches: [],
+      dismissedMatchKeys: [],
       tier: "free",
+      promo: null,
       language: detectLang(),
       themeMode: "dark",
       accent: "default",
@@ -313,7 +488,7 @@ export const useStore = create<State>()(
       checkIns: [],
       chatMessages: [],
       subscription: null,
-      notifPrefs: { enabled: false, eventReminders: true, leadMinutes: 30, dailyCheckin: true, checkinHour: 20, morningSummary: false, summaryHour: 7 },
+      notifPrefs: { enabled: false, eventReminders: true, leadMinutes: 30, dailyCheckin: true, checkinHour: 20, morningSummary: false, summaryHour: 7, predayReminders: true, predayHour: 20 },
       calendarSync: { enabled: false, auto: true, lastSync: null },
       investmentProfile: DEFAULT_INVESTMENT_PROFILE,
       featurePrompts: {},
@@ -340,7 +515,10 @@ export const useStore = create<State>()(
         return id;
       },
       addEvents: (es) =>
-        set((s) => ({ events: [...s.events, ...es.map((e) => ({ ...sanitizeEventDraft(e), id: uid() }))] })),
+        set((s) => {
+          const repaired = repairEventCollection([...s.events, ...es.map((e) => ({ ...sanitizeEventDraft(e), id: uid() }))]);
+          return { events: repaired.events, links: rewireEventLinks(s.links, repaired) };
+        }),
       addImportJob: (meta) => {
         const id = uid();
         const job: ImportJob = { ...meta, id, createdAt: Date.now(), status: "uploading" };
@@ -429,6 +607,38 @@ export const useStore = create<State>()(
         set((s) => ({ courseImports: s.courseImports.map((j) => (j.id === id ? { ...j, ...patch } : j)) })),
       dismissCourseImport: (id) =>
         set((s) => ({ courseImports: s.courseImports.map((j) => (j.id === id ? { ...j, dismissed: true } : j)) })),
+      addCalMatches: (matches) =>
+        set((s) => {
+          const known = new Set(s.pendingCalMatches.map((m) => m.pairKey));
+          const fresh = matches.filter((m) => !known.has(m.pairKey) && !s.dismissedMatchKeys.includes(m.pairKey));
+          return fresh.length ? { pendingCalMatches: [...s.pendingCalMatches, ...fresh] } : s;
+        }),
+      resolveCalMatch: (id, keep) =>
+        set((s) => {
+          const match = s.pendingCalMatches.find((m) => m.id === id);
+          if (!match) return s;
+          let events = s.events;
+          if (keep === "mine") {
+            // adopt the calendar link onto the user's event, drop the pulled duplicate,
+            // and flag it dirty so the next push overwrites the calendar copy with theirs.
+            events = events
+              .filter((e) => e.id !== match.deviceEventId)
+              .map((e) => (e.id === match.localId ? { ...e, extId: match.deviceKey, origin: undefined, deviceDirty: true } : e));
+          } else if (keep === "theirs") {
+            // keep the calendar version, remove the user's near-duplicate.
+            events = events.filter((e) => e.id !== match.localId);
+          }
+          return {
+            events,
+            pendingCalMatches: s.pendingCalMatches.filter((m) => m.id !== id),
+            dismissedMatchKeys: [...new Set([...s.dismissedMatchKeys, match.pairKey])].slice(-200),
+          };
+        }),
+      dedupeContentEvents: () =>
+        set((s) => {
+          const repaired = repairEventCollection(s.events);
+          return repaired.changed ? { events: repaired.events, links: rewireEventLinks(s.links, repaired) } : s;
+        }),
       deleteCourseItem: (id) =>
         set((s) => ({
           courseItems: s.courseItems.filter((item) => item.id !== id),
@@ -490,16 +700,22 @@ export const useStore = create<State>()(
             return { ...e, ...patch, deviceDirty };
           }),
         })),
-      deleteEvent: (id) =>
+      deleteEvent: (id, opts) =>
         set((s) => ({
-          events: s.events.filter((e) => e.id !== id),
+          events: s.events.flatMap((e) => {
+            if (e.id !== id) return [e];
+            return shouldTombstoneForDeviceDelete(s.events, e, opts) ? [deviceDeleteTombstone(e)] : [];
+          }),
           links: s.links.filter((l) => l.dependentId !== id && l.prerequisiteId !== id),
         })),
       deleteEventsByImportJob: (jobId, fallbackLabel) =>
         set((s) => {
           const ids = new Set(s.events.filter((e) => e.importJobId === jobId || (!e.importJobId && !!fallbackLabel && e.importLabel === fallbackLabel)).map((e) => e.id));
           return {
-            events: s.events.filter((e) => !ids.has(e.id)),
+            events: s.events.flatMap((e) => {
+              if (!ids.has(e.id)) return [e];
+              return shouldTombstoneForDeviceDelete(s.events, e) ? [deviceDeleteTombstone(e)] : [];
+            }),
             links: s.links.filter((l) => !ids.has(l.dependentId) && !ids.has(l.prerequisiteId)),
           };
         }),
@@ -507,26 +723,29 @@ export const useStore = create<State>()(
         set((s) => {
           const ids = new Set(s.events.filter((e) => e.importLabel === label).map((e) => e.id));
           return {
-            events: s.events.filter((e) => e.importLabel !== label),
+            events: s.events.flatMap((e) => {
+              if (e.importLabel !== label) return [e];
+              return shouldTombstoneForDeviceDelete(s.events, e) ? [deviceDeleteTombstone(e)] : [];
+            }),
             links: s.links.filter((l) => !ids.has(l.dependentId) && !ids.has(l.prerequisiteId)),
           };
         }),
       addDebt: (d) => {
         const id = uid();
         const now = Date.now();
-        set((s) => ({ debts: [{ ...d, id, createdAt: now, updatedAt: now }, ...s.debts] }));
+        set((s) => ({ debts: [sanitizeDebt({ ...d, id, createdAt: now, updatedAt: now }), ...s.debts] }));
         return id;
       },
       updateDebt: (id, patch) =>
-        set((s) => ({ debts: s.debts.map((d) => (d.id === id ? { ...d, ...patch, updatedAt: Date.now() } : d)) })),
+        set((s) => ({ debts: s.debts.map((d) => (d.id === id ? sanitizeDebt({ ...d, ...patch, updatedAt: Date.now() }) : d)) })),
       deleteDebt: (id) => set((s) => ({ debts: s.debts.filter((d) => d.id !== id) })),
       addExpense: (e) => {
         const id = uid();
-        set((s) => ({ expenses: [{ ...e, id }, ...s.expenses] }));
+        set((s) => ({ expenses: [sanitizeExpense({ ...e, id }), ...s.expenses] }));
         return id;
       },
       updateExpense: (id, patch) =>
-        set((s) => ({ expenses: s.expenses.map((e) => (e.id === id ? { ...e, ...patch } : e)) })),
+        set((s) => ({ expenses: s.expenses.map((e) => (e.id === id ? sanitizeExpense({ ...e, ...patch }) : e)) })),
       deleteExpense: (id) => set((s) => ({ expenses: s.expenses.filter((e) => e.id !== id) })),
       addUserGoal: (g) => {
         const id = uid();
@@ -539,11 +758,42 @@ export const useStore = create<State>()(
       contributeToGoal: (id, amount) =>
         set((s) => ({ userGoals: s.userGoals.map((g) => (g.id === id ? { ...g, savedAmount: Math.max(0, (g.savedAmount || 0) + amount) } : g)) })),
 
-      setTier: (t) => set((s) => ({ tier: t, ...entitlementPatch(t, s.accent) })),
+      setTier: (t) =>
+        set((s) => {
+          if (t === "free") return { tier: "free", subscription: null, promo: null, ...tierStatePatch("free", s) };
+          const startedAt = s.subscription?.tier === t ? s.subscription.startedAt : Date.now();
+          const interval = s.subscription?.interval || "monthly";
+          const renewsAt = dayjs(startedAt).add(1, "year").valueOf();
+          return {
+            tier: t,
+            subscription: { tier: t, interval, startedAt, renewsAt, status: "active", source: "debug" },
+            ...tierStatePatch(t, s),
+          };
+        }),
+      applyPromoGrant: (days) =>
+        set((s) => {
+          const until = Date.now() + Math.max(1, days) * 86_400_000;
+          // Remember the tier to fall back to, unless we're already on an active grant.
+          const priorTier = s.promo ? s.promo.priorTier : s.tier;
+          return {
+            promo: { until, priorTier },
+            tier: "pro",
+            subscription: { tier: "pro", interval: s.subscription?.interval || "monthly", startedAt: Date.now(), renewsAt: until, status: "active", source: "promo" },
+            ...tierStatePatch("pro", s),
+          };
+        }),
       applyStoreEntitlement: (entitlement) =>
         set((s) => {
           if (entitlement.tier === "free") {
-            return { tier: "free", subscription: null, ...entitlementPatch("free", s.accent) };
+            const now = Date.now();
+            const promoActive = !!s.promo && now < s.promo.until;
+            const localOverrideActive =
+              !!s.subscription &&
+              s.subscription.status === "active" &&
+              s.subscription.renewsAt > now &&
+              (s.subscription.source === "debug" || s.subscription.source === "promo");
+            if (promoActive || localOverrideActive) return s;
+            return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
           }
           const product = entitlement.productIdentifier?.toLowerCase() || "";
           const interval: BillingInterval =
@@ -555,14 +805,14 @@ export const useStore = create<State>()(
             : s.subscription?.renewsAt || fallbackRenewsAt;
           return {
             tier: entitlement.tier,
-            subscription: { tier: entitlement.tier, interval, startedAt, renewsAt, status: "active" },
-            ...entitlementPatch(entitlement.tier, s.accent),
+            subscription: { tier: entitlement.tier, interval, startedAt, renewsAt, status: "active", source: "store" },
+            ...tierStatePatch(entitlement.tier, s),
           };
         }),
       subscribe: (tier, interval) => {
         const startedAt = Date.now();
         const renewsAt = dayjs(startedAt).add(7, "day").valueOf();
-        set((s) => ({ tier, subscription: { tier, interval, startedAt, renewsAt, status: "active" }, ...entitlementPatch(tier, s.accent) }));
+        set((s) => ({ tier, subscription: { tier, interval, startedAt, renewsAt, status: "active", source: "simulated" }, ...tierStatePatch(tier, s) }));
       },
       changeInterval: (interval) =>
         set((s) => {
@@ -579,13 +829,20 @@ export const useStore = create<State>()(
           subscription: s.subscription
             ? { ...s.subscription, status: "cancelled", cancelledAt: Date.now(), cancelReason: reason?.trim() || undefined }
             : null,
-          ...entitlementPatch("free", s.accent),
+          ...tierStatePatch("free", s),
         })),
       reconcileBilling: () =>
         set((s) => {
+          const now = Date.now();
+          // Expire a review/promo grant: fall back to the tier the user had before it,
+          // unless a real subscription has since taken over.
+          if (s.promo && now > s.promo.until) {
+            const promoSub = s.subscription?.source === "promo" ? null : s.subscription;
+            const fallback: Tier = promoSub?.status === "active" ? s.tier : s.promo.priorTier;
+            return { promo: null, subscription: promoSub, tier: fallback, ...tierStatePatch(fallback, s) };
+          }
           const sub = s.subscription;
           if (!sub) return s;
-          const now = Date.now();
           if (sub.status === "active") {
             // simulate recurring charges: roll the renewal date forward past now
             let renewsAt = sub.renewsAt;
@@ -595,13 +852,13 @@ export const useStore = create<State>()(
             return renewsAt !== sub.renewsAt ? { subscription: { ...sub, renewsAt } } : s;
           }
           // cancelled → downgrade once the paid period ends
-          if (now >= sub.renewsAt) return { tier: "free", subscription: null, ...entitlementPatch("free", s.accent) };
+          if (now >= sub.renewsAt) return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
           return s;
         }),
       setNotifPrefs: (p) => set((s) => ({ notifPrefs: { ...s.notifPrefs, ...p } })),
       setCalendarSync: (p) => set((s) => ({ calendarSync: { ...s.calendarSync, ...p } })),
       setInvestmentProfile: (p) =>
-        set((s) => ({ investmentProfile: { ...s.investmentProfile, ...p, updatedAt: Date.now() } })),
+        set((s) => ({ investmentProfile: normalizeInvestmentProfile({ ...s.investmentProfile, ...p, updatedAt: Date.now() }) })),
       dismissFeaturePrompt: (key) =>
         set((s) => ({ featurePrompts: { ...normalizeFeaturePrompts(s.featurePrompts), [key]: true } })),
       markRetentionAction: (id) =>
@@ -690,15 +947,23 @@ export const useStore = create<State>()(
         for (const d of affected) beforeByDate[d] = events.filter((e) => e.date === d).map((e) => ({ ...e }));
 
         for (const ch of changes) {
-          if (ch.type === "add") { const nid = uid(); events.push({ ...ch.event, id: nid }); addedIds.push(nid); aiAddedIds.add(nid); }
+          if (ch.type === "add") { const nid = uid(); events.push({ ...sanitizeEventDraft(ch.event), id: nid }); addedIds.push(nid); aiAddedIds.add(nid); }
           else if (ch.type === "edit") events = events.map((e) => (e.id === ch.id ? { ...e, ...ch.patch } : e));
-          else if (ch.type === "delete") events = events.filter((e) => e.id !== ch.id);
+          else if (ch.type === "delete") {
+            const target = events.find((e) => e.id === ch.id);
+            events = events.flatMap((e) => {
+              if (e.id !== ch.id) return [e];
+              return target && shouldTombstoneForDeviceDelete(events, target) ? [deviceDeleteTombstone(e)] : [];
+            });
+          }
         }
+        const repaired = repairEventCollection(events);
+        events = repaired.events;
         const afterByDate: Record<string, SchedEvent[]> = {};
         for (const d of affected) afterByDate[d] = events.filter((e) => e.date === d).map((e) => ({ ...e }));
 
         const cs: ChangeSet = { id: uid(), ts: Date.now(), label, affectedDates: [...affected].sort(), beforeByDate, afterByDate, before, addedIds };
-        set({ events, history: [cs, ...state.history].slice(0, 20) });
+        set({ events, links: rewireEventLinks(state.links, repaired), history: [cs, ...state.history].slice(0, 20) });
         return cs;
       },
       undoChangeSet: (id) =>
@@ -763,7 +1028,10 @@ export const useStore = create<State>()(
       partialize: (s) => {
         // courseImports is in-flight progress, not data — never persist it, so a
         // "reading" job whose promise died on app-close doesn't restore as stuck.
-        const { mapsSheetLocation, retentionLaunchActionId, courseImports, ...rest } = s;
+        // dismissedMatchKeys IS persisted (below) — once a user merges two events or
+        // chooses to keep them separate, that decision must survive an app restart, or
+        // the same pair gets re-flagged as a duplicate to fix again on the next launch.
+        const { mapsSheetLocation, retentionLaunchActionId, courseImports, pendingCalMatches, ...rest } = s;
         // only persist settled assistant turns (drop in-flight/empty bubbles, cap length)
         const chatMessages = rest.chatMessages
           .filter((m) => !m.pending && m.text.trim())
@@ -779,6 +1047,25 @@ export const useStore = create<State>()(
           : current.widgetOrder;
         // If onboarding finished before persist rehydrated, keep the live session — never revert onboarded.
         const preferLiveOnboarding = current.onboarded && !p.onboarded;
+        const tier = tierFromPersistedAccess(p, current.tier);
+        let links = asArray<EventLink>(p.links ?? current.links);
+        const initialRepair = repairEventCollection(asArray<SchedEvent>(p.events).length ? (p.events as SchedEvent[]) : current.events);
+        let events = initialRepair.events;
+        links = rewireEventLinks(links, initialRepair);
+        let calendarSync = { ...current.calendarSync, ...(p.calendarSync || {}) };
+        if (tier === "free") {
+          const dropped = new Set<string>();
+          const tierRepair = repairEventCollection(events.flatMap((event) => {
+            if (isPureDeviceCalendarMirror(event)) {
+              dropped.add(event.id);
+              return [];
+            }
+            return hasCalendarLink(event) || event.origin === "device" ? [detachCalendarEvent(event)] : [event];
+          }));
+          events = tierRepair.events;
+          links = rewireEventLinks(links, tierRepair, dropped);
+          calendarSync = { ...calendarSync, enabled: false, lastSync: null };
+        }
         return {
           ...current,
           ...p,
@@ -797,24 +1084,28 @@ export const useStore = create<State>()(
               }),
           goals: normalizeGoals(preferLiveOnboarding ? current.goals : { ...current.goals, ...(p.goals || {}) }),
           areas: normalizeAreas(preferLiveOnboarding ? current.areas : p.areas ?? current.areas),
-          events: sanitizeStoredEvents(asArray<SchedEvent>(p.events).length ? (p.events as SchedEvent[]) : current.events),
+          events,
+          // resolved-duplicate decisions persist; pendingCalMatches stays transient (re-derived each sync)
+          dismissedMatchKeys: asArray<string>(p.dismissedMatchKeys ?? current.dismissedMatchKeys).slice(-200),
+          pendingCalMatches: [],
           checkIns: asArray(p.checkIns ?? current.checkIns),
           importJobs: asArray(p.importJobs ?? current.importJobs),
           comments: asArray(p.comments ?? current.comments),
-          expenses: asArray(p.expenses ?? current.expenses),
-          debts: asArray(p.debts ?? current.debts),
+          expenses: asArray<Expense>(p.expenses ?? current.expenses).map(sanitizeExpense),
+          debts: asArray<Debt>(p.debts ?? current.debts).map(sanitizeDebt),
           userGoals: asArray(p.userGoals ?? current.userGoals),
-          links: asArray(p.links ?? current.links),
+          links,
           history: asArray(p.history ?? current.history),
           courses: asArray(p.courses ?? current.courses),
           courseSources: asArray(p.courseSources ?? current.courseSources),
           courseItems: asArray(p.courseItems ?? current.courseItems),
-          tier: normalizeTier(p.tier ?? current.tier),
+          tier,
           userProfile: normalizeUserProfile(preferLiveOnboarding ? current.userProfile : p.userProfile ?? current.userProfile),
           featurePrompts: normalizeFeaturePrompts(p.featurePrompts ?? current.featurePrompts),
-          investmentProfile: { ...DEFAULT_INVESTMENT_PROFILE, ...current.investmentProfile, ...(p.investmentProfile || {}) },
+          investmentProfile: normalizeInvestmentProfile({ ...DEFAULT_INVESTMENT_PROFILE, ...current.investmentProfile, ...(p.investmentProfile || {}) }),
           widgetOrder,
           bottomTabs: sanitizeBottomTabs(p.bottomTabs as BottomDockTab[] | undefined),
+          calendarSync,
           retentionLaunchActionId: null,
           retention: normalizeRetention(p.retention),
           chatMessages,

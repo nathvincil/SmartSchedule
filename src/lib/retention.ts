@@ -2,8 +2,9 @@ import dayjs from "dayjs";
 import type { Category, CheckIn, Goals, Persona, SchedEvent } from "./types";
 import type { ImportJob } from "./importJob";
 import type { WeekMetrics } from "./diagnostics";
-import { expandEvents, fromMin, minutes, overlapMinutes, toMin } from "./date";
+import { expandEvents, fmtTime, fromMin, isTimedEvent, minutes, overlapMinutes, toMin } from "./date";
 import { compareEventTimes } from "./eventSanitize";
+import { isDuplicateLikeEvent } from "./eventIdentity";
 import { bufferTitleFor, isBufferEvent } from "./eventMeta";
 
 export type RetentionIntent =
@@ -132,13 +133,18 @@ export function buildFirstWeekLoop(args: {
 
   const conflict = firstOverlap(expanded);
   if (conflict) {
+    const whenLabel = dayjs(conflict.first.date).isSame(dayjs(todayISO), "day")
+      ? `Today ${fmtTime(conflict.first.start)}`
+      : `${dayjs(conflict.first.date).format("ddd, MMM D")} · ${fmtTime(conflict.first.start)}`;
     add({
       id: `ret:conflict:${conflict.first.id}:${conflict.second.id}:${conflict.first.date}`,
       day,
       intent: "fixConflict",
       priority: "high",
       title: "Two events collide",
-      body: `${conflict.first.title} overlaps ${conflict.second.title} by ${conflict.minutes} min.`,
+      // Lead with WHEN so the card says exactly which slot is in trouble; tapping the card
+      // jumps to it, and the "Fix conflict" button still opens the resolver.
+      body: `${whenLabel} — ${conflict.first.title} overlaps ${conflict.second.title} by ${conflict.minutes} min.`,
       cta: "Fix conflict",
       icon: "alert",
       accent: "#ff6b6b",
@@ -339,14 +345,14 @@ export function computeWeekHealth(metrics: WeekMetrics, goals: Goals, expandedEv
 
 function firstOverlap(events: SchedEvent[]) {
   const byDay = new Map<string, SchedEvent[]>();
-  for (const e of events) byDay.set(e.date, [...(byDay.get(e.date) || []), e]);
+  for (const e of events.filter(isTimedEvent)) byDay.set(e.date, [...(byDay.get(e.date) || []), e]);
   for (const dayEvents of byDay.values()) {
     const sorted = dayEvents.sort((a, b) => compareEventTimes(a.start, b.start));
     for (let i = 1; i < sorted.length; i++) {
       const first = sorted[i - 1];
       const second = sorted[i];
       const minutes = overlapMinutes(first.start, first.end, second.start, second.end);
-      if (minutes > 0) return { first, second, minutes };
+      if (minutes > 0 && !isDuplicateLikeEvent(first, second)) return { first, second, minutes };
     }
   }
   return null;
@@ -355,11 +361,11 @@ function firstOverlap(events: SchedEvent[]) {
 function countOverlaps(events: SchedEvent[]): number {
   let n = 0;
   const byDay = new Map<string, SchedEvent[]>();
-  for (const e of events) byDay.set(e.date, [...(byDay.get(e.date) || []), e]);
+  for (const e of events.filter(isTimedEvent)) byDay.set(e.date, [...(byDay.get(e.date) || []), e]);
   for (const dayEvents of byDay.values()) {
     const sorted = dayEvents.sort((a, b) => compareEventTimes(a.start, b.start));
     for (let i = 1; i < sorted.length; i++) {
-      if (overlapMinutes(sorted[i - 1].start, sorted[i - 1].end, sorted[i].start, sorted[i].end) > 0) n++;
+      if (overlapMinutes(sorted[i - 1].start, sorted[i - 1].end, sorted[i].start, sorted[i].end) > 0 && !isDuplicateLikeEvent(sorted[i - 1], sorted[i])) n++;
     }
   }
   return n;

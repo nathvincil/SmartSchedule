@@ -106,14 +106,14 @@ The `.p8` file is private and gitignored. Use it only in Firebase Authentication
    - Add monthly/yearly base plans and activate at least one base plan per subscription.
 6. Create an internal testing release first, upload the signed AAB, and test purchases before production review.
 
-## Firebase Follow-Up Required
+## Firebase Native Config
 
-The native Firebase config files currently point at the old bundle/package. After creating the final Firebase apps:
+The checked-in native Firebase files already target `com.getfasti.app`:
 
-1. Add iOS app `com.getfasti.app` in Firebase and replace `ios/App/App/GoogleService-Info.plist`.
-2. Add Android app `com.getfasti.app` in Firebase and replace `android/app/google-services.json`.
-3. Add the new iOS reversed client ID URL scheme if Firebase gives you a different one.
-4. Re-run `npm run build && npx cap sync`.
+1. `ios/App/App/GoogleService-Info.plist` has `BUNDLE_ID = com.getfasti.app`.
+2. `android/app/google-services.json` includes the `com.getfasti.app` client.
+3. If you rotate Firebase apps or OAuth credentials later, re-download both files and confirm the iOS reversed client ID URL scheme still matches.
+4. Re-run `npm run build && npx cap sync` after any Firebase config change.
 
 ## Store Metadata Draft
 

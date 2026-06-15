@@ -9,15 +9,37 @@ export type Category =
   | "project"
   | "other";
 
-export type Recurrence = "none" | "daily" | "weekly" | "biweekly" | "monthly";
+export type Recurrence = "none" | "daily" | "weekly" | "biweekly" | "monthly" | "yearly";
 
 export type CommuteMethod = "walk" | "bike" | "transit" | "car" | "uber" | "lyft";
+
+// User-set significance of an event. Feeds the reminder "forgettability" score and is
+// carried out to the device calendar (as a notes marker, since neither EventKit nor
+// Android CalendarContract expose a real event-priority field).
+export type EventPriority = "urgent" | "important" | "normal";
+
+// A few first-class tag presets shown as quick chips; users can also add free-form tags.
+export const TAG_PRESETS = ["work", "project", "study", "personal", "health", "errand"] as const;
 export type BottomDockTab = "home" | "calendar" | "courses" | "money" | "assistant";
 
 export interface EventTask {
   id: string;
   text: string;
   done: boolean;
+}
+
+/** A suggested reconciliation between an event the user already had in Fasti and a
+ *  similar one pulled from a synced calendar — surfaced so the user can merge, replace
+ *  or keep both instead of living with a near-duplicate. */
+export interface CalMatch {
+  id: string;
+  pairKey: string;       // stable "localId|deviceEventId" so we don't re-prompt
+  localId: string;       // the user's own Fasti event
+  deviceEventId: string; // the event Fasti created from the calendar pull
+  deviceKey: string;     // that device event's sync key (extId)
+  title: string;
+  mineDetail: string;    // e.g. "Today · 2:00 PM"
+  theirsDetail: string;  // e.g. "Today · 3:00 PM · from Calendar"
 }
 
 export interface SchedEvent {
@@ -66,12 +88,15 @@ export interface SchedEvent {
   commission?: number; // extra commission earned for this work event
   actualPayReceived?: number; // actual net amount received for this shift/pay item
   reminderLeadMinutes?: number | null; // per-event reminder override; null disables
+  priority?: EventPriority; // user-set urgency/importance; absent = normal
+  tags?: string[]; // free-form labels (work, project…); carried to the device calendar
   commuteMethod?: CommuteMethod; // preferred way to get here
   cancelled?: boolean; // dropped shift / skipped — excluded from pay & load
   exDates?: string[]; // recurring: dates that have been detached/overridden
   extId?: string; // device-calendar sync key (set when pulled from or pushed to the OS calendar)
   deviceSyncIds?: Record<string, string>; // recurring sync keys by occurrence date (YYYY-MM-DD)
   deviceDirty?: boolean; // edited in Fasti after linking to the OS calendar; push this change back out
+  deviceDeletePending?: boolean; // hidden tombstone: delete linked native calendar item, then remove locally
 }
 
 export interface CalendarSyncPrefs {
@@ -366,6 +391,7 @@ export interface Subscription {
   startedAt: number; // epoch ms
   renewsAt: number; // epoch ms — next charge / period end
   status: "active" | "cancelled"; // cancelled = active until renewsAt, then downgrades
+  source?: "store" | "simulated" | "debug" | "promo";
   cancelledAt?: number;
   cancelReason?: string;
 }
@@ -379,4 +405,8 @@ export interface NotifPrefs {
   checkinHour: number; // 0-23
   morningSummary: boolean;
   summaryHour: number; // 0-23
+  // Night-before nudge for events the app judges easy to forget (see lib/reminderScore).
+  // Optional so existing persisted prefs default to enabled at 8pm.
+  predayReminders?: boolean;
+  predayHour?: number; // 0-23, when the night-before nudge fires (default 20)
 }

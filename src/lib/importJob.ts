@@ -8,6 +8,9 @@ export interface BackgroundImportInput {
   category: Category;
   source: "file" | "text";
   recurrence: Recurrence;
+  startDate?: string;
+  endDate?: string;
+  indefinite?: boolean;
   kind: ImportKind;
   variation: ImportVariation;
   reminderLeadMinutes?: number | null;
@@ -30,6 +33,9 @@ export type ImportJobMeta = {
   label: string;
   category: Category;
   recurrence: Recurrence;
+  startDate?: string;
+  endDate?: string;
+  indefinite?: boolean;
   kind: ImportKind;
   variation: ImportVariation;
   reminderLeadMinutes?: number | null;

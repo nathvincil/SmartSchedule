@@ -6,6 +6,7 @@ import { COMMUTE_METHODS, METHOD_ORDER, estimateCommute, type CommuteEstimate } 
 import type { FirstWeekAction } from "./retention";
 import { getWeatherDay, weatherAdvice, weatherHour } from "./weather";
 import { launchGreeting, launchSubtext } from "./launchGreeting";
+import { forgettability, PREDAY_REMINDER_THRESHOLD, startOfDayMinutes } from "./reminderScore";
 
 const native = Capacitor?.isNativePlatform?.() ?? false;
 
@@ -116,6 +117,54 @@ export function buildPlan(events: SchedEvent[], goals: Goals, prefs: NotifPrefs,
   return out;
 }
 
+/**
+ * Night-before nudges for events the app judges easy to forget (see lib/reminderScore).
+ * One notification per day (lists the top forgettable items) so it's a useful heads-up, not
+ * spam, and stays well under the platform notification cap.
+ */
+export function buildPredayPlan(events: SchedEvent[], prefs: NotifPrefs, lang = "en"): PlannedNotification[] {
+  if (!prefs.enabled || !prefs.eventReminders || prefs.predayReminders === false) return [];
+  const hour = Math.max(0, Math.min(23, prefs.predayHour ?? 20));
+  const now = dayjs();
+  const to = now.add(7, "day");
+  const expanded = expandEvents(events, now.startOf("day"), to).filter((e) => !e.cancelled);
+
+  const byDate = new Map<string, SchedEvent[]>();
+  for (const e of expanded) {
+    const list = byDate.get(e.date);
+    if (list) list.push(e); else byDate.set(e.date, [e]);
+  }
+
+  const s = strings(lang);
+  const fallback = strings("en");
+  const out: PlannedNotification[] = [];
+  for (const [date, dayEvents] of byDate) {
+    // Fire the evening before, at the user's chosen hour. Skip if that slot already passed.
+    const at = dayjs(date).subtract(1, "day").hour(hour).minute(0).second(0).millisecond(0);
+    if (at.isBefore(now.add(5, "minute"))) continue;
+
+    const scored = dayEvents
+      .map((e) => ({ e, score: forgettability(e, dayEvents).score }))
+      .filter((x) => x.score >= PREDAY_REMINDER_THRESHOLD)
+      .sort((a, b) => b.score - a.score || startOfDayMinutes(a.e) - startOfDayMinutes(b.e));
+    if (!scored.length) continue;
+
+    const labels = scored.slice(0, 3).map(({ e }) => (e.allDay ? e.title : `${fmtTime(e.start)} ${e.title}`).trim());
+    const more = scored.length - labels.length;
+    const prefix = s.predayPrefix || fallback.predayPrefix;
+    const body = `${prefix} ${labels.join(" · ")}${more > 0 ? ` +${more}` : ""}`;
+    out.push({
+      id: hashId(`preday:${date}`),
+      title: s.predayTitle || fallback.predayTitle,
+      body,
+      largeBody: scored.slice(0, 6).map(({ e }) => (e.allDay ? e.title : `${fmtTime(e.start)} · ${e.title}`)).join("\n"),
+      at: at.toDate(),
+      extra: { kind: "preday", date, eventId: scored[0].e.id, occurrenceDate: date },
+    });
+  }
+  return out;
+}
+
 function reminderLead(e: SchedEvent, prefs: NotifPrefs): number | null {
   if (e.reminderLeadMinutes !== undefined) return e.reminderLeadMinutes;
   const label = e.importLabel?.trim();
@@ -200,6 +249,7 @@ export async function syncNotifications(
 ): Promise<PlannedNotification[]> {
   const plan = [
     ...buildPlan(events, goals, prefs, lang),
+    ...buildPredayPlan(events, prefs, lang),
     ...buildSpecialDayPlan(prefs, options.userProfile),
     ...(await buildCommutePlan(events, goals, prefs, lang, options)),
     ...(await buildWeatherPlan(events, prefs, lang, options)),
@@ -479,11 +529,11 @@ function commuteNotificationCopy(
 // tiny localized notification copy (kept here so it works in background/native)
 function strings(lang: string) {
   const dict: Record<string, any> = {
-    en: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "How did today go?", checkinBody: "Take 20 seconds to tune tomorrow.", summaryTitle: "Today's plan", summaryBody: (n: number) => `${n} event${n !== 1 ? "s" : ""} today. Here's your day.`, test: "Notifications are on", leaveTitle: (event: string) => `Leave now for ${event}`, bookTitle: (_event: string, method: string) => `Book ${method} now`, leaveBody: (_event: string, method: string, min: number) => `Go via ${method} to arrive on time. Estimated ${fmtMins(min)} with traffic buffer.`, bookBody: (_event: string, method: string, min: number) => `${method} pickup time is included. Estimated ${fmtMins(min)} to arrive on time.`, fasterBody: (method: string, time: string) => `Or take ${method} and leave at ${time}.`, weatherTitle: (event: string) => `Weather for ${event}` },
-    es: { in: (m: number) => `en ${fmtMins(m)}`, checkinTitle: "¿Cómo fue tu día?", checkinBody: "20 segundos para afinar mañana.", summaryTitle: "Plan de hoy", summaryBody: (n: number) => `${n} evento(s) hoy.`, test: "Notificaciones activadas" },
-    fr: { in: (m: number) => `dans ${fmtMins(m)}`, checkinTitle: "Comment s'est passée ta journée ?", checkinBody: "20 secondes pour ajuster demain.", summaryTitle: "Programme du jour", summaryBody: (n: number) => `${n} évènement(s) aujourd'hui.`, test: "Notifications activées" },
-    de: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "Wie war dein Tag?", checkinBody: "20 Sekunden für ein besseres Morgen.", summaryTitle: "Heutiger Plan", summaryBody: (n: number) => `${n} Termin(e) heute.`, test: "Benachrichtigungen aktiv" },
-    pt: { in: (m: number) => `em ${fmtMins(m)}`, checkinTitle: "Como correu o teu dia?", checkinBody: "20 segundos para afinar amanhã.", summaryTitle: "Plano de hoje", summaryBody: (n: number) => `${n} evento(s) hoje.`, test: "Notificações ativadas" },
+    en: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "How did today go?", checkinBody: "Take 20 seconds to tune tomorrow.", summaryTitle: "Today's plan", summaryBody: (n: number) => `${n} event${n !== 1 ? "s" : ""} today. Here's your day.`, test: "Notifications are on", predayTitle: "Don't forget tomorrow", predayPrefix: "Easy to miss:", leaveTitle: (event: string) => `Leave now for ${event}`, bookTitle: (_event: string, method: string) => `Book ${method} now`, leaveBody: (_event: string, method: string, min: number) => `Go via ${method} to arrive on time. Estimated ${fmtMins(min)} with traffic buffer.`, bookBody: (_event: string, method: string, min: number) => `${method} pickup time is included. Estimated ${fmtMins(min)} to arrive on time.`, fasterBody: (method: string, time: string) => `Or take ${method} and leave at ${time}.`, weatherTitle: (event: string) => `Weather for ${event}` },
+    es: { in: (m: number) => `en ${fmtMins(m)}`, checkinTitle: "¿Cómo fue tu día?", checkinBody: "20 segundos para afinar mañana.", summaryTitle: "Plan de hoy", summaryBody: (n: number) => `${n} evento(s) hoy.`, test: "Notificaciones activadas", predayTitle: "No olvides mañana", predayPrefix: "Fácil de olvidar:" },
+    fr: { in: (m: number) => `dans ${fmtMins(m)}`, checkinTitle: "Comment s'est passée ta journée ?", checkinBody: "20 secondes pour ajuster demain.", summaryTitle: "Programme du jour", summaryBody: (n: number) => `${n} évènement(s) aujourd'hui.`, test: "Notifications activées", predayTitle: "N'oublie pas demain", predayPrefix: "Facile à oublier :" },
+    de: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "Wie war dein Tag?", checkinBody: "20 Sekunden für ein besseres Morgen.", summaryTitle: "Heutiger Plan", summaryBody: (n: number) => `${n} Termin(e) heute.`, test: "Benachrichtigungen aktiv", predayTitle: "Nicht vergessen: morgen", predayPrefix: "Leicht zu vergessen:" },
+    pt: { in: (m: number) => `em ${fmtMins(m)}`, checkinTitle: "Como correu o teu dia?", checkinBody: "20 segundos para afinar amanhã.", summaryTitle: "Plano de hoje", summaryBody: (n: number) => `${n} evento(s) hoje.`, test: "Notificações ativadas", predayTitle: "Não te esqueças de amanhã", predayPrefix: "Fácil de esquecer:" },
   };
   return dict[lang] || dict.en;
 }

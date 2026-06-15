@@ -22,8 +22,10 @@ import CourseHubScreen from "./screens/CourseHubScreen";
 import MoneyScreen from "./screens/MoneyScreen";
 import LinkDetector from "./components/LinkDetector";
 import GlobalMapsSheet from "./components/GlobalMapsSheet";
+import CalendarMatchPrompt from "./components/CalendarMatchPrompt";
 import NotificationController from "./components/NotificationController";
 import CalendarSyncController from "./components/CalendarSyncController";
+import WidgetController from "./components/WidgetController";
 import CalendarAccessPrompt from "./components/CalendarAccessPrompt";
 import CourseSyncController from "./components/CourseSyncController";
 import AccountSyncController from "./components/AccountSyncController";
@@ -413,6 +415,7 @@ export default function App() {
               <CommuteActionPrompt />
               <CalendarAccessPrompt />
               <CalendarSyncController />
+              <WidgetController />
               <CourseSyncController />
               <AccountSyncController onOpenCalendar={() => setTab("calendar")} />
               <AnimatePresence>
@@ -446,6 +449,7 @@ export default function App() {
           </div>
         )}
         <GlobalMapsSheet />
+        <CalendarMatchPrompt />
       </div>
     </div>
   );
