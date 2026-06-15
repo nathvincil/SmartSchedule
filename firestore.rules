@@ -1,0 +1,18 @@
+rules_version = '2';
+
+// Fasti cloud sync — dedicated `smartschedule` Firestore database.
+// Each signed-in user can read/write ONLY their own subtree. Everything else is denied.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    // App data is namespaced under /apps/smartschedule/users/{uid}/...
+    // The client writes the synced blob to: apps/smartschedule/users/{uid}/sync/state
+    match /apps/smartschedule/users/{userId}/{document=**} {
+      allow read, write: if isOwner(userId);
+    }
+  }
+}

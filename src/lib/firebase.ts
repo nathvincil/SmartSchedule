@@ -1,0 +1,50 @@
+import { Capacitor } from "@capacitor/core";
+import { initializeApp, getApp, getApps } from "firebase/app";
+import {
+  browserLocalPersistence,
+  browserPopupRedirectResolver,
+  getAuth,
+  indexedDBLocalPersistence,
+  initializeAuth,
+  type Auth,
+} from "firebase/auth";
+import { getFirestore, type Firestore } from "firebase/firestore";
+import firebaseAppletConfig from "../../firebase-applet-config.json";
+
+const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env || {};
+
+const firebaseConfig = {
+  apiKey: env.VITE_FIREBASE_API_KEY || firebaseAppletConfig.apiKey,
+  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || firebaseAppletConfig.authDomain,
+  projectId: env.VITE_FIREBASE_PROJECT_ID || firebaseAppletConfig.projectId,
+  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || firebaseAppletConfig.storageBucket,
+  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || firebaseAppletConfig.messagingSenderId,
+  appId: env.VITE_FIREBASE_APP_ID || firebaseAppletConfig.appId,
+};
+const firestoreDatabaseId = env.VITE_FIRESTORE_DB_ID || firebaseAppletConfig.firestoreDatabaseId;
+
+export const firebaseReady = Boolean(firebaseConfig.apiKey && firebaseConfig.authDomain && firebaseConfig.projectId && firebaseConfig.appId);
+
+export const firebaseApp = firebaseReady
+  ? getApps().length
+    ? getApp()
+    : initializeApp(firebaseConfig)
+  : null;
+
+function initAuth(): Auth | null {
+  if (!firebaseApp) return null;
+  try {
+    return Capacitor.isNativePlatform()
+      ? initializeAuth(firebaseApp, { persistence: [indexedDBLocalPersistence, browserLocalPersistence] })
+      : initializeAuth(firebaseApp, { persistence: [browserLocalPersistence], popupRedirectResolver: browserPopupRedirectResolver });
+  } catch {
+    return getAuth(firebaseApp);
+  }
+}
+
+export const auth = initAuth();
+export const db: Firestore | null = firebaseApp
+  ? firestoreDatabaseId
+    ? getFirestore(firebaseApp, firestoreDatabaseId)
+    : getFirestore(firebaseApp)
+  : null;

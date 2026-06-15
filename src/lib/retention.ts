@@ -1,0 +1,422 @@
+import dayjs from "dayjs";
+import type { Category, CheckIn, Goals, Persona, SchedEvent } from "./types";
+import type { ImportJob } from "./importJob";
+import type { WeekMetrics } from "./diagnostics";
+import { expandEvents, fromMin, minutes, overlapMinutes, toMin } from "./date";
+import { compareEventTimes } from "./eventSanitize";
+import { bufferTitleFor, isBufferEvent } from "./eventMeta";
+
+export type RetentionIntent =
+  | "confirmToday"
+  | "reviewImport"
+  | "rebalance"
+  | "fixConflict"
+  | "commuteBuffer"
+  | "payForecast"
+  | "studyBlock"
+  | "checkIn"
+  | "weeklyReview"
+  | "widgets"
+  | "monthInsight";
+
+export type RetentionPriority = "high" | "medium" | "low";
+
+export interface RetentionActionTarget {
+  date?: string;
+  eventIds?: string[];
+  view?: "today" | "week" | "money" | "widgets";
+  event?: Omit<SchedEvent, "id">;
+}
+
+export interface FirstWeekAction {
+  id: string;
+  day: number;
+  intent: RetentionIntent;
+  priority: RetentionPriority;
+  title: string;
+  body: string;
+  cta: string;
+  doneLabel?: string;
+  icon: "spark" | "calendar" | "alert" | "car" | "pay" | "study" | "check" | "widget";
+  accent: string;
+  target?: RetentionActionTarget;
+  notifyHour: number;
+}
+
+export interface RetentionProgress {
+  completedActionIds: string[];
+  dismissedActionIds: string[];
+  streakDates: string[];
+  lastActionAt?: number;
+}
+
+function normalizeRetentionProgress(progress?: RetentionProgress | null): RetentionProgress {
+  const base = progress || { completedActionIds: [], dismissedActionIds: [], streakDates: [] };
+  return {
+    completedActionIds: Array.isArray(base.completedActionIds) ? base.completedActionIds : [],
+    dismissedActionIds: Array.isArray(base.dismissedActionIds) ? base.dismissedActionIds : [],
+    streakDates: Array.isArray(base.streakDates) ? base.streakDates : [],
+    ...(typeof base.lastActionAt === "number" ? { lastActionAt: base.lastActionAt } : {}),
+  };
+}
+
+export interface WeekHealth {
+  score: number;
+  label: string;
+  summary: string;
+  overloadedDays: number;
+  tightTransitions: number;
+  conflicts: number;
+  studyGap: number;
+  payForecast: number;
+  progressCount: number;
+  streak: number;
+  color: string;
+}
+
+export interface FirstWeekLoop {
+  day: number;
+  health: WeekHealth;
+  actions: FirstWeekAction[];
+}
+
+export function buildFirstWeekLoop(args: {
+  events: SchedEvent[];
+  goals: Goals;
+  persona: Persona;
+  areas: Category[];
+  metrics: WeekMetrics;
+  checkIns: CheckIn[];
+  importJobs: ImportJob[];
+  onboardedAt?: number | null;
+  progress?: RetentionProgress;
+  now?: dayjs.Dayjs;
+}): FirstWeekLoop {
+  const now = args.now || dayjs();
+  const progress = normalizeRetentionProgress(args.progress);
+  const events = Array.isArray(args.events) ? args.events : [];
+  const checkIns = Array.isArray(args.checkIns) ? args.checkIns : [];
+  const importJobs = Array.isArray(args.importJobs) ? args.importJobs : [];
+  const areas = Array.isArray(args.areas) ? args.areas : [];
+  const day = Math.max(1, Math.min(30, Math.floor(now.diff(dayjs(args.onboardedAt || now.valueOf()), "day")) + 1));
+  const completed = new Set(progress.completedActionIds);
+  const dismissed = new Set(progress.dismissedActionIds);
+  const start = now.startOf("day");
+  const end = now.add(7, "day").endOf("day");
+  const expanded = expandEvents(events, start, end).filter((e) => !e.cancelled);
+  const todayISO = now.format("YYYY-MM-DD");
+  const todays = expanded.filter((e) => e.date === todayISO);
+  const actions: FirstWeekAction[] = [];
+
+  const add = (action: FirstWeekAction) => {
+    if (completed.has(action.id) || dismissed.has(action.id)) return;
+    actions.push(action);
+  };
+
+  const readyImport = importJobs.find((j) => j.status === "ready" && !j.accepted && !j.dismissed && (j.results?.length || 0) > 0);
+  if (readyImport) {
+    add({
+      id: `ret:import:${readyImport.id}`,
+      day,
+      intent: "reviewImport",
+      priority: "high",
+      title: "Your import is ready",
+      body: `${readyImport.results?.length || 0} events are waiting for confirmation.`,
+      cta: "Review import",
+      icon: "spark",
+      accent: "#a78bfa",
+      notifyHour: 9,
+      target: { view: "today" },
+    });
+  }
+
+  const conflict = firstOverlap(expanded);
+  if (conflict) {
+    add({
+      id: `ret:conflict:${conflict.first.id}:${conflict.second.id}:${conflict.first.date}`,
+      day,
+      intent: "fixConflict",
+      priority: "high",
+      title: "Two events collide",
+      body: `${conflict.first.title} overlaps ${conflict.second.title} by ${conflict.minutes} min.`,
+      cta: "Fix conflict",
+      icon: "alert",
+      accent: "#ff6b6b",
+      notifyHour: 11,
+      target: { date: conflict.first.date, eventIds: [conflict.first.id, conflict.second.id] },
+    });
+  }
+
+  const overloaded = args.metrics.perDay.find((d) => !dayjs(d.date).isBefore(dayjs(todayISO), "day") && d.load >= 10);
+  if (overloaded) {
+    add({
+      id: `ret:overload:${overloaded.date}`,
+      day,
+      intent: "rebalance",
+      priority: "high",
+      title: `${dayjs(overloaded.date).format("dddd")} is overloaded`,
+      body: `${Math.round(overloaded.load * 10) / 10}h planned. Open the week view and lighten the day.`,
+      cta: "Rebalance week",
+      icon: "alert",
+      accent: "#ffb454",
+      notifyHour: 17,
+      target: { date: overloaded.date, view: "week" },
+    });
+  }
+
+  const tight = args.metrics.tightTransitions.find((x) => !dayjs(x.date).isBefore(dayjs(todayISO), "day"));
+  const buffer = tight ? bufferEventFor(tight, expanded, args.goals) : null;
+  if (tight) {
+    add({
+      id: `ret:commute:${tight.date}:${tight.from}:${tight.to}`,
+      day,
+      intent: buffer ? "commuteBuffer" : "rebalance",
+      priority: "medium",
+      title: "Tight transition coming",
+      body: `${tight.from} to ${tight.to} has only ${tight.gapMin} min.`,
+      cta: buffer ? "Add buffer" : "Open week",
+      icon: "car",
+      accent: "#38bdf8",
+      notifyHour: 8,
+      target: buffer ? { date: tight.date, event: buffer } : { date: tight.date, view: "week" },
+    });
+  }
+
+  const studyGap = Math.max(0, Math.round((args.metrics.requiredStudy - args.goals.studyTarget) * 10) / 10);
+  const studyBlock = studyGap > 0 ? firstFreeBlock(expanded, now, Math.min(120, Math.max(60, Math.round(studyGap * 30)))) : null;
+  if ((areas.includes("school") || args.persona === "student" || args.persona === "studentJob") && args.metrics.classHours > 0 && studyBlock) {
+    const slotLabel = `${dayjs(`${studyBlock.date}T${studyBlock.start}`).format("ddd h:mm A")}–${dayjs(`${studyBlock.date}T${studyBlock.end}`).format("h:mm A")}`;
+    add({
+      id: `ret:study:${studyBlock.date}:${studyBlock.start}`,
+      day,
+      intent: "studyBlock",
+      priority: studyGap >= 4 ? "high" : "medium",
+      title: studyGap > 0 ? "Protect a study block" : "Lock in study time",
+      body: studyGap > 0
+        ? `${studyGap}h more study time would make this week safer. Suggested ${slotLabel} — tap to place it, you can change the time.`
+        : `Suggested ${slotLabel} — tap to place it, you can change the time.`,
+      cta: "Place study block",
+      icon: "study",
+      accent: "#c084fc",
+      notifyHour: 15,
+      target: {
+        date: studyBlock.date,
+        event: { title: "Focused study block", category: "school", date: studyBlock.date, start: studyBlock.start, end: studyBlock.end, recurrence: "none", notes: "Added from first-week loop" },
+      },
+    });
+  }
+
+  if ((areas.includes("work") || args.persona === "studentJob" || args.persona === "professional" || args.persona === "freelancer") && args.metrics.workHours > 0) {
+    add({
+      id: `ret:pay:${now.startOf("week").format("YYYY-MM-DD")}`,
+      day,
+      intent: "payForecast",
+      priority: "medium",
+      title: `Projected pay: $${Math.round(args.metrics.estPay)}`,
+      body: `${args.metrics.workHours}h of work is on the books this week.`,
+      cta: "Check forecast",
+      icon: "pay",
+      accent: "#4ade80",
+      notifyHour: 12,
+      target: { view: "money" },
+    });
+  }
+
+  const checkinDue = !checkIns.some((c) => c.date === todayISO) && (now.hour() >= 16 || todays.some((e) => dayjs(`${e.date}T${e.end}`).isBefore(now)));
+  if (checkinDue) {
+    add({
+      id: `ret:checkin:${todayISO}`,
+      day,
+      intent: "checkIn",
+      priority: "medium",
+      title: "Tune tomorrow",
+      body: "Log what worked today so Fasti can adjust the next plan.",
+      cta: "Open check-in",
+      icon: "check",
+      accent: "#18e0c8",
+      notifyHour: 20,
+      target: { view: "today" },
+    });
+  }
+
+  if (todays.length > 0) {
+    add({
+      id: `ret:confirm:${todayISO}`,
+      day,
+      intent: "confirmToday",
+      priority: "low",
+      title: "Confirm today's plan",
+      body: `${todays.length} event${todays.length === 1 ? "" : "s"} today. Make sure the first move is clear.`,
+      cta: "Looks right",
+      icon: "calendar",
+      accent: "#60a5fa",
+      notifyHour: 7,
+      target: { view: "today" },
+    });
+  }
+
+  const isReviewMoment = now.day() === 0 || now.day() === 1 || day >= 6 || args.metrics.tightTransitions.length > 0 || args.metrics.perDay.some((d) => d.load >= 9);
+  if (isReviewMoment) {
+    add({
+      id: `ret:review:${now.startOf("week").format("YYYY-MM-DD")}`,
+      day,
+      intent: "weeklyReview",
+      priority: "low",
+      title: "Run the weekly review",
+      body: "Check week health, tight transitions, workload, and pay forecast.",
+      cta: "Review week",
+      icon: "spark",
+      accent: "#f472b6",
+      notifyHour: now.day() === 0 ? 18 : 9,
+      target: { view: "week" },
+    });
+  }
+
+  const nearMonthEnd = now.endOf("month").diff(now, "day") <= 4;
+  if (day >= 14 || nearMonthEnd) {
+    const overloadedCount = args.metrics.perDay.filter((d) => d.load >= 9).length;
+    const trend = overloadedCount > 0
+      ? `${overloadedCount} heavy day${overloadedCount === 1 ? "" : "s"} this week.`
+      : args.metrics.estPay > 0
+        ? `$${Math.round(args.metrics.estPay)} projected this week.`
+        : `${Math.round(args.metrics.weeklyLoad)}h planned this week.`;
+    add({
+      id: `ret:month:${now.format("YYYY-MM")}`,
+      day,
+      intent: "monthInsight",
+      priority: nearMonthEnd ? "medium" : "low",
+      title: nearMonthEnd ? "Month-end insight" : "Build your momentum month",
+      body: `${trend} Track what is improving before the next schedule reset.`,
+      cta: "View trend",
+      icon: "spark",
+      accent: "#22d3ee",
+      notifyHour: 18,
+      target: { view: args.metrics.estPay > 0 ? "money" : "week" },
+    });
+  }
+
+  const priorityRank = { high: 0, medium: 1, low: 2 };
+  return {
+    day,
+    health: computeWeekHealth(args.metrics, args.goals, expanded, progress),
+    actions: actions.sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority]).slice(0, 5),
+  };
+}
+
+export function computeWeekHealth(metrics: WeekMetrics, goals: Goals, expandedEvents: SchedEvent[], progress: RetentionProgress): WeekHealth {
+  const safeProgress = normalizeRetentionProgress(progress);
+  const overloadedDays = metrics.perDay.filter((d) => d.load >= 10).length;
+  const conflicts = countOverlaps(expandedEvents);
+  const studyGap = Math.max(0, Math.round((metrics.requiredStudy - goals.studyTarget) * 10) / 10);
+  const workOver = Math.max(0, metrics.workHours - goals.maxWorkHours);
+  const completedThisWeek = safeProgress.completedActionIds.filter((id) => id.startsWith("ret:")).length;
+  const streak = currentStreak(safeProgress.streakDates);
+  const penalty = overloadedDays * 9 + metrics.tightTransitions.length * 8 + conflicts * 14 + Math.min(16, studyGap * 2) + Math.min(12, workOver * 1.4);
+  const bonus = Math.min(10, completedThisWeek * 2 + streak);
+  const score = Math.max(0, Math.min(100, Math.round(88 - penalty + bonus)));
+  const label = score >= 78 ? "Healthy week" : score >= 58 ? "Tight week" : "At-risk week";
+  const color = score >= 78 ? "#18e0c8" : score >= 58 ? "#ffb454" : "#ff6b6b";
+  const summary =
+    conflicts > 0 ? `${conflicts} conflict${conflicts === 1 ? "" : "s"} need action.`
+      : metrics.tightTransitions.length > 0 ? `${metrics.tightTransitions.length} tight transition${metrics.tightTransitions.length === 1 ? "" : "s"} to protect.`
+        : overloadedDays > 0 ? `${overloadedDays} overloaded day${overloadedDays === 1 ? "" : "s"} this week.`
+          : studyGap > 0 ? `${studyGap}h study gap to close.`
+            : "Your week has room to breathe.";
+  return {
+    score,
+    label,
+    summary,
+    overloadedDays,
+    tightTransitions: metrics.tightTransitions.length,
+    conflicts,
+    studyGap,
+    payForecast: metrics.estPay,
+    progressCount: completedThisWeek,
+    streak,
+    color,
+  };
+}
+
+function firstOverlap(events: SchedEvent[]) {
+  const byDay = new Map<string, SchedEvent[]>();
+  for (const e of events) byDay.set(e.date, [...(byDay.get(e.date) || []), e]);
+  for (const dayEvents of byDay.values()) {
+    const sorted = dayEvents.sort((a, b) => compareEventTimes(a.start, b.start));
+    for (let i = 1; i < sorted.length; i++) {
+      const first = sorted[i - 1];
+      const second = sorted[i];
+      const minutes = overlapMinutes(first.start, first.end, second.start, second.end);
+      if (minutes > 0) return { first, second, minutes };
+    }
+  }
+  return null;
+}
+
+function countOverlaps(events: SchedEvent[]): number {
+  let n = 0;
+  const byDay = new Map<string, SchedEvent[]>();
+  for (const e of events) byDay.set(e.date, [...(byDay.get(e.date) || []), e]);
+  for (const dayEvents of byDay.values()) {
+    const sorted = dayEvents.sort((a, b) => compareEventTimes(a.start, b.start));
+    for (let i = 1; i < sorted.length; i++) {
+      if (overlapMinutes(sorted[i - 1].start, sorted[i - 1].end, sorted[i].start, sorted[i].end) > 0) n++;
+    }
+  }
+  return n;
+}
+
+function bufferEventFor(
+  tight: WeekMetrics["tightTransitions"][number],
+  events: SchedEvent[],
+  goals: Goals
+): Omit<SchedEvent, "id"> | null {
+  if (isBufferEvent({ title: tight.from, notes: "" }) || isBufferEvent({ title: tight.to, notes: "" })) return null;
+  const dayEvents = events.filter((e) => e.date === tight.date).sort((a, b) => compareEventTimes(a.start, b.start));
+  const next = dayEvents.find((e) => e.title === tight.to && !isBufferEvent(e));
+  if (!next) return null;
+  const bufferLabel = bufferTitleFor(next.title);
+  if (dayEvents.some((e) => e.title === bufferLabel || isBufferEvent(e) && e.title.toLowerCase().includes(next.title.toLowerCase()))) return null;
+  const prev = dayEvents.find((e) => e.title === tight.from && !isBufferEvent(e));
+  if (!prev) return null;
+  const gapMin = Math.max(0, minutes(prev.end, next.start));
+  if (gapMin < 1) return null;
+  const length = Math.max(5, Math.min(gapMin, Math.min(30, Math.max(10, goals.commuteBuffer - tight.gapMin))));
+  const end = next.start;
+  const start = fromMin(toMin(end) - length);
+  if (toMin(start) < toMin(prev.end)) return null;
+  if (toMin(start) >= toMin(end)) return null;
+  return {
+    title: bufferLabel,
+    category: "personal",
+    date: tight.date,
+    start,
+    end,
+    recurrence: "none",
+    notes: "Added from first-week commute loop",
+  };
+}
+
+function firstFreeBlock(events: SchedEvent[], now: dayjs.Dayjs, durationMin: number): { date: string; start: string; end: string } | null {
+  for (let d = 0; d < 7; d++) {
+    const day = now.add(d, "day");
+    const iso = day.format("YYYY-MM-DD");
+    const dayEvents = events.filter((e) => e.date === iso);
+    for (let start = d === 0 ? Math.max(17 * 60, Math.ceil((now.hour() * 60 + now.minute()) / 30) * 30 + 60) : 16 * 60; start <= 21 * 60 - durationMin; start += 30) {
+      const end = start + durationMin;
+      const busy = dayEvents.some((e) => toMin(e.start) < end && start < toMin(e.end));
+      if (!busy) return { date: iso, start: fromMin(start), end: fromMin(end) };
+    }
+  }
+  return null;
+}
+
+function currentStreak(dates: string[]) {
+  const set = new Set(dates);
+  let streak = 0;
+  let cursor = dayjs();
+  while (set.has(cursor.format("YYYY-MM-DD"))) {
+    streak++;
+    cursor = cursor.subtract(1, "day");
+  }
+  return streak;
+}

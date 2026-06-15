@@ -1,0 +1,785 @@
+Fasti / SmartSchedule Business Analysis Brief
+Generated: 2026-06-05
+Purpose: Use this file as context for another AI, advisor, or reviewer. Ask them to critique the assumptions, challenge the market/revenue model, and give an independent opinion on whether Fasti is worth prioritizing.
+
+================================================================================
+1. Executive Summary
+================================================================================
+
+Fasti is a smart schedule copilot for students and part-time workers. Its strongest positioning is:
+
+  "Snap your timetable. Fasti builds your week."
+
+The product should not be pitched primarily as a generic AI calendar. The sharper wedge is schedule import plus life diagnostics:
+
+  - Import a class timetable, syllabus, work schedule, screenshot, PDF, or pasted text.
+  - Convert it into real calendar events.
+  - Diagnose whether the week actually works.
+  - Track work shifts, pay, expenses, commute feasibility, study load, deadlines, and overload.
+  - Upsell power features such as AI calendar edits, calendar sync, cloud backup, syllabus extraction, and study game plans.
+
+My current recommendation:
+
+  Fasti is the best first app to launch among Fasti, VibeCheck Global, and Questinate because it has the clearest pain, cleanest app-store subscription setup, and shortest path to first revenue.
+
+Expected outcome over 24 months, in net CAD MRR:
+
+  Worst case:                 ~CA$70 MRR by month 24
+  Realistic case:             ~CA$3.5k MRR by month 24
+  Optimistic but grounded:    ~CA$21k MRR by month 24
+
+This is not guaranteed. The biggest risk is retention. Students may pay once to import a schedule, then churn unless Fasti becomes a daily/weekly operating system for school, work, money, and study load.
+
+================================================================================
+2. Product Context From Local Repo
+================================================================================
+
+Repository path:
+
+  /Users/nathvincil/Library/Mobile Documents/com~apple~CloudDocs/SmartSchedule
+
+App name:
+
+  Fasti
+
+Core product description from local README:
+
+  A smart schedule copilot for students and part-time workers. It stores the week, diagnoses whether the week works, and ships as an iOS/Android Capacitor app.
+
+Main product surfaces found in the repo:
+
+  - React 19 + Vite + TypeScript app.
+  - Capacitor mobile shell for iOS and Android.
+  - Firebase/Auth/cloud sync pieces.
+  - RevenueCat mobile subscription billing.
+  - Square web subscription checkout fallback.
+  - App Store and Google Play launch documentation.
+  - Legal/privacy/terms/account deletion pages.
+  - Marketing assets and app-store screenshots.
+
+Important files:
+
+  README.md
+  STORE_SUBMISSION.md
+  STORE_LAUNCH_CHECKLIST.md
+  BILLING_SETUP.md
+  src/lib/tiers.ts
+  src/lib/billing.ts
+  src/screens/ImportScreen.tsx
+  src/screens/HomeScreen.tsx
+  src/screens/MoneyScreen.tsx
+  src/screens/CourseHubScreen.tsx
+  src/components/Paywall.tsx
+
+Key feature evidence from README:
+
+  1. Import engine:
+     Upload timetable/work-schedule screenshot, PDF, or pasted text. The planning service extracts events with confidence scores, then the user reviews and confirms.
+
+  2. Life Diagnostics:
+     Life Load score, study load, pay forecast, sleep feasibility, tight transition detection, and daily load bars.
+
+  3. Weekly diagnosis:
+     The planner writes a punchy weekly readout using actual schedule numbers.
+
+  4. Copilot chat:
+     User can ask questions about the week, and paid tiers can propose or add events.
+
+  5. Money view:
+     Revenue, expenses, net, recurring projections, punctual income/expenses, pay forecasts, money goals.
+
+  6. Notifications:
+     Per-event reminders, end-of-day check-in, morning summary, lead-time settings.
+
+  7. Commute:
+     Commute method per event, geocoding, travel estimates, tight transition warnings.
+
+  8. Study plans:
+     Pro feature that creates study game plans before exams using syllabus/course context.
+
+  9. In-chat upsell:
+     When a free user asks for paid functionality, app shows an upsell card and can auto-fulfill after upgrade.
+
+  10. Tier system:
+      Free, Plus, Pro with clear limits and features.
+
+================================================================================
+3. Current Monetization Setup
+================================================================================
+
+Pricing from src/lib/tiers.ts and billing docs:
+
+  Free:
+    CA$0
+
+  Plus:
+    CA$6.99/month
+    CA$59.99/year
+    Unlocks:
+      - Calendar edits from chat
+      - Check-in fixes
+      - 10 smart imports/month
+      - 100 planner asks/month
+      - Money intelligence
+      - Syllabus AI
+      - Calendar sync
+      - Cloud sync
+      - Travel warnings
+
+  Pro:
+    CA$13.99/month
+    CA$119.99/year
+    Unlocks:
+      - Everything in Plus
+      - Study game plans
+      - 30 smart imports/month
+      - 300 planner asks/month
+      - Live traffic / advanced planning
+      - All themes
+      - Exam mode / higher study planning value
+
+Billing infrastructure:
+
+  - Mobile: RevenueCat to StoreKit / Google Play Billing.
+  - Web: Square hosted checkout through /api/billing/checkout.
+  - Dev/unconfigured: simulated mode for preview.
+
+RevenueCat product IDs:
+
+  fasti_plus_monthly
+  fasti_plus_yearly
+  fasti_pro_monthly
+  fasti_pro_yearly
+
+RevenueCat entitlements:
+
+  Plus
+  Pro
+
+Store readiness:
+
+  STORE_SUBMISSION.md includes App Store and Play metadata, subscription display metadata, review notes, privacy questionnaire guidance, age rating guidance, and copy.
+
+  STORE_LAUNCH_CHECKLIST.md includes production identifiers:
+    iOS bundle ID: com.getfasti.app
+    Android package name: com.getfasti.app
+    Marketing URL: https://getfasti.com
+    Support URL: https://getfasti.com/support
+    Privacy URL: https://getfasti.com/privacy
+    Terms URL: https://getfasti.com/terms
+
+Known app-store risk from checklist:
+
+  The app has Google/Firebase sign-in. Apple App Review Guideline 4.8 generally requires Sign in with Apple if third-party login is offered for primary accounts. The local checklist says Sign in with Apple should be added/enabled before submission if Google sign-in remains.
+
+================================================================================
+4. Market Context
+================================================================================
+
+Target market:
+
+  Primary:
+    College/university students, especially students with messy schedules, syllabi, labs, exams, assignments, and part-time work.
+
+  Secondary:
+    Part-time workers with rotating schedules, shifts, commute constraints, wage tracking, and unstable routines.
+
+  Strong initial beachhead:
+    Montreal/Toronto/Canadian students, then broader North American students.
+
+Why the market is large enough:
+
+  - Canada had about 2.3 million public college and university enrolments in 2023/2024 according to Statistics Canada.
+  - The U.S. had about 15.8 million undergraduate students in fall 2023 according to NCES Condition of Education 2025.
+  - U.S. part-time employment was around 28 million people in recent BLS employment data.
+  - Fasti does not need high market share. A small niche slice can produce meaningful solo-founder MRR.
+
+Market category:
+
+  - Productivity
+  - Education
+  - Scheduling apps
+  - Student planner
+  - AI assistant / planner
+  - Personal finance-lite for students/workers
+
+External market benchmark:
+
+  Grand View Research's U.S. scheduling apps outlook lists 12.4% CAGR from 2026 to 2033.
+
+Important caveat:
+
+  The productivity/app subscription market is crowded. Distribution and retention are harder than building the app. Fasti must win with a very clear wedge, not a broad "AI planner" promise.
+
+================================================================================
+5. Competitive Positioning
+================================================================================
+
+Fasti should not compete head-on with:
+
+  - Google Calendar
+  - Apple Calendar
+  - Notion Calendar
+  - Todoist
+  - MyStudyLife
+  - generic AI chatbots
+  - generic habit/planner apps
+
+Instead, Fasti should own a specific job:
+
+  "I have a messy timetable/syllabus/work schedule. I do not want to type it all into a calendar. I want to know if my week works."
+
+Best one-line positioning:
+
+  Fasti turns class schedules, syllabi, and shifts into a smart weekly plan.
+
+Best App Store headline:
+
+  Fasti: Schedule & Money
+
+Best subtitle:
+
+  Snap your timetable, sorted
+
+Best first-viewport marketing message:
+
+  Snap your class or work schedule. Fasti builds your week, tracks your pay, and spots overload before it hits.
+
+Why this is better than "AI calendar":
+
+  "AI calendar" is vague and crowded. "Snap your timetable" is concrete and immediately valuable.
+
+================================================================================
+6. Revenue Model Assumptions
+================================================================================
+
+All revenue numbers are modeled in CAD and are net-ish, after obvious platform fees.
+
+External subscription benchmark:
+
+  RevenueCat 2026 State of Subscription Apps:
+    - North America download-to-paid median is around 2.6%.
+    - Top quartile is above roughly 5.6%.
+    - AI-powered apps can earn more revenue per payer, but churn faster.
+    - AI apps reportedly generate about 41% more revenue per payer but churn about 30% faster than non-AI apps.
+
+Platform fee assumption:
+
+  Apple/Google relevant small developer/subscription path:
+    Approx. 15% platform fee.
+
+Blended net ARPA assumptions:
+
+  Worst:
+    CA$5.90/month net ARPA
+    Low annual mix, mostly Plus, weak paid conversion.
+
+  Realistic:
+    CA$6.35/month net ARPA
+    Mostly Plus, some Pro, some annual discount, after store fees.
+
+  Optimistic but grounded:
+    CA$7.25/month net ARPA
+    Better Pro mix and annual uptake, still not assuming extreme pricing power.
+
+Conversion assumptions:
+
+  Worst:
+    0.6% download-to-paid
+
+  Realistic:
+    2.6% download-to-paid
+
+  Optimistic but grounded:
+    5.6% download-to-paid
+
+Monthly churn assumptions:
+
+  Worst:
+    18% monthly churn
+
+  Realistic:
+    13% monthly churn
+
+  Optimistic but grounded:
+    9% monthly churn
+
+Install acquisition assumptions:
+
+  Worst:
+    Month 1 installs: 250
+    Monthly install growth: 2%
+
+  Realistic:
+    Month 1 installs: 700
+    Monthly install growth: 8%
+
+  Optimistic but grounded:
+    Month 1 installs: 1,200
+    Monthly install growth: 9%
+
+Model formula:
+
+  new_paid_subscribers_this_month = installs_this_month * conversion_rate
+
+  active_paid_subscribers_this_month =
+    active_paid_subscribers_last_month * (1 - monthly_churn)
+    + new_paid_subscribers_this_month
+
+  MRR = active_paid_subscribers * blended_net_ARPA
+
+================================================================================
+7. 24-Month Revenue Projection
+================================================================================
+
+Fasti net MRR projection:
+
+  Scenario                M1      M3      M6      M12     M18      M24
+  -----------------------------------------------------------------------
+  Worst                  CA$9    CA$23   CA$36   CA$52   CA$62    CA$71
+  Realistic              CA$116  CA$331  CA$635  CA$1.3k CA$2.2k  CA$3.5k
+  Optimistic grounded    CA$487  CA$1.5k CA$3.0k CA$6.7k CA$12.3k CA$21.1k
+
+24-month cumulative revenue:
+
+  Worst:
+    ~CA$1.2k
+
+  Realistic:
+    ~CA$36k
+
+  Optimistic but grounded:
+    ~CA$202k
+
+Interpretation:
+
+  Worst case means the app launches but does not acquire users or retain them. It may still exist, but it is not a meaningful business.
+
+  Realistic case means Fasti gets some organic campus/social traction, but not breakout virality. It becomes a useful small solo-founder product, around CA$3k-4k MRR by month 24.
+
+  Optimistic grounded case means Fasti executes well around semester cycles, gets strong import activation, top-quartile subscription conversion, and decent retention. Around CA$20k MRR by month 24 is possible but requires disciplined distribution and iteration.
+
+================================================================================
+8. Unit Economics And Cost Considerations
+================================================================================
+
+Gross subscription prices:
+
+  Plus monthly:
+    CA$6.99
+
+  Plus yearly:
+    CA$59.99, equivalent to CA$5.00/month before platform fee
+
+  Pro monthly:
+    CA$13.99
+
+  Pro yearly:
+    CA$119.99, equivalent to CA$10.00/month before platform fee
+
+Net after 15% platform fee:
+
+  Plus monthly:
+    CA$5.94/month
+
+  Plus yearly:
+    CA$50.99/year, equivalent to CA$4.25/month
+
+  Pro monthly:
+    CA$11.89/month
+
+  Pro yearly:
+    CA$101.99/year, equivalent to CA$8.50/month
+
+Gross margin caveats:
+
+  Fasti uses AI/planning services server-side. If users abuse planner asks or imports, AI cost can reduce margin. The tier limits are important.
+
+  Free:
+    5 planner asks/month
+    limited imports/events
+
+  Plus:
+    100 planner asks/month
+    10 imports/month
+
+  Pro:
+    300 planner asks/month
+    30 imports/month
+
+Cost risk:
+
+  If the average paid user uses many AI calls, the CA$6.99 Plus tier could become thin. Track cost per active paid user carefully. If cost exceeds CA$1-2/month per user, pricing or limits may need adjustment.
+
+================================================================================
+9. Funnel And KPI Targets
+================================================================================
+
+Critical funnel:
+
+  1. App install
+  2. Onboarding completed
+  3. First schedule imported
+  4. Imported events confirmed
+  5. User sees weekly view / Today view
+  6. User hits paywall trigger
+  7. Trial or purchase
+  8. Week 1 return
+  9. Month 1 renewal
+
+Key activation event:
+
+  "User successfully imports and confirms at least 3 real events."
+
+Secondary activation:
+
+  "User adds wage/work info or syllabus/deadline info."
+
+Best paywall moments:
+
+  1. After successful first import, when the app has proven value.
+  2. When the user tries a second/third import above free limit.
+  3. When user asks chat to edit the calendar.
+  4. When user wants syllabus extraction or study game plan.
+  5. When user enables cloud backup or calendar sync.
+
+Minimum KPI targets:
+
+  Import completion rate:
+    Minimum: 45%
+    Good: 65%+
+
+  D1 retention:
+    Minimum: 30%
+    Good: 45%+
+
+  D7 retention:
+    Minimum: 12%
+    Good: 22%+
+
+  Download-to-paid conversion:
+    Minimum: 1.5%
+    Good: 2.6%+
+    Strong: 5%+
+
+  Paid monthly churn:
+    Minimum acceptable: <18%
+    Good: <10-13%
+
+  Refund/support noise:
+    Should be low. High refund noise means the import/paywall promise is overclaiming.
+
+================================================================================
+10. Launch Strategy
+================================================================================
+
+Launch timing:
+
+  Best launch windows:
+    - 2-3 weeks before university semester starts.
+    - First 2 weeks of semester.
+    - Midterm/exam planning periods.
+
+Primary campaign:
+
+  "I snapped my timetable and it built my whole week."
+
+Content ideas:
+
+  1. TikTok/Reels:
+     Show a messy screenshot of a class timetable turning into a clean week.
+
+  2. TikTok/Reels:
+     "POV: you work 20 hours and forgot your midterm is next Friday."
+
+  3. Reddit/campus Discord:
+     "I made an app that turns your class schedule screenshot into a calendar."
+
+  4. SEO pages:
+     "Class schedule to calendar"
+     "Syllabus to calendar"
+     "Student shift schedule planner"
+     "Timetable screenshot to calendar"
+     "College schedule app"
+
+  5. Campus ambassador:
+     Give Plus free for one semester to student reps who post demos.
+
+Initial target channels:
+
+  - TikTok
+  - Instagram Reels
+  - Reddit student communities
+  - Concordia/McGill/Toronto campus groups
+  - Discord servers
+  - App Store Search Ads with very small budget
+  - SEO landing pages for timetable/syllabus import
+
+Best initial audience:
+
+  Students who also work part-time. They have higher pain because they need class, shift, money, commute, and study planning together.
+
+================================================================================
+11. Product Strategy Recommendations
+================================================================================
+
+Priority 1:
+  Make import excellent.
+
+  The import flow is the wedge. If import fails or feels unreliable, the whole business is weak.
+
+Priority 2:
+  Make free users feel value before paywall.
+
+  A hard paywall before import would hurt trust. Let users import once, see the result, then charge for ongoing utility.
+
+Priority 3:
+  Make the app daily.
+
+  Retention depends on Today view, reminders, check-ins, pay forecast, and upcoming deadline/study nudges. If users only open Fasti once per semester, subscription retention will be poor.
+
+Priority 4:
+  Use lifecycle messaging.
+
+  Examples:
+    - Sunday weekly reset
+    - Monday morning plan
+    - Before class/lab reminders
+    - Payday forecast
+    - End-of-day check-in
+    - Study load warning before midterms
+
+Priority 5:
+  Avoid feature sprawl.
+
+  There are many features already. The marketing should reduce them to 3 promises:
+    1. Import your schedule.
+    2. Know if your week works.
+    3. Plan school, work, money, and study in one place.
+
+================================================================================
+12. Risks
+================================================================================
+
+Risk 1: Retention after first import
+
+  The user imports a timetable, then stops opening the app. This kills subscription revenue.
+
+  Mitigation:
+    Make Today/Week/pay/study/check-in loops valuable after import.
+
+Risk 2: AI import accuracy
+
+  If imported events are wrong, users lose trust quickly.
+
+  Mitigation:
+    Require review/confirm, show confidence, make correction easy, support common timetable/syllabus formats.
+
+Risk 3: App-store review
+
+  Google sign-in without Sign in with Apple may trigger Apple review issue.
+
+  Mitigation:
+    Add/enable Sign in with Apple for release, or remove third-party primary sign-in from iOS until ready.
+
+Risk 4: Pricing sensitivity
+
+  Students are price-sensitive. CA$6.99/mo can work, but perceived value must be immediate.
+
+  Mitigation:
+    Annual student discount, launch promo, semester pass, or "Plus for semester" product could be tested.
+
+Risk 5: AI cost abuse
+
+  Paid users could use many planner asks/imports.
+
+  Mitigation:
+    Keep quotas, cache results, use cheaper models for extraction, monitor cost per paid user.
+
+Risk 6: Overbroad product identity
+
+  Fasti includes calendar, AI, money, goals, commute, course hub, widgets, sync, notifications. This can confuse users.
+
+  Mitigation:
+    Lead with schedule import and weekly diagnosis. Let other features support that core.
+
+================================================================================
+13. Possible Pricing Experiments
+================================================================================
+
+Current pricing is reasonable:
+
+  Plus:
+    CA$6.99/month
+    CA$59.99/year
+
+  Pro:
+    CA$13.99/month
+    CA$119.99/year
+
+Potential experiments:
+
+  Option A: Keep current pricing
+    Best for simplicity.
+
+  Option B: Add semester pass
+    Example:
+      CA$19.99 per semester
+    This may fit student psychology better than monthly subscription.
+
+  Option C: Lower Plus monthly during launch
+    Example:
+      CA$4.99/month for first 1,000 users
+    Risk: reduces ARPA and may anchor too low.
+
+  Option D: Make Pro annual the hero
+    Example:
+      "Study Game Plans + unlimited semester planning"
+    Better around exams.
+
+Recommendation:
+
+  Launch with current pricing first. Add a semester pass only if subscription conversion or retention is weak.
+
+================================================================================
+14. Distribution Hypotheses
+================================================================================
+
+Hypothesis 1:
+  Timetable import demos will outperform generic productivity messaging.
+
+Hypothesis 2:
+  Students with part-time jobs convert better than students without jobs.
+
+Hypothesis 3:
+  Syllabus extraction converts Pro better than generic chat.
+
+Hypothesis 4:
+  Calendar sync/cloud backup converts users who already imported successfully.
+
+Hypothesis 5:
+  The best growth periods are semester start and exam season, not random year-round acquisition.
+
+================================================================================
+15. 90-Day Plan
+================================================================================
+
+Days 1-14: Release readiness
+
+  - Finish RevenueCat setup.
+  - Create App Store and Play products with exact IDs.
+  - Sandbox test purchase and restore.
+  - Add/enable Sign in with Apple or remove Google sign-in from release path.
+  - Replace Firebase configs for final bundle/package.
+  - Verify privacy policy, terms, delete-account page.
+  - Confirm screenshots and store metadata.
+
+Days 15-30: Beta
+
+  - Recruit 25-50 real students.
+  - Ask each to import a real timetable/syllabus.
+  - Track:
+      import success
+      correction rate
+      onboarding completion
+      first-week retention
+      paywall reaction
+  - Fix import issues before broad launch.
+
+Days 31-60: Launch
+
+  - Launch around semester start if possible.
+  - Post timetable import demos daily.
+  - Run low-budget App Store Search Ads for "student planner", "class schedule", "timetable", "schedule app".
+  - Push campus communities.
+  - Collect App Store reviews after successful import.
+
+Days 61-90: Optimize
+
+  - Tune paywall triggers.
+  - Improve import templates.
+  - Improve D7 retention with Today/Week/check-in flows.
+  - Evaluate whether Plus or Pro is converting.
+  - Decide whether to test semester pass.
+
+================================================================================
+16. What Another AI Should Critique
+================================================================================
+
+Please critique the following:
+
+  1. Are the conversion assumptions too optimistic for a new productivity app?
+
+  2. Is 13% monthly churn realistic for a student AI schedule app, or should it be higher due to semester-cycle usage?
+
+  3. Is CA$6.99/month a good Plus price for students, or would a semester pass perform better?
+
+  4. Is the product too broad? Should Fasti cut features and focus only on import + weekly plan?
+
+  5. Is the market positioning strong enough, or is it still too close to generic planners?
+
+  6. What is the strongest wedge:
+       - class timetable import
+       - syllabus to calendar
+       - student work/pay planner
+       - AI weekly diagnosis
+       - study game plans
+
+  7. What would make the 24-month realistic case fail?
+
+  8. What would make the optimistic case possible?
+
+  9. Which acquisition channel is most credible for a solo founder?
+
+  10. Should Fasti prioritize iOS, Android, or web first?
+
+================================================================================
+17. Source Links
+================================================================================
+
+RevenueCat 2026 State of Subscription Apps Productivity:
+  https://www.revenuecat.com/state-of-subscription-apps-2026-productivity/
+
+RevenueCat 2026 subscription trends summary:
+  https://www.revenuecat.com/blog/growth/subscription-app-trends-benchmarks-2026/
+
+Apple Small Business Program:
+  https://developer.apple.com/app-store/small-business-program/
+
+Google Play service fees:
+  https://support.google.com/googleplay/answer/112622
+
+Statistics Canada postsecondary enrolments 2023/2024:
+  https://www150.statcan.gc.ca/n1/daily-quotidien/251120/dq251120e-eng.htm
+
+NCES Condition of Education 2025:
+  https://ies.ed.gov/sites/default/files/nces/document/2026/05/2026019.pdf
+
+BLS Employment Situation:
+  https://www.bls.gov/news.release/empsit.html
+
+Grand View Research U.S. scheduling apps outlook:
+  https://www.grandviewresearch.com/horizon/outlook/scheduling-apps-market/united-states
+
+================================================================================
+18. Final Recommendation
+================================================================================
+
+Launch Fasti first.
+
+Reason:
+
+  It has the clearest path from user pain to payment:
+
+    messy timetable/syllabus/shift schedule
+    -> instant import
+    -> useful weekly view
+    -> paid limits and AI/calendar/sync features
+    -> recurring subscription
+
+  It is more immediately monetizable than VibeCheck and more commercially differentiated than Questinate.
+
+Main condition:
+
+  The import experience must be reliable. If import is weak, the product becomes another crowded planner. If import is excellent, Fasti has a real shot at a small but meaningful subscription business.
+

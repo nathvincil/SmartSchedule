@@ -1,0 +1,1333 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { AlertCircle, Bell, BellRing, Briefcase, CalendarDays, Check, Clipboard, Clock, Cloud, CloudSun, ExternalLink, FileCheck2, FileText, GraduationCap, ListChecks, MapPinned, Navigation, Route, ScanLine, ShieldCheck, Sparkles, Upload, WalletCards, Zap } from "lucide-react";
+import dayjs from "dayjs";
+import { useStore } from "../lib/store";
+import { LIFE_AREAS } from "../lib/theme";
+import type { Category, Persona, Recurrence, UserProfile } from "../lib/types";
+import type { BackgroundImportInput, ImportKind, ImportVariation } from "../lib/importJob";
+import { filterDuplicateMeetings } from "../lib/courseSync";
+import { sanitizeEventDraft } from "../lib/eventSanitize";
+import { haptics } from "../lib/haptics";
+import { notifPermission } from "../lib/notify";
+import { useT } from "../lib/useT";
+import { PrimaryButton, Spinner, Tap, spring } from "../components/ui";
+import { TIERS } from "../lib/tiers";
+import Paywall from "../components/Paywall";
+
+// Named step indices — a calm Apple-style arc. The import is placed EARLY (right after
+// the first two value beats) on purpose: the read runs in the background while the user
+// keeps moving through three more screens — a story beat, personalization, and the
+// permission ask — so they never sit and watch a spinner. By the time they reach the
+// confirm screen the extraction is almost always finished.
+const STEP = {
+  welcome: 0,
+  storyImport: 1,
+  storyToday: 2,
+  import: 3,
+  storyAhead: 4,
+  role: 5,
+  permission: 6,
+  ready: 7,
+} as const;
+const STEPS = 8;
+
+const ROLES = [
+  { key: "student", emoji: "🎓", labelKey: "onboard.role.student" },
+  { key: "studentJob", emoji: "💼", labelKey: "onboard.role.studentJob" },
+  { key: "professional", emoji: "🧑‍💼", labelKey: "onboard.role.professional" },
+  { key: "freelancer", emoji: "🎨", labelKey: "onboard.role.freelancer" },
+  { key: "parent", emoji: "🧺", labelKey: "onboard.role.parent" },
+  { key: "general", emoji: "🧭", labelKey: "onboard.role.general" },
+] as const;
+
+const CHALLENGES = [
+  { key: "classes", emoji: "📚", labelKey: "onboard.chal.classes" },
+  { key: "balance", emoji: "⚖️", labelKey: "onboard.chal.balance" },
+  { key: "time", emoji: "⏳", labelKey: "onboard.chal.time" },
+  { key: "money", emoji: "💸", labelKey: "onboard.chal.money" },
+  { key: "deadlines", emoji: "⏰", labelKey: "onboard.chal.deadlines" },
+] as const;
+
+const IMPORT_OPTIONS = [
+  {
+    key: "classes",
+    title: "Class timetable",
+    sub: "Lectures, labs, tutorials, and recurring school blocks.",
+    category: "school",
+    kind: "schedule",
+    recurrence: "weekly",
+    label: "First class import",
+    icon: GraduationCap,
+  },
+  {
+    key: "shifts",
+    title: "Work shifts",
+    sub: "Shift screenshots, PDFs, rotations, and posted schedules.",
+    category: "work",
+    kind: "schedule",
+    recurrence: "none",
+    label: "First shift import",
+    icon: Briefcase,
+  },
+  {
+    key: "syllabus",
+    title: "Syllabus or deadlines",
+    sub: "Assignments, exams, office hours, and due dates.",
+    category: "school",
+    kind: "syllabus",
+    recurrence: "none",
+    label: "First syllabus import",
+    icon: FileText,
+  },
+  {
+    key: "appointments",
+    title: "Appointments or errands",
+    sub: "Health visits, bookings, errands, and personal plans.",
+    category: "personal",
+    kind: "schedule",
+    recurrence: "none",
+    label: "First personal import",
+    icon: CalendarDays,
+  },
+  {
+    key: "projects",
+    title: "Projects or deadlines",
+    sub: "Milestones, due dates, client work, and task blocks.",
+    category: "project",
+    kind: "schedule",
+    recurrence: "none",
+    label: "First project import",
+    icon: ListChecks,
+  },
+  {
+    key: "other",
+    title: "Something else",
+    sub: "Any schedule screenshot, PDF, email, or pasted list.",
+    category: "other",
+    kind: "schedule",
+    recurrence: "none",
+    label: "First import",
+    icon: Clipboard,
+  },
+] as const;
+
+const LOADING_FACTS = [
+  "Checking for recurring blocks, deadline language, and time conflicts.",
+  "Building your first week before you land in Today.",
+  "Class schedules usually work best when weekly blocks are confirmed once.",
+  "Shift imports can power pay forecasts and overload warnings later.",
+];
+
+const REGION_OPTIONS = [
+  { value: "", label: "None" },
+  { value: "US", label: "United States" },
+  { value: "CA", label: "Canada" },
+] as const;
+
+type FeatureRecommendation = {
+  key: string;
+  title: string;
+  sub: string;
+  slogan: string;
+  icon: typeof CalendarDays;
+  demo: "import" | "money" | "commute" | "pulse" | "course" | "tasks";
+};
+
+function recommendedFeatures(role: Persona, challenge: Challenge, areas: Category[]): FeatureRecommendation[] {
+  const has = (area: Category) => areas.includes(area);
+  const pool: (FeatureRecommendation & { score: number })[] = [
+    {
+      key: "import",
+      title: "Background schedule import",
+      sub: "Send a photo, PDF, pasted text, or voice memo and keep moving while Fasti reads it.",
+      slogan: "Schedules made easy, that's Fasti.",
+      icon: Upload,
+      demo: "import",
+      score: 3 + (challenge === "classes" || challenge === "deadlines" ? 4 : 0) + (has("school") || has("work") ? 2 : 0),
+    },
+    {
+      key: "money",
+      title: "Money overview",
+      sub: "Forecast pay, expenses, job income, and next paydays beside your calendar.",
+      slogan: "Want an overview of your money? Try Fasti.",
+      icon: WalletCards,
+      demo: "money",
+      score: 2 + (challenge === "money" ? 5 : 0) + (has("work") || role === "freelancer" || role === "studentJob" ? 3 : 0),
+    },
+    {
+      key: "course",
+      title: "Course Hub",
+      sub: "Turn classes and syllabi into courses, deadlines, exams, and study blocks.",
+      slogan: "Schedule is messy? Try Fasti.",
+      icon: GraduationCap,
+      demo: "course",
+      score: 2 + (role === "student" || role === "studentJob" || has("school") ? 5 : 0),
+    },
+    {
+      key: "pulse",
+      title: "Weekly pulse",
+      sub: "Spot packed days, tight transitions, and missing prep before they hit.",
+      slogan: "A cleaner week starts before the week gets loud.",
+      icon: Zap,
+      demo: "pulse",
+      score: 3 + (challenge === "balance" || challenge === "time" ? 4 : 0),
+    },
+    {
+      key: "commute",
+      title: "Commute check",
+      sub: "Know when to leave, or when you're already close enough.",
+      slogan: "The next move, without the guesswork.",
+      icon: Route,
+      demo: "commute",
+      score: 1 + (has("work") || has("school") || has("health") ? 3 : 0) + (challenge === "time" ? 2 : 0),
+    },
+    {
+      key: "tasks",
+      title: "Event tasks",
+      sub: "Add checklist items inside events and mark the whole event done.",
+      slogan: "Small tasks, clear events.",
+      icon: ListChecks,
+      demo: "tasks",
+      score: 1 + (challenge === "deadlines" ? 4 : 0) + (has("project") || has("family") ? 3 : 0),
+    },
+  ];
+  return pool.sort((a, b) => b.score - a.score).slice(0, 5);
+}
+
+function defaultRegion(): string {
+  try {
+    const region = Intl.DateTimeFormat().resolvedOptions().locale.split("-")[1];
+    return region === "US" || region === "CA" ? region : "";
+  } catch {
+    return "";
+  }
+}
+
+type Challenge = (typeof CHALLENGES)[number]["key"];
+type ImportChoice = (typeof IMPORT_OPTIONS)[number]["key"];
+type OnboardingImportInput = (
+  { source: "file"; file: File } | { source: "text"; text: string }
+) & Omit<BackgroundImportInput, "source">;
+
+export default function Onboarding({
+  onStartImport,
+}: {
+  onStartImport: (input: OnboardingImportInput) => string | Promise<string | void> | void;
+}) {
+  const t = useT();
+  const complete = useStore((s) => s.completeOnboarding);
+  const importJobs = useStore((s) => s.importJobs);
+  const updateImportJob = useStore((s) => s.updateImportJob);
+  const addEvents = useStore((s) => s.addEvents);
+  const events = useStore((s) => s.events);
+  const syncCoursesFromSchedule = useStore((s) => s.syncCoursesFromSchedule);
+  const markRetentionAction = useStore((s) => s.markRetentionAction);
+  const setNotifPrefs = useStore((s) => s.setNotifPrefs);
+  const tier = useStore((s) => s.tier);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [step, setStep] = useState(0);
+  const [role, setRole] = useState<Persona>("general");
+  const [areas, setAreas] = useState<Category[]>(["personal", "work"]);
+  const [challenge, setChallenge] = useState<Challenge>("balance");
+  const [sleep, setSleep] = useState(7.5);
+  const [wage, setWage] = useState(17.5);
+  const [study, setStudy] = useState(20);
+  const [importChoice, setImportChoice] = useState<ImportChoice | null>(null);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState("");
+  const [firstImportId, setFirstImportId] = useState<string | null>(null);
+  const [startingImport, setStartingImport] = useState(false);
+  const [factIndex, setFactIndex] = useState(0);
+  const [birthday, setBirthday] = useState("");
+  const [region, setRegion] = useState(defaultRegion);
+  const [trialOpen, setTrialOpen] = useState(false);
+  const [trialActivationReady, setTrialActivationReady] = useState(false);
+  const [notifChoice, setNotifChoice] = useState<"idle" | "asking" | "on" | "skipped">("idle");
+
+  const enableNotifications = async () => {
+    if (notifChoice === "asking") return;
+    setNotifChoice("asking");
+    haptics.impact("medium");
+    try {
+      const ok = await notifPermission();
+      setNotifPrefs({ enabled: ok, eventReminders: true, dailyCheckin: true, morningSummary: true });
+      setNotifChoice(ok ? "on" : "skipped");
+      ok ? haptics.success() : haptics.warning();
+    } catch {
+      setNotifChoice("skipped");
+    }
+    window.setTimeout(() => setStep(STEP.ready), 520);
+  };
+
+  const selectedImport = importChoice ? IMPORT_OPTIONS.find((o) => o.key === importChoice) || null : null;
+  const firstImportJob = firstImportId ? importJobs.find((j) => j.id === firstImportId) || null : null;
+  const jobStatus = firstImportJob?.status;
+  const readyResults = firstImportJob?.status === "ready" && firstImportJob.results ? firstImportJob.results : [];
+  const selectedCount = readyResults.filter((r) => r._selected).length;
+
+  const goals = useMemo(() => ({ sleepTarget: sleep, wage, studyTarget: study }), [sleep, wage, study]);
+  const featurePicks = useMemo(() => recommendedFeatures(role, challenge, areas), [role, challenge, areas]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setFactIndex((i) => (i + 1) % LOADING_FACTS.length), 2600);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Re-link onboarding to a persisted import job after remount / relaunch.
+  useEffect(() => {
+    if (firstImportId) return;
+    const pending = importJobs.find(
+      (j) => !j.accepted && !j.dismissed && (j.status === "uploading" || j.status === "ready" || j.status === "error"),
+    );
+    if (pending) setFirstImportId(pending.id);
+  }, [firstImportId, importJobs]);
+
+  useEffect(() => {
+    if (jobStatus === "ready") haptics.success();
+    if (jobStatus === "error") haptics.error();
+  }, [jobStatus]);
+
+  const importMeta = () => ({
+    label: selectedImport?.label || "First import",
+    category: (selectedImport?.category || "other") as Category,
+    recurrence: (selectedImport?.recurrence || "none") as Recurrence,
+    kind: (selectedImport?.kind || "schedule") as ImportKind,
+    variation: "a" as ImportVariation,
+    reminderLeadMinutes: selectedImport?.kind === "syllabus" ? 1440 : null,
+  });
+
+  const startImport = async (input: { source: "file"; file: File } | { source: "text"; text: string }) => {
+    if (startingImport || !selectedImport) {
+      haptics.warning();
+      return;
+    }
+    setStartingImport(true);
+    try {
+      const id = await onStartImport({ ...input, ...importMeta() });
+      if (typeof id === "string") setFirstImportId(id);
+      haptics.success();
+      setStep(STEP.storyAhead);
+    } catch (err) {
+      // Never let a failed hand-off white-screen onboarding — the import runs in
+      // the background and reports its own errors; just move the user forward.
+      console.error("onboarding import failed to start", err);
+      haptics.error();
+      setStep(STEP.storyAhead);
+    } finally {
+      setStartingImport(false);
+    }
+  };
+
+  const onFile = (file: File) => {
+    if (!file) return;
+    void startImport({ source: "file", file });
+    if (fileRef.current) fileRef.current.value = "";
+  };
+
+  const enterApp = () => {
+    const safeAreas: Category[] = areas.length ? areas : ["personal"];
+    const profile: UserProfile = {};
+    const bday = (birthday || "").trim();
+    if (bday) profile.birthday = bday;
+    const reg = String(region ?? "").trim().toUpperCase();
+    if (reg) profile.region = reg.slice(0, 4);
+    try {
+      haptics.success();
+      complete(
+        safeAreas,
+        goals,
+        role,
+        Object.keys(profile).length ? profile : undefined,
+      );
+    } catch (err) {
+      console.error("[onboarding] complete failed", err);
+      complete(safeAreas, goals, role);
+    }
+  };
+
+  const tryApplyFirstImport = (): boolean => {
+    const jb = firstImportJob;
+    if (!jb || jb.accepted || jb.dismissed || jb.status !== "ready" || !jb.results?.length) return false;
+    try {
+      const importLabel = jb.label;
+      let chosen = jb.results
+        .filter((r) => r._selected)
+        .map(({ _selected, confidence, ...e }) =>
+          sanitizeEventDraft({ ...e, category: jb.category, importJobId: jb.id, importCategory: jb.category, importLabel }),
+        );
+
+      if (jb.category === "school") {
+        const { kept } = filterDuplicateMeetings(chosen, events);
+        chosen = kept;
+      }
+
+      const limits = TIERS[tier].limits;
+      if (limits.activeEvents >= 0) {
+        const room = Math.max(0, limits.activeEvents - events.length);
+        chosen = chosen.slice(0, room);
+      }
+
+      if (chosen.length) addEvents(chosen);
+      if (jb.category === "school" && chosen.length) syncCoursesFromSchedule();
+      updateImportJob(jb.id, { accepted: true, addedCount: chosen.length, dismissed: true });
+      markRetentionAction(`ret:import:${jb.id}`);
+      return true;
+    } catch (err) {
+      console.error("[onboarding] import apply failed", err);
+      return false;
+    }
+  };
+
+  const finishOnboarding = () => {
+    enterApp();
+    window.setTimeout(() => tryApplyFirstImport(), 0);
+  };
+
+  const startTrialOffer = () => {
+    // Apply any import the user just confirmed, but don't BLOCK the trial offer on
+    // having one — every user should be able to reach the Paywall and pick a plan,
+    // independent of whether they uploaded a schedule. The "Start free" link below
+    // is the explicit opt-out into the Free tier.
+    const activated = tryApplyFirstImport();
+    setTrialActivationReady(activated);
+    setTrialOpen(true);
+  };
+
+  const finishAfterTrialOffer = () => {
+    setTrialOpen(false);
+    finishOnboarding();
+  };
+
+  const next = () => {
+    haptics.impact("medium");
+    if (step === STEP.import) {
+      if (importChoice) fileRef.current?.click();
+      return;
+    }
+    if (step === STEP.permission) {
+      // The permission screen advances itself once the user decides — the footer
+      // button is hidden there, so this is just a safety fall-through.
+      setStep(STEP.ready);
+      return;
+    }
+    if (step < STEPS - 1) {
+      setStep((s) => s + 1);
+      return;
+    }
+    finishOnboarding();
+  };
+
+  const primary = () => {
+    if (step === STEP.import) {
+      if (importChoice) fileRef.current?.click();
+      return;
+    }
+    next();
+  };
+
+  const applyRole = (nextRole: Persona) => {
+    haptics.selection();
+    setRole(nextRole);
+    if (nextRole === "student") { setAreas(["school", "personal"]); setChallenge("classes"); setStudy(24); setImportChoice("classes"); return; }
+    if (nextRole === "studentJob") { setAreas(["school", "work", "personal"]); setChallenge("balance"); setStudy(18); setImportChoice("classes"); return; }
+    if (nextRole === "professional") { setAreas(["work", "personal", "health"]); setChallenge("time"); setStudy(4); setImportChoice("appointments"); return; }
+    if (nextRole === "freelancer") { setAreas(["project", "work", "personal"]); setChallenge("money"); setStudy(6); setImportChoice("projects"); return; }
+    if (nextRole === "parent") { setAreas(["family", "work", "health", "personal"]); setChallenge("time"); setStudy(3); setImportChoice("appointments"); return; }
+    setAreas(["personal", "work", "other"]);
+    setChallenge("balance");
+    setStudy(5);
+    setImportChoice("other");
+  };
+
+  const toggleArea = (k: Category) => {
+    haptics.selection();
+    setAreas((a) => (a.includes(k) ? a.filter((x) => x !== k) : [...a, k]));
+  };
+
+  const toggleResult = (index: number) => {
+    const jb = firstImportJob;
+    if (!jb?.results) return;
+    updateImportJob(jb.id, { results: jb.results.map((x, i) => (i === index ? { ...x, _selected: !x._selected } : x)) });
+  };
+
+  return (
+    <div
+      className="relative flex flex-col px-6 overflow-y-auto overflow-x-hidden no-scrollbar"
+      style={{ height: "100dvh", paddingTop: "calc(var(--safe-top) + 36px)", paddingBottom: "calc(var(--safe-bottom) + 20px)" }}
+    >
+      <MagicBackdrop step={step} active={!!firstImportJob} />
+      <div className="relative z-10 flex gap-2 mb-10">
+        {Array.from({ length: STEPS }).map((_, i) => (
+          <motion.div
+            key={i}
+            className="h-1.5 rounded-full flex-1"
+            animate={{ background: i <= step ? "var(--grad)" : "var(--fill-2)" }}
+            transition={spring}
+          />
+        ))}
+      </div>
+
+      {/* Quiet reassurance that the background read is progressing while the user keeps
+          moving through the post-import steps — never a blocking spinner. */}
+      {firstImportJob && (step === STEP.storyAhead || step === STEP.role) && (
+        <div className="relative z-10 -mt-7 mb-7">
+          <ImportStatusMini jobStatus={firstImportJob.status} />
+        </div>
+      )}
+
+      <div className="relative z-10">
+      <AnimatePresence mode="wait">
+        {step === 0 && (
+          <Step key="0">
+            <div className="flex flex-col items-center text-center mt-4">
+              <motion.div
+                initial={{ scale: 0.6, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={{ ...spring, delay: 0.05 }}
+                className="w-24 h-24 rounded-[28px] flex items-center justify-center mb-7 overflow-hidden"
+                style={{ background: "var(--grad)", boxShadow: "0 20px 50px -16px color-mix(in srgb, var(--accent) 70%, transparent)" }}
+              >
+                <motion.img
+                  src="/favicon.svg"
+                  alt=""
+                  className="w-16 h-16"
+                  animate={{ y: [0, -3, 0], rotate: [-2, 2, -2] }}
+                  transition={{ repeat: Infinity, duration: 4.2, ease: "easeInOut" }}
+                />
+              </motion.div>
+              <div className="text-[11px] font-bold uppercase tracking-[0.2em] mb-3" style={{ color: "var(--accent-soft)" }}>
+                Fasti
+              </div>
+              <h1 className="max-w-[20rem] text-[34px] font-bold leading-[1.06] tracking-tight text-balance break-words">Your whole week, in one calm place.</h1>
+              <p className="mt-4 text-[15.5px] leading-relaxed max-w-[19rem]" style={{ color: "var(--text-dim)" }}>
+                Bring in the schedule you already have. Fasti turns it into a day that's planned before you wake up — classes, shifts, money, and the moment to leave.
+              </p>
+              <PreviewDeck />
+            </div>
+          </Step>
+        )}
+
+        {step === STEP.storyImport && (
+          <Step key="storyImport">
+            <StoryPage
+              eyebrow="Bring it in"
+              title="A photo becomes your week."
+              body="Snap your timetable or a shift screenshot — Fasti reads every class, lab, and block to the exact minute and lays the week out for you. No typing it in twice."
+            >
+              <StoryImportVisual />
+            </StoryPage>
+          </Step>
+        )}
+
+        {step === STEP.storyToday && (
+          <Step key="storyToday">
+            <StoryPage
+              eyebrow="Every morning"
+              title="Today, already handled."
+              body="Open Fasti and the day is set: what's next, when to leave, what to bring. The plan keeps itself current as things move."
+            >
+              <StoryTodayVisual />
+            </StoryPage>
+          </Step>
+        )}
+
+        {step === STEP.storyAhead && (
+          <Step key="storyAhead">
+            <StoryPage
+              eyebrow="A step ahead"
+              title="It sees the week coming."
+              body="A quiet heads-up when a day's too full. Your pay forecast before payday lands. The forecast for the minute you step outside."
+            >
+              <StoryAheadVisual />
+            </StoryPage>
+          </Step>
+        )}
+
+        {step === STEP.role && (
+          <Step key="role">
+            <Headline title="Which sounds most like you?" sub="Fasti shapes itself around your answer. Nothing's locked — you can change all of it later." />
+            <div className="mt-6 space-y-3">
+              {ROLES.map((r, i) => (
+                <ChoiceCard key={r.key} emoji={r.emoji} label={t(r.labelKey)} active={role === r.key} delay={i * 0.04} onClick={() => applyRole(r.key)} />
+              ))}
+            </div>
+          </Step>
+        )}
+
+        {step === STEP.import && (
+          <Step key="import">
+            <Headline title="Bring in your schedule." sub="A screenshot, PDF, or pasted text — whatever you already have. Fasti reads it in the background while you finish up." />
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*,application/pdf,text/plain,text/csv,.txt,.csv"
+              aria-hidden="true"
+              tabIndex={-1}
+              className="fixed opacity-0 pointer-events-none"
+              style={{ width: 1, height: 1, left: -1, top: -1 }}
+              onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])}
+            />
+            <div className="mt-6 text-[11px] font-bold uppercase tracking-[0.14em]" style={{ color: "var(--text-dim)" }}>What is it?</div>
+            <div className="mt-2.5 space-y-2.5">
+              {IMPORT_OPTIONS.map((option, i) => {
+                const Icon = option.icon;
+                const active = importChoice === option.key;
+                return (
+                  <motion.div key={option.key} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: i * 0.035 }}>
+                    <Tap
+                      haptic="selection"
+                      onClick={() => setImportChoice(option.key)}
+                      className="w-full flex gap-3 p-3.5 rounded-2xl text-left items-center"
+                      style={{
+                        background: active ? "color-mix(in srgb, var(--accent) 13%, transparent)" : "var(--card)",
+                        border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}`,
+                      }}
+                    >
+                      <span className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: active ? "var(--grad)" : "var(--fill)" }}>
+                        <Icon size={18} color={active ? "#fff" : "var(--text-dim)"} />
+                      </span>
+                      <span className="flex-1 min-w-0">
+                        <span className="block text-[14.5px] font-bold">{option.title}</span>
+                        <span className="block text-[12px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{option.sub}</span>
+                      </span>
+                      <span className="w-5 h-5 rounded-full flex items-center justify-center shrink-0" style={{ background: active ? "var(--grad)" : "var(--fill-2)" }}>
+                        {active && <Check size={12} color="#fff" strokeWidth={3} />}
+                      </span>
+                    </Tap>
+                  </motion.div>
+                );
+              })}
+            </div>
+            <div className="mt-4">
+              <Tap
+                haptic="light"
+                disabled={!importChoice}
+                onClick={() => setPasteOpen((v) => !v)}
+                className="w-full min-h-[46px] rounded-2xl text-[13.5px] font-bold flex items-center justify-center gap-2 disabled:opacity-45"
+                style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
+              >
+                <Clipboard size={16} /> Paste text instead
+              </Tap>
+            </div>
+            {pasteOpen && (
+              <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="mt-3">
+                <textarea
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  placeholder="Paste shifts, class blocks, or syllabus deadlines…"
+                  className="w-full min-h-[108px] rounded-2xl p-4 text-[14px] outline-none resize-none"
+                  style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
+                />
+                <Tap
+                  haptic="medium"
+                  disabled={!importChoice || pasteText.trim().length < 10 || startingImport}
+                  onClick={() => void startImport({ source: "text", text: pasteText })}
+                  className="mt-3 w-full rounded-2xl py-3 text-[14px] font-bold disabled:opacity-50"
+                  style={{ background: "var(--grad)", color: "#fff" }}
+                >
+                  Read this schedule
+                </Tap>
+              </motion.div>
+            )}
+          </Step>
+        )}
+
+        {step === STEP.permission && (
+          <Step key="permission">
+            <PermissionStep choice={notifChoice} onEnable={enableNotifications} onSkip={() => { haptics.impact("light"); setNotifChoice("skipped"); setStep(STEP.ready); }} importing={firstImportJob?.status === "uploading"} />
+          </Step>
+        )}
+
+        {step === 7 && (
+          <Step key="7">
+            <Headline
+              title={
+                firstImportJob?.status === "ready"
+                  ? "Your first week is ready"
+                  : firstImportJob?.status === "uploading"
+                    ? "Almost there"
+                    : firstImportJob?.status === "error"
+                      ? "You're set up"
+                      : "Ready for your first week"
+              }
+              sub={
+                firstImportJob?.status === "uploading"
+                  ? "You can enter Fasti now — your import keeps running in the background."
+                  : firstImportJob?.status === "error"
+                    ? "The first import needs another try, but your setup is saved."
+                    : firstImportJob?.status === "ready"
+                      ? "Confirm what belongs on your calendar, then Fasti opens with Today already useful."
+                      : "Enter Fasti and import from the Upload tab whenever you're ready."
+              }
+            />
+            <SevenDayLoopPreview />
+            <div className="mt-6">
+              {!firstImportJob && (
+                <div className="rounded-3xl p-5 text-center" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+                  <CalendarDays className="mx-auto mb-3" size={30} />
+                  <div className="text-[15px] font-bold">No import yet</div>
+                  <p className="text-[13px] mt-2" style={{ color: "var(--text-dim)" }}>You can still enter Fasti and import from the Upload tab.</p>
+                </div>
+              )}
+              {firstImportJob?.status === "uploading" && (
+                <div className="rounded-3xl p-5 text-center" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+                  <Spinner />
+                  <div className="text-[15px] font-bold mt-4">Still reading your schedule...</div>
+                  <p className="text-[13px] mt-2" style={{ color: "var(--text-dim)" }}>{LOADING_FACTS[factIndex]}</p>
+                  <p className="text-[12px] mt-3" style={{ color: "var(--text-dim)" }}>Tap below to enter Fasti — we'll notify you when the import is ready.</p>
+                </div>
+              )}
+              {firstImportJob?.status === "error" && (
+                <div className="rounded-3xl p-5" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+                  <div className="flex gap-3">
+                    <AlertCircle size={22} color="#ff9b9b" />
+                    <div>
+                      <div className="text-[15px] font-bold">Import did not finish</div>
+                      <p className="text-[13px] mt-1" style={{ color: "var(--text-dim)" }}>Try a clearer screenshot, PDF, or paste the text after onboarding.</p>
+                    </div>
+                  </div>
+                </div>
+              )}
+              {firstImportJob?.status === "ready" && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <Metric label="Found" value={`${readyResults.length}`} />
+                    <Metric label="Selected" value={`${selectedCount}`} />
+                  </div>
+                  <div className="rounded-3xl overflow-hidden" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+                    {readyResults.slice(0, 6).map((item, i) => (
+                      <Tap key={`${item.title}-${item.date}-${i}`} haptic="selection" onClick={() => toggleResult(i)} className="w-full flex gap-3 p-4 text-left border-b last:border-b-0" style={{ borderColor: "var(--card-border)" }}>
+                        <span className="w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5" style={{ background: item._selected ? "var(--grad)" : "var(--fill-2)" }}>
+                          {item._selected && <Check size={14} color="#fff" strokeWidth={3} />}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-[14px] font-bold truncate">{item.title}</span>
+                          <span className="block text-[12px] mt-1" style={{ color: "var(--text-dim)" }}>{item.date} · {item.start} - {item.end}</span>
+                        </span>
+                      </Tap>
+                    ))}
+                  </div>
+                  {readyResults.length > 6 && (
+                    <div className="text-[12px] text-center" style={{ color: "var(--text-dim)" }}>+{readyResults.length - 6} more will be added if selected.</div>
+                  )}
+                </div>
+              )}
+            </div>
+            <TrialOfferCard activated={firstImportJob?.status === "ready" && selectedCount > 0} />
+            <TransparencyCard />
+          </Step>
+        )}
+      </AnimatePresence>
+      </div>
+
+      <div className="relative z-10 mt-auto pt-8">
+        {step === STEP.ready ? (
+          <>
+            {/* ONE primary CTA: always "Continue" — opens the trial offer (no upload required).
+                "Start free" text below is the explicit opt-out that drops into the app on Free. */}
+            <PrimaryButton onClick={startTrialOffer} loading={startingImport}>
+              {t("common.continue")}
+            </PrimaryButton>
+            <Tap haptic="light" onClick={finishOnboarding} className="w-full text-center py-3 text-sm mt-1 font-semibold" style={{ color: "var(--text-dim)" }}>
+              Start free
+            </Tap>
+          </>
+        ) : step === STEP.permission ? (
+          // The permission screen owns its own Allow / "Not now" buttons.
+          null
+        ) : (
+          <PrimaryButton onClick={primary} loading={startingImport} disabled={step === STEP.import && !importChoice}>
+            {step === STEP.welcome ? "Get started" : step === STEP.import ? (importChoice ? "Choose file" : "Pick one above") : t("common.continue")}
+          </PrimaryButton>
+        )}
+        {step === STEP.import && (
+          <Tap haptic="light" onClick={() => setStep(STEP.storyAhead)} className="w-full text-center py-3 text-sm mt-1" style={{ color: "var(--text-dim)" }}>
+            Skip for now
+          </Tap>
+        )}
+        {step > STEP.welcome && step !== STEP.import && (
+          <Tap haptic="light" onClick={() => setStep((s) => s - 1)} className="w-full text-center py-3 text-sm mt-1" style={{ color: "var(--text-dim)" }}>
+            {t("common.back")}
+          </Tap>
+        )}
+      </div>
+      <Paywall open={trialOpen} onClose={finishAfterTrialOffer} highlight="plus" activationOverride={trialActivationReady} />
+    </div>
+  );
+}
+
+function RegionSelector({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <div>
+      <span className="block text-[12px] font-bold mb-2" style={{ color: "var(--text-dim)" }}>Region</span>
+      <div className="grid grid-cols-3 gap-2 p-1 rounded-2xl" style={{ background: "var(--fill)" }}>
+        {REGION_OPTIONS.map((option) => {
+          const active = value === option.value;
+          return (
+            <Tap
+              key={option.value || "none"}
+              haptic="selection"
+              onClick={() => onChange(option.value)}
+              className="relative min-h-[44px] rounded-xl px-2 text-[12.5px] font-bold"
+            >
+              {active && <motion.div layoutId="onboard-region-pill" className="absolute inset-0 rounded-xl" style={{ background: "var(--grad)" }} transition={spring} />}
+              <span className="relative z-10" style={{ color: active ? "#fff" : "var(--text-dim)" }}>{option.label}</span>
+            </Tap>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function TrialOfferCard({ activated }: { activated: boolean }) {
+  const renewDate = dayjs().add(7, "day").format("MMM D");
+  return (
+    <div className="mt-6 rounded-3xl p-5" style={{ background: "color-mix(in srgb, var(--accent) 10%, var(--card))", border: "1px solid color-mix(in srgb, var(--accent) 34%, transparent)" }}>
+      <div className="flex items-start gap-3">
+        <span className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--grad)" }}>
+          <ShieldCheck size={20} color="#fff" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[15px] font-bold">{activated ? "Try Plus free for 7 days" : "Your trial starts after activation"}</span>
+          <span className="block text-[12.5px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>
+            {activated
+              ? `Start after adding your selected schedule. It renews ${renewDate} unless cancelled before then.`
+              : "Add or import one real schedule item first. Your saved data stays visible either way."}
+          </span>
+        </span>
+      </div>
+      <div className="mt-4 grid grid-cols-3 gap-2">
+        <MiniTrialPoint label="Keep data" />
+        <MiniTrialPoint label="Cancel anytime" />
+        <MiniTrialPoint label="Locks softly" />
+      </div>
+    </div>
+  );
+}
+
+function MiniTrialPoint({ label }: { label: string }) {
+  return (
+    <div className="rounded-2xl px-2 py-2 text-center text-[11px] font-semibold leading-tight" style={{ background: "var(--fill)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+      {label}
+    </div>
+  );
+}
+
+function FeatureCard({ feature, delay }: { feature: FeatureRecommendation; delay: number }) {
+  const Icon = feature.icon;
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 14 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ ...spring, delay }}
+      className="rounded-3xl p-4"
+      style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
+    >
+      <div className="flex items-start gap-3">
+        <span className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--grad)" }}>
+          <Icon size={20} color="#fff" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[15px] font-bold">{feature.title}</span>
+          <span className="block text-[12.5px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>{feature.sub}</span>
+          <span className="block text-[11.5px] font-semibold mt-2" style={{ color: "var(--accent-soft)" }}>{feature.slogan}</span>
+        </span>
+      </div>
+      <FeatureDemo kind={feature.demo} />
+    </motion.div>
+  );
+}
+
+function FeatureDemo({ kind }: { kind: FeatureRecommendation["demo"] }) {
+  const rows = {
+    import: [["Photo", "reading"], ["PDF", "queued"], ["Voice", "ready"]],
+    money: [["Cafe shift", "+$92"], ["Studio desk", "+$126"], ["Transit", "-$28"]],
+    commute: [["Biology Lab", "12m"], ["Already nearby", "ok"], ["Leave-by", "4:42"]],
+    pulse: [["Mon", "light"], ["Wed", "packed"], ["Fri", "fix"]],
+    course: [["BIO 201", "lab"], ["Essay", "due"], ["Exam", "prep"]],
+    tasks: [["Print notes", "done"], ["Bring form", "next"], ["Mark event", "open"]],
+  }[kind];
+  return (
+    <div className="mt-3 grid grid-cols-3 gap-2">
+      {rows.map(([label, value], i) => (
+        <div key={`${label}-${value}`} className="rounded-2xl p-2.5 min-w-0" style={{ background: i === 0 ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "var(--fill)", border: "1px solid var(--card-border)" }}>
+          <div className="text-[10.5px] font-bold truncate">{label}</div>
+          <div className="text-[10px] mt-1 truncate" style={{ color: "var(--text-dim)" }}>{value}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ImportStatusMini({ jobStatus }: { jobStatus?: "uploading" | "ready" | "error" }) {
+  if (!jobStatus) return null;
+  const label = jobStatus === "uploading" ? "Import running in background" : jobStatus === "ready" ? "Import preview ready" : "Import needs another try";
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: -6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={spring}
+      className="mt-4 flex items-center gap-2 rounded-2xl px-3 py-2 text-[12px] font-semibold overflow-hidden relative"
+      style={{ background: "var(--fill)", color: "var(--text-dim)" }}
+    >
+      {jobStatus === "uploading" && (
+        <motion.span aria-hidden className="absolute inset-y-0 w-16" animate={{ x: ["-120%", "540%"] }} transition={{ repeat: Infinity, duration: 1.5, ease: "easeInOut" }} style={{ background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.18), transparent)" }} />
+      )}
+      <span className="relative z-10 flex">{jobStatus === "uploading" ? <Spinner /> : jobStatus === "ready" ? <Check size={14} /> : <AlertCircle size={14} />}</span>
+      <span className="relative z-10">{label}</span>
+    </motion.div>
+  );
+}
+
+function MagicBackdrop({ step, active }: { step: number; active: boolean }) {
+  const chips = [
+    { text: "9:00 class", x: "7%", y: "14%", delay: 0 },
+    { text: "Pay forecast", x: "58%", y: "20%", delay: 0.4 },
+    { text: "Study block", x: "11%", y: "61%", delay: 0.8 },
+    { text: "Week health", x: "54%", y: "72%", delay: 1.1 },
+  ];
+  return (
+    <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+      <motion.div
+        className="absolute left-1/2 top-24 h-[58vh] w-px"
+        animate={{ opacity: active ? [0.12, 0.34, 0.12] : [0.08, 0.2, 0.08], scaleY: [0.8, 1, 0.8] }}
+        transition={{ repeat: Infinity, duration: 5.5, ease: "easeInOut" }}
+        style={{ background: "linear-gradient(180deg, transparent, color-mix(in srgb,var(--accent) 65%,transparent), transparent)" }}
+      />
+      {chips.map((chip, i) => (
+        <motion.div
+          key={chip.text}
+          className="absolute rounded-2xl px-3 py-2 text-[11px] font-bold"
+          initial={{ opacity: 0, y: 12, rotate: i % 2 ? 4 : -4 }}
+          animate={{ opacity: step >= 1 || i < 2 ? 0.18 : 0.1, y: [0, -8, 0], rotate: i % 2 ? [3, 5, 3] : [-3, -5, -3] }}
+          transition={{ opacity: { duration: 0.35 }, y: { repeat: Infinity, duration: 4 + i, delay: chip.delay, ease: "easeInOut" }, rotate: { repeat: Infinity, duration: 5 + i, delay: chip.delay, ease: "easeInOut" } }}
+          style={{ left: chip.x, top: chip.y, background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }}
+        >
+          {chip.text}
+        </motion.div>
+      ))}
+    </div>
+  );
+}
+
+function PreviewDeck() {
+  const cards = [
+    { icon: Upload, title: "Import", sub: "Screenshot or PDF" },
+    { icon: ScanLine, title: "Decode", sub: "Events, pay, risks" },
+    { icon: Bell, title: "Act", sub: "7-day loop" },
+  ];
+  return (
+    <div className="mt-8 w-full max-w-[18.5rem] grid grid-cols-3 gap-2">
+      {cards.map((card, i) => {
+        const Icon = card.icon;
+        return (
+          <motion.div
+            key={card.title}
+            initial={{ opacity: 0.72, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ ...spring, delay: 0.05 + i * 0.025 }}
+            className="rounded-2xl p-2.5 text-left min-w-0"
+            style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
+          >
+            <motion.div animate={{ scale: [1, 1.08, 1] }} transition={{ repeat: Infinity, duration: 2.6 + i * 0.3, ease: "easeInOut" }} className="w-8 h-8 rounded-xl flex items-center justify-center mb-2" style={{ background: "var(--grad)" }}>
+              <Icon size={16} color="#fff" />
+            </motion.div>
+            <div className="text-[11.5px] font-bold truncate">{card.title}</div>
+            <div className="text-[10.5px] leading-tight mt-0.5" style={{ color: "var(--text-dim)" }}>{card.sub}</div>
+          </motion.div>
+        );
+      })}
+    </div>
+  );
+}
+
+function SevenDayLoopPreview({ compact = false }: { compact?: boolean }) {
+  const items = [
+    { icon: CalendarDays, label: "Today plan" },
+    { icon: Route, label: "Commute gap" },
+    { icon: WalletCards, label: "Pay forecast" },
+    { icon: Clock, label: "Evening reset" },
+    { icon: Zap, label: "One-tap fix" },
+  ];
+  return (
+    <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.08 }} className={compact ? "mt-5" : "mt-5"}>
+      <div className="flex items-center gap-2 mb-2 px-1">
+        <ListChecks size={14} color="var(--accent-soft)" />
+        <span className="text-[11px] uppercase tracking-[0.16em] font-bold" style={{ color: "var(--accent-soft)" }}>7-day action loop</span>
+      </div>
+      <div className="rounded-3xl p-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+        <div className="flex gap-2 overflow-x-auto no-scrollbar">
+          {items.map((item, i) => {
+            const Icon = item.icon;
+            return (
+              <motion.div
+                key={item.label}
+                initial={{ opacity: 0, x: 12 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ ...spring, delay: i * 0.05 }}
+                className="min-w-[92px] rounded-2xl p-2.5"
+                style={{ background: i === 0 ? "color-mix(in srgb,var(--accent) 15%,transparent)" : "var(--fill)", border: "1px solid var(--card-border)" }}
+              >
+                <Icon size={16} color="var(--accent-soft)" />
+                <div className="text-[11.5px] font-bold leading-tight mt-2">{item.label}</div>
+              </motion.div>
+            );
+          })}
+        </div>
+      </div>
+    </motion.div>
+  );
+}
+
+function TransparencyCard() {
+  const items = [
+    { icon: FileCheck2, title: "Imports", body: "Files or pasted text are used to extract your events, then discarded after processing." },
+    { icon: MapPinned, title: "Location", body: "Only used when you allow commute, maps, or leave-by help. Fasti does not build a location history." },
+    { icon: Cloud, title: "Sync", body: "Your schedule stays on this device unless you choose cloud backup or calendar sync." },
+  ];
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 14 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ ...spring, delay: 0.08 }}
+      className="mt-4 rounded-3xl p-3.5"
+      style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
+    >
+      <div className="flex items-start gap-3">
+        <span className="w-9 h-9 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 14%, transparent)" }}>
+          <ShieldCheck size={19} color="var(--accent-soft)" />
+        </span>
+        <div className="min-w-0">
+          <div className="text-[15px] font-bold">We value transparency</div>
+          <p className="text-[12px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>
+            By entering Fasti you agree to our{" "}
+            <a className="font-semibold" style={{ color: "var(--accent-soft)" }} href="https://getfasti.com/terms" target="_blank" rel="noreferrer">
+              Terms <ExternalLink size={11} className="inline -mt-0.5" />
+            </a>{" "}
+            and{" "}
+            <a className="font-semibold" style={{ color: "var(--accent-soft)" }} href="https://getfasti.com/privacy" target="_blank" rel="noreferrer">
+              Privacy Policy <ExternalLink size={11} className="inline -mt-0.5" />
+            </a>.
+          </p>
+        </div>
+      </div>
+      <div className="mt-3 grid gap-1.5">
+        {items.map(({ icon: Icon, title, body }) => (
+          <div key={title} className="flex gap-2.5 rounded-2xl px-2.5 py-2" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+            <Icon size={16} color="var(--accent-soft)" className="mt-0.5 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-bold">{title}</div>
+              <div className="text-[11px] leading-snug" style={{ color: "var(--text-dim)" }}>{body}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </motion.div>
+  );
+}
+
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-2xl p-4 text-center" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+      <div className="text-[24px] font-bold" style={{ color: "var(--accent-soft)" }}>{value}</div>
+      <div className="text-[11px] uppercase tracking-[0.14em] font-bold mt-1" style={{ color: "var(--text-dim)" }}>{label}</div>
+    </div>
+  );
+}
+
+function ChoiceCard({ emoji, label, active, delay, onClick }: { emoji: string; label: string; active: boolean; delay: number; onClick: () => void }) {
+  return (
+    <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay }}>
+      <Tap haptic="none" onClick={onClick} className="w-full flex items-center gap-3 p-4 rounded-2xl text-left"
+        style={{ background: active ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "var(--card)", border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}` }}>
+        <span className="text-2xl shrink-0">{emoji}</span>
+        <span className="flex-1 text-[15px] font-semibold">{label}</span>
+        <span className="w-6 h-6 rounded-full flex items-center justify-center shrink-0" style={{ background: active ? "var(--grad)" : "var(--fill-2)" }}>
+          {active && <Check size={14} color="#fff" strokeWidth={3} />}
+        </span>
+      </Tap>
+    </motion.div>
+  );
+}
+
+function Step({ children }: { children: React.ReactNode }) {
+  return (
+    <motion.div
+      className="w-full max-w-[30rem] mx-auto min-w-0"
+      initial={{ opacity: 0, y: 14 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -12 }}
+      transition={{ duration: 0.24 }}
+    >
+      {children}
+    </motion.div>
+  );
+}
+
+function Headline({ title, sub }: { title: string; sub: string }) {
+  return (
+    <div>
+      <h1 className="text-[28px] font-bold leading-[1.15] tracking-tight">{title}</h1>
+      <p className="mt-3 text-[15px] leading-relaxed" style={{ color: "var(--text-dim)" }}>
+        {sub}
+      </p>
+    </div>
+  );
+}
+
+/** A single value beat: a calm visual on top, then eyebrow → title → one sentence.
+ *  Visual-first, copy-light — the page should read in a glance. */
+function StoryPage({ eyebrow, title, body, children }: { eyebrow: string; title: string; body: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col items-center text-center pt-1">
+      <motion.div initial={{ opacity: 0, scale: 0.97, y: 10 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={{ ...spring, delay: 0.04 }} className="w-full">
+        {children}
+      </motion.div>
+      <div className="text-[11px] font-bold uppercase tracking-[0.18em] mt-9 mb-3" style={{ color: "var(--accent-soft)" }}>{eyebrow}</div>
+      <h1 className="text-[27px] font-bold leading-[1.1] tracking-tight max-w-[18.5rem] text-balance break-words">{title}</h1>
+      <p className="mt-3.5 text-[15px] leading-relaxed max-w-[20rem]" style={{ color: "var(--text-dim)" }}>{body}</p>
+    </div>
+  );
+}
+
+const IMPORT_VISUAL_ROWS = [
+  { title: "BIOL 201 · Lecture", when: "Mon · 9:00–10:15", color: "#7c5cff" },
+  { title: "Campus café shift", when: "Tue · 17:00–20:00", color: "#18e0c8" },
+  { title: "CHEM 210 · Lab", when: "Wed · 14:00–16:00", color: "#ff9b54" },
+];
+
+/** Left: a "screenshot" with a sweeping scan line. Right: events resolving out of it. */
+function StoryImportVisual() {
+  return (
+    <div className="w-full max-w-[19rem] mx-auto grid grid-cols-[84px_1fr] gap-3 items-stretch">
+      <div className="relative rounded-2xl overflow-hidden" style={{ background: "var(--card)", border: "1px solid var(--card-border)", minHeight: 168 }}>
+        <div className="absolute inset-0 p-2 grid grid-rows-6 gap-1">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="rounded-[5px]" style={{ background: i % 2 ? "color-mix(in srgb, var(--accent) 12%, var(--fill))" : "var(--fill-2)", opacity: 0.7 }} />
+          ))}
+        </div>
+        <motion.div
+          aria-hidden
+          className="absolute inset-x-0 h-10"
+          initial={{ top: "-20%" }}
+          animate={{ top: ["-20%", "100%"] }}
+          transition={{ repeat: Infinity, duration: 2.4, ease: "easeInOut" }}
+          style={{ background: "linear-gradient(180deg, transparent, color-mix(in srgb, var(--accent) 40%, transparent), transparent)" }}
+        />
+        <div className="absolute bottom-2 left-2 text-[8.5px] font-bold uppercase tracking-wide flex items-center gap-1" style={{ color: "var(--accent-soft)" }}>
+          <ScanLine size={10} /> reading
+        </div>
+      </div>
+      <div className="space-y-2 flex flex-col justify-center">
+        {IMPORT_VISUAL_ROWS.map((r, i) => (
+          <motion.div
+            key={r.title}
+            initial={{ opacity: 0, x: 14 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ ...spring, delay: 0.5 + i * 0.28 }}
+            className="flex items-center gap-2.5 rounded-xl p-2.5"
+            style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
+          >
+            <span className="w-1 self-stretch rounded-full shrink-0" style={{ background: r.color }} />
+            <span className="min-w-0 flex-1 text-left">
+              <span className="block text-[12px] font-bold truncate">{r.title}</span>
+              <span className="block text-[10.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>{r.when}</span>
+            </span>
+            <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ ...spring, delay: 0.7 + i * 0.28 }} className="w-4 h-4 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--grad)" }}>
+              <Check size={10} color="#fff" strokeWidth={3} />
+            </motion.span>
+          </motion.div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** A compact "Today" — an Up-next card, a leave-by pill, and a reminder. */
+function StoryTodayVisual() {
+  return (
+    <div className="w-full max-w-[18rem] mx-auto space-y-2.5">
+      <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.15 }}
+        className="rounded-2xl p-3.5 text-left relative overflow-hidden"
+        style={{ background: "linear-gradient(145deg, color-mix(in srgb, var(--accent) 18%, var(--bg-soft)), color-mix(in srgb, var(--accent) 6%, var(--bg)))", border: "1px solid color-mix(in srgb, var(--accent) 45%, var(--card-border))" }}>
+        <div className="text-[9.5px] font-bold uppercase tracking-wide" style={{ color: "var(--accent-soft)" }}>Up next · 9:00</div>
+        <div className="text-[15px] font-bold mt-0.5">Biology — Lecture</div>
+        <div className="text-[11px] mt-0.5" style={{ color: "var(--text-dim)" }}>Cedar Hall · Room B12</div>
+      </motion.div>
+      <div className="grid grid-cols-2 gap-2.5">
+        <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.3 }}
+          className="rounded-2xl p-2.5 flex items-center gap-2" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+          <span className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)" }}><Navigation size={14} color="var(--accent-soft)" /></span>
+          <span className="text-left min-w-0"><span className="block text-[11.5px] font-bold leading-tight">Leave by 8:38</span><span className="block text-[9.5px]" style={{ color: "var(--text-dim)" }}>12 min away</span></span>
+        </motion.div>
+        <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.42 }}
+          className="rounded-2xl p-2.5 flex items-center gap-2" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+          <span className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)" }}><Bell size={14} color="var(--accent-soft)" /></span>
+          <span className="text-left min-w-0"><span className="block text-[11.5px] font-bold leading-tight">Bring lab coat</span><span className="block text-[9.5px]" style={{ color: "var(--text-dim)" }}>reminder set</span></span>
+        </motion.div>
+      </div>
+    </div>
+  );
+}
+
+/** Three glanceable cards: pay forecast, week pulse, weather. */
+function StoryAheadVisual() {
+  return (
+    <div className="w-full max-w-[18.5rem] mx-auto grid grid-cols-2 gap-2.5">
+      <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.15 }}
+        className="rounded-2xl p-3 text-left" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+        <WalletCards size={15} color="var(--accent-soft)" />
+        <div className="text-[17px] font-bold tabular-nums mt-1.5">$418</div>
+        <div className="text-[9.5px] font-semibold uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>Next payday · Fri</div>
+      </motion.div>
+      <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.27 }}
+        className="rounded-2xl p-3 text-left" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+        <CloudSun size={15} color="var(--accent-soft)" />
+        <div className="text-[17px] font-bold tabular-nums mt-1.5">14°</div>
+        <div className="text-[9.5px] font-semibold uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>Light rain · 4pm</div>
+      </motion.div>
+      <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.39 }}
+        className="col-span-2 rounded-2xl p-3 text-left" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-[10px] font-bold uppercase tracking-wide flex items-center gap-1" style={{ color: "var(--accent-soft)" }}><Zap size={12} /> Week pulse</span>
+          <span className="text-[10px] font-semibold" style={{ color: "#ffb454" }}>Wed looks heavy</span>
+        </div>
+        <div className="flex items-end gap-1.5 h-9">
+          {[5, 7, 4, 9, 6, 3, 4].map((h, i) => (
+            <motion.div key={i} initial={{ scaleY: 0 }} animate={{ scaleY: 1 }} transition={{ ...spring, delay: 0.5 + i * 0.05 }}
+              className="flex-1 rounded-md origin-bottom" style={{ height: `${h * 10}%`, background: h >= 8 ? "#ffb454" : "var(--grad)", opacity: h >= 8 ? 1 : 0.75 }} />
+          ))}
+        </div>
+      </motion.div>
+    </div>
+  );
+}
+
+/** Notifications — the one access a base user actually benefits from up front. We ask
+ *  for it in plain language and make declining a first-class, no-friction choice. The
+ *  things we only need in context (calendar, location) are named, not requested here. */
+function PermissionStep({ choice, onEnable, onSkip, importing }: { choice: "idle" | "asking" | "on" | "skipped"; onEnable: () => void; onSkip: () => void; importing?: boolean }) {
+  const decided = choice === "on" || choice === "skipped";
+  const items = [
+    { icon: Clock, text: "A nudge before what's next, so nothing slips." },
+    { icon: Zap, text: "A heads-up when a day is filling up too fast." },
+    { icon: CheckCircle2Like, text: "A ping the moment an import is ready to review." },
+  ];
+  return (
+    <div className="flex flex-col items-center text-center pt-2">
+      <motion.div initial={{ scale: 0.7, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ ...spring, delay: 0.05 }}
+        className="w-20 h-20 rounded-[24px] flex items-center justify-center mb-7" style={{ background: "var(--grad)", boxShadow: "0 18px 44px -18px color-mix(in srgb, var(--accent) 70%, transparent)" }}>
+        <motion.span animate={choice === "on" ? {} : { rotate: [0, -12, 12, -8, 8, 0] }} transition={{ repeat: choice === "on" ? 0 : Infinity, repeatDelay: 2.2, duration: 0.9 }}>
+          {choice === "on" ? <Check size={34} color="#fff" strokeWidth={3} /> : <BellRing size={32} color="#fff" />}
+        </motion.span>
+      </motion.div>
+      <h1 className="text-[27px] font-bold leading-[1.1] tracking-tight max-w-[18rem] text-balance">Stay a step ahead.</h1>
+      <p className="mt-3 text-[15px] leading-relaxed max-w-[19.5rem]" style={{ color: "var(--text-dim)" }}>
+        Turn on notifications and Fasti speaks up only when it's actually useful.
+      </p>
+
+      <div className="mt-6 w-full max-w-[20rem] space-y-2">
+        {items.map(({ icon: Icon, text }, i) => (
+          <motion.div key={i} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.1 + i * 0.06 }}
+            className="flex items-center gap-3 rounded-2xl p-3 text-left" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+            <span className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 14%, transparent)" }}>
+              <Icon size={16} color="var(--accent-soft)" />
+            </span>
+            <span className="text-[12.5px] leading-snug">{text}</span>
+          </motion.div>
+        ))}
+      </div>
+
+      <div className="mt-7 w-full max-w-[20rem]">
+        {choice === "on" ? (
+          <div className="rounded-2xl py-3 text-[14px] font-bold flex items-center justify-center gap-2" style={{ background: "color-mix(in srgb, #4ade80 14%, var(--card))", color: "#34d399", border: "1px solid color-mix(in srgb, #4ade80 36%, transparent)" }}>
+            <Check size={16} strokeWidth={3} /> Notifications on
+          </div>
+        ) : (
+          <PrimaryButton onClick={onEnable} loading={choice === "asking"}>
+            <span className="inline-flex items-center gap-2"><BellRing size={16} /> Allow notifications</span>
+          </PrimaryButton>
+        )}
+        {!decided && (
+          <Tap haptic="light" onClick={onSkip} className="w-full text-center py-3 text-sm mt-1 font-semibold" style={{ color: "var(--text-dim)" }}>
+            Not now
+          </Tap>
+        )}
+      </div>
+
+      <p className="mt-4 text-[11.5px] leading-snug max-w-[20rem]" style={{ color: "var(--text-dim)" }}>
+        Calendar and location are only ever asked for later, the moment you use a feature that needs them.
+      </p>
+      {importing && (
+        <div className="mt-3 flex items-center gap-2 text-[11.5px] font-semibold" style={{ color: "var(--accent-soft)" }}>
+          <Spinner size={12} /> Still reading your schedule in the background
+        </div>
+      )}
+    </div>
+  );
+}
+
+// lucide's CheckCircle2 under a stable local alias (import list stays tidy above).
+function CheckCircle2Like({ size = 16, color }: { size?: number; color?: string }) {
+  return <Check size={size} color={color} strokeWidth={2.6} />;
+}
+
+function Slider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  suffix = "",
+  prefix = "",
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  suffix?: string;
+  prefix?: string;
+  onChange: (v: number) => void;
+}) {
+  const pct = ((value - min) / (max - min)) * 100;
+  return (
+    <div>
+      <div className="flex justify-between items-baseline mb-3">
+        <span className="text-[15px] font-medium">{label}</span>
+        <span className="text-xl font-bold" style={{ color: "var(--accent-soft)" }}>
+          {prefix}
+          {value}
+          {suffix}
+        </span>
+      </div>
+      <div className="relative h-9 flex items-center">
+        <div className="absolute left-0 right-0 h-2 rounded-full" style={{ background: "var(--fill-2)" }} />
+        <div className="absolute left-0 h-2 rounded-full" style={{ width: `${pct}%`, background: "var(--grad)" }} />
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onChange={(e) => {
+            haptics.selection();
+            onChange(Number(e.target.value));
+          }}
+          className="absolute left-0 right-0 w-full opacity-0 h-9 cursor-pointer"
+        />
+        <div
+          className="absolute w-6 h-6 rounded-full pointer-events-none"
+          style={{
+            left: `calc(${pct}% - 12px)`,
+            background: "#fff",
+            boxShadow: "0 2px 12px color-mix(in srgb, var(--accent) 60%, transparent)",
+          }}
+        />
+      </div>
+    </div>
+  );
+}

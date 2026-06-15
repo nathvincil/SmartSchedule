@@ -1,0 +1,164 @@
+import dayjs from "dayjs";
+import type { SchedEvent } from "./types";
+
+export const todayISO = () => dayjs().format("YYYY-MM-DD");
+
+export function minutes(start: string, end: string): number {
+  if (!start || !end || !start.includes(":") || !end.includes(":")) return 0;
+  const sm = toMin(start);
+  const em = toMin(end);
+  let d = em - sm;
+  if (d < 0) d += 24 * 60; // overnight
+  return d;
+}
+
+export function durationH(e: SchedEvent): number {
+  // All-day items and reminders have no clock duration — counting them as hours (or as
+  // a midnight–23:59 block) is exactly the "it overlaps everything" bug we're fixing.
+  if (!isTimedEvent(e)) return 0;
+  if (!e?.start || !e?.end) return 0;
+  return minutes(e.start, e.end) / 60;
+}
+
+/** A timed block competes for the clock (overlap, daily load, leave-by). All-day events
+ *  and reminders do not — they live in the day's header bar, like Apple/Google calendars. */
+export function isTimedEvent(e: Pick<SchedEvent, "allDay" | "reminder">): boolean {
+  return !e?.allDay && !e?.reminder;
+}
+
+/** All-day events for a given day (used by the header bar in Today / Calendar). */
+export function isAllDay(e: Pick<SchedEvent, "allDay" | "reminder">): boolean {
+  return !!e?.allDay && !e?.reminder;
+}
+
+export function toMin(hhmm: string): number {
+  if (!hhmm || !hhmm.includes(":")) return 0;
+  const [h, m] = hhmm.split(":").map(Number);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
+  return h * 60 + m;
+}
+
+export function fromMin(min: number): string {
+  const clamped = Math.max(0, Math.min(24 * 60 - 1, Math.round(min)));
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+/** Shift an HH:mm time by delta minutes (clamped to the day). */
+export function shiftTime(hhmm: string, deltaMin: number): string {
+  return fromMin(toMin(hhmm) + deltaMin);
+}
+
+/** Format a minute count, rolling 60+ into hours: 45→"45min", 165→"2h 45min", 120→"2h". */
+export function fmtMins(m: number): string {
+  m = Math.max(0, Math.round(m));
+  if (m < 60) return `${m}min`;
+  const h = Math.floor(m / 60);
+  const mm = m % 60;
+  return mm ? `${h}h ${mm}min` : `${h}h`;
+}
+
+export function fmtTime(t: string): string {
+  if (!t || !t.includes(":")) return "—";
+  const [h, m] = t.split(":").map(Number);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return "—";
+  const ampm = h >= 12 ? "PM" : "AM";
+  const hh = h % 12 || 12;
+  return m === 0 ? `${hh} ${ampm}` : `${hh}:${String(m).padStart(2, "0")} ${ampm}`;
+}
+
+export function weekRange(anchor = dayjs()): { start: dayjs.Dayjs; end: dayjs.Dayjs; days: dayjs.Dayjs[] } {
+  const start = anchor.startOf("week");
+  const days = Array.from({ length: 7 }, (_, i) => start.add(i, "day"));
+  return { start, end: start.add(6, "day"), days };
+}
+
+/** Expand recurring events into concrete instances within [from, to]. */
+/** Two timed ranges overlap when each starts before the other ends. Touching
+ * edges (9–10 and 10–11) do NOT count as a conflict. */
+export function overlaps(aStart: string, aEnd: string, bStart: string, bEnd: string): boolean {
+  if (!aStart || !aEnd || !bStart || !bEnd) return false;
+  return toMin(aStart) < toMin(bEnd) && toMin(bStart) < toMin(aEnd);
+}
+
+/** Minutes by which two timed ranges overlap (0 if they don't). */
+export function overlapMinutes(aStart: string, aEnd: string, bStart: string, bEnd: string): number {
+  if (!aStart || !aEnd || !bStart || !bEnd) return 0;
+  const s = Math.max(toMin(aStart), toMin(bStart));
+  const e = Math.min(toMin(aEnd), toMin(bEnd));
+  return Math.max(0, e - s);
+}
+
+/** Events that collide in time with `cand` on its own date — recurring events are
+ * expanded for that day, the candidate itself is excluded, and all-day / cancelled
+ * events are ignored. Returns the clashing occurrences, earliest first. */
+export function conflictsFor(
+  cand: { id?: string; date: string; start: string; end: string },
+  all: SchedEvent[],
+): SchedEvent[] {
+  if (!cand.date || !cand.start || !cand.end) return [];
+  const day = dayjs(cand.date);
+  return expandEvents(all, day.startOf("day"), day.endOf("day")).filter(
+    (x) =>
+      x.id !== cand.id &&
+      x.date === cand.date &&
+      !x.cancelled &&
+      isTimedEvent(x) && // all-day events & reminders never count as a time clash
+      !!x.start &&
+      !!x.end &&
+      overlaps(cand.start, cand.end, x.start, x.end),
+  );
+}
+
+export function expandEvents(events: SchedEvent[], from: dayjs.Dayjs, to: dayjs.Dayjs): SchedEvent[] {
+  const out: SchedEvent[] = [];
+  // Pull `done` from the per-date overrides for recurring occurrences, NOT the series.
+  // The series-level `done` is only meaningful for one-off events; using it for
+  // recurring events would mark every occurrence as done from a single tap.
+  const occurrenceDone = (e: SchedEvent, iso: string): boolean => {
+    if (!e.recurrence || e.recurrence === "none") return !!e.done;
+    return (e.doneDates || []).includes(iso);
+  };
+  for (const e of events) {
+    if (!e?.date) continue;
+    const base = dayjs(e.date);
+    if (!base.isValid()) continue;
+    const seriesEnd = e.recurrenceEnd ? dayjs(e.recurrenceEnd).endOf("day") : null;
+    // An explicit step (set by A/B(/C) rotating imports) wins over the recurrence enum
+    // so a 14- or 21-day cycle can be expressed without inventing new recurrence values.
+    const defaultStep = e.recurrence === "daily" ? 1 : e.recurrence === "weekly" ? 7 : e.recurrence === "biweekly" ? 14 : 0;
+    const step = e.recurrence && e.recurrence !== "none" && e.recurrence !== "monthly" && e.recurrenceStepDays && e.recurrenceStepDays > 0
+      ? e.recurrenceStepDays
+      : defaultStep;
+    if (e.recurrence === "monthly") {
+      const ex = new Set(e.exDates || []);
+      let cur = base;
+      while (cur.isAfter(from)) cur = cur.subtract(1, "month");
+      while (cur.isBefore(to.add(1, "day"))) {
+        const iso = cur.format("YYYY-MM-DD");
+        if (seriesEnd && cur.isAfter(seriesEnd)) break;
+        if (cur.isAfter(from.subtract(1, "day")) && !ex.has(iso)) out.push({ ...e, date: iso, done: occurrenceDone(e, iso) });
+        cur = cur.add(1, "month");
+      }
+      continue;
+    }
+    if (!step) {
+      if (base.isAfter(from.subtract(1, "day")) && base.isBefore(to.add(1, "day"))) out.push(e);
+      continue;
+    }
+    // walk forward/backward from base to fill the window
+    const ex = new Set(e.exDates || []);
+    let cur = base;
+    while (cur.isAfter(from)) cur = cur.subtract(step, "day");
+    while (cur.isBefore(to.add(1, "day"))) {
+      const iso = cur.format("YYYY-MM-DD");
+      if (seriesEnd && cur.isAfter(seriesEnd)) break;
+      if (cur.isAfter(from.subtract(1, "day")) && !ex.has(iso)) {
+        out.push({ ...e, date: iso, done: occurrenceDone(e, iso) });
+      }
+      cur = cur.add(step, "day");
+    }
+  }
+  return out.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+}

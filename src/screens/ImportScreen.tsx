@@ -1,0 +1,1034 @@
+import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import dayjs from "dayjs";
+import { ImagePlus, FileText, Check, X, Lock, Tag, Trash2, BellOff, CheckCircle2, AlertCircle, Repeat, Plus, ClipboardPaste } from "lucide-react";
+import { useStore } from "../lib/store";
+import { CATEGORY_META } from "../lib/theme";
+import { fmtTime } from "../lib/date";
+import { TIERS } from "../lib/tiers";
+import { PrimaryButton, Tap, spring, Spinner, Sheet } from "../components/ui";
+import Paywall from "../components/Paywall";
+import EventEditor from "../components/EventEditor";
+import { useT } from "../lib/useT";
+import { haptics } from "../lib/haptics";
+import { filterDuplicateMeetings } from "../lib/courseSync";
+import type { ImportJob, ImportKind, ImportVariation } from "../lib/importJob";
+import type { Category, Recurrence, SchedEvent } from "../lib/types";
+
+const IMPORT_CATS = Object.keys(CATEGORY_META) as Category[];
+const IMPORT_REMINDERS: (number | null | undefined)[] = [undefined, null, 10, 15, 30, 60];
+const IMPORT_RECURRENCES: Recurrence[] = ["none", "daily", "weekly", "biweekly", "monthly"];
+
+function recurrenceEndForImport(dateISO: string, category: Category, recurrence?: Recurrence, kind?: ImportKind): string | undefined {
+  if (category !== "school" || kind !== "schedule" || !recurrence || recurrence === "none") return undefined;
+  const d = dayjs(dateISO);
+  const m = d.month();
+  const endMonth = m <= 3 ? 3 : m <= 7 ? 7 : 11;
+  return d.month(endMonth).endOf("month").format("YYYY-MM-DD");
+}
+
+function importVariationShift(job: ImportJob, nextRecurrence: Recurrence, nextVariation: ImportVariation): number {
+  if (nextRecurrence !== "biweekly") return 0;
+  if (job.recurrence === "biweekly") {
+    if (job.variation === nextVariation) return 0;
+    return nextVariation === "b" ? 7 : -7;
+  }
+  return nextVariation === "b" ? 7 : 0;
+}
+
+function importSeriesKey(job: ImportJob, event: Pick<SchedEvent, "title" | "date" | "start">, variation: ImportVariation) {
+  return [
+    job.label,
+    variation,
+    (event.title || "").toLowerCase().replace(/\s+/g, " ").trim(),
+    dayjs(event.date).format("d"),
+    event.start,
+    job.category,
+  ].join("|");
+}
+
+export default function ImportScreen({
+  onStartImport,
+  onDone,
+}: {
+  onStartImport: (
+    input: (
+      { source: "file"; file: File } |
+      { source: "text"; text: string }
+    ) & { label: string; category: Category; recurrence: Recurrence; kind: ImportKind; variation: ImportVariation; reminderLeadMinutes?: number | null; parentImportId?: string; rotationCount?: 2 | 3; rotationWeeks?: 1 | 2 }
+  ) => void;
+  onDone: () => void;
+}) {
+  const t = useT();
+  const addEvents = useStore((s) => s.addEvents);
+  const tier = useStore((s) => s.tier);
+  const events = useStore((s) => s.events);
+  const freshUsage = useStore((s) => s.freshUsage);
+  const importJobs = useStore((s) => s.importJobs);
+  const updateImportJob = useStore((s) => s.updateImportJob);
+  const applyImportRotation = useStore((s) => s.applyImportRotation);
+  const removeImportJob = useStore((s) => s.removeImportJob);
+  const deleteEventsByImportJob = useStore((s) => s.deleteEventsByImportJob);
+  const updateEvent = useStore((s) => s.updateEvent);
+  const syncCoursesFromSchedule = useStore((s) => s.syncCoursesFromSchedule);
+  const markRetentionAction = useStore((s) => s.markRetentionAction);
+  const limits = TIERS[tier].limits;
+
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [mode, setMode] = useState<"choose" | "setup" | "text">("choose");
+  const [source, setSource] = useState<"file" | "text">("file");
+  const [setupStep, setSetupStep] = useState<"label" | "category" | "options">("label");
+  const [label, setLabel] = useState("");
+  const [category, setCategory] = useState<Category>("work");
+  const [text, setText] = useState("");
+  const [kind, setKind] = useState<ImportKind>("schedule");
+  const [recurrence, setRecurrence] = useState<Recurrence>("none");
+  const [variation, setVariation] = useState<ImportVariation>("a");
+  const [reminderLeadMinutes, setReminderLeadMinutes] = useState<number | null | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  const [paywall, setPaywall] = useState(false);
+  const [reviewId, setReviewId] = useState<string | null>(null);
+  const [editingExtractedIndex, setEditingExtractedIndex] = useState<number | null>(null);
+  const [editingAddedId, setEditingAddedId] = useState<string | null>(null);
+  const [deletePromptJobId, setDeletePromptJobId] = useState<string | null>(null);
+  const [alternateContext, setAlternateContext] = useState<{ parent: ImportJob; variation: "b" | "c" } | null>(null);
+
+  const uploadBlocked = () => limits.uploadsPerMonth >= 0 && freshUsage().uploads >= limits.uploadsPerMonth;
+  const reviewJob = reviewId ? importJobs.find((j) => j.id === reviewId && j.status === "ready") ?? null : null;
+  const addedEvents = reviewJob?.accepted
+    ? events.filter((e) => e.importJobId === reviewJob.id || (!e.importJobId && e.importLabel === reviewJob.label))
+    : [];
+  const editingExtracted = editingExtractedIndex != null ? reviewJob?.results?.[editingExtractedIndex] ?? null : null;
+  const editingAdded = editingAddedId ? events.find((e) => e.id === editingAddedId) ?? null : null;
+  const deletePromptJob = deletePromptJobId ? importJobs.find((j) => j.id === deletePromptJobId) ?? null : null;
+  const deletePromptEvents = deletePromptJob
+    ? events.filter((e) => e.importJobId === deletePromptJob.id || (!e.importJobId && e.importLabel === deletePromptJob.label))
+    : [];
+
+  useEffect(() => {
+    if (category !== "school" && kind === "syllabus") setKind("schedule");
+  }, [category, kind]);
+
+  // if the reviewed job vanished (deleted elsewhere), drop back to the list
+  useEffect(() => {
+    if (reviewId && !importJobs.some((j) => j.id === reviewId)) setReviewId(null);
+  }, [reviewId, importJobs]);
+
+  const resetWizard = () => {
+    setLabel("");
+    setCategory("work");
+    setText("");
+    setKind("schedule");
+    setRecurrence("none");
+    setVariation("a");
+    setReminderLeadMinutes(undefined);
+    setMode("choose");
+    setSetupStep("label");
+  };
+
+  const beginSetup = (nextSource: "file" | "text") => {
+    if (uploadBlocked()) {
+      haptics.warning();
+      setError(t("limit.uploadsBody", { n: limits.uploadsPerMonth, tier: TIERS[tier].name }));
+      setPaywall(true);
+      return;
+    }
+    setError(null);
+    setSource(nextSource);
+    setSetupStep("label");
+    setMode("setup");
+  };
+
+  const guardUpload = (): boolean => {
+    if (!label.trim()) {
+      haptics.warning();
+      setError(t("import.errLabel"));
+      return false;
+    }
+    if (uploadBlocked()) {
+      haptics.warning();
+      setError(t("limit.uploadsBody", { n: limits.uploadsPerMonth, tier: TIERS[tier].name }));
+      setPaywall(true);
+      return false;
+    }
+    return true;
+  };
+
+  const nextSetup = () => {
+    if (setupStep === "label") {
+      if (!label.trim()) {
+        haptics.warning();
+        setError(t("import.errLabel"));
+        return;
+      }
+      setError(null);
+      setSetupStep("category");
+      return;
+    }
+    if (setupStep === "category") {
+      if (category !== "school") setKind("schedule");
+      setSetupStep("options");
+      return;
+    }
+    if (source === "file") {
+      if (!guardUpload()) return;
+      fileRef.current?.click();
+      return;
+    }
+    setMode("text");
+  };
+
+  const backSetup = () => {
+    if (setupStep === "options") setSetupStep("category");
+    else if (setupStep === "category") setSetupStep("label");
+    else setMode("choose");
+  };
+
+  const onFile = async (file: File) => {
+    if (!guardUpload()) return;
+    setError(null);
+    onStartImport({ source: "file", file, label: cleanLabel(label), category, recurrence, kind, variation, reminderLeadMinutes });
+    if (fileRef.current) fileRef.current.value = "";
+    resetWizard();
+  };
+
+  const onText = async () => {
+    if (!text.trim()) return;
+    if (!guardUpload()) return;
+    setError(null);
+    onStartImport({ source: "text", text, label: cleanLabel(label), category, recurrence, kind, variation, reminderLeadMinutes });
+    resetWizard();
+  };
+
+  const toggleSelect = (i: number) => {
+    if (!reviewJob?.results) return;
+    updateImportJob(reviewJob.id, { results: reviewJob.results.map((x, j) => (j === i ? { ...x, _selected: !x._selected } : x)) });
+  };
+
+  const saveExtractedEdit = (event: Omit<SchedEvent, "id">) => {
+    if (!reviewJob?.results || editingExtractedIndex == null) return;
+    updateImportJob(reviewJob.id, {
+      results: reviewJob.results.map((old, i) => (
+        i === editingExtractedIndex
+          ? { ...old, ...event, confidence: old.confidence, _selected: old._selected }
+          : old
+      )),
+    });
+    setEditingExtractedIndex(null);
+  };
+
+  const saveAddedEdit = (event: Omit<SchedEvent, "id">) => {
+    if (!editingAddedId) return;
+    updateEvent(editingAddedId, event);
+    setEditingAddedId(null);
+  };
+
+  const applyJobRecurrence = (job: ImportJob, next: Recurrence, nextVariation: ImportVariation = job.variation) => {
+    const shift = importVariationShift(job, next, nextVariation);
+    const results = job.results?.map((r) => {
+      const date = shift ? dayjs(r.date).add(shift, "day").format("YYYY-MM-DD") : r.date;
+      return {
+        ...r,
+        date,
+        recurrence: next,
+        recurrenceEnd: recurrenceEndForImport(date, job.category, next, job.kind),
+        seriesKey: importSeriesKey(job, { ...r, date }, nextVariation),
+      };
+    });
+    updateImportJob(job.id, {
+      recurrence: next,
+      variation: next === "biweekly" ? nextVariation : job.variation,
+      ...(results ? { results } : {}),
+    });
+    for (const event of events.filter((e) => (e.importJobId === job.id || (!e.importJobId && e.importLabel === job.label)) && (e.importCategory === job.category || e.category === job.category))) {
+      const date = shift ? dayjs(event.date).add(shift, "day").format("YYYY-MM-DD") : event.date;
+      updateEvent(event.id, {
+        date,
+        recurrence: next,
+        recurrenceEnd: recurrenceEndForImport(date, job.category, next, job.kind),
+        seriesKey: importSeriesKey(job, { ...event, date }, nextVariation),
+      });
+    }
+    haptics.success();
+  };
+
+  const confirmReview = () => {
+    const jb = importJobs.find((j) => j.id === reviewId);
+    if (!jb || jb.status !== "ready" || !jb.results) return;
+    const importLabel = jb.label;
+    let chosen = jb.results.filter((r) => r._selected).map(({ _selected, confidence, ...e }) => ({ ...e, category: jb.category, importJobId: jb.id, importCategory: jb.category, importLabel }));
+    // skip class meetings already on the schedule (distinct sections survive — see filterDuplicateMeetings)
+    if (jb.category === "school") {
+      const { kept } = filterDuplicateMeetings(chosen, events);
+      chosen = kept;
+    }
+    // enforce active-events cap
+    if (limits.activeEvents >= 0) {
+      const room = Math.max(0, limits.activeEvents - events.length);
+      if (chosen.length > room) {
+        chosen = chosen.slice(0, room);
+        haptics.warning();
+        setPaywall(true);
+        if (room === 0) {
+          setError(t("limit.eventsBody", { n: limits.activeEvents, tier: TIERS[tier].name }));
+          return;
+        }
+      }
+    }
+    addEvents(chosen);
+    if (jb.category === "school") syncCoursesFromSchedule();
+    updateImportJob(jb.id, { accepted: true, addedCount: chosen.length, dismissed: true });
+    markRetentionAction(`ret:import:${jb.id}`);
+    setReviewId(null);
+    haptics.success();
+    onDone();
+  };
+
+  const requestDeleteImport = (job: ImportJob) => {
+    const relatedCount = events.filter((e) => e.importJobId === job.id || (!e.importJobId && e.importLabel === job.label)).length;
+    if (relatedCount > 0) {
+      haptics.warning();
+      setDeletePromptJobId(job.id);
+      return;
+    }
+    haptics.warning();
+    removeImportJob(job.id);
+  };
+
+  const deleteImportOnly = () => {
+    if (!deletePromptJob) return;
+    removeImportJob(deletePromptJob.id);
+    if (reviewId === deletePromptJob.id) setReviewId(null);
+    setDeletePromptJobId(null);
+    haptics.success();
+  };
+
+  const deleteImportAndEvents = () => {
+    if (!deletePromptJob) return;
+    deleteEventsByImportJob(deletePromptJob.id, deletePromptJob.label);
+    removeImportJob(deletePromptJob.id);
+    if (reviewId === deletePromptJob.id) setReviewId(null);
+    setDeletePromptJobId(null);
+    haptics.success();
+  };
+
+  return (
+    <div className="px-5">
+      <h1 className="text-[26px] font-bold tracking-tight mb-1">{t("import.title")}</h1>
+      <p className="text-[14px] mb-5" style={{ color: "var(--text-dim)" }}>{t("import.sub")}</p>
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*,application/pdf,text/plain,text/csv,.txt,.csv"
+        aria-hidden="true"
+        tabIndex={-1}
+        className="fixed opacity-0 pointer-events-none"
+        style={{ width: 1, height: 1, left: -1, top: -1 }}
+        onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])}
+      />
+
+      <AnimatePresence>
+        {error && (
+          <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+            className="rounded-2xl p-3 mb-4 text-[13px]" style={{ background: "rgba(255,80,80,0.12)", border: "1px solid rgba(255,80,80,0.3)", color: "#ff9b9b" }}>
+            {error}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {reviewJob ? (
+        <ReviewView
+          job={reviewJob}
+          addedEvents={addedEvents}
+          onBack={() => setReviewId(null)}
+          onToggle={toggleSelect}
+          onEditExtracted={setEditingExtractedIndex}
+          onEditAdded={setEditingAddedId}
+          onRecurrenceChange={applyJobRecurrence}
+          onConfirm={confirmReview}
+        />
+      ) : (
+        <>
+          {/* upload allowance hint */}
+          {mode === "choose" && limits.uploadsPerMonth >= 0 && (
+            <div className="flex items-center gap-2 mb-3 text-[12px]" style={{ color: "var(--text-dim)" }}>
+              {uploadBlocked() && <Lock size={12} />}
+              {freshUsage().uploads} / {limits.uploadsPerMonth} · {TIERS[tier].name}
+            </div>
+          )}
+
+          {/* pending & recent imports */}
+          {mode === "choose" && importJobs.length > 0 && (
+            <div className="mb-5">
+              <div className="text-[11px] uppercase tracking-wide font-semibold mb-2 px-1" style={{ color: "var(--text-dim)" }}>{t("import.recent")}</div>
+              <div className="space-y-2.5">
+                <AnimatePresence initial={false}>
+                  {importJobs.map((j) => (
+                    <ImportJobRow
+                      key={j.id}
+                      job={j}
+                      siblings={importJobs}
+                      onAccept={() => { haptics.impact("light"); setReviewId(j.id); }}
+                      onDeactivate={() => { haptics.selection(); updateImportJob(j.id, { dismissed: true }); }}
+                      onDelete={() => requestDeleteImport(j)}
+                      onAddAlternate={(parent, nextVariation) => {
+                        haptics.impact("medium");
+                        setAlternateContext({ parent, variation: nextVariation });
+                      }}
+                    />
+                  ))}
+                </AnimatePresence>
+              </div>
+            </div>
+          )}
+
+          <AnimatePresence mode="wait">
+            {mode === "choose" && (
+              <motion.div key="choose" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="space-y-3">
+                <ImportCard icon={ImagePlus} title={t("import.uploadTitle")} sub={t("import.uploadSub")} locked={uploadBlocked()}
+                  onClick={() => { haptics.impact("light"); beginSetup("file"); }} primary />
+                <ImportCard icon={FileText} title={t("import.pasteTitle")} sub={t("import.pasteSub")} locked={uploadBlocked()}
+                  onClick={() => { haptics.impact("light"); beginSetup("text"); }} />
+              </motion.div>
+            )}
+
+            {mode === "setup" && (
+              <motion.div key={`setup-${setupStep}`} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} className="glass rounded-3xl p-4">
+                <div className="mb-3 text-[11px] uppercase tracking-wide font-semibold" style={{ color: "var(--text-dim)" }}>
+                  {source === "file" ? t("import.uploadTitle") : t("import.pasteTitle")} · {setupStep === "label" ? "1/3" : setupStep === "category" ? "2/3" : "3/3"}
+                </div>
+                {setupStep === "label" && (
+                  <LabelField label={label} setLabel={setLabel} />
+                )}
+                {setupStep === "category" && (
+                  <ImportCategoryPicker category={category} setCategory={setCategory} />
+                )}
+                {setupStep === "options" && (
+                  <ImportOptions
+                    category={category}
+                    kind={kind}
+                    setKind={setKind}
+                    recurrence={recurrence}
+                    setRecurrence={setRecurrence}
+                    variation={variation}
+                    setVariation={setVariation}
+                    reminderLeadMinutes={reminderLeadMinutes}
+                    setReminderLeadMinutes={setReminderLeadMinutes}
+                  />
+                )}
+                <div className="flex gap-3 mt-4">
+                  <Tap haptic="light" onClick={backSetup} className="px-5 rounded-2xl glass flex items-center">{t("common.back")}</Tap>
+                  <div className="flex-1">
+                    <PrimaryButton disabled={setupStep === "label" && !label.trim()} onClick={nextSetup}>
+                      {setupStep === "options" ? (source === "file" ? t("import.chooseFile") : t("common.continue")) : t("common.continue")}
+                    </PrimaryButton>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+
+            {mode === "text" && (
+              <motion.div key="text" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+                <ImportSetupSummary label={label} category={category} recurrence={recurrence} kind={kind} variation={variation} reminderLeadMinutes={reminderLeadMinutes} />
+                <textarea
+                  value={text} onChange={(e) => setText(e.target.value)}
+                  placeholder={t("import.pastePlaceholder")}
+                  rows={8}
+                  className="w-full rounded-2xl p-4 text-[14px] outline-none resize-none glass"
+                  style={{ color: "var(--text)" }}
+                />
+                <div className="flex gap-3 mt-3">
+                  <Tap haptic="light" onClick={() => { setMode("setup"); setSetupStep("options"); }} className="px-5 rounded-2xl glass flex items-center">{t("common.back")}</Tap>
+                  <div className="flex-1"><PrimaryButton disabled={!text.trim()} onClick={onText}>{t("import.extract")}</PrimaryButton></div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </>
+      )}
+
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" />
+      <Sheet open={!!deletePromptJob} onClose={() => setDeletePromptJobId(null)} title={t("import.deletePromptTitle")}>
+        {deletePromptJob && (
+          <div className="pb-1">
+            <p className="text-[14px] leading-relaxed mb-4" style={{ color: "var(--text-dim)" }}>
+              {t("import.deletePromptBody", { label: deletePromptJob.label, n: deletePromptEvents.length })}
+            </p>
+            <div className="space-y-2">
+              <Tap haptic="heavy" onClick={deleteImportAndEvents} className="w-full py-3.5 rounded-2xl text-[14px] font-bold flex items-center justify-center gap-2" style={{ background: "rgba(255,80,80,0.14)", color: "#ff6b6b", border: "1px solid rgba(255,80,80,0.36)" }}>
+                <Trash2 size={16} /> {t("import.deleteWithEvents", { n: deletePromptEvents.length })}
+              </Tap>
+              <Tap haptic="selection" onClick={deleteImportOnly} className="w-full py-3.5 rounded-2xl text-[14px] font-semibold flex items-center justify-center gap-2" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }}>
+                {t("import.deleteImportOnly")}
+              </Tap>
+              <Tap haptic="light" onClick={() => setDeletePromptJobId(null)} className="w-full py-3 text-[13px] font-semibold text-center" style={{ color: "var(--text-dim)" }}>
+                {t("common.cancel")}
+              </Tap>
+            </div>
+          </div>
+        )}
+      </Sheet>
+      <EventEditor
+        open={editingExtractedIndex != null || !!editingAddedId}
+        onClose={() => { setEditingExtractedIndex(null); setEditingAddedId(null); }}
+        initial={(editingAdded || editingExtracted) as Partial<SchedEvent> | null}
+        onSave={editingAdded ? saveAddedEdit : saveExtractedEdit}
+      />
+      <AlternateScheduleSheet
+        context={alternateContext}
+        onClose={() => setAlternateContext(null)}
+        importJobs={importJobs}
+        onStart={(parent, variation, rotationWeeks, source) => {
+          // Determine new total count (parent + the existing children + this new one).
+          // We pessimistically use the highest variation as the count: adding C → 3.
+          const rotationCount: 2 | 3 = variation === "c" ? 3 : 2;
+          // Promote the parent A first so its existing events get the right cycle step,
+          // THEN kick off the B/C import. If the user later adds C, applyImportRotation
+          // is called again with count=3 to re-patch.
+          applyImportRotation(parent.id, { rotationCount, rotationWeeks });
+          // The "Add C" path is also called for an existing B sibling — patch siblings too.
+          for (const sib of importJobs.filter((j) => j.parentImportId === parent.id)) {
+            updateImportJob(sib.id, { rotationCount, rotationWeeks });
+          }
+          const baseLabel = parent.label.replace(/\s+\((A|B|C)\)$/, "");
+          onStartImport({
+            ...source,
+            label: `${baseLabel} (${variation.toUpperCase()})`,
+            category: parent.category,
+            recurrence: parent.recurrence,
+            kind: parent.kind,
+            variation,
+            parentImportId: parent.id,
+            rotationCount,
+            rotationWeeks,
+            reminderLeadMinutes: parent.reminderLeadMinutes,
+          });
+          setAlternateContext(null);
+        }}
+      />
+    </div>
+  );
+}
+
+/** A single pending/recent import in the list, with accept / deactivate / delete. */
+/** Sheet for attaching a B or C alternate to an existing import. Lets the user pick
+ *  rotation cadence (1 or 2 weeks per slot) and supply the alternate's schedule via
+ *  file or pasted text. The actual import then runs in the background just like the
+ *  primary one — this sheet only collects the inputs. */
+function AlternateScheduleSheet({
+  context,
+  onClose,
+  importJobs,
+  onStart,
+}: {
+  context: { parent: ImportJob; variation: "b" | "c" } | null;
+  onClose: () => void;
+  importJobs: ImportJob[];
+  onStart: (parent: ImportJob, variation: "b" | "c", rotationWeeks: 1 | 2, source: { source: "file"; file: File } | { source: "text"; text: string }) => void;
+}) {
+  // The cadence the user picked when adding the FIRST alternate sticks for the
+  // whole set (mixing 1- and 2-week rotations would be incoherent), so reuse the
+  // parent's existing rotationWeeks if present.
+  const lockedCadence = context?.parent?.rotationWeeks;
+  const [rotationWeeks, setRotationWeeks] = useState<1 | 2>(lockedCadence ?? 1);
+  const [text, setText] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!context) return;
+    setRotationWeeks(context.parent.rotationWeeks ?? 1);
+    setText("");
+    setFile(null);
+  }, [context?.parent?.id, context?.variation]);
+
+  if (!context) return <Sheet open={false} onClose={onClose} title=""><span /></Sheet>;
+  const { parent, variation } = context;
+  const existing = importJobs.filter((j) => j.parentImportId === parent.id).map((j) => j.variation);
+  const canSubmit = !!file || text.trim().length >= 6;
+
+  return (
+    <Sheet open={!!context} onClose={onClose} title={`Add ${variation.toUpperCase()} schedule`}>
+      <div className="space-y-4 pb-2">
+        <div className="rounded-2xl p-3 text-[12.5px] leading-snug" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+          Pairs with <span className="font-bold">{parent.label}</span> as an alternating schedule. {variation === "c" ? "A → B → C will rotate together." : "A and B will alternate."}
+        </div>
+
+        <div>
+          <div className="text-[11px] uppercase tracking-wide font-bold mb-2" style={{ color: "var(--text-dim)" }}>How often does the schedule change?</div>
+          <div className="grid grid-cols-2 gap-2">
+            {([1, 2] as const).map((w) => {
+              const active = rotationWeeks === w;
+              const disabled = !!lockedCadence && lockedCadence !== w;
+              return (
+                <Tap key={w} haptic="selection" disabled={disabled} onClick={() => setRotationWeeks(w)} className="py-3 rounded-2xl text-[13px] font-bold text-center"
+                  style={{ background: active ? "var(--grad)" : "var(--fill)", color: active ? "#fff" : "var(--text-dim)", border: `1px solid ${active ? "transparent" : "var(--card-border)"}`, opacity: disabled ? 0.5 : 1 }}>
+                  Every {w === 1 ? "week" : "2 weeks"}
+                  {disabled && <div className="text-[10px] font-medium mt-0.5">Locked to match A</div>}
+                </Tap>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
+          <div className="text-[11px] uppercase tracking-wide font-bold mb-2" style={{ color: "var(--text-dim)" }}>Provide the {variation.toUpperCase()} schedule</div>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*,application/pdf,text/plain,text/csv,.txt,.csv"
+            aria-hidden="true"
+            tabIndex={-1}
+            className="hidden"
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) setFile(f); }}
+          />
+          <div className="grid grid-cols-2 gap-2 mb-2">
+            <Tap haptic="medium" onClick={() => fileRef.current?.click()} className="py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-2"
+              style={{ background: file ? "color-mix(in srgb, var(--accent) 18%, var(--fill))" : "var(--fill)", border: "1px solid var(--card-border)", color: file ? "var(--accent-soft)" : "var(--text)" }}>
+              <ImagePlus size={15} /> {file ? "Replace file" : "Choose file"}
+            </Tap>
+            <Tap haptic="medium" onClick={() => setFile(null)} disabled={!file} className="py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-2"
+              style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)", opacity: file ? 1 : 0.4 }}>
+              <X size={15} /> Clear
+            </Tap>
+          </div>
+          {file && <div className="text-[11.5px] mb-2 truncate" style={{ color: "var(--text-dim)" }}>{file.name}</div>}
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="Or paste the schedule text…"
+            rows={5}
+            className="w-full rounded-2xl p-3 text-[14px] resize-none"
+            style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }}
+          />
+        </div>
+
+        <PrimaryButton
+          disabled={!canSubmit}
+          onClick={() => {
+            if (file) onStart(parent, variation, rotationWeeks, { source: "file", file });
+            else if (text.trim()) onStart(parent, variation, rotationWeeks, { source: "text", text: text.trim() });
+          }}
+        >
+          <span className="inline-flex items-center gap-2"><Plus size={15} strokeWidth={3} /> Start {variation.toUpperCase()} import</span>
+        </PrimaryButton>
+        <div className="text-[11.5px] text-center" style={{ color: "var(--text-dim)" }}>
+          {existing.length > 0 ? `Existing alternates: ${existing.map((v) => v.toUpperCase()).join(", ")}` : "This will be the first alternate."}
+        </div>
+      </div>
+    </Sheet>
+  );
+}
+
+function ImportJobRow({ job, onAccept, onDeactivate, onDelete, siblings, onAddAlternate }: { job: ImportJob; onAccept: () => void; onDeactivate: () => void; onDelete: () => void; siblings: ImportJob[]; onAddAlternate?: (parent: ImportJob, nextVariation: "b" | "c") => void }) {
+  const t = useT();
+  const m = CATEGORY_META[job.category] || CATEGORY_META.other;
+  const count = job.results?.length ?? 0;
+  const uploading = job.status === "uploading";
+  const ready = job.status === "ready" && !job.accepted;
+  const errored = job.status === "error";
+  const accepted = !!job.accepted;
+  const canOpen = ready || accepted;
+
+  // Rotation controls only make sense on a weekly-cadence accepted ROOT (the A)
+  // — never on the child B/C jobs themselves. We surface which variations are
+  // still missing so the button label is explicit ("Add B schedule", "Add C schedule").
+  const isRoot = !job.parentImportId;
+  const rotationEligible = accepted && job.recurrence === "weekly" && isRoot;
+  const childVariations = new Set(siblings.filter((s) => s.parentImportId === job.id).map((s) => s.variation));
+  const nextVariation: "b" | "c" | null = !childVariations.has("b") ? "b" : !childVariations.has("c") ? "c" : null;
+
+  const statusText = accepted
+    ? t("import.jobAccepted", { n: job.addedCount ?? 0 })
+    : uploading
+      ? t("import.jobUploading")
+      : ready
+        ? t("import.jobReady", { n: count })
+        : t(job.messageKey || "import.bgError");
+
+  return (
+    <motion.div
+      layout
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, height: 0, marginBottom: 0 }}
+      transition={spring}
+      className="glass rounded-2xl p-3"
+      style={{ opacity: job.dismissed && !accepted ? 0.6 : 1, cursor: canOpen ? "pointer" : "default" }}
+    >
+      <div
+        className="flex items-center gap-3"
+        role={canOpen ? "button" : undefined}
+        tabIndex={canOpen ? 0 : undefined}
+        onClick={canOpen ? onAccept : undefined}
+        onKeyDown={(e) => {
+          if (!canOpen || (e.key !== "Enter" && e.key !== " ")) return;
+          e.preventDefault();
+          onAccept();
+        }}
+      >
+        <span className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: errored ? "rgba(255,80,80,0.14)" : m.glow }}>
+          {uploading ? <Spinner size={15} /> : accepted ? <CheckCircle2 size={16} color="#4ade80" /> : ready ? <span className="text-[15px]">{m.emoji}</span> : <AlertCircle size={16} color="#ff9b9b" />}
+        </span>
+        <div className="flex-1 min-w-0">
+          <div className="font-semibold text-[14px] truncate">{job.label}</div>
+          <div className="text-[12px] truncate" style={{ color: errored ? "#ff9b9b" : "var(--text-dim)" }}>{statusText}</div>
+        </div>
+      </div>
+
+      <div className="flex gap-2 mt-2.5">
+        {canOpen && (
+          <Tap haptic="medium" onClick={onAccept} className="flex-1 py-2 rounded-xl text-[12.5px] font-bold flex items-center justify-center gap-1.5" style={{ background: "var(--grad)", color: "#fff" }}>
+            <Check size={14} /> {accepted ? t("import.preview") : t("import.review")}
+          </Tap>
+        )}
+        {(ready || errored) && !job.dismissed && (
+          <Tap haptic="selection" onClick={onDeactivate} className="px-3 py-2 rounded-xl text-[12.5px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
+            <BellOff size={14} /> {t("import.deactivate")}
+          </Tap>
+        )}
+        <Tap haptic="heavy" onClick={onDelete} className={`${ready ? "px-3" : "flex-1"} py-2 rounded-xl text-[12.5px] font-semibold flex items-center justify-center gap-1.5`} style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}>
+          <Trash2 size={14} /> {ready ? "" : t("import.delete")}
+        </Tap>
+      </div>
+
+      {/* Rotation row: A↔B↔C alternating schedule controls. Visible only on the root A,
+          so the user attaches alternates to their main timetable and we never offer to
+          add a "B of a B." */}
+      {rotationEligible && (
+        <div className="mt-3 pt-3 flex items-center gap-2" style={{ borderTop: "1px dashed var(--card-border)" }}>
+          <div className="flex items-center gap-1 text-[11px] font-bold" style={{ color: "var(--text-dim)" }}>
+            <span className="px-1.5 py-0.5 rounded" style={{ background: "color-mix(in srgb, var(--accent) 16%, var(--fill))", color: "var(--accent-soft)" }}>A</span>
+            {(["b", "c"] as const).map((v) => (
+              <span key={v} className="px-1.5 py-0.5 rounded" style={{ background: childVariations.has(v) ? "color-mix(in srgb, var(--accent) 16%, var(--fill))" : "var(--fill-2)", color: childVariations.has(v) ? "var(--accent-soft)" : "var(--text-dim)", opacity: childVariations.has(v) ? 1 : 0.55 }}>{v.toUpperCase()}</span>
+            ))}
+            {job.rotationWeeks ? <span className="ml-1" style={{ color: "var(--text-dim)" }}>· every {job.rotationWeeks === 1 ? "week" : "2 weeks"}</span> : null}
+          </div>
+          {nextVariation && onAddAlternate && (
+            <Tap haptic="medium" onClick={() => onAddAlternate(job, nextVariation)} className="ml-auto px-3 py-1.5 rounded-full text-[11.5px] font-bold flex items-center gap-1" style={{ background: "var(--grad)", color: "#fff" }}>
+              <Plus size={12} strokeWidth={3} /> Add {nextVariation.toUpperCase()} schedule
+            </Tap>
+          )}
+        </div>
+      )}
+
+      {/* Child variation badge so the user can see it's attached to a parent. */}
+      {job.parentImportId && (
+        <div className="mt-2 text-[11px] font-semibold flex items-center gap-1" style={{ color: "var(--text-dim)" }}>
+          <span className="px-1.5 py-0.5 rounded" style={{ background: "color-mix(in srgb, var(--accent) 16%, var(--fill))", color: "var(--accent-soft)" }}>{job.variation.toUpperCase()}</span>
+          alternates with {siblings.find((s) => s.id === job.parentImportId)?.label || "main"} schedule
+        </div>
+      )}
+    </motion.div>
+  );
+}
+
+/** Focused review of one import — edit extracted events before add, or added events after. */
+function ReviewView({
+  job,
+  addedEvents,
+  onBack,
+  onToggle,
+  onEditExtracted,
+  onEditAdded,
+  onRecurrenceChange,
+  onConfirm,
+}: {
+  job: ImportJob;
+  addedEvents: SchedEvent[];
+  onBack: () => void;
+  onToggle: (i: number) => void;
+  onEditExtracted: (i: number) => void;
+  onEditAdded: (id: string) => void;
+  onRecurrenceChange: (job: ImportJob, next: Recurrence, variation?: ImportVariation) => void;
+  onConfirm: () => void;
+}) {
+  const t = useT();
+  const results = job.results ?? [];
+  const selectedCount = results.filter((r) => r._selected).length;
+  const accepted = !!job.accepted;
+  const reviewItems = accepted ? addedEvents : results;
+  return (
+    <motion.div key="review" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+      <div className="flex items-start justify-between gap-3 mb-3">
+        <div>
+          <span className="text-sm font-semibold">
+            {accepted ? t("import.addedPreview", { n: addedEvents.length }) : t("import.selected", { n: selectedCount, total: results.length })}
+          </span>
+          <div className="inline-flex items-center gap-1.5 mt-1 px-2 py-1 rounded-lg text-[11px] font-semibold" style={{ background: "var(--fill)", color: "var(--accent-soft)", border: "1px solid var(--card-border)" }}>
+            <Tag size={11} /> {job.label}
+          </div>
+          <div className="text-[11.5px] mt-1" style={{ color: "var(--text-dim)" }}>
+            {CATEGORY_META[job.category].emoji} {t(`area.${job.category}`)} · {t(`rec.${job.recurrence}`)}{job.kind === "syllabus" ? ` · ${t("import.kind.syllabus")}` : ""}{job.recurrence === "biweekly" ? ` · ${t(`import.week${job.variation.toUpperCase()}`)}` : ""}
+          </div>
+        </div>
+        <Tap haptic="selection" onClick={onBack} className="text-[13px]" style={{ color: "var(--text-dim)" }}>
+          {t("common.back")}
+        </Tap>
+      </div>
+      <ImportRecurrenceControls job={job} onChange={onRecurrenceChange} />
+      <div className="space-y-2.5 mb-4">
+        {reviewItems.length === 0 && (
+          <div className="glass rounded-2xl p-4 text-[13px]" style={{ color: "var(--text-dim)" }}>{t("import.noAddedEvents")}</div>
+        )}
+        {reviewItems.map((r, i) => {
+          const m = CATEGORY_META[job.category] || CATEGORY_META.other;
+          const conf = Math.round(("confidence" in r ? r.confidence ?? 0.8 : 0.8) * 100);
+          const low = conf < 75;
+          const selected = accepted || ("_selected" in r && r._selected);
+          return (
+            <motion.div key={i} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: i * 0.04 }}>
+              <motion.div
+                role="button"
+                tabIndex={0}
+                onClick={() => accepted ? onEditAdded((r as SchedEvent).id) : onEditExtracted(i)}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter" && e.key !== " ") return;
+                  e.preventDefault();
+                  accepted ? onEditAdded((r as SchedEvent).id) : onEditExtracted(i);
+                }}
+                className="w-full text-left glass rounded-2xl p-3.5 flex items-center gap-3"
+                style={{ opacity: selected ? 1 : 0.45, borderColor: selected ? `${m.color}55` : "var(--card-border)", cursor: "pointer" }}>
+                {!accepted && (
+                  <button
+                    type="button"
+                    onClick={(ev) => { ev.stopPropagation(); onToggle(i); }}
+                    className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+                    style={{ background: selected ? "var(--grad)" : "var(--fill-2)" }}
+                    aria-label={selected ? t("import.unselectEvent") : t("import.selectEvent")}
+                  >
+                    {selected ? <Check size={14} color="#fff" strokeWidth={3} /> : <X size={13} color="var(--text-dim)" />}
+                  </button>
+                )}
+                <div className="text-lg">{m.emoji}</div>
+                <div className="flex-1 min-w-0">
+                  <div className="font-semibold text-[14px] truncate">{r.title}</div>
+                  <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>
+                    {r.date} · {fmtTime(r.start)}–{fmtTime(r.end)}{r.location ? ` · ${r.location}` : ""}
+                  </div>
+                  <div className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold" style={{ background: "var(--fill)", color: "var(--accent-soft)" }}>
+                    <Tag size={10} /> {job.label} · {t(`area.${job.category}`)}
+                  </div>
+                </div>
+                {accepted ? (
+                  <div className="text-[11px] font-bold px-2 py-1 rounded-lg shrink-0" style={{ background: "var(--fill)", color: "var(--accent-soft)" }}>
+                    {t("import.editEvent")}
+                  </div>
+                ) : (
+                  <div className="text-[11px] font-bold px-2 py-1 rounded-lg shrink-0"
+                    style={{ background: low ? "rgba(255,180,84,0.15)" : "rgba(74,222,128,0.15)", color: low ? "#ffb454" : "#4ade80" }}>
+                    {conf}%
+                  </div>
+                )}
+              </motion.div>
+            </motion.div>
+          );
+        })}
+      </div>
+      {!accepted && (
+        <PrimaryButton disabled={selectedCount === 0} onClick={onConfirm}>
+          {t("import.addN", { n: selectedCount })}
+        </PrimaryButton>
+      )}
+    </motion.div>
+  );
+}
+
+function ImportRecurrenceControls({
+  job,
+  onChange,
+}: {
+  job: ImportJob;
+  onChange: (job: ImportJob, next: Recurrence, variation?: ImportVariation) => void;
+}) {
+  const t = useT();
+  return (
+    <div className="rounded-2xl p-3 mb-4" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+      <div className="flex items-center gap-2 mb-2">
+        <Repeat size={14} color="var(--accent-soft)" />
+        <div className="text-[12px] uppercase tracking-wide font-bold" style={{ color: "var(--text-dim)" }}>{t("editor.repeats")}</div>
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        {IMPORT_RECURRENCES.map((r) => (
+          <Tap key={r} haptic="selection" onClick={() => onChange(job, r)} className="py-2 rounded-xl text-[11.5px] font-semibold"
+            style={{ background: job.recurrence === r ? "color-mix(in srgb, var(--accent) 22%, transparent)" : "var(--card)", color: job.recurrence === r ? "var(--accent-soft)" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+            {t(`rec.${r}`)}
+          </Tap>
+        ))}
+      </div>
+      {job.recurrence === "biweekly" && (
+        <div className="grid grid-cols-2 gap-2 mt-2">
+          {(["a", "b"] as ImportVariation[]).map((v) => (
+            <Tap key={v} haptic="selection" onClick={() => onChange(job, "biweekly", v)} className="py-2 rounded-xl text-[12px] font-semibold"
+              style={{ background: job.variation === v ? "var(--grad)" : "var(--card)", color: job.variation === v ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+              {t(`import.week${v.toUpperCase()}`)}
+            </Tap>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ImportSetupSummary({ label, category, recurrence, kind, variation, reminderLeadMinutes }: { label: string; category: Category; recurrence: Recurrence; kind: ImportKind; variation: ImportVariation; reminderLeadMinutes: number | null | undefined }) {
+  const t = useT();
+  const m = CATEGORY_META[category];
+  const reminder = reminderLeadMinutes === undefined ? t("notif.default") : reminderLeadMinutes === null ? t("notif.off") : t("notif.minBefore", { m: reminderLeadMinutes });
+  return (
+    <div className="mb-3 rounded-2xl p-3 flex items-center gap-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+      <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: m.glow }}>{m.emoji}</div>
+      <div className="min-w-0">
+        <div className="text-[13px] font-semibold truncate">{label}</div>
+        <div className="text-[11px]" style={{ color: "var(--text-dim)" }}>
+          {t(`area.${category}`)} · {t(`rec.${recurrence}`)} · {reminder}{kind === "syllabus" ? ` · ${t("import.kind.syllabus")}` : ""}{recurrence === "biweekly" ? ` · ${t(`import.week${variation.toUpperCase()}`)}` : ""}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ImportCategoryPicker({ category, setCategory, compact }: { category: Category; setCategory: (v: Category) => void; compact?: boolean }) {
+  const t = useT();
+  return (
+    <div>
+      {!compact && <div className="text-xs font-semibold mb-2 uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("import.category")}</div>}
+      <div className="flex gap-2 overflow-x-auto no-scrollbar -mx-1 px-1 py-1">
+        {IMPORT_CATS.map((c) => {
+          const active = category === c;
+          const m = CATEGORY_META[c];
+          return (
+            <Tap key={c} haptic="selection" onClick={() => setCategory(c)}
+              className="px-3 py-2 rounded-xl text-[12px] font-semibold whitespace-nowrap flex items-center gap-1.5 shrink-0"
+              style={{ background: active ? m.glow : "var(--fill)", border: `1px solid ${active ? m.color : "var(--card-border)"}`, color: active ? "#fff" : "var(--text-dim)" }}>
+              <span>{m.emoji}</span> {t(`area.${c}`)}
+            </Tap>
+          );
+        })}
+      </div>
+      {!compact && <div className="text-[11.5px] mt-1.5" style={{ color: "var(--text-dim)" }}>{t("import.categoryHint")}</div>}
+    </div>
+  );
+}
+
+function ImportOptions({
+  category,
+  kind,
+  setKind,
+  recurrence,
+  setRecurrence,
+  variation,
+  setVariation,
+  reminderLeadMinutes,
+  setReminderLeadMinutes,
+  compact,
+}: {
+  category: Category;
+  kind: ImportKind;
+  setKind: (v: ImportKind) => void;
+  recurrence: Recurrence;
+  setRecurrence: (v: Recurrence) => void;
+  variation: ImportVariation;
+  setVariation: (v: ImportVariation) => void;
+  reminderLeadMinutes: number | null | undefined;
+  setReminderLeadMinutes: (v: number | null | undefined) => void;
+  compact?: boolean;
+}) {
+  const t = useT();
+  return (
+    <div className="space-y-2.5">
+      {category === "school" ? (
+        <div className="grid grid-cols-2 gap-2">
+          {(["schedule", "syllabus"] as ImportKind[]).map((k) => (
+            <Tap key={k} haptic="selection" onClick={() => setKind(k)} className="py-2.5 rounded-xl text-[12px] font-semibold"
+              style={{ background: kind === k ? "var(--grad)" : "var(--fill)", color: kind === k ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+              {t(`import.kind.${k}`)}
+            </Tap>
+          ))}
+        </div>
+      ) : (
+        <div className="rounded-2xl p-3 text-[12px]" style={{ background: "var(--fill)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+          {t("import.scheduleOnly")}
+        </div>
+      )}
+      <div>
+        {!compact && <div className="text-xs font-semibold mb-2 uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("editor.repeats")}</div>}
+        <div className="grid grid-cols-3 gap-2">
+          {IMPORT_RECURRENCES.map((r) => (
+            <Tap key={r} haptic="selection" onClick={() => setRecurrence(r)} className="py-2 rounded-xl text-[11.5px] font-semibold"
+              style={{ background: recurrence === r ? "color-mix(in srgb, var(--accent) 22%, transparent)" : "var(--fill)", color: recurrence === r ? "var(--accent-soft)" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+              {t(`rec.${r}`)}
+            </Tap>
+          ))}
+        </div>
+      </div>
+      {recurrence === "biweekly" && (
+        <div className="grid grid-cols-2 gap-2">
+          {(["a", "b"] as ImportVariation[]).map((v) => (
+            <Tap key={v} haptic="selection" onClick={() => setVariation(v)} className="py-2 rounded-xl text-[12px] font-semibold"
+              style={{ background: variation === v ? "var(--fill-2)" : "var(--fill)", color: variation === v ? "var(--accent-soft)" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+              {t(`import.week${v.toUpperCase()}`)}
+            </Tap>
+          ))}
+        </div>
+      )}
+      <div>
+        {!compact && <div className="text-xs font-semibold mb-2 uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("notif.eventReminder")}</div>}
+        <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(86px, 1fr))" }}>
+          {IMPORT_REMINDERS.map((m, i) => {
+            const active = reminderLeadMinutes === m || (reminderLeadMinutes === undefined && m === undefined);
+            const label = m === undefined ? t("notif.default") : m === null ? t("notif.off") : t("notif.minBefore", { m });
+            return (
+              <Tap key={i} haptic="selection" onClick={() => setReminderLeadMinutes(m)}
+                className="py-2 rounded-xl text-[11.5px] font-semibold"
+                style={{ background: active ? "var(--grad)" : "var(--fill)", color: active ? "#fff" : "var(--text-dim)", border: `1px solid ${active ? "transparent" : "var(--card-border)"}` }}>
+                {label}
+              </Tap>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function cleanLabel(label: string) {
+  return label.trim().replace(/\s+/g, " ");
+}
+
+function LabelField({ label, setLabel }: { label: string; setLabel: (v: string) => void }) {
+  const t = useT();
+  return (
+    <label className="block">
+      <div className="text-xs font-semibold mb-2 uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("import.label")}</div>
+      <div className="relative">
+        <Tag size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2" color="var(--accent-soft)" />
+        <input
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          placeholder={t("import.labelPh")}
+          className="w-full rounded-2xl py-3.5 pl-10 pr-4 text-[14px] outline-none glass"
+          style={{ color: "var(--text)" }}
+        />
+      </div>
+    </label>
+  );
+}
+
+function ImportCard({ icon: Icon, title, sub, onClick, primary, locked }: { icon: typeof ImagePlus; title: string; sub: string; onClick: () => void; primary?: boolean; locked?: boolean }) {
+  return (
+    <Tap haptic="light" onClick={onClick} className="w-full text-left rounded-3xl p-5 flex items-center gap-4 relative"
+      style={primary
+        ? { background: "linear-gradient(135deg,color-mix(in srgb,var(--accent) 18%,transparent),color-mix(in srgb,var(--accent-2) 12%,transparent))", border: "1px solid color-mix(in srgb,var(--accent) 40%,transparent)", opacity: locked ? 0.6 : 1 }
+        : { background: "var(--card)", border: "1px solid var(--card-border)", opacity: locked ? 0.6 : 1 }}>
+      <div className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0"
+        style={{ background: primary ? "var(--grad)" : "var(--fill-2)" }}>
+        <Icon size={22} color="#fff" />
+      </div>
+      <div className="flex-1 min-w-0">
+        <div className="font-semibold text-[15px]">{title}</div>
+        <div className="text-[12.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>{sub}</div>
+      </div>
+      {locked && <Lock size={16} color="var(--text-dim)" />}
+    </Tap>
+  );
+}

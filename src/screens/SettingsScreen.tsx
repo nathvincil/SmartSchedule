@@ -1,0 +1,593 @@
+import { useState } from "react";
+import { motion } from "motion/react";
+import dayjs from "dayjs";
+import { Sun, Moon, Smartphone, Check, Lock, ChevronRight, RefreshCw, XCircle, Shield, FileText, Star, Info, LifeBuoy, UserX, GraduationCap, WalletCards, Cake, Globe2 } from "lucide-react";
+import { useStore } from "../lib/store";
+import { resetUploadQuota } from "../lib/ai";
+import { useT } from "../lib/useT";
+import { LANGS, LANG_META, type Lang } from "../lib/i18n";
+import { ALL_ACCENTS, ACCENT_META, TIERS, accentUnlocked, type Accent, type Tier } from "../lib/tiers";
+import { PrimaryButton, Sheet, Tap, spring } from "../components/ui";
+import Paywall from "../components/Paywall";
+import NotificationSettings from "../components/NotificationSettings";
+import PermissionsSettings from "../components/PermissionsSettings";
+import CalendarSyncSettings from "../components/CalendarSyncSettings";
+import AccountSyncSettings from "../components/AccountSyncSettings";
+import { haptics } from "../lib/haptics";
+
+// Debug tier switcher visibility: on in dev, or when VITE_DEBUG_TIERS=true in .env.local.
+// Leave it unset for App Store / Play release builds.
+const META_ENV = (import.meta as unknown as { env?: Record<string, string | undefined> & { DEV?: boolean } }).env || {};
+const DEBUG_TIERS = !!META_ENV.DEV || META_ENV.VITE_DEBUG_TIERS === "true";
+const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.0.0";
+const REGION_OPTIONS = [
+  { value: "", label: "None" },
+  { value: "US", label: "United States" },
+  { value: "CA", label: "Canada" },
+] as const;
+
+export default function SettingsScreen() {
+  const t = useT();
+  const {
+    tier, language, themeMode, accent, events, mapsProvider, subscription,
+    goals, bottomTabs, userProfile,
+    setLanguage, setThemeMode, setAccent, setMapsProvider, changeInterval, cancelSubscription, freshUsage, reset, setGoals, setTier, setBottomTabs, setUserProfile,
+  } = useStore();
+  const usage = freshUsage();
+  const limits = TIERS[tier].limits;
+  const [paywall, setPaywall] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+
+  const fmtLimit = (n: number) => (n < 0 ? t("settings.unlimited") : String(n));
+  const confirmCancel = () => {
+    cancelSubscription(cancelReason);
+    setCancelReason("");
+    setCancelOpen(false);
+    haptics.warning();
+  };
+
+  const planPrice = tier === "free" ? null : (subscription?.interval === "yearly" ? TIERS[tier].priceYearly : TIERS[tier].priceMonthly);
+  const toggleDockTab = (id: "courses" | "money") => {
+    const next = bottomTabs.includes(id) ? bottomTabs.filter((tab) => tab !== id) : [...bottomTabs, id];
+    setBottomTabs(next);
+    haptics.selection();
+  };
+
+  return (
+    <div className="px-5">
+      <div className="mb-6">
+        <h1 className="text-[28px] font-bold tracking-tight leading-none">{t("settings.title")}</h1>
+        <p className="text-[13px] mt-1.5" style={{ color: "var(--text-dim)" }}>{t("settings.subtitle")}</p>
+      </div>
+
+      {/* Account / plan hero */}
+      <Section title={t("settings.subscription")}>
+        <Tap haptic="light" onClick={() => setPaywall(true)} className="w-full">
+          <div className="relative overflow-hidden rounded-[28px] p-5" style={{ background: "var(--grad)" }}>
+            <div className="absolute -right-8 -top-10 w-36 h-36 rounded-full" style={{ background: "rgba(255,255,255,0.14)" }} />
+            <div className="relative flex items-center gap-3.5">
+              <div className="w-14 h-14 rounded-2xl flex items-center justify-center shrink-0 text-2xl font-black text-white" style={{ background: "rgba(255,255,255,0.22)", boxShadow: "inset 0 1px 0 rgba(255,255,255,0.25)" }}>
+                {TIERS[tier].name.charAt(0)}
+              </div>
+              <div className="flex-1 min-w-0 text-left">
+                <div className="text-[11px] uppercase tracking-[0.14em] font-bold" style={{ color: "rgba(255,255,255,0.82)" }}>
+                  {t("settings.currentPlan")}
+                </div>
+                <div className="text-[22px] font-bold text-white leading-tight">{TIERS[tier].name}</div>
+                {planPrice && <div className="text-[12.5px]" style={{ color: "rgba(255,255,255,0.85)" }}>{planPrice}{subscription?.interval === "yearly" ? t("settings.perYear") : t("settings.perMonth")}</div>}
+              </div>
+            </div>
+            <div className="relative mt-4 flex items-center justify-center gap-1.5 py-2.5 rounded-2xl text-[13px] font-bold text-white" style={{ background: "rgba(255,255,255,0.18)" }}>
+              {tier === "free" ? t("settings.upgrade") : t("settings.manage")} <ChevronRight size={15} />
+            </div>
+          </div>
+        </Tap>
+
+        {/* billing details */}
+        {subscription && (
+          <div className="glass rounded-3xl p-4 mt-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-[13px] font-semibold">
+                  {t(subscription.interval === "yearly" ? "billing.billedYearly" : "billing.billedMonthly")}
+                </div>
+                <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>
+                  {subscription.status === "cancelled"
+                    ? t("billing.cancelled")
+                    : t("billing.renews", { date: dayjs(subscription.renewsAt).format("MMM D, YYYY") })}
+                </div>
+              </div>
+              <span className="text-[15px] font-bold">{subscription.interval === "yearly" ? TIERS[subscription.tier].priceYearly : TIERS[subscription.tier].priceMonthly}</span>
+            </div>
+            {subscription.status === "active" && (
+              <div className="flex gap-2 mt-3">
+                <Tap haptic="light" onClick={() => { changeInterval(subscription.interval === "yearly" ? "monthly" : "yearly"); haptics.impact("light"); }}
+                  className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-[12.5px] font-semibold" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                  <RefreshCw size={13} /> {t(subscription.interval === "yearly" ? "billing.switchMonthly" : "billing.switchYearly")}
+                </Tap>
+                <Tap haptic="heavy" onClick={() => setCancelOpen(true)}
+                  className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-[12.5px] font-semibold" style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}>
+                  <XCircle size={13} /> {t("billing.cancel")}
+                </Tap>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tier === "free" && events.length > 0 && (
+          <div className="glass rounded-3xl p-4 mt-3 flex items-start gap-3" style={{ border: "1px solid color-mix(in srgb, var(--accent) 28%, transparent)" }}>
+            <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 14%, transparent)" }}>
+              <Shield size={16} color="var(--accent-soft)" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-bold">Your saved schedule stays here</div>
+              <div className="text-[12px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>
+                Downgrading only locks Plus/Pro-only actions. Existing events, imports, course links, and notes remain saved on this device.
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* usage meters */}
+        <div className="glass rounded-3xl p-4 mt-3 space-y-3.5">
+          <div className="text-[11px] uppercase tracking-wide font-semibold" style={{ color: "var(--text-dim)" }}>
+            {t("settings.usage")}
+          </div>
+          <Meter label={t("settings.uploadsUsed")} used={usage.uploads} limit={limits.uploadsPerMonth} fmtLimit={fmtLimit} />
+          <Meter label={t("settings.aiUsed")} used={usage.aiAsks} limit={limits.aiAsksPerMonth} fmtLimit={fmtLimit} />
+          <Meter label={t("settings.eventsUsed")} used={events.length} limit={limits.activeEvents} fmtLimit={fmtLimit} />
+        </div>
+      </Section>
+
+      {/* Developer-only tier switcher (hidden unless VITE_DEBUG_TIERS=true or dev build).
+          Lets you jump between Free / Plus / Pro without a real purchase. */}
+      {DEBUG_TIERS && (
+        <Section title="Developer · Tier override">
+          <div className="glass rounded-3xl p-3">
+            <div className="flex gap-2">
+              {(["free", "plus", "pro"] as Tier[]).map((tt) => {
+                const active = tier === tt;
+                return (
+                  <Tap key={tt} haptic="selection" onClick={() => { setTier(tt); haptics.success(); }}
+                    className="flex-1 py-2.5 rounded-2xl text-[13px] font-semibold capitalize"
+                    style={{ background: active ? "var(--grad)" : "var(--fill)", color: active ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+                    {TIERS[tt].name}
+                  </Tap>
+                );
+              })}
+            </div>
+            <p className="text-[11px] mt-2 px-1" style={{ color: "var(--text-dim)" }}>
+              Debug only — bypasses billing. Hidden in release builds (unset VITE_DEBUG_TIERS).
+            </p>
+          </div>
+        </Section>
+      )}
+
+      {/* Access / permissions */}
+      <PermissionsSettings />
+
+      {/* Notifications */}
+      <NotificationSettings />
+
+      {/* Device calendar sync */}
+      <CalendarSyncSettings />
+
+      {/* Bottom bar */}
+      <Section title="Bottom bar">
+        <Group>
+          <DockToggleRow
+            icon={GraduationCap}
+            color="#5b8cff"
+            label="Course Hub"
+            sub="Show it as a main tab instead of inside +."
+            active={bottomTabs.includes("courses")}
+            onClick={() => toggleDockTab("courses")}
+          />
+          <RowDivider />
+          <DockToggleRow
+            icon={WalletCards}
+            color="#34d399"
+            label={t("money.title")}
+            sub="Show money as a main tab instead of inside +."
+            active={bottomTabs.includes("money")}
+            onClick={() => toggleDockTab("money")}
+          />
+        </Group>
+      </Section>
+
+      {/* Account sync */}
+      <AccountSyncSettings />
+
+      {/* Presets */}
+      <Section title={t("settings.presets")}>
+        <div className="glass rounded-3xl p-4 space-y-4">
+          <div>
+            <div className="text-[14px] font-semibold">{t("settings.presetsTitle")}</div>
+            <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("settings.presetsSub")}</div>
+          </div>
+          <NumberField label={t("onboard.sleepTarget")} value={goals.sleepTarget} suffix="h" step={0.5} onChange={(sleepTarget) => setGoals({ sleepTarget })} />
+          <NumberField label={t("onboard.studyTarget")} value={goals.studyTarget} suffix="h" step={1} onChange={(studyTarget) => setGoals({ studyTarget })} />
+          <NumberField label={t("onboard.maxWorkHours")} value={goals.maxWorkHours} suffix="h" step={1} onChange={(maxWorkHours) => setGoals({ maxWorkHours })} />
+          <NumberField label={t("onboard.commuteBuffer")} value={goals.commuteBuffer} suffix="m" step={5} onChange={(commuteBuffer) => setGoals({ commuteBuffer })} />
+        </div>
+      </Section>
+
+      {/* Personalization */}
+      <Section title="Personalization">
+        <div className="glass rounded-3xl p-4 space-y-4">
+          <div>
+            <div className="text-[14px] font-semibold">Birthday and region</div>
+            <div className="text-[12px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>
+              Optional, used only for birthday and regional holiday greetings.
+            </div>
+          </div>
+          <ProfileField
+            icon={Cake}
+            color="#f472b6"
+            label="Birthday"
+            type="date"
+            value={userProfile.birthday || ""}
+            onChange={(birthday) => setUserProfile({ birthday })}
+          />
+          <ProfileRegionField value={userProfile.region || ""} onChange={(region) => setUserProfile({ region })} />
+        </div>
+      </Section>
+
+      {/* Appearance */}
+      <Section title={t("settings.appearance")}>
+        <div className="glass rounded-3xl p-4">
+          <div className="text-[13px] font-semibold mb-3">{t("settings.mode")}</div>
+          <div className="flex gap-2 p-1 rounded-2xl mb-5" style={{ background: "var(--fill)" }}>
+            {(["light", "dark", "system"] as const).map((m) => {
+              const active = themeMode === m;
+              const Icon = m === "light" ? Sun : m === "dark" ? Moon : Smartphone;
+              return (
+                <Tap key={m} haptic="selection" onClick={() => { setThemeMode(m); haptics.impact("light"); }}
+                  className="flex-1 relative py-2.5 rounded-xl flex items-center justify-center gap-1.5 text-[13px] font-semibold">
+                  {active && <motion.div layoutId="mode-pill" className="absolute inset-0 rounded-xl" style={{ background: "var(--grad)" }} transition={spring} />}
+                  <Icon size={15} className="relative z-10" color={active ? "#fff" : "var(--text-dim)"} />
+                  <span className="relative z-10" style={{ color: active ? "#fff" : "var(--text-dim)" }}>{t(`settings.${m}`)}</span>
+                </Tap>
+              );
+            })}
+          </div>
+
+          <div className="text-[13px] font-semibold mb-3">{t("settings.accent")}</div>
+          <div className="grid grid-cols-3 gap-2.5">
+            {ALL_ACCENTS.map((a) => (
+              <AccentSwatch key={a} accent={a} active={accent === a} unlocked={accentUnlocked(a, tier)}
+                onPick={() => {
+                  if (!accentUnlocked(a, tier)) { haptics.warning(); setPaywall(true); return; }
+                  setAccent(a); haptics.success();
+                }} />
+            ))}
+          </div>
+        </div>
+      </Section>
+
+      {/* Maps */}
+      <Section title={t("maps.provider")}>
+        <div className="glass rounded-3xl p-2 flex gap-2">
+          {(["auto", "apple", "google"] as const).map((mp) => {
+            const active = mapsProvider === mp;
+            const label = mp === "auto" ? t("maps.auto") : mp === "apple" ? t("maps.apple") : t("maps.google");
+            return (
+              <Tap key={mp} haptic="selection" onClick={() => { setMapsProvider(mp); haptics.impact("light"); }}
+                className="flex-1 relative py-2.5 rounded-2xl text-[13px] font-semibold">
+                {active && <motion.div layoutId="maps-pill" className="absolute inset-0 rounded-2xl" style={{ background: "var(--grad)" }} transition={spring} />}
+                <span className="relative z-10" style={{ color: active ? "#fff" : "var(--text-dim)" }}>{label}</span>
+              </Tap>
+            );
+          })}
+        </div>
+      </Section>
+
+      {/* Language */}
+      <Section title={t("settings.language")}>
+        <div className="glass rounded-3xl p-2">
+          {LANGS.map((l, i) => (
+            <div key={l}>
+              <Tap haptic="selection" onClick={() => { setLanguage(l as Lang); haptics.impact("light"); }}
+                className="w-full flex items-center gap-3 px-3 py-3 rounded-2xl">
+                <span className="text-xl">{LANG_META[l].flag}</span>
+                <span className="flex-1 text-left text-[15px] font-medium">{LANG_META[l].label}</span>
+                {language === l && (
+                  <motion.div initial={{ scale: 0 }} animate={{ scale: 1 }} transition={spring}
+                    className="w-6 h-6 rounded-full flex items-center justify-center" style={{ background: "var(--grad)" }}>
+                    <Check size={14} color="#fff" strokeWidth={3} />
+                  </motion.div>
+                )}
+              </Tap>
+              {i < LANGS.length - 1 && <div className="h-px mx-3" style={{ background: "var(--card-border)" }} />}
+            </div>
+          ))}
+        </div>
+      </Section>
+
+      {/* About */}
+      <Section title={t("settings.about")}>
+        <Group>
+          <LinkRow icon={Star} color="#f5a623" label={t("settings.rate")} onClick={() => { haptics.impact("light"); import("../lib/review").then((m) => m.requestReviewNow()).catch(() => {}); }} />
+          <RowDivider />
+          <LinkRow icon={LifeBuoy} color="#18e0c8" label={t("settings.support")} onClick={() => openUrl("https://getfasti.com/support")} />
+          <RowDivider />
+          <LinkRow icon={Shield} color="#34c759" label={t("settings.privacy")} onClick={() => openUrl("https://getfasti.com/privacy")} />
+          <RowDivider />
+          <LinkRow icon={FileText} color="#5b8cff" label={t("settings.terms")} onClick={() => openUrl("https://getfasti.com/terms")} />
+          <RowDivider />
+          <LinkRow icon={UserX} color="#ff6b6b" label={t("settings.deleteAccount")} onClick={() => openUrl("https://getfasti.com/delete-account")} />
+          <RowDivider />
+          <div className="flex items-center gap-3 px-3.5 py-3.5">
+            <span className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--text-dim) 18%, transparent)" }}>
+              <Info size={15} color="var(--text-dim)" />
+            </span>
+            <span className="flex-1 text-[14px] font-medium">{t("settings.version")}</span>
+            <span className="text-[13px] tabular-nums" style={{ color: "var(--text-dim)" }}>{APP_VERSION}</span>
+          </div>
+        </Group>
+      </Section>
+
+      {/* danger */}
+      <div className="mt-2 mb-2">
+        <Tap haptic="heavy" onClick={() => { if (confirm(t("settings.resetData") + "?")) { reset(); resetUploadQuota(); haptics.warning(); } }}
+          className="w-full text-center py-3.5 text-[13px] font-semibold rounded-2xl" style={{ color: "#ff6b6b", background: "rgba(255,80,80,0.08)", border: "1px solid rgba(255,80,80,0.16)" }}>
+          {t("settings.resetData")}
+        </Tap>
+      </div>
+      <p className="text-center text-[11px] mt-3 mb-2" style={{ color: "var(--text-dim)" }}>{t("settings.madeWith")}</p>
+
+      <Paywall open={paywall} onClose={() => setPaywall(false)} />
+      <Sheet open={cancelOpen} onClose={() => setCancelOpen(false)} title={t("billing.cancelConfirmTitle")}>
+        <div className="space-y-4 pb-2">
+          <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("billing.cancelConfirmBody")}</p>
+          <label className="block">
+            <div className="text-xs font-semibold mb-2 uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("billing.cancelReason")}</div>
+            <textarea
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+              placeholder={t("billing.cancelReasonPh")}
+              rows={3}
+              className="w-full rounded-2xl p-3 text-[14px] outline-none resize-none"
+              style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }}
+            />
+          </label>
+          <div className="flex gap-3">
+            <Tap haptic="light" onClick={() => setCancelOpen(false)} className="flex-1 py-3.5 rounded-2xl text-[14px] font-semibold text-center glass">
+              {t("billing.keepPlan")}
+            </Tap>
+            <div className="flex-1">
+              <PrimaryButton onClick={confirmCancel}>
+                {t("billing.confirmCancel")}
+              </PrimaryButton>
+            </div>
+          </div>
+        </div>
+      </Sheet>
+    </div>
+  );
+}
+
+function NumberField({
+  label,
+  value,
+  prefix = "",
+  suffix = "",
+  step,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  prefix?: string;
+  suffix?: string;
+  step: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <label className="flex flex-col gap-2 min-w-0">
+      <span className="min-w-0 text-[13px] font-medium leading-snug">{label}</span>
+      <div className="relative w-full">
+        {prefix && <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[12px]" style={{ color: "var(--text-dim)" }}>{prefix}</span>}
+        <input
+          type="number"
+          min="0"
+          step={step}
+          value={value}
+          onChange={(e) => onChange(Math.max(0, Number(e.target.value)))}
+          className={`w-full rounded-xl py-2.5 text-[13px] font-semibold tabular-nums outline-none ${prefix ? "pl-7" : "pl-3"} ${suffix ? "pr-8" : "pr-3"}`}
+          style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }}
+        />
+        {suffix && <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[12px]" style={{ color: "var(--text-dim)" }}>{suffix}</span>}
+      </div>
+    </label>
+  );
+}
+
+function ProfileField({
+  icon: Icon,
+  color,
+  label,
+  value,
+  type = "text",
+  placeholder,
+  maxLength,
+  onChange,
+}: {
+  icon: typeof Star;
+  color: string;
+  label: string;
+  value: string;
+  type?: "text" | "date";
+  placeholder?: string;
+  maxLength?: number;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="flex items-center gap-3 min-w-0">
+      <span className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0" style={{ background: `color-mix(in srgb, ${color} 22%, transparent)` }}>
+        <Icon size={16} color={color} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[13px] font-medium mb-1.5">{label}</span>
+        <input
+          type={type}
+          value={value}
+          placeholder={placeholder}
+          maxLength={maxLength}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-full rounded-xl px-3 py-2.5 text-[13px] font-semibold outline-none"
+          style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }}
+        />
+      </span>
+    </label>
+  );
+}
+
+function ProfileRegionField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <div className="flex items-start gap-3 min-w-0">
+      <span className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-5" style={{ background: "color-mix(in srgb, #38bdf8 22%, transparent)" }}>
+        <Globe2 size={16} color="#38bdf8" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <span className="block text-[13px] font-medium mb-1.5">Region</span>
+        <div className="grid grid-cols-3 gap-2 p-1 rounded-2xl" style={{ background: "var(--fill)" }}>
+          {REGION_OPTIONS.map((option) => {
+            const active = value === option.value;
+            return (
+              <Tap
+                key={option.value || "none"}
+                haptic="selection"
+                onClick={() => onChange(option.value)}
+                className="relative min-h-[42px] rounded-xl px-2 text-[12px] font-bold"
+              >
+                {active && <motion.div layoutId="settings-region-pill" className="absolute inset-0 rounded-xl" style={{ background: "var(--grad)" }} transition={spring} />}
+                <span className="relative z-10" style={{ color: active ? "#fff" : "var(--text-dim)" }}>{option.label}</span>
+              </Tap>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="mb-6">
+      <div className="text-[12px] uppercase tracking-wide font-semibold mb-2.5 px-1" style={{ color: "var(--text-dim)" }}>{title}</div>
+      {children}
+    </div>
+  );
+}
+
+/** Inset-grouped list container (iOS-style). */
+function Group({ children }: { children: React.ReactNode }) {
+  return <div className="glass rounded-3xl overflow-hidden">{children}</div>;
+}
+
+function RowDivider() {
+  return <div className="h-px ml-12" style={{ background: "var(--card-border)" }} />;
+}
+
+/** A tappable settings row with a leading colored icon chip and a chevron. */
+function LinkRow({ icon: Icon, color, label, onClick }: { icon: typeof Star; color: string; label: string; onClick: () => void }) {
+  return (
+    <Tap haptic="light" onClick={onClick} className="w-full flex items-center gap-3 px-3.5 py-3.5 text-left">
+      <span className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0" style={{ background: `color-mix(in srgb, ${color} 22%, transparent)` }}>
+        <Icon size={15} color={color} />
+      </span>
+      <span className="flex-1 text-[14px] font-medium">{label}</span>
+      <ChevronRight size={16} color="var(--text-dim)" />
+    </Tap>
+  );
+}
+
+function DockToggleRow({
+  icon: Icon,
+  color,
+  label,
+  sub,
+  active,
+  onClick,
+}: {
+  icon: typeof Star;
+  color: string;
+  label: string;
+  sub: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Tap haptic="selection" onClick={onClick} className="w-full flex items-center gap-3 px-3.5 py-3.5 text-left">
+      <span className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0" style={{ background: `color-mix(in srgb, ${color} 22%, transparent)` }}>
+        <Icon size={16} color={color} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[14px] font-semibold">{label}</span>
+        <span className="block text-[11.5px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>{sub}</span>
+      </span>
+      <span
+        className="w-11 h-6 rounded-full p-0.5 shrink-0 transition-colors"
+        style={{ background: active ? "var(--grad)" : "var(--fill-2)", border: "1px solid var(--card-border)" }}
+      >
+        <motion.span
+          className="block w-5 h-5 rounded-full"
+          style={{ background: "#fff" }}
+          animate={{ x: active ? 19 : 0 }}
+          transition={spring}
+        />
+      </span>
+    </Tap>
+  );
+}
+
+function openUrl(url: string) {
+  try {
+    const w = window.open(url, "_blank");
+    if (!w) window.location.href = url;
+  } catch {
+    window.location.href = url;
+  }
+}
+
+function Meter({ label, used, limit, fmtLimit }: { label: string; used: number; limit: number; fmtLimit: (n: number) => string }) {
+  const pct = limit < 0 ? 0.12 : Math.min(1, used / Math.max(1, limit));
+  const full = limit >= 0 && used >= limit;
+  return (
+    <div>
+      <div className="flex justify-between items-baseline mb-1.5">
+        <span className="text-[13px]">{label}</span>
+        <span className="text-[12px] tabular-nums" style={{ color: full ? "#ff6b6b" : "var(--text-dim)" }}>
+          {used} / {fmtLimit(limit)}
+        </span>
+      </div>
+      <div className="h-1.5 rounded-full overflow-hidden" style={{ background: "var(--fill-2)" }}>
+        <motion.div className="h-full rounded-full" style={{ background: full ? "#ff6b6b" : "var(--grad)" }}
+          initial={{ width: 0 }} animate={{ width: `${(limit < 0 ? 0.12 : pct) * 100}%` }} transition={spring} />
+      </div>
+    </div>
+  );
+}
+
+function AccentSwatch({ accent, active, unlocked, onPick }: { accent: Accent; active: boolean; unlocked: boolean; onPick: () => void }) {
+  const meta = ACCENT_META[accent];
+  return (
+    <Tap haptic="none" onClick={onPick} className="flex flex-col items-center gap-1.5">
+      <div className="relative w-full rounded-2xl flex items-center justify-center" style={{ height: 52, background: `linear-gradient(135deg, ${meta.colors[0]}, ${meta.colors[1]})`, opacity: unlocked ? 1 : 0.4 }}>
+        {active && (
+          <motion.div initial={{ scale: 0 }} animate={{ scale: 1 }} transition={spring}
+            className="w-6 h-6 rounded-full flex items-center justify-center" style={{ background: "rgba(0,0,0,0.35)" }}>
+            <Check size={14} color="#fff" strokeWidth={3} />
+          </motion.div>
+        )}
+        {!unlocked && (
+          <div className="absolute inset-0 flex items-center justify-center rounded-2xl" style={{ background: "rgba(0,0,0,0.35)" }}>
+            <Lock size={16} color="#fff" />
+          </div>
+        )}
+      </div>
+      <span className="text-[11px]" style={{ color: active ? "var(--accent-soft)" : "var(--text-dim)" }}>{meta.label}</span>
+    </Tap>
+  );
+}

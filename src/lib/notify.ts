@@ -1,0 +1,489 @@
+import { Capacitor } from "@capacitor/core";
+import dayjs from "dayjs";
+import type { SchedEvent, Goals, NotifPrefs, CommuteMethod, UserProfile } from "./types";
+import { expandEvents, fmtTime, fmtMins } from "./date";
+import { COMMUTE_METHODS, METHOD_ORDER, estimateCommute, type CommuteEstimate } from "./commute";
+import type { FirstWeekAction } from "./retention";
+import { getWeatherDay, weatherAdvice, weatherHour } from "./weather";
+import { launchGreeting, launchSubtext } from "./launchGreeting";
+
+const native = Capacitor?.isNativePlatform?.() ?? false;
+
+let _mod: typeof import("@capacitor/local-notifications") | null = null;
+async function mod() {
+  if (!native) return null;
+  if (!_mod) _mod = await import("@capacitor/local-notifications");
+  return _mod;
+}
+
+export async function notifPermission(): Promise<boolean> {
+  const m = await mod();
+  if (!m) {
+    // web fallback — best-effort
+    try {
+      if (typeof Notification !== "undefined") {
+        const p = await Notification.requestPermission();
+        return p === "granted";
+      }
+    } catch {
+      /* noop */
+    }
+    return false;
+  }
+  const { LocalNotifications } = m;
+  let perm = await LocalNotifications.checkPermissions();
+  if (perm.display !== "granted") perm = await LocalNotifications.requestPermissions();
+  if (perm.display === "granted" && Capacitor.getPlatform() === "android") {
+    try {
+      const exact = await LocalNotifications.checkExactNotificationSetting();
+      if (exact.exact_alarm === "denied") await LocalNotifications.changeExactNotificationSetting();
+    } catch {
+      /* exact-alarm APIs unavailable on this build */
+    }
+  }
+  return perm.display === "granted";
+}
+
+export interface PlannedNotification {
+  id: number;
+  title: string;
+  body: string;
+  largeBody?: string;
+  at: Date;
+  actionTypeId?: string;
+  extra?: Record<string, unknown>;
+}
+
+export interface NotificationSyncOptions {
+  enableCommuteAlerts?: boolean;
+  enableWeatherAlerts?: boolean;
+  currentOrigin?: string | null;
+  extraPlan?: PlannedNotification[];
+  userProfile?: UserProfile;
+}
+
+/** Build the notification schedule for the next 7 days from events + prefs. */
+export function buildPlan(events: SchedEvent[], goals: Goals, prefs: NotifPrefs, lang = "en"): PlannedNotification[] {
+  const out: PlannedNotification[] = [];
+  if (!prefs.enabled) return out;
+  const now = dayjs();
+  const to = now.add(7, "day");
+
+  if (prefs.eventReminders) {
+    const upcoming = expandEvents(events, now, to).filter((e) => !e.cancelled);
+    for (const e of upcoming) {
+      const lead = reminderLead(e, prefs);
+      if (lead == null) continue;
+      const start = dayjs(`${e.date}T${e.start}`);
+      const at = start.subtract(lead, "minute");
+      if (at.isBefore(now)) continue;
+      const parts = [`${fmtTime(e.start)}`];
+      if (e.location) parts.push(`📍 ${e.location}`);
+      if (e.commuteMethod) {
+        const cm = COMMUTE_METHODS[e.commuteMethod];
+        parts.push(`${cm.emoji} ${cm.label}`);
+      }
+      out.push({
+        id: hashId(`ev:${e.id}:${e.date}`),
+        title: e.title,
+        body: `${strings(lang).in(lead)} · ${parts.join(" · ")}`,
+        at: at.toDate(),
+      });
+    }
+  }
+
+  // daily end-of-day check-in
+  if (prefs.dailyCheckin) {
+    for (let d = 0; d < 7; d++) {
+      const at = now.add(d, "day").hour(prefs.checkinHour).minute(0).second(0);
+      if (at.isBefore(now)) continue;
+      out.push({ id: hashId(`checkin:${at.format("YYYY-MM-DD")}`), title: strings(lang).checkinTitle, body: strings(lang).checkinBody, at: at.toDate() });
+    }
+  }
+
+  // morning summary
+  if (prefs.morningSummary) {
+    for (let d = 0; d < 7; d++) {
+      const day = now.add(d, "day");
+      const at = day.hour(prefs.summaryHour).minute(0).second(0);
+      if (at.isBefore(now)) continue;
+      const dayEvents = expandEvents(events, day.startOf("day"), day.endOf("day")).filter((e) => !e.cancelled && e.date === day.format("YYYY-MM-DD"));
+      if (dayEvents.length === 0) continue;
+      out.push({ id: hashId(`summary:${day.format("YYYY-MM-DD")}`), title: strings(lang).summaryTitle, body: strings(lang).summaryBody(dayEvents.length), at: at.toDate() });
+    }
+  }
+
+  return out;
+}
+
+function reminderLead(e: SchedEvent, prefs: NotifPrefs): number | null {
+  if (e.reminderLeadMinutes !== undefined) return e.reminderLeadMinutes;
+  const label = e.importLabel?.trim();
+  if (label && prefs.importReminderOverrides && Object.prototype.hasOwnProperty.call(prefs.importReminderOverrides, label)) {
+    return prefs.importReminderOverrides[label];
+  }
+  return prefs.leadMinutes;
+}
+
+/** Sync the device's scheduled notifications to match the current plan. */
+export async function buildCommutePlan(
+  events: SchedEvent[],
+  goals: Goals,
+  prefs: NotifPrefs,
+  lang = "en",
+  options: NotificationSyncOptions = {}
+): Promise<PlannedNotification[]> {
+  if (!prefs.enabled || !prefs.eventReminders || !options.enableCommuteAlerts) return [];
+  const now = dayjs();
+  const to = now.add(7, "day");
+  const expanded = expandEvents(events, now.subtract(8, "hour"), to).filter((e) => !e.cancelled);
+  const upcoming = expanded
+    .filter((e) => !!e.location?.trim() && dayjs(`${e.date}T${e.start}`).isAfter(now.add(5, "minute")))
+    .slice(0, 18);
+  const out: PlannedNotification[] = [];
+
+  for (const e of upcoming) {
+    const destination = e.location!.trim();
+    const origin = originFor(e, expanded, now, options.currentOrigin);
+    if (!origin || samePlace(origin, destination)) continue;
+    const est = await estimateCommute(origin, destination);
+    if (!est) continue;
+
+    const pref = e.commuteMethod || goals.commuteMethod || "transit";
+    const start = dayjs(`${e.date}T${e.start}`);
+    const arrivalBuffer = Math.max(4, Math.min(10, Math.round((goals.commuteBuffer || 30) / 6)));
+    const minutesByMethod = adjustedByMethod(est, start);
+    const prefMin = minutesByMethod[pref];
+    const actionAt = start.subtract(prefMin + arrivalBuffer, "minute");
+    if (actionAt.isBefore(now.add(1, "minute"))) continue;
+
+    const faster = fasterAlternative(minutesByMethod, pref);
+    const fasterAt = faster ? start.subtract(minutesByMethod[faster] + arrivalBuffer, "minute") : null;
+    const copy = commuteNotificationCopy(lang, {
+      eventTitle: e.title,
+      preferred: pref,
+      faster,
+      fasterAt: fasterAt?.format("HH:mm") || null,
+      preferredMin: prefMin,
+    });
+
+    out.push({
+      id: hashId(`commute:${e.id}:${e.date}:${e.start}:${pref}`),
+      title: copy.title,
+      body: copy.body,
+      largeBody: copy.largeBody,
+      at: actionAt.toDate(),
+      extra: {
+        kind: "commute",
+        eventId: e.id,
+        occurrenceDate: e.date,
+        eventStart: e.start,
+        eventTitle: e.title,
+        destination,
+        origin,
+        method: pref,
+        fasterMethod: faster || undefined,
+        estimateMin: prefMin,
+      },
+    });
+  }
+
+  return out;
+}
+
+export async function syncNotifications(
+  events: SchedEvent[],
+  goals: Goals,
+  prefs: NotifPrefs,
+  lang = "en",
+  options: NotificationSyncOptions = {}
+): Promise<PlannedNotification[]> {
+  const plan = [
+    ...buildPlan(events, goals, prefs, lang),
+    ...buildSpecialDayPlan(prefs, options.userProfile),
+    ...(await buildCommutePlan(events, goals, prefs, lang, options)),
+    ...(await buildWeatherPlan(events, prefs, lang, options)),
+    ...(prefs.enabled ? options.extraPlan || [] : []),
+  ]
+    .sort((a, b) => a.at.getTime() - b.at.getTime())
+    .slice(0, 60); // platform cap safety
+  const m = await mod();
+  if (!m) return plan; // web: nothing to schedule, but plan is computed
+  const { LocalNotifications } = m;
+  try {
+    const pending = await LocalNotifications.getPending();
+    if (pending.notifications.length) {
+      await LocalNotifications.cancel({ notifications: pending.notifications.map((n) => ({ id: n.id })) });
+    }
+    if (plan.length) {
+      if (plan.some((p) => p.actionTypeId?.startsWith("fasti-retention"))) {
+        const types = [];
+        if (plan.some((p) => p.actionTypeId === "fasti-retention")) {
+          types.push({
+            id: "fasti-retention",
+            actions: [
+              { id: "open", title: "Open", foreground: true },
+              { id: "snooze", title: "Later" },
+              { id: "done", title: "Done" },
+            ],
+          });
+        }
+        if (plan.some((p) => p.actionTypeId === "fasti-retention-apply")) {
+          types.push({
+            id: "fasti-retention-apply",
+            actions: [
+              { id: "open", title: "Open", foreground: true },
+              { id: "snooze", title: "Later" },
+              { id: "apply", title: "Add" },
+            ],
+          });
+        }
+        await LocalNotifications.registerActionTypes({
+          types,
+        }).catch(() => {});
+      }
+      await LocalNotifications.schedule({
+        notifications: plan.map((p) => ({
+          id: p.id,
+          title: p.title,
+          body: p.body,
+          largeBody: p.largeBody,
+          actionTypeId: p.actionTypeId,
+          schedule: { at: p.at },
+          extra: p.extra,
+        })),
+      });
+    }
+  } catch (err) {
+    console.warn("[notify] schedule failed", err);
+  }
+  return plan;
+}
+
+export function buildSpecialDayPlan(prefs: NotifPrefs, profile?: UserProfile): PlannedNotification[] {
+  if (!prefs.enabled) return [];
+  const out: PlannedNotification[] = [];
+  const now = dayjs();
+  const hour = prefs.morningSummary ? prefs.summaryHour : 9;
+  for (let d = 0; d < 7; d++) {
+    const day = now.add(d, "day");
+    const title = launchGreeting(profile, day);
+    if (/^Good (morning|afternoon|evening)$/i.test(title)) continue;
+    const at = day.hour(hour).minute(0).second(0).millisecond(0);
+    if (at.isBefore(now.add(10, "minute"))) continue;
+    out.push({
+      id: hashId(`special:${day.format("YYYY-MM-DD")}:${title}`),
+      title,
+      body: launchSubtext(profile, day),
+      at: at.toDate(),
+      extra: { kind: "specialDay", date: day.format("YYYY-MM-DD") },
+    });
+  }
+  return out;
+}
+
+export async function buildWeatherPlan(
+  events: SchedEvent[],
+  prefs: NotifPrefs,
+  lang = "en",
+  options: NotificationSyncOptions = {}
+): Promise<PlannedNotification[]> {
+  if (!prefs.enabled || !prefs.eventReminders || !options.enableWeatherAlerts) return [];
+  const now = dayjs();
+  const to = now.add(3, "day");
+  const upcoming = expandEvents(events, now, to)
+    .filter((e) => !e.cancelled && dayjs(`${e.date}T${e.start}`).isAfter(now.add(45, "minute")))
+    .slice(0, 12);
+  const out: PlannedNotification[] = [];
+
+  for (const e of upcoming) {
+    const day = await getWeatherDay(e.date, { location: e.location });
+    if (!day) continue;
+    const hour = weatherHour(day, e.start);
+    const prob = hour?.precipProb ?? day.precipProb;
+    const rain = (hour?.precipMm ?? day.precipMm) > 0.2 || prob >= 50 || day.icon === "rain" || day.icon === "storm";
+    const temp = hour?.tempC ?? (day.tempMaxC + day.tempMinC) / 2;
+    const notable = rain || temp <= -8 || temp >= 31;
+    if (!notable) continue;
+
+    const start = dayjs(`${e.date}T${e.start}`);
+    let at = start.subtract(2, "hour");
+    const morning = dayjs(e.date).hour(8).minute(0).second(0);
+    if (start.diff(morning, "hour") >= 4) at = morning;
+    if (at.isBefore(now.add(10, "minute"))) at = now.add(10, "minute");
+    if (at.isAfter(start.subtract(20, "minute"))) at = start.subtract(20, "minute");
+    if (at.isBefore(now)) continue;
+
+    out.push({
+      id: hashId(`weather:${e.id}:${e.date}:${e.start}`),
+      title: strings(lang).weatherTitle?.(e.title) || strings("en").weatherTitle(e.title),
+      body: weatherAdvice(day, e.title, e.start),
+      at: at.toDate(),
+      extra: { kind: "weather", eventId: e.id, occurrenceDate: e.date, eventStart: e.start },
+    });
+  }
+  return out;
+}
+
+export function buildRetentionNotificationPlan(actions: FirstWeekAction[]): PlannedNotification[] {
+  const now = dayjs();
+  return actions
+    .filter((a) => a.priority !== "low" || a.intent === "confirmToday")
+    .slice(0, 3)
+    .map((a, i) => {
+      let at = now.hour(a.notifyHour).minute(i * 5).second(0).millisecond(0);
+      if (at.isBefore(now.add(10, "minute"))) at = at.add(1, "day");
+      return {
+        id: hashId(`retention:${a.id}:${at.format("YYYY-MM-DD")}`),
+        title: a.title,
+        body: `${a.body} ${a.cta}.`,
+        at: at.toDate(),
+        actionTypeId: a.intent === "studyBlock" || a.intent === "commuteBuffer" ? "fasti-retention-apply" : "fasti-retention",
+        extra: {
+          kind: "retention",
+          actionId: a.id,
+          intent: a.intent,
+          target: a.target,
+        },
+      };
+    });
+}
+
+export async function sendTestNotification(lang = "en"): Promise<boolean> {
+  const m = await mod();
+  if (!m) {
+    try {
+      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+        new Notification("Fasti", { body: strings(lang).test });
+        return true;
+      }
+    } catch {
+      /* noop */
+    }
+    return false;
+  }
+  try {
+    await m.LocalNotifications.schedule({
+      notifications: [{ id: 999999, title: "Fasti", body: strings(lang).test, schedule: { at: new Date(Date.now() + 4000) } }],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function sendImportDoneNotification(label: string, ok: boolean): Promise<boolean> {
+  const title = ok ? "Import ready" : "Import needs attention";
+  const body = ok ? `${label} is ready to review in Fasti.` : `${label} could not be imported.`;
+  const m = await mod();
+  if (!m) {
+    try {
+      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+        new Notification(title, { body });
+        return true;
+      }
+    } catch {
+      /* noop */
+    }
+    return false;
+  }
+  try {
+    await m.LocalNotifications.schedule({
+      notifications: [{
+        id: hashId(`import:${label}:${ok}:${Date.now()}`),
+        title,
+        body,
+        schedule: { at: new Date(Date.now() + 1000) },
+        extra: { kind: "import", ok },
+      }],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function hashId(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (Math.imul(31, h) + s.charCodeAt(i)) | 0;
+  return Math.abs(h) % 2_000_000_000;
+}
+
+function originFor(e: SchedEvent, expanded: SchedEvent[], now: dayjs.Dayjs, currentOrigin?: string | null): string | null {
+  const targetStart = dayjs(`${e.date}T${e.start}`);
+  const previous = expanded
+    .filter((x) => {
+      if (!x.location?.trim()) return false;
+      if (x.id === e.id && x.date === e.date && x.start === e.start) return false;
+      if (x.location.trim().toLowerCase() === e.location!.trim().toLowerCase()) return false;
+      const end = dayjs(`${x.date}T${x.end}`);
+      return x.date === e.date && end.isBefore(targetStart) && end.isAfter(now.subtract(8, "hour"));
+    })
+    .sort((a, b) => dayjs(`${b.date}T${b.end}`).valueOf() - dayjs(`${a.date}T${a.end}`).valueOf())[0];
+
+  if (previous) {
+    const previousEnd = dayjs(`${previous.date}T${previous.end}`);
+    if (previousEnd.isAfter(now) || !currentOrigin) return previous.location!.trim();
+  }
+  return currentOrigin || previous?.location?.trim() || null;
+}
+
+function adjustedByMethod(est: CommuteEstimate, eventStart: dayjs.Dayjs): Record<CommuteMethod, number> {
+  const out = {} as Record<CommuteMethod, number>;
+  for (const method of METHOD_ORDER) {
+    const base = est.byMethod[method];
+    out[method] = base + trafficCushion(base, method, eventStart);
+  }
+  return out;
+}
+
+function trafficCushion(base: number, method: CommuteMethod, eventStart: dayjs.Dayjs): number {
+  if (method === "walk" || method === "bike") return 0;
+  const hour = eventStart.hour() + eventStart.minute() / 60;
+  const peak = (hour >= 7 && hour <= 9.5) || (hour >= 16 && hour <= 18.75);
+  if (!peak) return 0;
+  if (method === "transit") return Math.max(2, Math.round(base * 0.08));
+  return Math.max(3, Math.round(base * 0.15));
+}
+
+function fasterAlternative(minutesByMethod: Record<CommuteMethod, number>, pref: CommuteMethod): CommuteMethod | null {
+  const prefMin = minutesByMethod[pref];
+  const faster = METHOD_ORDER
+    .filter((m) => m !== pref && minutesByMethod[m] <= prefMin - 4)
+    .sort((a, b) => minutesByMethod[a] - minutesByMethod[b])[0];
+  return faster || null;
+}
+
+function samePlace(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+function commuteNotificationCopy(
+  lang: string,
+  args: { eventTitle: string; preferred: CommuteMethod; faster: CommuteMethod | null; fasterAt: string | null; preferredMin: number }
+) {
+  const s = strings(lang);
+  const fallback = strings("en");
+  const preferredName = COMMUTE_METHODS[args.preferred].label;
+  const fasterName = args.faster ? COMMUTE_METHODS[args.faster].label : null;
+  const isRide = COMMUTE_METHODS[args.preferred].rideShare;
+  const titleFn = (isRide ? s.bookTitle : s.leaveTitle) || (isRide ? fallback.bookTitle : fallback.leaveTitle);
+  const bodyFn = (isRide ? s.bookBody : s.leaveBody) || (isRide ? fallback.bookBody : fallback.leaveBody);
+  const altFn = s.fasterBody || fallback.fasterBody;
+  const title = titleFn(args.eventTitle, preferredName);
+  const base = bodyFn(args.eventTitle, preferredName, args.preferredMin);
+  const alt = args.faster && args.fasterAt ? altFn(fasterName!, fmtTime(args.fasterAt)) : "";
+  return { title, body: alt ? `${base} ${alt}` : base, largeBody: alt ? `${base}\n${alt}` : base };
+}
+
+// tiny localized notification copy (kept here so it works in background/native)
+function strings(lang: string) {
+  const dict: Record<string, any> = {
+    en: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "How did today go?", checkinBody: "Take 20 seconds to tune tomorrow.", summaryTitle: "Today's plan", summaryBody: (n: number) => `${n} event${n !== 1 ? "s" : ""} today. Here's your day.`, test: "Notifications are on", leaveTitle: (event: string) => `Leave now for ${event}`, bookTitle: (_event: string, method: string) => `Book ${method} now`, leaveBody: (_event: string, method: string, min: number) => `Go via ${method} to arrive on time. Estimated ${fmtMins(min)} with traffic buffer.`, bookBody: (_event: string, method: string, min: number) => `${method} pickup time is included. Estimated ${fmtMins(min)} to arrive on time.`, fasterBody: (method: string, time: string) => `Or take ${method} and leave at ${time}.`, weatherTitle: (event: string) => `Weather for ${event}` },
+    es: { in: (m: number) => `en ${fmtMins(m)}`, checkinTitle: "¿Cómo fue tu día?", checkinBody: "20 segundos para afinar mañana.", summaryTitle: "Plan de hoy", summaryBody: (n: number) => `${n} evento(s) hoy.`, test: "Notificaciones activadas" },
+    fr: { in: (m: number) => `dans ${fmtMins(m)}`, checkinTitle: "Comment s'est passée ta journée ?", checkinBody: "20 secondes pour ajuster demain.", summaryTitle: "Programme du jour", summaryBody: (n: number) => `${n} évènement(s) aujourd'hui.`, test: "Notifications activées" },
+    de: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "Wie war dein Tag?", checkinBody: "20 Sekunden für ein besseres Morgen.", summaryTitle: "Heutiger Plan", summaryBody: (n: number) => `${n} Termin(e) heute.`, test: "Benachrichtigungen aktiv" },
+    pt: { in: (m: number) => `em ${fmtMins(m)}`, checkinTitle: "Como correu o teu dia?", checkinBody: "20 segundos para afinar amanhã.", summaryTitle: "Plano de hoje", summaryBody: (n: number) => `${n} evento(s) hoje.`, test: "Notificações ativadas" },
+  };
+  return dict[lang] || dict.en;
+}

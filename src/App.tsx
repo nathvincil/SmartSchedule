@@ -1,0 +1,713 @@
+import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import dayjs from "dayjs";
+import { CalendarPlus, CheckCircle2, House, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { useStore } from "./lib/store";
+import { useT } from "./lib/useT";
+import { haptics } from "./lib/haptics";
+import { Spinner, Tap, spring } from "./components/ui";
+import type { BottomDockTab, SchedEvent } from "./lib/types";
+import type { BackgroundImportInput } from "./lib/importJob";
+import { TIERS } from "./lib/tiers";
+import { todayISO } from "./lib/date";
+import { normalizeDateValue, sanitizeEventDraft } from "./lib/eventSanitize";
+import { extractFromFile, extractFromText, isQuotaError } from "./lib/ai";
+import Onboarding from "./screens/Onboarding";
+import HomeScreen from "./screens/HomeScreen";
+import CalendarScreen from "./screens/CalendarScreen";
+import AssistantScreen from "./screens/AssistantScreen";
+import ImportScreen from "./screens/ImportScreen";
+import SettingsScreen from "./screens/SettingsScreen";
+import CourseHubScreen from "./screens/CourseHubScreen";
+import MoneyScreen from "./screens/MoneyScreen";
+import LinkDetector from "./components/LinkDetector";
+import GlobalMapsSheet from "./components/GlobalMapsSheet";
+import NotificationController from "./components/NotificationController";
+import CalendarSyncController from "./components/CalendarSyncController";
+import CalendarAccessPrompt from "./components/CalendarAccessPrompt";
+import CourseSyncController from "./components/CourseSyncController";
+import AccountSyncController from "./components/AccountSyncController";
+import CommuteActionPrompt from "./components/CommuteActionPrompt";
+import ErrorBoundary from "./components/ErrorBoundary";
+import EventEditor from "./components/EventEditor";
+import Paywall from "./components/Paywall";
+import GoalEditor from "./components/GoalEditor";
+import { notifPermission, sendImportDoneNotification } from "./lib/notify";
+import { runBackHandler } from "./lib/backButton";
+import { launchGreeting, launchSubtext } from "./lib/launchGreeting";
+
+export type Tab = "home" | "calendar" | "assistant" | "import" | "settings" | "courses" | "money";
+
+const TABS: { key: Tab; icon: LucideIcon; labelKey?: string; label?: string }[] = [
+  { key: "home", icon: House, labelKey: "nav.today" },
+  { key: "calendar", icon: CalendarDays, labelKey: "nav.calendar" },
+  { key: "courses", icon: GraduationCap, label: "Courses" },
+  { key: "money", icon: WalletCards, labelKey: "money.title" },
+  { key: "assistant", icon: ClipboardList, labelKey: "nav.planner" },
+];
+
+function semesterEndForImport(dateISO: string, category: string, recurrence?: string, kind?: string): string | undefined {
+  if (category !== "school" || kind !== "schedule" || !recurrence || recurrence === "none") return undefined;
+  const d = dayjs(dateISO);
+  const m = d.month();
+  const endMonth = m <= 3 ? 3 : m <= 7 ? 7 : 11;
+  return d.month(endMonth).endOf("month").format("YYYY-MM-DD");
+}
+
+/** Applies color mode + accent theme to <html> and native system bars whenever they change.
+ *  "system" follows the OS light/dark preference live. */
+function useThemeController() {
+  const themeMode = useStore((s) => s.themeMode);
+  const accent = useStore((s) => s.accent);
+  const [systemDark, setSystemDark] = useState(
+    () => typeof matchMedia !== "undefined" && matchMedia("(prefers-color-scheme: dark)").matches
+  );
+  useEffect(() => {
+    if (typeof matchMedia === "undefined") return;
+    const mq = matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+
+  const effective: "light" | "dark" = themeMode === "system" ? (systemDark ? "dark" : "light") : themeMode;
+
+  useEffect(() => {
+    const bg = effective === "light" ? "#eef0f6" : "#0a0a0f";
+    const root = document.documentElement;
+    root.setAttribute("data-theme", effective);
+    root.setAttribute("data-accent", accent);
+    root.style.background = bg;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", bg);
+    // keep the native status bar in sync with the in-app theme (no-op on web)
+    (async () => {
+      try {
+        const { Capacitor } = await import("@capacitor/core");
+        if (!Capacitor.isNativePlatform()) return;
+        const { StatusBar, Style } = await import("@capacitor/status-bar");
+        await StatusBar.setStyle({ style: effective === "light" ? Style.Light : Style.Dark });
+        await StatusBar.setBackgroundColor({ color: bg });
+      } catch {
+        /* status bar unavailable */
+      }
+    })();
+  }, [effective, accent]);
+}
+
+export default function App() {
+  const onboarded = useStore((s) => s.onboarded);
+  const reconcileBilling = useStore((s) => s.reconcileBilling);
+  const notifEnabled = useStore((s) => s.notifPrefs.enabled);
+  const events = useStore((s) => s.events);
+  const tier = useStore((s) => s.tier);
+  const addEvent = useStore((s) => s.addEvent);
+  const bumpUploads = useStore((s) => s.bumpUploads);
+  const addImportJob = useStore((s) => s.addImportJob);
+  const updateImportJob = useStore((s) => s.updateImportJob);
+  const failStaleImports = useStore((s) => s.failStaleImports);
+  const retentionLaunchActionId = useStore((s) => s.retentionLaunchActionId);
+  const userProfile = useStore((s) => s.userProfile);
+  const bottomTabs = useStore((s) => s.bottomTabs);
+  const [launchOpen, setLaunchOpen] = useState(onboarded);
+  const onboardedOnMount = useRef(onboarded);
+  const [storeHydrated, setStoreHydrated] = useState(() => useStore.persist.hasHydrated());
+  const [tab, setTab] = useState<Tab>("home");
+  const [calendarDate, setCalendarDate] = useState(todayISO());
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [goalOpen, setGoalOpen] = useState(false);
+  const [paywallOpen, setPaywallOpen] = useState(false);
+  const [actionMenuOpen, setActionMenuOpen] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  useThemeController();
+
+  useEffect(() => {
+    if (useStore.persist.hasHydrated()) {
+      setStoreHydrated(true);
+      return;
+    }
+    return useStore.persist.onFinishHydration(() => setStoreHydrated(true));
+  }, []);
+
+  useEffect(() => {
+    if (!onboarded) {
+      setLaunchOpen(false);
+      return;
+    }
+    // Skip the splash when the user just finished onboarding in this session.
+    if (!onboardedOnMount.current) {
+      setTab("home");
+      setLaunchOpen(false);
+      onboardedOnMount.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => setLaunchOpen(false), 1400);
+    return () => window.clearTimeout(timer);
+  }, [onboarded]);
+
+  useEffect(() => {
+    if (!onboarded || !retentionLaunchActionId) return;
+    setActionMenuOpen(false);
+    setTab("home");
+  }, [onboarded, retentionLaunchActionId]);
+
+  // simulate recurring billing roll-over + request notification permission on launch
+  useEffect(() => {
+    let stopBillingListener: (() => void) | null = null;
+    let disposed = false;
+    let reviewTimer: ReturnType<typeof setTimeout> | null = null;
+    reconcileBilling();
+    failStaleImports();
+    if (onboarded && notifEnabled) notifPermission().catch(() => {});
+    // general "rate the app" trigger (day-1, then weekly) — gated & spaced so it
+    // never collides with the tune-in prompt. Delay so it never interrupts launch.
+    if (onboarded) {
+      reviewTimer = setTimeout(() => {
+        import("./lib/review").then((m) => m.maybeRequestReviewInApp()).catch(() => {});
+      }, 4000);
+    }
+    // sync the real store entitlement (RevenueCat) → app tier; no-op in dev/web
+    (async () => {
+      try {
+        const { currentStoreEntitlement, listenForCustomerInfoUpdates } = await import("./lib/billing");
+        const ent = await currentStoreEntitlement();
+        if (ent && !disposed) useStore.getState().applyStoreEntitlement(ent);
+        stopBillingListener = await listenForCustomerInfoUpdates((next) => {
+          useStore.getState().applyStoreEntitlement(next);
+        });
+        if (disposed && stopBillingListener) stopBillingListener();
+      } catch { /* billing unavailable */ }
+    })();
+    return () => {
+      disposed = true;
+      if (reviewTimer) clearTimeout(reviewTimer);
+      stopBillingListener?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // hide the bottom dock while the on-screen keyboard is up (native resizes the
+  // webview, which would otherwise float the fixed dock just above the keyboard)
+  useEffect(() => {
+    let cleanup: (() => void) | null = null;
+    (async () => {
+      try {
+        const { Capacitor } = await import("@capacitor/core");
+        if (!Capacitor.isNativePlatform()) return;
+        const { Keyboard } = await import("@capacitor/keyboard");
+        const show = await Keyboard.addListener("keyboardWillShow", () => {
+          setKeyboardOpen(true);
+          setActionMenuOpen(false);
+          // Keep the focused field visible above the keyboard (the webview has just
+          // resized) — fixes mid-page inputs like the daily note bar being hidden.
+          window.setTimeout(() => {
+            const el = document.activeElement as HTMLElement | null;
+            if (el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT")) {
+              el.scrollIntoView({ block: "center", behavior: "smooth" });
+            }
+          }, 250);
+        });
+        const hide = await Keyboard.addListener("keyboardWillHide", () => setKeyboardOpen(false));
+        cleanup = () => { show.remove(); hide.remove(); };
+      } catch { /* keyboard plugin unavailable */ }
+    })();
+    return () => cleanup?.();
+  }, []);
+
+  // Android hardware/gesture back button: dismiss the top overlay → close the
+  // action menu → return to Today → exit. Without this, Back closes the whole app.
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const menuRef = useRef(actionMenuOpen);
+  menuRef.current = actionMenuOpen;
+  useEffect(() => {
+    let remove: (() => void) | null = null;
+    let disposed = false;
+    (async () => {
+      try {
+        const { App: CapApp } = await import("@capacitor/app");
+        const sub = await CapApp.addListener("backButton", () => {
+          if (runBackHandler()) return; // a sheet / Wrapped / modal was open
+          if (menuRef.current) { setActionMenuOpen(false); return; }
+          if (tabRef.current !== "home") { setTab("home"); return; }
+          CapApp.exitApp();
+        });
+        if (disposed) sub.remove();
+        else remove = () => sub.remove();
+      } catch { /* web, or @capacitor/app not installed */ }
+    })();
+    return () => { disposed = true; remove?.(); };
+  }, []);
+
+  const quickAddDate = tab === "calendar" ? calendarDate : todayISO();
+  const onQuickSave = (e: Omit<SchedEvent, "id">) => {
+    const limits = TIERS[tier].limits;
+    if (limits.activeEvents >= 0 && events.length >= limits.activeEvents) {
+      haptics.warning();
+      setPaywallOpen(true);
+      return;
+    }
+    addEvent(e);
+    setEditorOpen(false);
+  };
+
+  const startBackgroundImport = async (
+    input: ({ source: "file"; file: File } | { source: "text"; text: string }) & Omit<BackgroundImportInput, "source">
+  ) => {
+    const id = addImportJob({
+      label: input.label,
+      category: input.category,
+      recurrence: input.recurrence,
+      kind: input.kind,
+      variation: input.variation,
+      reminderLeadMinutes: input.reminderLeadMinutes,
+      parentImportId: input.parentImportId,
+      rotationCount: input.rotationCount,
+      rotationWeeks: input.rotationWeeks,
+    });
+    haptics.impact("medium");
+    const notifyDone = async (ok: boolean) => {
+      if (!useStore.getState().notifPrefs.enabled) return;
+      try {
+        const allowed = await notifPermission();
+        if (allowed) void sendImportDoneNotification(input.label, ok);
+      } catch {
+        /* notification unavailable */
+      }
+    };
+    void (async () => {
+      try {
+        const { events: evs, scheduleCount } = input.source === "file"
+          ? await extractFromFile(input.file, todayISO(), { mode: input.kind })
+          : await extractFromText(input.text, todayISO(), { mode: input.kind });
+        if (!evs.length) {
+          updateImportJob(id, { status: "error", messageKey: "import.errNone" });
+          void notifyDone(false);
+          haptics.warning();
+          return;
+        }
+        // Rotation math for A/B(/C) alternating imports. The variation determines its
+        // slot in the cycle; the cycle length = (rotationCount × rotationWeeks) weeks.
+        // Each variation's events get an offset for their slot and an explicit step
+        // covering the full cycle, so they only land in their assigned weeks. A simple
+        // weekly recurrence keeps weekly-cadence imports working unchanged.
+        const variationIdx = input.variation === "c" ? 2 : input.variation === "b" ? 1 : 0;
+        const rotationCount = input.rotationCount ?? (input.variation !== "a" ? 2 : 1);
+        const rotationWeeks = input.rotationWeeks ?? 1;
+        const isRotating = rotationCount > 1 && input.recurrence === "weekly";
+        const cycleStepDays = isRotating ? rotationCount * rotationWeeks * 7 : 0;
+        const offsetDays = isRotating ? variationIdx * rotationWeeks * 7 : (input.recurrence === "biweekly" && input.variation === "b" ? 7 : 0);
+        bumpUploads(scheduleCount); // only successful schedules with usable results count
+        updateImportJob(id, {
+          status: "ready",
+          results: evs.map((e) => {
+            const baseDate = normalizeDateValue(e.date);
+            const date = offsetDays ? dayjs(baseDate).add(offsetDays, "day").format("YYYY-MM-DD") : baseDate;
+            const weekday = dayjs(date).format("d");
+            const draft = sanitizeEventDraft({
+              ...e,
+              category: input.category,
+              importCategory: input.category,
+              date,
+              recurrence: input.recurrence,
+              recurrenceEnd: semesterEndForImport(date, input.category, input.recurrence, input.kind),
+              recurrenceStepDays: cycleStepDays || undefined,
+              reminderLeadMinutes: input.reminderLeadMinutes,
+              notes: input.kind === "syllabus" ? [e.notes, "Imported from syllabus"].filter(Boolean).join("\n") : e.notes,
+            });
+            const seriesKey = [
+              input.label,
+              input.variation,
+              draft.title.toLowerCase().replace(/\s+/g, " ").trim(),
+              weekday,
+              draft.start,
+              input.category,
+            ].join("|");
+            return { ...draft, seriesKey, _selected: true };
+          }),
+        });
+        void notifyDone(true);
+        haptics.success();
+      } catch (err) {
+        updateImportJob(id, {
+          status: "error",
+          messageKey: isQuotaError(err, "uploads") ? "limit.uploadsTitle" : input.source === "file" ? "import.errRead" : "import.errParse",
+        });
+        if (isQuotaError(err, "uploads")) setPaywallOpen(true);
+        void notifyDone(false);
+        haptics.error();
+      }
+    })();
+    return id;
+  };
+
+  return (
+    <div className="relative h-full" style={{ minHeight: "100dvh" }}>
+      <div className="aurora" />
+      <div className="app-texture" aria-hidden="true" />
+      <div className="relative z-10 h-full" style={{ minHeight: "100dvh" }}>
+        {!storeHydrated ? (
+          <div className="flex h-full items-center justify-center" style={{ minHeight: "100dvh" }}>
+            <Spinner size={28} />
+          </div>
+        ) : !onboarded ? (
+          <ErrorBoundary label="onboarding">
+            <Onboarding onStartImport={startBackgroundImport} />
+          </ErrorBoundary>
+        ) : (
+          <div className="h-full">
+              <div
+                className="app-main-scroll h-full overflow-y-auto no-scrollbar"
+                style={{
+                  paddingTop: "calc(var(--safe-top) + 8px)",
+                  paddingBottom: "var(--app-page-bottom)",
+                  minHeight: "100dvh",
+                  overflowX: "hidden",
+                  overscrollBehavior: "contain",
+                  touchAction: "pan-y",
+                }}
+              >
+                <ErrorBoundary label="main">
+                  <div key={tab}>
+                    {tab === "home" && <HomeScreen onNavigate={setTab} />}
+                    {tab === "calendar" && <CalendarScreen onSelectedDateChange={setCalendarDate} />}
+                    {tab === "courses" && <CourseHubScreen />}
+                    {tab === "money" && <MoneyScreen />}
+                    {tab === "import" && (
+                      <ImportScreen
+                        onStartImport={startBackgroundImport}
+                        onDone={() => setTab("calendar")}
+                      />
+                    )}
+                    {tab === "settings" && <SettingsScreen />}
+                  </div>
+                </ErrorBoundary>
+              </div>
+              {/* Chat lives OUTSIDE the page scroller: a viewport-fixed surface with a
+                  pinned composer, so messages stay contained and the input rides the keyboard. */}
+              {tab === "assistant" && <AssistantScreen keyboardOpen={keyboardOpen} onStartImport={startBackgroundImport} />}
+              <EventEditor open={editorOpen} onClose={() => setEditorOpen(false)} initial={{ date: quickAddDate }} onSave={onQuickSave} />
+              <GoalEditor open={goalOpen} onClose={() => setGoalOpen(false)} />
+              <Paywall open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" />
+              <BottomDock
+                tab={tab}
+                setTab={(next) => {
+                  setActionMenuOpen(false);
+                  setTab(next);
+                }}
+                menuOpen={actionMenuOpen}
+                setMenuOpen={setActionMenuOpen}
+                onAdd={() => {
+                  setActionMenuOpen(false);
+                  setEditorOpen(true);
+                }}
+                onAddGoal={() => {
+                  setActionMenuOpen(false);
+                  setGoalOpen(true);
+                }}
+                hidden={keyboardOpen}
+                bottomTabs={bottomTabs}
+              />
+              {!keyboardOpen && <BackgroundImportIndicator onOpen={() => setTab("import")} />}
+              <LinkDetector />
+              <NotificationController />
+              <CommuteActionPrompt />
+              <CalendarAccessPrompt />
+              <CalendarSyncController />
+              <CourseSyncController />
+              <AccountSyncController onOpenCalendar={() => setTab("calendar")} />
+              <AnimatePresence>
+                {launchOpen && (
+                  <motion.div
+                    key="launch"
+                    className="fixed inset-0 z-[90] flex flex-col items-center justify-center text-center px-8"
+                    initial={{ opacity: 1 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0, scale: 1.02 }}
+                    transition={{ duration: 0.32 }}
+                    style={{
+                      background: "radial-gradient(circle at 50% 36%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 34%), linear-gradient(180deg, var(--bg-soft), var(--bg))",
+                    }}
+                  >
+                    <motion.img
+                      src="/favicon.svg"
+                      alt=""
+                      className="w-24 h-24 mb-7"
+                      initial={{ y: 8, opacity: 0, scale: 0.9 }}
+                      animate={{ y: 0, opacity: 1, scale: 1 }}
+                      transition={spring}
+                    />
+                    <motion.div initial={{ y: 8, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ ...spring, delay: 0.06 }}>
+                      <div className="text-[28px] font-bold leading-tight">{launchGreeting(userProfile)}</div>
+                      <div className="text-[14px] mt-2" style={{ color: "var(--text-dim)" }}>{launchSubtext(userProfile)}</div>
+                    </motion.div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+          </div>
+        )}
+        <GlobalMapsSheet />
+      </div>
+    </div>
+  );
+}
+
+const IMPORT_PROG = ["import.progRead", "import.progFetch", "import.progCheck", "import.progDone"];
+
+function BackgroundImportIndicator({ onOpen }: { onOpen: () => void }) {
+  const t = useT();
+  const importJobs = useStore((s) => s.importJobs);
+  const updateImportJob = useStore((s) => s.updateImportJob);
+
+  // newest active notification: not accepted, not deactivated
+  const active = importJobs.filter((j) => !j.accepted && !j.dismissed);
+  const job = active[0];
+  const uploading = job?.status === "uploading";
+
+  // rotate dynamic progress phrases while an import is running
+  const [progIdx, setProgIdx] = useState(0);
+  useEffect(() => {
+    if (!uploading) return;
+    setProgIdx(0);
+    const id = window.setInterval(() => setProgIdx((i) => (i + 1) % IMPORT_PROG.length), 1800);
+    return () => window.clearInterval(id);
+  }, [uploading]);
+
+  if (!job) return null;
+
+  const ready = job.status === "ready";
+  const error = job.status === "error";
+  const count = ready ? job.results?.length ?? 0 : 0;
+  const label = uploading
+    ? t(IMPORT_PROG[progIdx])
+    : ready
+      ? t("import.bgReadySub", { n: count })
+      : t("import.bgError");
+  const extra = active.length - 1;
+
+  const dismiss = () => { haptics.selection(); updateImportJob(job.id, { dismissed: true }); };
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 10, scale: 0.94 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 6, scale: 0.94 }}
+      transition={spring}
+      className="fixed z-20 left-1/2 -translate-x-1/2"
+      style={{ bottom: "calc(var(--safe-bottom) + 92px)" }}
+    >
+      <div
+        className="glass rounded-full pl-2.5 pr-1.5 py-1.5 flex items-center justify-center gap-2 mx-auto"
+        style={{ boxShadow: "0 12px 30px -18px rgba(0,0,0,0.7)", maxWidth: "min(86vw, 360px)", width: "fit-content" }}
+      >
+        <button
+          onClick={onOpen}
+          className="flex items-center justify-center gap-2 min-w-0"
+          aria-label={t("import.bgOpen")}
+        >
+          <span className="w-6 h-6 rounded-full flex items-center justify-center shrink-0" style={{ background: error ? "rgba(255,80,80,0.16)" : "var(--fill-2)" }}>
+            {job.status === "uploading" && <Spinner size={13} />}
+            {ready && <CheckCircle2 size={14} color="#4ade80" />}
+            {error && <AlertCircle size={14} color="#ff9b9b" />}
+          </span>
+          <span className="text-[12.5px] font-semibold whitespace-nowrap text-center">{label}</span>
+          <span className="text-[12px] truncate max-w-[38vw] text-center" style={{ color: "var(--text-dim)" }}>· {uploading ? t("import.bgUploadingSub") : job.label}</span>
+          {extra > 0 && (
+            <span className="text-[10.5px] font-bold px-1.5 py-0.5 rounded-full shrink-0" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>+{extra}</span>
+          )}
+        </button>
+        <button
+          aria-label={t("common.dismiss")}
+          onClick={(e) => { e.stopPropagation(); dismiss(); }}
+          className="w-6 h-6 rounded-full flex items-center justify-center shrink-0"
+          style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}
+        >
+          <X size={13} />
+        </button>
+      </div>
+    </motion.div>
+  );
+}
+
+function BottomDock({
+  tab,
+  setTab,
+  menuOpen,
+  setMenuOpen,
+  onAdd,
+  onAddGoal,
+  hidden,
+  bottomTabs,
+}: {
+  tab: Tab;
+  setTab: (t: Tab) => void;
+  menuOpen: boolean;
+  setMenuOpen: (open: boolean) => void;
+  onAdd: () => void;
+  onAddGoal: () => void;
+  hidden?: boolean;
+  bottomTabs: BottomDockTab[];
+}) {
+  const t = useT();
+  const visibleTabs = bottomTabs
+    .map((id) => TABS.find((item) => item.key === id))
+    .filter((item): item is (typeof TABS)[number] => Boolean(item));
+  const hiddenPrimary = TABS.filter((item) => (item.key === "courses" || item.key === "money") && !bottomTabs.includes(item.key as BottomDockTab));
+  const actions = [
+    { key: "add", label: t("add.event"), icon: CalendarPlus, onClick: onAdd },
+    { key: "goal", label: t("add.goal"), icon: Target, onClick: onAddGoal },
+    { key: "import", label: t("nav.import"), icon: Upload, onClick: () => setTab("import") },
+    ...hiddenPrimary.map((item) => ({
+      key: item.key,
+      label: item.labelKey ? t(item.labelKey) : item.label || item.key,
+      icon: item.icon,
+      onClick: () => setTab(item.key),
+    })),
+    { key: "settings", label: t("nav.settings"), icon: SlidersHorizontal, onClick: () => setTab("settings") },
+  ];
+
+  return (
+    <div
+      className="app-bottom-dock fixed left-0 right-0 bottom-0 z-30 mx-auto px-4"
+      style={{
+        maxWidth: "var(--dock-max)",
+        paddingBottom: "var(--dock-bottom-offset)",
+        transform: hidden ? "translateY(140%)" : "none",
+        opacity: hidden ? 0 : 1,
+        pointerEvents: hidden ? "none" : "auto",
+        transition: "transform 0.22s ease, opacity 0.22s ease",
+      }}
+    >
+      <AnimatePresence>
+        {menuOpen && (
+          <>
+            <motion.div
+              className="fixed inset-0"
+              style={{ zIndex: 32, background: "rgba(0,0,0,0.18)" }}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setMenuOpen(false)}
+            />
+            <motion.div
+              initial={{ opacity: 0, y: 10, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.96 }}
+              transition={spring}
+              className="fixed glass-chrome rounded-[22px] p-2 w-60 overflow-y-auto no-scrollbar"
+              style={{
+                right: "max(16px, calc((100vw - var(--dock-max)) / 2 + 16px))",
+                bottom: "var(--dock-menu-bottom)",
+                zIndex: 33,
+                maxHeight: "min(70dvh, 430px)",
+                boxShadow: "0 18px 46px -20px rgba(0,0,0,0.75)",
+              }}
+            >
+              {actions.map(({ key, label, icon: Icon, onClick }) => (
+                <Tap
+                  key={key}
+                  haptic="light"
+                  onClick={() => {
+                    haptics.impact("light");
+                    onClick();
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-3 rounded-[16px] text-left"
+                  style={{ color: "var(--text)" }}
+                >
+                  <span className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}>
+                    <Icon size={16} color="var(--accent-soft)" />
+                  </span>
+                  <span className="text-[14px] font-semibold">{label}</span>
+                </Tap>
+              ))}
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
+      <div className="flex items-end gap-2">
+        <div
+          className="glass-chrome rounded-[24px] flex flex-1 min-w-0 items-center gap-1 p-1.5"
+          style={{
+            boxShadow: "0 18px 44px -22px rgba(0,0,0,0.72)",
+            border: "1px solid color-mix(in srgb, var(--card-border) 82%, transparent)",
+          }}
+        >
+          {visibleTabs.map(({ key, icon: Icon, labelKey, label }) => {
+            const active = tab === key;
+            const displayLabel = labelKey ? t(labelKey) : label || key;
+            return (
+              <Tap
+                key={key}
+                haptic="selection"
+                ariaLabel={displayLabel}
+                onClick={() => {
+                  if (key !== tab) haptics.impact("light");
+                  setTab(key);
+                }}
+                className="app-bottom-tab relative flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 rounded-[18px] overflow-hidden"
+              >
+                {active && (
+                  <motion.div
+                    layoutId="tab-pill"
+                    className="absolute inset-0 rounded-[18px]"
+                    style={{
+                      background: "color-mix(in srgb, var(--accent) 16%, var(--glass-chrome))",
+                      border: "1px solid color-mix(in srgb, var(--accent) 30%, transparent)",
+                      boxShadow: "inset 0 1px 0 rgba(255,255,255,0.08), 0 8px 18px -16px color-mix(in srgb, var(--accent) 80%, transparent)",
+                    }}
+                    transition={spring}
+                  />
+                )}
+                {active && (
+                  <motion.span
+                    layoutId="tab-active-line"
+                    className="absolute bottom-1.5 h-0.5 w-5 rounded-full"
+                    style={{ background: "var(--accent-soft)" }}
+                    transition={spring}
+                  />
+                )}
+                <Icon
+                  size={20}
+                  strokeWidth={active ? 2.45 : 2.15}
+                  className="relative z-10"
+                  color={active ? "var(--accent-soft)" : "var(--text-dim)"}
+                />
+                <span
+                  className="relative z-10 max-w-full px-1 text-[10px] font-semibold leading-none truncate"
+                  style={{ color: active ? "var(--text)" : "var(--text-dim)" }}
+                >
+                  {displayLabel}
+                </span>
+              </Tap>
+            );
+          })}
+        </div>
+
+        <motion.button
+          type="button"
+          aria-label="Open actions"
+          onClick={() => {
+            haptics.impact("medium");
+            setMenuOpen(!menuOpen);
+          }}
+          className="relative flex items-center justify-center rounded-[20px] overflow-hidden shrink-0"
+          style={{
+            width: "var(--dock-action)",
+            height: "var(--dock-action)",
+            background: "var(--grad)",
+            boxShadow: "0 18px 36px -18px color-mix(in srgb, var(--accent) 82%, transparent), inset 0 1px 0 rgba(255,255,255,0.26)",
+          }}
+          animate={{ scale: menuOpen ? 0.98 : 1 }}
+          whileTap={{ scale: 0.92 }}
+          transition={spring}
+        >
+          <span className="absolute inset-x-2 top-1.5 h-5 rounded-full" style={{ background: "linear-gradient(180deg, rgba(255,255,255,0.3), transparent)" }} />
+          <motion.span className="relative z-10 flex" animate={{ rotate: menuOpen ? 45 : 0 }} transition={spring}>
+            <Plus size={25} color="#fff" strokeWidth={2.7} />
+          </motion.span>
+        </motion.button>
+      </div>
+    </div>
+  );
+}

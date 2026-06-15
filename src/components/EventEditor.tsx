@@ -1,0 +1,1097 @@
+import { useState, useEffect } from "react";
+import dayjs from "dayjs";
+import { Trash2, Lock, Link2, ArrowRight, X, Plus, Ban, GraduationCap, Repeat, Layers, CalendarClock, Search, MapPin, AlertTriangle, ChevronDown, Check, ImagePlus, Palette, ListChecks, BriefcaseBusiness } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { Sheet, PrimaryButton, Tap } from "./ui";
+import { CATEGORY_META } from "../lib/theme";
+import type { SchedEvent, Category, Recurrence, EventTask } from "../lib/types";
+import { haptics } from "../lib/haptics";
+import { todayISO, conflictsFor, fmtTime, toMin, fromMin } from "../lib/date";
+import { useStore } from "../lib/store";
+import { TIERS } from "../lib/tiers";
+import { inferCategory, linksFor, otherId } from "../lib/links";
+import { useT } from "../lib/useT";
+import { CommuteMethodMark, RIDESHARE_METHODS, STANDARD_COMMUTE_METHODS } from "./CommuteMethodMark";
+
+const CATS = Object.keys(CATEGORY_META) as Category[];
+const RECUR: Recurrence[] = ["none", "daily", "weekly", "biweekly", "monthly"];
+const REMINDERS: (number | null | undefined)[] = [undefined, null, 10, 15, 30, 60];
+const EVENT_COLORS = ["#7c5cff", "#18e0c8", "#4ade80", "#60a5fa", "#ffb454", "#ff6b9d", "#f472b6", "#a78bfa", "#94a3b8"];
+const taskId = () => Math.random().toString(36).slice(2, 9);
+
+export default function EventEditor({
+  open,
+  onClose,
+  initial,
+  onSave,
+  onDelete,
+}: {
+  open: boolean;
+  onClose: () => void;
+  initial?: Partial<SchedEvent> | null;
+  onSave: (e: Omit<SchedEvent, "id">) => void;
+  onDelete?: () => void;
+}) {
+  const t = useT();
+  const tier = useStore((s) => s.tier);
+  const investmentProfile = useStore((s) => s.investmentProfile);
+  const courses = useStore((s) => s.courses);
+  const allEvents = useStore((s) => s.events);
+  const links = useStore((s) => s.links);
+  const addLink = useStore((s) => s.addLink);
+  const removeLink = useStore((s) => s.removeLink);
+  const updateEvent = useStore((s) => s.updateEvent);
+  const addEvent = useStore((s) => s.addEvent);
+  const canRecur = TIERS[tier].limits.recurring;
+  const [catTouched, setCatTouched] = useState(false);
+  const [linkPicker, setLinkPicker] = useState(false);
+  const [reschedule, setReschedule] = useState<{ deltaMs: number; targets: SchedEvent[] } | null>(null);
+  const [scopePrompt, setScopePrompt] = useState(false);
+  const [locationPrompt, setLocationPrompt] = useState(false);
+  const [titlePrompt, setTitlePrompt] = useState(false);
+  const [colorPrompt, setColorPrompt] = useState(false);
+  const [conflictPrompt, setConflictPrompt] = useState(false);
+  const [e, setE] = useState<Omit<SchedEvent, "id">>(blank());
+  useEffect(() => {
+    if (open) {
+      setE({ ...blank(), ...initial } as Omit<SchedEvent, "id">);
+      setCatTouched(!!initial?.id); // existing events keep their category
+      setTitlePrompt(false);
+      setLocationPrompt(false);
+      setColorPrompt(false);
+      setScopePrompt(false);
+      setConflictPrompt(false);
+    }
+  }, [open, initial]);
+
+  const set = <K extends keyof SchedEvent>(k: K, v: SchedEvent[K]) => setE((p) => ({ ...p, [k]: v }));
+
+  // auto-categorize while typing the title (until the user picks a category)
+  const onTitle = (title: string) => {
+    setE((p) => {
+      if (catTouched) return { ...p, title };
+      const guess = inferCategory(title);
+      return { ...p, title, category: guess ?? p.category };
+    });
+  };
+  const pickCategory = (c: Category) => { setCatTouched(true); set("category", c); };
+
+  const myId = initial?.id;
+  const myLinks = myId ? linksFor(myId, links) : [];
+  const countsAsPay = e.category === "work" || (!!e.importLabel && !!investmentProfile.payImportLabels?.includes(e.importLabel));
+  const linkedCourse = e.courseId ? courses.find((course) => course.id === e.courseId) : null;
+
+  const isRecurringEvent = !!e.recurrence && e.recurrence !== "none";
+
+  // "Same meeting" matching for the scope prompt. Sharing a course/import is NOT enough —
+  // ENGR LEC and ENGR TUT live under the same course but are different meetings, and a 9am
+  // section is different from a 2pm one. So we key on the event's real identity — its title,
+  // its weekday, and its start time-of-day — kept inside the same course/import family when
+  // one exists. Imported events can also carry a stable seriesKey so Week A/Week B,
+  // lecture/tutorial, and section variants stay separate while still being editable as a set.
+  const norm = (s?: string) => (s || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const sigTitle = norm(initial?.title ?? e.title);          // identity = the original title
+  const sigStart = (initial?.start ?? e.start) || "";        // …at its original time-of-day
+  const sigDow = dayjs(initial?.date ?? e.date).day();       // …on its original weekday
+  const sigSeries = initial?.seriesKey ?? e.seriesKey;
+  const sameFamily = (x: SchedEvent) =>
+    e.courseId ? x.courseId === e.courseId
+      : e.importLabel ? x.importLabel === e.importLabel
+        : true; // hand-made events: the title+weekday+time identity below is the only guard
+  const groupSiblings = myId
+    ? allEvents.filter(
+        (x) =>
+          x.id !== myId &&
+          !x.cancelled &&
+          (sigSeries
+            ? x.seriesKey === sigSeries
+            : norm(x.title) === sigTitle &&     // ENGR TUT ≠ ENGR LEC
+              (x.start || "") === sigStart &&   // same start time → tells sections/slots apart
+              dayjs(x.date).day() === sigDow) && // same weekday → Mon slot ≠ Wed slot
+          sameFamily(x),
+      )
+    : [];
+  const groupLabel =
+    (initial?.title || e.title || "").trim() ||
+    (linkedCourse ? linkedCourse.code || linkedCourse.name : e.importLabel) ||
+    e.title;
+  const timeChanged = !!myId && (initial!.start !== e.start || initial!.end !== e.end);
+
+  // live time-clash detection — any other event (recurring ones expanded) that
+  // overlaps this one on its date. Warns as the user picks the date/time.
+  const conflicts = conflictsFor({ id: myId, date: e.date, start: e.start, end: e.end }, allEvents);
+
+  // changing a title → offer to rename the same-named siblings too. This is
+  // intentionally based on the original title, so typing the new name does not
+  // make the matching set drift while the user edits.
+  const titleTrim = e.title.trim();
+  const initialTitleNorm = norm(initial?.title);
+  const titleChanged = !!myId && !!titleTrim && initialTitleNorm !== norm(titleTrim);
+  const titleSiblings = titleChanged
+    ? allEvents.filter((x) => x.id !== myId && !x.cancelled && norm(x.title) === initialTitleNorm && sameFamily(x))
+    : [];
+
+  // setting/changing a location → offer to copy it onto same-named events that don't already have it
+  const locTrim = (e.location || "").trim();
+  const locNorm = norm(locTrim);
+  const initialLocNorm = norm(initial?.location);
+  const locationChanged = !!myId && !!locTrim && locNorm !== initialLocNorm;
+  const locationSiblings = myId && locTrim
+    ? allEvents.filter(
+        (x) =>
+          x.id !== myId &&
+          !x.cancelled &&
+          norm(x.location) !== locNorm &&
+          (
+            norm(x.title) === norm(e.title) ||
+            (!!initialLocNorm && norm(x.location) === initialLocNorm)
+          ),
+      )
+    : [];
+
+  const colorChanged = !!myId && (initial?.color || "") !== (e.color || "");
+  const colorSiblings = colorChanged
+    ? (groupSiblings.length ? groupSiblings : allEvents.filter((x) => x.id !== myId && !x.cancelled && norm(x.title) === initialTitleNorm && sameFamily(x)))
+    : [];
+
+  const saveDirect = () => {
+    haptics.success();
+    const changed = !!myId && (initial!.date !== e.date || initial!.start !== e.start);
+    onSave(e);
+    if (myId && changed && myLinks.length) {
+      const oldStart = dayjs(`${initial!.date}T${initial!.start || "00:00"}`);
+      const newStart = dayjs(`${e.date}T${e.start || "00:00"}`);
+      const deltaMs = newStart.diff(oldStart);
+      const targets = myLinks.map((l) => allEvents.find((x) => x.id === otherId(myId, l))).filter(Boolean) as SchedEvent[];
+      if (deltaMs !== 0 && targets.length) {
+        setReschedule({ deltaMs, targets });
+        return; // keep editor open to ask about linked events
+      }
+    }
+    onClose();
+  };
+
+  // Cascade-push the day's later events so they no longer overlap this one.
+  const pushFollowing = () => {
+    const sameDay = allEvents
+      .filter((x) => x.id !== myId && x.date === e.date && x.start && x.end && !x.cancelled)
+      .sort((a, b) => toMin(a.start) - toMin(b.start));
+    let boundary = toMin(e.end);
+    for (const x of sameDay) {
+      const dur = toMin(x.end) - toMin(x.start);
+      if (toMin(x.start) < boundary) {
+        updateEvent(x.id, { start: fromMin(boundary), end: fromMin(boundary + dur) });
+        boundary += dur;
+      } else {
+        boundary = toMin(x.end);
+      }
+    }
+  };
+
+  const handleSave = (forced = false) => {
+    // a clash with another event → offer to push the later events or keep the overlap
+    if (!forced && conflicts.length > 0) {
+      haptics.warning();
+      setConflictPrompt(true);
+      return;
+    }
+    // editing a time on a recurring or grouped event → ask how widely to apply it
+    if (timeChanged && (isRecurringEvent || groupSiblings.length > 0)) {
+      haptics.warning();
+      setScopePrompt(true);
+      return;
+    }
+    // renaming an event that shares its original title → ask whether to rename
+    // all matching siblings, too.
+    if (titleChanged && titleSiblings.length > 0) {
+      updateEvent(myId, e);
+      haptics.warning();
+      setTitlePrompt(true);
+      return;
+    }
+    // setting a location on an event that shares its name with others → offer to copy it across
+    if (locationChanged && locationSiblings.length > 0) {
+      updateEvent(myId, e); // persist this event without unmounting the editor first
+      haptics.warning();
+      setLocationPrompt(true); // …then ask about the similar events
+      return;
+    }
+    // custom color → offer to color matching events in the same group/title too.
+    if (colorChanged && colorSiblings.length > 0) {
+      updateEvent(myId, e);
+      haptics.warning();
+      setColorPrompt(true);
+      return;
+    }
+    saveDirect();
+  };
+
+  const applyLocationToSiblings = () => {
+    for (const sib of locationSiblings) {
+      updateEvent(sib.id, { location: locTrim, commuteMethod: e.commuteMethod });
+    }
+    haptics.success();
+    setLocationPrompt(false);
+    onClose();
+  };
+
+  const applyTitleToSiblings = () => {
+    for (const sib of titleSiblings) {
+      updateEvent(sib.id, { title: titleTrim });
+    }
+    haptics.success();
+    setTitlePrompt(false);
+    onClose();
+  };
+
+  const applyColorToSiblings = () => {
+    for (const sib of colorSiblings) updateEvent(sib.id, { color: e.color });
+    haptics.success();
+    setColorPrompt(false);
+    onClose();
+  };
+
+  const addTask = () => setE((p) => ({ ...p, tasks: [...(p.tasks || []), { id: taskId(), text: "", done: false }] }));
+  const patchTask = (id: string, patch: Partial<EventTask>) => setE((p) => ({
+    ...p,
+    tasks: (p.tasks || []).map((task) => (task.id === id ? { ...task, ...patch } : task)).filter((task) => task.text.trim() || !patch.text),
+  }));
+  const removeTask = (id: string) => setE((p) => ({ ...p, tasks: (p.tasks || []).filter((task) => task.id !== id) }));
+
+  /** Apply the edit at the chosen scope: just this date, the whole series, or every meeting in the group. */
+  const applyScope = (scope: "this" | "series" | "group") => {
+    if (scope === "this" && isRecurringEvent && myId) {
+      // detach this single occurrence as a one-off carrying the edit; exclude its date from the series
+      const { recurrence: _r, exDates: _x, ...rest } = e as Omit<SchedEvent, "id"> & { exDates?: string[] };
+      addEvent({ ...rest, recurrence: "none" });
+      const base = allEvents.find((x) => x.id === myId);
+      updateEvent(myId, { exDates: [...(base?.exDates || []), initial!.date!] });
+    } else if (scope === "group") {
+      // save THIS event with the new values, then copy the new start/end onto
+      // every sibling meeting so they all match the time you just entered.
+      if (myId) updateEvent(myId, { start: e.start, end: e.end });
+      onSave(e);
+      for (const sib of groupSiblings) {
+        updateEvent(sib.id, { start: e.start, end: e.end });
+      }
+    } else {
+      onSave(e); // "series" (recurring) or "only this event" (non-recurring)
+    }
+    haptics.success();
+    setScopePrompt(false);
+    onClose();
+  };
+
+  const applyReschedule = () => {
+    if (!reschedule) return;
+    for (const ev of reschedule.targets) {
+      const s = dayjs(`${ev.date}T${ev.start}`).add(reschedule.deltaMs, "ms");
+      const en = dayjs(`${ev.date}T${ev.end}`).add(reschedule.deltaMs, "ms");
+      updateEvent(ev.id, { date: s.format("YYYY-MM-DD"), start: s.format("HH:mm"), end: en.format("HH:mm") });
+    }
+    haptics.success();
+    setReschedule(null);
+    onClose();
+  };
+
+  return (
+    <Sheet open={open} onClose={onClose} title={initial?.id ? t("editor.edit") : t("editor.new")}>
+      <div className="event-editor-form space-y-5 pb-2 min-w-0">
+        <Field label={t("editor.title")}>
+          <input
+            value={e.title}
+            onChange={(ev) => onTitle(ev.target.value)}
+            placeholder={t("editor.titlePh")}
+            className="input"
+          />
+        </Field>
+
+        {linkedCourse && (
+          <div className="rounded-2xl p-3 flex items-center gap-3" style={{ background: "color-mix(in srgb, var(--accent) 12%, var(--fill))", border: "1px solid color-mix(in srgb, var(--accent) 24%, transparent)" }}>
+            <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: `${linkedCourse.color}22`, color: linkedCourse.color }}>
+              <GraduationCap size={16} />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-semibold truncate">{linkedCourse.code || linkedCourse.name}</div>
+              <div className="text-[11px] truncate" style={{ color: "var(--text-dim)" }}>{linkedCourse.name}</div>
+            </div>
+          </div>
+        )}
+
+        <Field label={t("editor.category")}>
+          <EventCategoryDropdown value={e.category} onChange={pickCategory} autoGuess={!catTouched} />
+        </Field>
+
+        <Field label="Color">
+          <div className="grid grid-cols-[repeat(5,minmax(0,1fr))] gap-2">
+            <Tap haptic="selection" onClick={() => set("color", undefined)} className="min-h-[42px] rounded-xl text-[11.5px] font-semibold"
+              style={{ background: !e.color ? "var(--grad)" : "var(--fill)", color: !e.color ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+              Auto
+            </Tap>
+            {EVENT_COLORS.map((color) => {
+              const active = e.color === color;
+              return (
+                <Tap key={color} ariaLabel={`Use color ${color}`} haptic="selection" onClick={() => set("color", color)}
+                  className="min-h-[42px] rounded-xl flex items-center justify-center"
+                  style={{ background: color, boxShadow: active ? `0 0 0 3px ${color}55` : "none", border: active ? "2px solid #fff" : "1px solid rgba(255,255,255,0.25)" }}>
+                  {active && <Check size={15} color="#fff" strokeWidth={3} />}
+                </Tap>
+              );
+            })}
+          </div>
+        </Field>
+
+        <Tap haptic="selection" onClick={() => set("done", !e.done)}
+          className="w-full flex items-center gap-3 rounded-2xl p-3 text-left"
+          style={{ background: e.done ? "color-mix(in srgb, #4ade80 14%, var(--fill))" : "var(--fill)", border: `1px solid ${e.done ? "#4ade8055" : "var(--card-border)"}` }}>
+          <span className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0" style={{ background: e.done ? "#4ade80" : "var(--fill-2)" }}>
+            {e.done && <Check size={14} color="#06120b" strokeWidth={3} />}
+          </span>
+          <span className="text-[13.5px] font-semibold">{e.done ? "Event marked done" : "Mark event as done"}</span>
+        </Tap>
+
+        <Field label="Type" className="col-span-full">
+          <div className="grid grid-cols-3 gap-2">
+            {([
+              { key: "event", label: "Event", on: !e.allDay && !e.reminder },
+              { key: "allday", label: "All-day", on: !!e.allDay && !e.reminder },
+              { key: "reminder", label: "Reminder", on: !!e.reminder },
+            ] as const).map((opt) => (
+              <Tap
+                key={opt.key}
+                haptic="selection"
+                onClick={() => setE((p) => {
+                  if (opt.key === "event") return { ...p, allDay: undefined, reminder: undefined };
+                  if (opt.key === "allday") return { ...p, allDay: true, reminder: undefined, start: "00:00", end: "23:59" };
+                  return { ...p, reminder: true, allDay: undefined, end: p.start || "09:00" };
+                })}
+                className="min-w-0 px-1.5 py-2.5 rounded-xl text-[13px] font-semibold text-center"
+                style={{ background: opt.on ? "var(--grad)" : "var(--fill)", color: opt.on ? "#fff" : "var(--text-dim)", border: `1px solid ${opt.on ? "transparent" : "var(--card-border)"}` }}
+              >
+                {opt.label}
+              </Tap>
+            ))}
+          </div>
+        </Field>
+
+        <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3">
+          <Field label={t("editor.date")} className={e.allDay || e.reminder ? "col-span-full" : "col-span-full"}>
+            <input type="date" value={e.date} onChange={(ev) => set("date", ev.target.value)} className="input" />
+          </Field>
+          {!e.allDay && (
+            <Field label={e.reminder ? "Time" : t("editor.start")} className={e.reminder ? "col-span-full" : undefined}>
+              <input type="time" value={e.start} onChange={(ev) => setE((p) => p.reminder ? { ...p, start: ev.target.value, end: ev.target.value } : { ...p, start: ev.target.value })} className="input" />
+            </Field>
+          )}
+          {!e.allDay && !e.reminder && (
+            <Field label={t("editor.end")}>
+              <input type="time" value={e.end} onChange={(ev) => set("end", ev.target.value)} className="input" />
+            </Field>
+          )}
+        </div>
+
+        {conflicts.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="rounded-2xl px-3.5 py-2.5 flex items-center gap-2.5"
+            style={{ background: "rgba(255,180,84,0.12)", border: "1px solid rgba(255,180,84,0.32)" }}
+          >
+            <AlertTriangle size={15} color="#ffb454" className="shrink-0" />
+            <span className="text-[12.5px] font-medium leading-snug" style={{ color: "var(--text)" }}>
+              {conflicts.length === 1
+                ? t("conflict.one", { title: conflicts[0].title, time: `${fmtTime(conflicts[0].start)} – ${fmtTime(conflicts[0].end)}` })
+                : t("conflict.more", { title: conflicts[0].title, n: conflicts.length - 1 })}
+            </span>
+          </motion.div>
+        )}
+
+        <Field label={t("editor.location")}>
+          <input
+            value={e.location || ""}
+            onChange={(ev) => set("location", ev.target.value)}
+            placeholder={t("editor.locationPh")}
+            className="input min-w-0"
+          />
+        </Field>
+
+        {e.location?.trim() && (
+          <Field label={t("commute.method")}>
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] min-[430px]:grid-cols-[repeat(4,minmax(0,1fr))] gap-2">
+                {STANDARD_COMMUTE_METHODS.map((mth) => {
+                  const active = (e.commuteMethod || "transit") === mth;
+                  return (
+                    <Tap key={mth} haptic="selection" onClick={() => set("commuteMethod", mth)}
+                      className="min-w-0 min-h-[62px] px-1.5 py-2.5 rounded-xl text-[11.5px] font-semibold flex flex-col items-center justify-center gap-1 text-center leading-tight"
+                      style={{ background: active ? "color-mix(in srgb, var(--accent) 18%, transparent)" : "var(--fill)", border: `1px solid ${active ? "color-mix(in srgb, var(--accent) 55%, transparent)" : "var(--card-border)"}` }}>
+                      <CommuteMethodMark method={mth} active={active} />
+                      {t(`commute.${mth}`)}
+                    </Tap>
+                  );
+                })}
+              </div>
+              <div className="rounded-2xl p-2.5" style={{ background: "color-mix(in srgb, var(--fill) 82%, transparent)", border: "1px solid var(--card-border)" }}>
+                <div className="text-[10px] uppercase font-bold mb-2 px-1" style={{ color: "var(--text-dim)", letterSpacing: 0 }}>{t("commute.rideshare")}</div>
+                <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2">
+                  {RIDESHARE_METHODS.map((mth) => {
+                const active = (e.commuteMethod || "transit") === mth;
+                return (
+                  <Tap key={mth} haptic="selection" ariaLabel={t(`commute.${mth}`)} onClick={() => set("commuteMethod", mth)}
+                    className="min-w-0 min-h-[54px] py-2.5 rounded-xl text-[12px] font-semibold flex items-center justify-center"
+                    style={{ background: active ? "color-mix(in srgb, var(--accent) 18%, transparent)" : "var(--fill)", border: `1px solid ${active ? "color-mix(in srgb, var(--accent) 55%, transparent)" : "var(--card-border)"}` }}>
+                    <CommuteMethodMark method={mth} active={active} />
+                  </Tap>
+                );
+                  })}
+                </div>
+              </div>
+            </div>
+          </Field>
+        )}
+
+        {countsAsPay && (
+          <div className="space-y-2.5">
+          {(investmentProfile.workProfiles || []).length > 0 && (
+            <Field label="Job">
+              <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))" }}>
+                <Tap haptic="selection" onClick={() => set("workProfileId", undefined)} className="py-2.5 rounded-xl text-[12px] font-semibold"
+                  style={{ background: !e.workProfileId ? "var(--grad)" : "var(--fill)", color: !e.workProfileId ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+                  Auto
+                </Tap>
+                {(investmentProfile.workProfiles || []).map((job) => {
+                  const active = e.workProfileId === job.id;
+                  return (
+                    <Tap key={job.id} haptic="selection" onClick={() => set("workProfileId", job.id)}
+                      className="py-2.5 px-2 rounded-xl text-[12px] font-semibold flex items-center justify-center gap-1.5"
+                      style={{ background: active ? "color-mix(in srgb, var(--accent) 18%, transparent)" : "var(--fill)", color: active ? "var(--accent-soft)" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+                      <BriefcaseBusiness size={13} color={job.color} /> <span className="truncate">{job.name}</span>
+                    </Tap>
+                  );
+                })}
+              </div>
+            </Field>
+          )}
+          <div className="grid grid-cols-1 min-[430px]:grid-cols-[repeat(3,minmax(0,1fr))] gap-2.5">
+            <Field label={t("editor.payRate")}>
+              <MoneyInput
+                value={e.payRate}
+                placeholder={t("editor.defaultWage")}
+                onChange={(v) => set("payRate", v)}
+              />
+            </Field>
+            <Field label={t("editor.commission")}>
+              <MoneyInput
+                value={e.commission}
+                placeholder="0"
+                onChange={(v) => set("commission", v)}
+              />
+            </Field>
+            <Field label={t("editor.actualPay")}>
+              <MoneyInput
+                value={e.actualPayReceived}
+                placeholder={t("editor.afterCut")}
+                onChange={(v) => set("actualPayReceived", v)}
+              />
+            </Field>
+          </div>
+          </div>
+        )}
+
+        <Field label={t("notif.eventReminder")}>
+          <div className="grid grid-cols-[repeat(3,minmax(0,1fr))] gap-2">
+            {REMINDERS.map((m, i) => {
+              const active = e.reminderLeadMinutes === m || (e.reminderLeadMinutes === undefined && m === undefined);
+              const label = m === undefined ? t("notif.default") : m === null ? t("notif.off") : t("notif.minBefore", { m });
+              return (
+                <Tap key={i} haptic="selection" onClick={() => set("reminderLeadMinutes", m as SchedEvent["reminderLeadMinutes"])}
+                  className="min-w-0 px-1.5 py-2 rounded-xl text-[11.5px] font-semibold text-center leading-tight"
+                  style={{ background: active ? "var(--grad)" : "var(--fill)", color: active ? "#fff" : "var(--text-dim)", border: `1px solid ${active ? "transparent" : "var(--card-border)"}` }}>
+                  {label}
+                </Tap>
+              );
+            })}
+          </div>
+        </Field>
+
+        <Field label={t("editor.repeats")}>
+          <div className="grid grid-cols-[repeat(3,minmax(0,1fr))] gap-2">
+            {RECUR.map((r) => {
+              const locked = r !== "none" && !canRecur;
+              const active = e.recurrence === r;
+              return (
+                <Tap
+                  key={r}
+                  haptic="selection"
+                  onClick={() => { if (locked) { haptics.warning(); return; } set("recurrence", r); }}
+                  className="min-w-0 px-1.5 py-2.5 rounded-xl text-[13px] font-medium flex items-center justify-center gap-1 text-center leading-tight"
+                  style={{
+                    background: active ? "color-mix(in srgb, var(--accent) 18%, transparent)" : "var(--fill)",
+                    border: `1px solid ${active ? "color-mix(in srgb, var(--accent) 55%, transparent)" : "var(--card-border)"}`,
+                    opacity: locked ? 0.5 : 1,
+                  }}
+                >
+                  {locked && <Lock size={11} />}
+                  {t(`rec.${r}`)}
+                </Tap>
+              );
+            })}
+          </div>
+        </Field>
+
+        <Field label={t("editor.notes")}>
+          <textarea
+            value={e.notes || ""}
+            onChange={(ev) => set("notes", ev.target.value)}
+            placeholder={t("editor.notesPh")}
+            rows={2}
+            className="input resize-none"
+          />
+        </Field>
+
+        <Field label="Tasks">
+          <div className="space-y-2">
+            {(e.tasks || []).map((task) => (
+              <div key={task.id} className="flex items-center gap-2 rounded-2xl p-2" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                <Tap haptic="selection" onClick={() => patchTask(task.id, { done: !task.done })} className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: task.done ? "var(--grad)" : "var(--fill-2)" }}>
+                  {task.done && <Check size={15} color="#fff" strokeWidth={3} />}
+                </Tap>
+                <input value={task.text} onChange={(ev) => patchTask(task.id, { text: ev.target.value })} placeholder="Task inside this event" className="flex-1 bg-transparent outline-none text-[14px]" style={{ color: "var(--text)", textDecoration: task.done ? "line-through" : "none" }} />
+                <Tap haptic="light" onClick={() => removeTask(task.id)} className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}>
+                  <X size={14} color="var(--text-dim)" />
+                </Tap>
+              </div>
+            ))}
+            <Tap haptic="light" onClick={addTask} className="w-full py-2.5 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px dashed var(--card-border)", color: "var(--accent-soft)" }}>
+              <ListChecks size={15} /> Add task
+            </Tap>
+          </div>
+        </Field>
+
+        <Field label={t("editor.photo")}>
+          {e.image ? (
+            <div className="relative">
+              <img src={e.image} alt="" className="w-full rounded-2xl object-cover max-h-48" style={{ border: "1px solid var(--card-border)" }} />
+              <Tap haptic="light" onClick={() => set("image", undefined)} className="absolute top-2 right-2 w-8 h-8 rounded-full flex items-center justify-center" style={{ background: "rgba(0,0,0,0.6)" }}>
+                <X size={16} color="#fff" />
+              </Tap>
+            </div>
+          ) : (
+            <label className="input flex items-center justify-center gap-2 cursor-pointer" style={{ color: "var(--text-dim)" }}>
+              <ImagePlus size={16} /> {t("editor.addPhoto")}
+              <input type="file" accept="image/*" className="hidden"
+                onChange={async (ev) => { const f = ev.target.files?.[0]; if (f) set("image", await downscaleImage(f)); ev.target.value = ""; }} />
+            </label>
+          )}
+        </Field>
+
+        {myId && (
+          <Field label={t("link.linkedEvents")}>
+            <div className="space-y-2">
+              {myLinks.map((l) => {
+                const other = allEvents.find((x) => x.id === otherId(myId, l));
+                if (!other) return null;
+                const m = CATEGORY_META[other.category] || CATEGORY_META.other;
+                const iAmPrereq = l.prerequisiteId === myId && l.kind === "requires";
+                const rel = l.kind === "related" ? t("link.related") : iAmPrereq ? t("link.requiredBy") : t("link.dependsOn");
+                return (
+                  <div key={l.id} className="flex items-center gap-2 rounded-xl p-2.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                    <Link2 size={14} color="var(--accent-soft)" className="shrink-0" />
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[10px] uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>
+                        {rel} {l.by === "ai" && "· Planner"}
+                      </div>
+                      <div className="text-[13px] font-medium truncate">{m.emoji} {other.title}</div>
+                    </div>
+                    <Tap haptic="light" onClick={() => { removeLink(l.id); haptics.warning(); }} className="p-1 shrink-0">
+                      <X size={15} color="var(--text-dim)" />
+                    </Tap>
+                  </div>
+                );
+              })}
+              <Tap haptic="light" onClick={() => setLinkPicker(true)}
+                className="w-full py-2.5 rounded-xl text-[13px] font-semibold flex items-center justify-center gap-1.5"
+                style={{ background: "var(--fill)", border: "1px dashed var(--card-border)", color: "var(--accent-soft)" }}>
+                <Plus size={15} /> {t("link.addLink")}
+              </Tap>
+            </div>
+          </Field>
+        )}
+
+        <Tap haptic="medium" onClick={() => { set("cancelled", !e.cancelled); haptics.impact("medium"); }}
+          className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl text-[13px] font-semibold"
+          style={e.cancelled
+            ? { background: "color-mix(in srgb, var(--accent) 14%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 40%, transparent)", color: "var(--accent-soft)" }
+            : { background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
+          <Ban size={15} /> {e.cancelled ? t("event.restore") : t("event.cancel")}
+        </Tap>
+
+        <div className="flex gap-3 pt-1 min-w-0">
+          {onDelete && initial?.id && (
+            <Tap
+              haptic="heavy"
+              onClick={() => {
+                haptics.warning();
+                onDelete();
+                onClose();
+              }}
+              className="px-4 rounded-2xl flex items-center justify-center"
+              style={{ background: "rgba(255,80,80,0.14)", border: "1px solid rgba(255,80,80,0.4)" }}
+            >
+              <Trash2 size={18} color="#ff6b6b" />
+            </Tap>
+          )}
+          <div className="flex-1 min-w-0">
+            <PrimaryButton disabled={!e.title.trim()} onClick={handleSave}>
+              {initial?.id ? t("common.save") : t("editor.addEvent")}
+            </PrimaryButton>
+          </div>
+        </div>
+      </div>
+
+      {/* Manual link picker */}
+      {myId && (
+        <LinkPicker
+          open={linkPicker}
+          onClose={() => setLinkPicker(false)}
+          candidates={allEvents.filter((x) => x.id !== myId && !myLinks.some((l) => otherId(myId, l) === x.id))}
+          onLink={(targetId, mode) => {
+            if (mode === "thisNeeds") addLink(myId, targetId, "requires", "user");
+            else if (mode === "itNeeds") addLink(targetId, myId, "requires", "user");
+            else addLink(myId, targetId, "related", "user");
+            haptics.success();
+            setLinkPicker(false);
+          }}
+        />
+      )}
+
+      {/* Conflict prompt — saving over an overlap: push the rest or keep the clash */}
+      <Sheet open={conflictPrompt} onClose={() => setConflictPrompt(false)} title={t("conflictPrompt.title")}>
+        <p className="text-[13px] mb-4" style={{ color: "var(--text-dim)" }}>{t("conflictPrompt.sub", { title: conflicts[0]?.title || "" })}</p>
+        <div className="space-y-2.5 pb-1">
+          <ScopeOption icon={ArrowRight} title={t("conflictPrompt.push")} sub={t("conflictPrompt.pushSub")} grad onClick={() => { setConflictPrompt(false); pushFollowing(); handleSave(true); }} />
+          <ScopeOption icon={Layers} title={t("conflictPrompt.keep")} sub={t("conflictPrompt.keepSub")} onClick={() => { setConflictPrompt(false); handleSave(true); }} />
+          <Tap haptic="light" onClick={() => setConflictPrompt(false)} className="w-full py-3 rounded-2xl text-[13px] font-semibold text-center" style={{ color: "var(--text-dim)" }}>{t("common.cancel")}</Tap>
+        </div>
+      </Sheet>
+
+      {/* Group / recurring scope prompt — "apply this time change to…" */}
+      <Sheet open={scopePrompt} onClose={() => setScopePrompt(false)} title={t("recur.title")}>
+        <p className="text-[13px] mb-4" style={{ color: "var(--text-dim)" }}>{t("recur.sub")}</p>
+        <div className="space-y-2.5 pb-1">
+          {isRecurringEvent && (
+            <ScopeOption icon={CalendarClock} title={t("recur.thisOnly")} sub={t("recur.thisSub")} onClick={() => applyScope("this")} />
+          )}
+          <ScopeOption
+            icon={Repeat}
+            title={isRecurringEvent ? (groupSiblings.length ? t("recur.thisSeries", { label: groupLabel, day: dayjs(e.date).format("dddd") }) : t("recur.all")) : t("recur.onlyThisEvent")}
+            sub={isRecurringEvent ? (groupSiblings.length ? t("recur.thisSeriesSub", { day: dayjs(e.date).format("dddd") }) : t("recur.allSub")) : t("recur.onlyThisEventSub")}
+            grad={groupSiblings.length === 0}
+            onClick={() => applyScope("series")}
+          />
+          {groupSiblings.length > 0 && (
+            <ScopeOption
+              icon={Layers}
+              title={t("recur.allGroup", { label: groupLabel })}
+              sub={t("recur.allGroupSub", { n: groupSiblings.length + 1 })}
+              grad
+              onClick={() => applyScope("group")}
+            />
+          )}
+          <Tap haptic="light" onClick={() => setScopePrompt(false)} className="w-full py-3 rounded-2xl text-[13px] font-semibold text-center" style={{ color: "var(--text-dim)" }}>
+            {t("common.cancel")}
+          </Tap>
+        </div>
+      </Sheet>
+
+      {/* Reschedule linked events prompt */}
+      <Sheet open={!!reschedule} onClose={() => { setReschedule(null); onClose(); }} title={t("link.rescheduleTitle")}>
+        <p className="text-[13px] mb-4" style={{ color: "var(--text-dim)" }}>{t("link.rescheduleSub")}</p>
+        <div className="space-y-2 mb-4">
+          {reschedule?.targets.map((ev) => {
+            const m = CATEGORY_META[ev.category] || CATEGORY_META.other;
+            const s = dayjs(`${ev.date}T${ev.start}`).add(reschedule.deltaMs, "ms");
+            return (
+              <div key={ev.id} className="flex items-center gap-2 rounded-xl p-3" style={{ background: "var(--fill)" }}>
+                <span>{m.emoji}</span>
+                <span className="text-[13px] font-medium flex-1 truncate">{ev.title}</span>
+                <span className="text-[11px] line-through" style={{ color: "var(--text-dim)" }}>{ev.date} {ev.start}</span>
+                <ArrowRight size={12} color="var(--accent-soft)" />
+                <span className="text-[11px] font-semibold" style={{ color: "var(--accent-soft)" }}>{s.format("YYYY-MM-DD HH:mm")}</span>
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex flex-col min-[390px]:flex-row gap-3 pb-1">
+          <Tap haptic="light" onClick={() => { setReschedule(null); onClose(); }} className="min-w-0 flex-1 py-3.5 rounded-2xl text-[14px] font-semibold text-center glass">
+            {t("link.keep")}
+          </Tap>
+          <div className="flex-1 min-w-0">
+            <PrimaryButton onClick={applyReschedule}>{t("link.moveAll", { d: reschedule ? humanizeDelta(reschedule.deltaMs) : "" })}</PrimaryButton>
+          </div>
+        </div>
+      </Sheet>
+
+      {/* Apply title to similar (same-named) events */}
+      <Sheet open={titlePrompt} onClose={() => { setTitlePrompt(false); onClose(); }} title={t("title.applyTitle")}>
+        <p className="text-[13px] mb-3" style={{ color: "var(--text-dim)" }}>
+          {t("title.applySub", { n: titleSiblings.length, old: initial?.title || "", next: titleTrim })}
+        </p>
+        <div className="space-y-2 mb-4 max-h-[32vh] overflow-y-auto no-scrollbar">
+          {titleSiblings.map((ev) => {
+            const m = CATEGORY_META[ev.category] || CATEGORY_META.other;
+            return (
+              <div key={ev.id} className="flex items-center gap-2 rounded-xl p-2.5" style={{ background: "var(--fill)" }}>
+                <span>{m.emoji}</span>
+                <span className="text-[13px] font-medium flex-1 truncate">{ev.title}</span>
+                <ArrowRight size={12} color="var(--accent-soft)" />
+                <span className="text-[12px] font-semibold truncate max-w-[42%]" style={{ color: "var(--accent-soft)" }}>{titleTrim}</span>
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex flex-col min-[390px]:flex-row gap-3 pb-1">
+          <Tap haptic="light" onClick={() => { setTitlePrompt(false); onClose(); }} className="min-w-0 flex-1 py-3.5 rounded-2xl text-[14px] font-semibold text-center glass">
+            {t("title.justThis")}
+          </Tap>
+          <div className="flex-1 min-w-0">
+            <PrimaryButton onClick={applyTitleToSiblings}>{t("title.applyAll")}</PrimaryButton>
+          </div>
+        </div>
+      </Sheet>
+
+      {/* Apply location to similar (same-named) events */}
+      <Sheet open={locationPrompt} onClose={() => { setLocationPrompt(false); onClose(); }} title={t("loc.applyTitle")}>
+        <p className="text-[13px] mb-3" style={{ color: "var(--text-dim)" }}>
+          {t("loc.applySub", { n: locationSiblings.length, title: e.title.trim() })}
+        </p>
+        <div className="flex items-center gap-2 rounded-2xl p-3 mb-4" style={{ background: "color-mix(in srgb, var(--accent) 12%, var(--fill))", border: "1px solid color-mix(in srgb, var(--accent) 24%, transparent)" }}>
+          <MapPin size={15} color="var(--accent-soft)" className="shrink-0" />
+          <span className="text-[13px] font-medium truncate">{locTrim}</span>
+        </div>
+        <div className="space-y-2 mb-4 max-h-[32vh] overflow-y-auto no-scrollbar">
+          {locationSiblings.map((ev) => {
+            const m = CATEGORY_META[ev.category] || CATEGORY_META.other;
+            return (
+              <div key={ev.id} className="flex items-center gap-2 rounded-xl p-2.5" style={{ background: "var(--fill)" }}>
+                <span>{m.emoji}</span>
+                <span className="text-[13px] font-medium flex-1 truncate">{ev.title}</span>
+                <span className="text-[11px] tabular-nums" style={{ color: "var(--text-dim)" }}>{ev.date}</span>
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex flex-col min-[390px]:flex-row gap-3 pb-1">
+          <Tap haptic="light" onClick={() => { setLocationPrompt(false); onClose(); }} className="min-w-0 flex-1 py-3.5 rounded-2xl text-[14px] font-semibold text-center glass">
+            {t("loc.justThis")}
+          </Tap>
+          <div className="flex-1 min-w-0">
+            <PrimaryButton onClick={applyLocationToSiblings}>{t("loc.applyAll")}</PrimaryButton>
+          </div>
+        </div>
+      </Sheet>
+
+      {/* Apply color to similar events */}
+      <Sheet open={colorPrompt} onClose={() => { setColorPrompt(false); onClose(); }} title="Apply this color?">
+        <p className="text-[13px] mb-3" style={{ color: "var(--text-dim)" }}>
+          {colorSiblings.length} matching event{colorSiblings.length === 1 ? "" : "s"} share this schedule. Apply the color there too?
+        </p>
+        <div className="flex items-center gap-2 rounded-2xl p-3 mb-4" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+          <Palette size={15} color="var(--accent-soft)" />
+          <span className="w-7 h-7 rounded-xl" style={{ background: e.color || CATEGORY_META[e.category].color }} />
+          <span className="text-[13px] font-semibold">{e.color ? "Custom color" : "Category color"}</span>
+        </div>
+        <div className="flex flex-col min-[390px]:flex-row gap-3 pb-1">
+          <Tap haptic="light" onClick={() => { setColorPrompt(false); onClose(); }} className="min-w-0 flex-1 py-3.5 rounded-2xl text-[14px] font-semibold text-center glass">
+            This event only
+          </Tap>
+          <div className="flex-1 min-w-0">
+            <PrimaryButton onClick={applyColorToSiblings}>All matching events</PrimaryButton>
+          </div>
+        </div>
+      </Sheet>
+
+      <style>{`
+        .event-editor-form,
+        .event-editor-form * {
+          box-sizing: border-box;
+          min-width: 0;
+        }
+        .input {
+          width: 100%;
+          max-width: 100%;
+          min-width: 0;
+          box-sizing: border-box;
+          background: var(--fill);
+          border: 1px solid var(--card-border);
+          border-radius: 14px;
+          padding: 12px 14px;
+          color: var(--text);
+          font-size: 15px;
+          outline: none;
+        }
+        .input:focus { border-color: var(--accent); }
+        .input::placeholder { color: var(--text-dim); opacity: 0.7; }
+        .input[type="date"],
+        .input[type="time"] {
+          -webkit-appearance: none;
+          appearance: none;
+          line-height: 1.25;
+        }
+      `}</style>
+    </Sheet>
+  );
+}
+
+function ScopeOption({ icon: Icon, title, sub, onClick, grad }: { icon: typeof Repeat; title: string; sub: string; onClick: () => void; grad?: boolean }) {
+  return (
+    <Tap haptic="none" onClick={onClick} className="w-full flex items-center gap-3 rounded-2xl p-4"
+      style={grad ? { background: "var(--grad)" } : { background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+      <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: grad ? "rgba(255,255,255,0.2)" : "var(--fill-2)" }}>
+        <Icon size={16} color={grad ? "#fff" : "var(--accent-soft)"} />
+      </div>
+      <div className="text-left min-w-0">
+        <div className="text-[15px] font-semibold truncate" style={grad ? { color: "#fff" } : undefined}>{title}</div>
+        <div className="text-[12px] truncate" style={{ color: grad ? "rgba(255,255,255,0.8)" : "var(--text-dim)" }}>{sub}</div>
+      </div>
+    </Tap>
+  );
+}
+
+/** Category picker as a compact dropdown (replaces the horizontal chip scroll). */
+function EventCategoryDropdown({ value, onChange, autoGuess }: { value: Category; onChange: (c: Category) => void; autoGuess?: boolean }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const m = CATEGORY_META[value];
+  return (
+    <div className="relative">
+      <Tap haptic="selection" onClick={() => setOpen((o) => !o)} className="input flex items-center justify-between min-w-0">
+        <span className="min-w-0 flex items-center gap-2 text-[15px]">
+          <span>{m.emoji}</span>
+          <span className="truncate" style={{ color: "var(--text)" }}>{t(`area.${value}`)}</span>
+          {autoGuess && <Search size={13} color="var(--accent-soft)" />}
+        </span>
+        <ChevronDown size={18} color="var(--text-dim)" className="shrink-0" style={{ transform: open ? "rotate(180deg)" : "none", transition: "transform .2s" }} />
+      </Tap>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div key="cat-panel" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.2 }} className="overflow-hidden">
+            <div className="mt-2 rounded-2xl p-1.5 max-h-[264px] overflow-y-auto no-scrollbar" style={{ background: "var(--fill-2)", border: "1px solid var(--card-border)" }}>
+              {CATS.map((c) => {
+                const cm = CATEGORY_META[c];
+                const sel = value === c;
+                return (
+                  <Tap key={c} haptic="selection" onClick={() => { onChange(c); setOpen(false); }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[14.5px]"
+                    style={{ background: sel ? `color-mix(in srgb, ${cm.color} 16%, transparent)` : "transparent", color: "var(--text)" }}>
+                    <span>{cm.emoji}</span>
+                    <span className="flex-1 min-w-0 text-left truncate">{t(`area.${c}`)}</span>
+                    {sel && <Check size={16} color={cm.color} />}
+                  </Tap>
+                );
+              })}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+function Field({ label, children, className = "" }: { label: string; children: React.ReactNode; className?: string }) {
+  return (
+    <div className={className}>
+      <div className="text-xs font-semibold mb-2 uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>
+        {label}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function MoneyInput({
+  value,
+  placeholder,
+  onChange,
+}: {
+  value?: number;
+  placeholder?: string;
+  onChange: (value: number | undefined) => void;
+}) {
+  return (
+    <div className="relative">
+      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm pointer-events-none" style={{ color: "var(--text-dim)" }}>$</span>
+      <input
+        type="number"
+        min="0"
+        step="0.01"
+        inputMode="decimal"
+        value={value ?? ""}
+        placeholder={placeholder}
+        onChange={(ev) => {
+          const raw = ev.target.value;
+          onChange(raw === "" ? undefined : Math.max(0, Number(raw)));
+        }}
+        className="input"
+        style={{ paddingLeft: 26 }}
+      />
+    </div>
+  );
+}
+
+function blank(): Omit<SchedEvent, "id"> {
+  return {
+    title: "",
+    category: "school",
+    date: todayISO(),
+    start: "09:00",
+    end: "10:00",
+    location: "",
+    notes: "",
+    recurrence: "none",
+  };
+}
+
+type LinkMode = "thisNeeds" | "itNeeds" | "justRelated";
+
+function LinkPicker({
+  open,
+  onClose,
+  candidates,
+  onLink,
+}: {
+  open: boolean;
+  onClose: () => void;
+  candidates: SchedEvent[];
+  onLink: (targetId: string, mode: LinkMode) => void;
+}) {
+  const t = useT();
+  const [picked, setPicked] = useState<SchedEvent | null>(null);
+  const [query, setQuery] = useState("");
+  const [catFilter, setCatFilter] = useState<Category | null>(null);
+  useEffect(() => { if (!open) { setPicked(null); setQuery(""); setCatFilter(null); } }, [open]);
+
+  const q = query.trim().toLowerCase();
+  const cats = Array.from(new Set(candidates.map((c) => c.category)));
+  const filtered = candidates.filter((ev) => {
+    if (catFilter && ev.category !== catFilter) return false;
+    if (q && !ev.title.toLowerCase().includes(q) && !(ev.location || "").toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  return (
+    <Sheet open={open} onClose={onClose} title={picked ? t("link.howRelated") : t("link.addLink")}>
+      {!picked ? (
+        candidates.length === 0 ? (
+          <div className="text-center text-[13px] py-6" style={{ color: "var(--text-dim)" }}>{t("link.noOther")}</div>
+        ) : (
+          <>
+            <div className="relative mb-2.5">
+              <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" color="var(--text-dim)" />
+              <input value={query} onChange={(ev) => setQuery(ev.target.value)} placeholder={t("link.searchPh")} className="input" style={{ paddingLeft: 38 }} />
+            </div>
+            {cats.length > 1 && (
+              <div className="flex gap-2 overflow-x-auto no-scrollbar -mx-1 px-1 pb-1 mb-2.5">
+                <FilterChip active={catFilter === null} onClick={() => setCatFilter(null)} label={t("link.allCats")} />
+                {cats.map((c) => (
+                  <FilterChip key={c} active={catFilter === c} onClick={() => setCatFilter(catFilter === c ? null : c)} emoji={CATEGORY_META[c].emoji} label={t(`area.${c}`)} />
+                ))}
+              </div>
+            )}
+            {filtered.length === 0 ? (
+              <div className="text-center text-[13px] py-6" style={{ color: "var(--text-dim)" }}>{t("link.noMatch")}</div>
+            ) : (
+              <div className="space-y-2 pb-2 max-h-[52vh] overflow-y-auto no-scrollbar">
+                {filtered.map((ev) => {
+                  const m = CATEGORY_META[ev.category] || CATEGORY_META.other;
+                  return (
+                    <Tap key={ev.id} haptic="selection" onClick={() => setPicked(ev)}
+                      className="w-full flex items-center gap-3 rounded-2xl p-3 text-left" style={{ background: "var(--fill)" }}>
+                      <span className="text-lg">{m.emoji}</span>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[14px] font-medium truncate">{ev.title}</div>
+                        <div className="text-[11px] truncate" style={{ color: "var(--text-dim)" }}>
+                          {ev.date} · {ev.start}{ev.location?.trim() ? ` · ${ev.location.trim()}` : ""}
+                        </div>
+                      </div>
+                    </Tap>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )
+      ) : (
+        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-2.5 pb-2">
+          <div className="rounded-2xl p-3 mb-1 text-[13px] font-medium" style={{ background: "var(--fill)" }}>
+            {(CATEGORY_META[picked.category] || CATEGORY_META.other).emoji} {picked.title}
+          </div>
+          {(["thisNeeds", "itNeeds", "justRelated"] as LinkMode[]).map((mode) => (
+            <Tap key={mode} haptic="none" onClick={() => onLink(picked.id, mode)}
+              className="w-full py-3.5 rounded-2xl text-[14px] font-semibold text-center"
+              style={{ background: mode === "justRelated" ? "var(--fill)" : "var(--grad)", color: mode === "justRelated" ? "var(--text)" : "#fff" }}>
+              {t(`link.${mode}`)}
+            </Tap>
+          ))}
+        </motion.div>
+      )}
+    </Sheet>
+  );
+}
+
+function FilterChip({ active, onClick, label, emoji }: { active: boolean; onClick: () => void; label: string; emoji?: string }) {
+  return (
+    <Tap haptic="selection" onClick={onClick}
+      className="px-3 py-1.5 rounded-xl text-[12.5px] font-semibold whitespace-nowrap flex items-center gap-1.5 shrink-0"
+      style={{
+        background: active ? "color-mix(in srgb, var(--accent) 18%, transparent)" : "var(--fill)",
+        border: `1px solid ${active ? "color-mix(in srgb, var(--accent) 55%, transparent)" : "var(--card-border)"}`,
+        color: active ? "var(--accent-soft)" : "var(--text-dim)",
+      }}>
+      {emoji && <span>{emoji}</span>}
+      {label}
+    </Tap>
+  );
+}
+
+/** Read + downscale a picked image to a compact JPEG data URL (kept small so it
+ * fits in local storage / cloud sync). */
+async function downscaleImage(file: File, max = 1000): Promise<string> {
+  const dataUrl = await new Promise<string>((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result as string);
+    r.onerror = rej;
+    r.readAsDataURL(file);
+  });
+  try {
+    const img = await new Promise<HTMLImageElement>((res, rej) => {
+      const i = new Image();
+      i.onload = () => res(i);
+      i.onerror = rej;
+      i.src = dataUrl;
+    });
+    const scale = Math.min(1, max / Math.max(img.width, img.height));
+    const w = Math.round(img.width * scale), h = Math.round(img.height * scale);
+    const canvas = document.createElement("canvas");
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return dataUrl;
+    ctx.drawImage(img, 0, 0, w, h);
+    return canvas.toDataURL("image/jpeg", 0.72);
+  } catch {
+    return dataUrl;
+  }
+}
+
+function humanizeDelta(ms: number): string {
+  const abs = Math.abs(ms);
+  const sign = ms < 0 ? "−" : "+";
+  const d = Math.floor(abs / 86400000);
+  const h = Math.floor((abs % 86400000) / 3600000);
+  const min = Math.floor((abs % 3600000) / 60000);
+  const parts: string[] = [];
+  if (d) parts.push(`${d}d`);
+  if (h) parts.push(`${h}h`);
+  if (min) parts.push(`${min}m`);
+  return sign + (parts.join(" ") || "0m");
+}

@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Fasti — one planner for your time and money</title>
+<meta name="description" content="Fasti brings your class schedule, work shifts, commutes and money into one place. Snap a photo to fill your week, forecast your pay, and always know what's next." />
+<meta name="robots" content="index, follow, max-image-preview:large" />
+<meta name="keywords" content="schedule planner app, class schedule app, shift planner, student planner, work schedule import, pay forecast app, commute planner" />
+<meta name="application-name" content="Fasti" />
+<meta name="apple-mobile-web-app-title" content="Fasti" />
+<meta name="theme-color" content="#0a0a0f" />
+<link rel="canonical" href="https://getfasti.com/" />
+
+<!-- Open Graph / Twitter -->
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="Fasti" />
+<meta property="og:title" content="Fasti — one planner for your time and money" />
+<meta property="og:description" content="Class schedules, work shifts, commutes and money — all in one place that keeps you ahead." />
+<meta property="og:url" content="https://getfasti.com/" />
+<meta property="og:image" content="https://getfasti.com/og-image.png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content="Fasti app preview showing a smart schedule, pay forecast, and commute planning." />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="Fasti — one planner for your time and money" />
+<meta name="twitter:description" content="Class schedules, work shifts, commutes and money — all in one place." />
+<meta name="twitter:image" content="https://getfasti.com/og-image.png" />
+<meta name="twitter:image:alt" content="Fasti app preview showing schedule, money, and commute tools." />
+
+<!-- Icons -->
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<link rel="manifest" href="/site.webmanifest" />
+
+<link rel="preload" href="/styles.css?v=20260607" as="style" />
+<link rel="stylesheet" href="/styles.css?v=20260607" />
+<link rel="preload" href="/screenshots/landing/today-dashboard.png" as="image" />
+
+<!-- Structured data for Google -->
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Fasti",
+  "operatingSystem": "iOS, Android",
+  "applicationCategory": "ProductivityApplication",
+  "description": "Planner that brings class schedules, work shifts, commutes and money into one clear day.",
+  "url": "https://getfasti.com/",
+  "image": "https://getfasti.com/og-image.png",
+  "screenshot": [
+    "https://getfasti.com/screenshots/landing/today-dashboard.png",
+    "https://getfasti.com/screenshots/landing/money-view.png",
+    "https://getfasti.com/screenshots/landing/time-used-sheet.png",
+    "https://getfasti.com/screenshots/landing/course-hub.png",
+    "https://getfasti.com/screenshots/landing/planner-update.jpg",
+    "https://getfasti.com/screenshots/landing/commute-check.png"
+  ],
+  "featureList": [
+    "Schedule import from screenshots and PDFs",
+    "Class and shift planning",
+    "Pay forecasting and expense tracking",
+    "Commute and leave-by reminders"
+  ],
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CAD" },
+  "publisher": { "@type": "Organization", "name": "Fasti", "url": "https://getfasti.com/", "email": "support@getfasti.com" }
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  "name": "Fasti",
+  "url": "https://getfasti.com/"
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="/" aria-label="Fasti home"><img src="/favicon.svg" alt="" width="32" height="32" /> Fasti</a>
+    <button class="menu-toggle" type="button" aria-label="Open menu" aria-controls="primary-nav" aria-expanded="false">
+      <span></span>
+      <span></span>
+      <span></span>
+    </button>
+    <nav class="nav-links" id="primary-nav" aria-label="Primary">
+      <a href="#features">Features</a>
+      <a href="#how">How it works</a>
+      <a href="#pricing">Pricing</a>
+      <a href="/creators.html">Creators</a>
+      <a href="/support.html">Support</a>
+      <a class="nav-cta" href="#get">Get the app</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- HERO -->
+  <section class="hero hero-immersive">
+    <div class="hero-visual" aria-hidden="true">
+      <div class="device-cloud">
+        <div class="device device-ios device-primary">
+          <div class="device-glass">
+            <img src="/screenshots/landing/today-dashboard.png" alt="" width="660" height="1434" />
+          </div>
+        </div>
+        <div class="device device-android device-secondary">
+          <div class="device-glass">
+            <img src="/screenshots/landing/money-view.png" alt="" width="660" height="1434" />
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="wrap hero-layer">
+      <div class="hero-copy">
+        <span class="kicker">For weeks that don&apos;t sit still</span>
+        <h1>Your whole week, in one calm place.</h1>
+        <p class="sub">Bring in the schedule you already have. Fasti turns it into a day that&apos;s planned before you wake up — what&apos;s next, when to leave, what it costs, and the weather waiting outside.</p>
+        <div class="hero-actions" id="get">
+          <a class="badge" href="/support.html#availability" aria-label="Download on the App Store">
+            <svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M16.36 1.43c.05 1.05-.34 2.08-1 2.84-.69.79-1.82 1.4-2.93 1.31-.06-1.02.4-2.07 1.04-2.78.71-.8 1.92-1.4 2.89-1.37zM20.5 17.2c-.55 1.27-.82 1.84-1.53 2.96-.99 1.56-2.38 3.5-4.11 3.51-1.53.02-1.93-.99-4.01-.98-2.08.01-2.52 1-4.05.97-1.73-.02-3.05-1.78-4.04-3.34C-.07 16.2-.36 11.1 1.34 8.36c1.21-1.96 3.12-3.1 4.91-3.1 1.83 0 2.98 1 4.49 1 1.47 0 2.36-1 4.48-1 1.6 0 3.3.87 4.5 2.38-3.96 2.17-3.32 7.82.78 9.56z"/></svg>
+            <span><span class="small">Download on the</span><span class="big">App Store</span></span>
+          </a>
+          <a class="badge" href="/support.html#availability" aria-label="Get it on Google Play">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#18E0C8" d="M3.6 2.3 13 11.7l-2.6 2.6z"/><path fill="#7C5CFF" d="M3.6 2.3c-.3.2-.5.6-.5 1v17.4c0 .4.2.8.5 1l7.8-9.7z"/><path fill="#ffd479" d="M16.9 8.5 13 11.7l3.9 3.9 3.1-1.8c.9-.5.9-1.8 0-2.3z"/><path fill="#ff6b9d" d="M3.6 21.7 13 12.3l2.6 2.6-9.5 5.5c-.7.4-1.6.3-2.5-.7z"/></svg>
+            <span><span class="small">GET IT ON</span><span class="big">Google Play</span></span>
+          </a>
+        </div>
+        <div class="hero-facts" aria-label="Fasti highlights">
+          <span>2 min setup</span>
+          <span>Private by default</span>
+          <span>7-day trial in app</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="proof">
+    <div class="wrap proof-grid">
+      <p><strong>Schedule import</strong><span>Photos, PDFs and pasted text become editable events.</span></p>
+      <p><strong>Live day view</strong><span>Next event, commute state and weekly pressure in one glance.</span></p>
+      <p><strong>Money view</strong><span>Income, expenses and pay cycles stay connected to your calendar.</span></p>
+    </div>
+  </section>
+
+  <!-- FEATURES -->
+  <section class="section feature-story" id="features">
+    <div class="wrap">
+      <p class="eyebrow">More than a calendar</p>
+      <h2 class="h2">It understands what a day actually costs.</h2>
+      <p class="lede">Fasti connects what you have to do, where you have to be, how long it takes, what the weather changes, and what it all means for your money — so the plan thinks a step ahead of you.</p>
+      <div class="features">
+        <article class="card">
+          <div class="ic"><svg fill="none" stroke-width="2" viewBox="0 0 24 24"><path d="M3 9a2 2 0 0 1 2-2h3l2-2h4l2 2h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/></svg></div>
+          <h3>Snap &amp; import</h3>
+          <p>Photograph a class schedule, shift roster or syllabus and Fasti turns it into recurring, editable events without forcing you to wait around.</p>
+        </article>
+        <article class="card">
+          <div class="ic"><svg fill="none" stroke-width="2" viewBox="0 0 24 24"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></div>
+          <h3>Money intelligence</h3>
+          <p>Track pay, one-off income, expenses, take-home and goals by weekly, biweekly, semi-monthly or monthly cycles.</p>
+        </article>
+        <article class="card">
+          <div class="ic"><svg fill="none" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="10" r="3"/><path d="M12 2a8 8 0 0 0-8 8c0 5.4 8 12 8 12s8-6.6 8-12a8 8 0 0 0-8-8z"/></svg></div>
+          <h3>Leave-by alerts</h3>
+          <p>When you are already at the right place, Fasti says so. When you are not, it gives the clear leave-by moment.</p>
+        </article>
+        <article class="card">
+          <div class="ic"><svg fill="none" stroke-width="2" viewBox="0 0 24 24"><path d="M12 3l1.9 4.6L19 9l-4.1 1.4L12 15l-1.9-4.6L6 9l5.1-1.4z"/><path d="M5 17l.9 2.1L8 20l-2.1.9L5 23l-.9-2.1L2 20l2.1-.9z"/></svg></div>
+          <h3>Weekly pulse</h3>
+          <p>Fasti spots packed weeks, tight transitions and missing prep while there is still time to protect your energy.</p>
+        </article>
+        <article class="card">
+          <div class="ic"><svg fill="none" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></div>
+          <h3>Tailored to you</h3>
+          <p>Student, working student, professional, freelancer or parent — Fasti adapts its tone, suggestions and layout to how <em>you</em> actually live.</p>
+        </article>
+        <article class="card">
+          <div class="ic"><svg fill="none" stroke-width="2" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="16" rx="3"/><path d="M16 3v4M8 3v4M4 11h16"/></svg></div>
+          <h3>Calendar &amp; sync</h3>
+          <p>Recurring umbrellas, A/B/C alternating weeks, all-day events and reminders, and two-way Apple and Google calendar sync that never double-books you.</p>
+        </article>
+        <article class="card">
+          <div class="ic"><svg fill="none" stroke-width="2" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-9 8.4 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-4.1A8.38 8.38 0 0 1 12.5 3 8.5 8.5 0 0 1 21 11.5z"/></svg></div>
+          <h3>The Planner</h3>
+          <p>Ask in plain words — “free up Thursday”, “add a gym block after work” — and your week rearranges itself, every change previewed before it lands and undoable in a tap.</p>
+        </article>
+        <article class="card">
+          <div class="ic"><svg fill="none" stroke-width="2" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></div>
+          <h3>Course Hub</h3>
+          <p>Imported classes and syllabi become organized courses — lectures, labs, exams, deadlines and study blocks, grouped with no duplicates.</p>
+        </article>
+        <article class="card">
+          <div class="ic"><svg fill="none" stroke-width="2" viewBox="0 0 24 24"><path d="M16 16a4 4 0 0 0 .9-7.9A5.5 5.5 0 0 0 6.5 9 4.5 4.5 0 0 0 7 18h8z"/><path d="M12 12v6M9.5 15.5 12 18l2.5-2.5"/></svg></div>
+          <h3>Background import</h3>
+          <p>Send a photo, PDF or pasted text and keep moving. Fasti reads it in the background — even if you leave the app — and pings you the moment your week is ready.</p>
+        </article>
+        <article class="card">
+          <div class="ic"><svg fill="none" stroke-width="2" viewBox="0 0 24 24"><path d="M16 18a4 4 0 0 0 .9-7.9A5.5 5.5 0 0 0 6.5 11 4 4 0 0 0 7 19h9z"/><path d="M12 3v2M5 6l1.5 1.5M19 6l-1.5 1.5"/></svg></div>
+          <h3>Weather-aware</h3>
+          <p>Real forecasts for the exact time and place of each event, with a quiet nudge when you’ll want a jacket — or an earlier start.</p>
+        </article>
+        <article class="card">
+          <div class="ic"><svg fill="none" stroke-width="2" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></div>
+          <h3>Evening check-in</h3>
+          <p>A 20-second reflection closes the day: what got done, what slipped, and a weekly review that turns the pattern into a calmer next week.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- PLANNER SPOTLIGHT -->
+  <section class="section planner-spot" id="planner">
+    <div class="wrap planner-grid">
+      <div class="planner-copy">
+        <p class="eyebrow">The Planner</p>
+        <h2 class="h2">Reshape your week by just saying so.</h2>
+        <p class="lede">Most planners make you do the moving. Fasti’s Planner does it for you. Tell it what you want in plain language and it rewrites your schedule around your real constraints — classes, shifts, commute, sleep, and the money each choice touches.</p>
+        <ul class="planner-list">
+          <li><strong>Talk, don’t tap.</strong> “Find an hour for the gym between work and class,” or “move my study block off Wednesday.”</li>
+          <li><strong>See it before it’s real.</strong> Every change arrives as a Before / After preview you approve — nothing moves behind your back.</li>
+          <li><strong>One-tap rewind.</strong> Don’t like it? Undo the whole change set instantly.</li>
+          <li><strong>It knows the cost.</strong> The Planner weighs overload, tight transitions and pay so its suggestions fit the life you actually have.</li>
+        </ul>
+        <p class="brand-line">Schedules made easy. <span>That’s Fasti.</span></p>
+      </div>
+      <figure class="planner-shot-wrap">
+        <div class="shot-frame">
+          <img src="/screenshots/landing/planner-update.jpg" alt="Fasti Planner turning a plain-language request into a previewed Before/After calendar change." width="660" height="1087" loading="lazy" />
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <!-- APP SCREENSHOTS -->
+  <section class="section showcase" id="screenshots">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Real product screens</p>
+        <h2 class="h2">The app feels like your day has already been sorted.</h2>
+        <p class="lede">The strongest screens from your latest captures are now the center of the website: Today, Money, Course Hub, Planner, Time used and Commute check.</p>
+      </div>
+      <div class="shot-grid">
+        <figure class="shot">
+          <div class="shot-frame">
+            <img src="/screenshots/landing/today-dashboard.png" alt="Fasti Today dashboard showing launch week pulse, time used and a sample work event." width="660" height="1434" loading="lazy" />
+          </div>
+          <figcaption>Today combines your next event, stress level, time used and commute state.</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="shot-frame">
+            <img src="/screenshots/landing/money-view.png" alt="Fasti Money view showing biweekly income, expenses, net cash and transaction list." width="660" height="1434" loading="lazy" />
+          </div>
+          <figcaption>Money keeps pay cycles and spending tied to the same week.</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="shot-frame">
+            <img src="/screenshots/landing/time-used-sheet.png" alt="Fasti Time used sheet showing weekly allocation across sleep, school, work, study and free time." width="660" height="1434" loading="lazy" />
+          </div>
+          <figcaption>Time used shows where the week actually goes.</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="shot-frame">
+            <img src="/screenshots/landing/commute-check.png" alt="Fasti Commute Check showing a generic next event and a sample downtown location." width="660" height="1434" loading="lazy" />
+          </div>
+          <figcaption>Commute check stays human when you're already there.</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="shot-frame">
+            <img src="/screenshots/landing/course-hub.png" alt="Fasti Course Hub showing imported sample courses and review status." width="660" height="1434" loading="lazy" />
+          </div>
+          <figcaption>Course Hub groups imported lectures, labs and deadlines.</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="shot-frame">
+            <img src="/screenshots/landing/planner-update.jpg" alt="Fasti Planner showing a full conversation turned into a reviewable calendar change." width="660" height="1087" loading="lazy" />
+          </div>
+          <figcaption>Planner turns a plain request into reviewable calendar changes.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <!-- HOW IT WORKS -->
+  <section class="section" id="how">
+    <div class="wrap">
+      <p class="eyebrow">Three steps</p>
+      <h2 class="h2">Schedule is messy? Try Fasti.</h2>
+      <div class="steps">
+        <div class="step"><div class="num">1</div><h3>Choose the kind of schedule</h3><p>Class, shift, appointment, personal routine or other. Fasti uses the category to read the file smarter.</p></div>
+        <div class="step"><div class="num">2</div><h3>Import and keep moving</h3><p>The upload starts in the background while you continue onboarding, so setup does not feel blocked.</p></div>
+        <div class="step"><div class="num">3</div><h3>Edit the whole umbrella</h3><p>Recurring events stay grouped intelligently: A can contain Ax and Ay, and edits to Ay can apply to every Ay.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- PRICING -->
+  <section class="section" id="pricing">
+    <div class="wrap">
+      <p class="eyebrow">Simple pricing</p>
+      <h2 class="h2">Start free. Upgrade when it pays for itself.</h2>
+      <p class="lede">Want an overview of your money? Try Fasti. Every plan keeps your data private and on your device by default. Cancel anytime.</p>
+      <div class="plans">
+        <div class="plan">
+          <div class="tag">Free</div>
+          <div class="price">CA$0</div>
+          <div class="yr">Forever</div>
+          <ul>
+            <li><svg fill="none" viewBox="0 0 24 24" stroke-width="2.5"><path d="M5 13l4 4L19 7"/></svg> Unlimited events &amp; reminders</li>
+            <li><svg fill="none" viewBox="0 0 24 24" stroke-width="2.5"><path d="M5 13l4 4L19 7"/></svg> 2 schedule imports / month</li>
+            <li><svg fill="none" viewBox="0 0 24 24" stroke-width="2.5"><path d="M5 13l4 4L19 7"/></svg> Weather, smart links &amp; daily check-in</li>
+          </ul>
+          <a class="btn btn-ghost" href="#get">Get started</a>
+        </div>
+        <div class="plan featured">
+          <div class="tag">Plus · Most popular</div>
+          <div class="price">CA$6.99<span> /mo</span></div>
+          <div class="yr">or CA$59.99 / year</div>
+          <ul>
+            <li><svg fill="none" viewBox="0 0 24 24" stroke-width="2.5"><path d="M5 13l4 4L19 7"/></svg> Everything in Free</li>
+            <li><svg fill="none" viewBox="0 0 24 24" stroke-width="2.5"><path d="M5 13l4 4L19 7"/></svg> 10 imports / month + syllabus reader</li>
+            <li><svg fill="none" viewBox="0 0 24 24" stroke-width="2.5"><path d="M5 13l4 4L19 7"/></svg> Money: pay forecasts &amp; goals</li>
+            <li><svg fill="none" viewBox="0 0 24 24" stroke-width="2.5"><path d="M5 13l4 4L19 7"/></svg> Leave-by alerts &amp; planning help</li>
+            <li><svg fill="none" viewBox="0 0 24 24" stroke-width="2.5"><path d="M5 13l4 4L19 7"/></svg> Custom accent themes</li>
+          </ul>
+          <a class="btn btn-primary" href="#get">Start 7-day trial in app</a>
+        </div>
+        <div class="plan">
+          <div class="tag">Pro</div>
+          <div class="price">CA$13.99<span> /mo</span></div>
+          <div class="yr">or CA$119.99 / year</div>
+          <ul>
+            <li><svg fill="none" viewBox="0 0 24 24" stroke-width="2.5"><path d="M5 13l4 4L19 7"/></svg> Everything in Plus</li>
+            <li><svg fill="none" viewBox="0 0 24 24" stroke-width="2.5"><path d="M5 13l4 4L19 7"/></svg> 30 imports / month</li>
+            <li><svg fill="none" viewBox="0 0 24 24" stroke-width="2.5"><path d="M5 13l4 4L19 7"/></svg> 100 planner assists / month</li>
+            <li><svg fill="none" viewBox="0 0 24 24" stroke-width="2.5"><path d="M5 13l4 4L19 7"/></svg> Cloud backup &amp; multi-device sync</li>
+          </ul>
+          <a class="btn btn-ghost" href="#get">Download the app</a>
+        </div>
+      </div>
+      <p class="checkout-status" id="checkout-status" role="status" aria-live="polite"></p>
+      <p class="note-tax">Prices in Canadian dollars and may vary by region. Start the 7-day trial in the app after setup/import; it renews into the monthly or annual plan you choose unless cancelled before the renewal date in App Store or Google Play settings. Taxes may apply.</p>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section class="section">
+    <div class="wrap">
+      <p class="eyebrow">Good to know</p>
+      <h2 class="h2">Questions, answered</h2>
+      <div class="faq">
+        <details><summary>Is Fasti really private?</summary><p>Yes. Your schedule lives on your device by default. Imports are processed to extract events and then discarded — we don't keep your uploads, we don't sell data, and we don't use it for advertising or cross-app tracking. See our <a href="/privacy.html">Privacy Policy</a>.</p></details>
+        <details><summary>Do I need an account?</summary><p>No. You can use Fasti fully without signing in. An optional account only enables encrypted cloud backup and multi-device sync.</p></details>
+        <details><summary>What can Fasti read?</summary><p>Screenshots, photos, PDFs and pasted text of schedules and syllabi. Fasti reads them automatically, fills in your events, then forgets the file.</p></details>
+        <details><summary>Is it only for students?</summary><p>No. Fasti tailors itself to students, working students, professionals, freelancers and parents — the suggestions and layout adapt to you.</p></details>
+        <details><summary>How do I cancel?</summary><p>Manage or cancel in your App Store / Google Play subscription settings. The app shows the price and first renewal date before you start the trial, and you keep access until the end of the period.</p></details>
+        <details><summary>How do I delete my data?</summary><p>Clear everything in-app under Settings, or request account deletion any time. See <a href="/delete-account.html">Delete your account &amp; data</a>.</p></details>
+      </div>
+    </div>
+  </section>
+
+  <!-- CTA -->
+  <section class="section">
+    <div class="wrap">
+      <div class="cta-band">
+        <h2>Your clearest week starts here.</h2>
+        <p>Free to start. No account needed. Two minutes to set up.</p>
+        <div class="cta-actions">
+          <a class="badge" href="/support.html#availability" aria-label="Download on the App Store"><svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M16.36 1.43c.05 1.05-.34 2.08-1 2.84-.69.79-1.82 1.4-2.93 1.31-.06-1.02.4-2.07 1.04-2.78.71-.8 1.92-1.4 2.89-1.37zM20.5 17.2c-.55 1.27-.82 1.84-1.53 2.96-.99 1.56-2.38 3.5-4.11 3.51-1.53.02-1.93-.99-4.01-.98-2.08.01-2.52 1-4.05.97-1.73-.02-3.05-1.78-4.04-3.34C-.07 16.2-.36 11.1 1.34 8.36c1.21-1.96 3.12-3.1 4.91-3.1 1.83 0 2.98 1 4.49 1 1.47 0 2.36-1 4.48-1 1.6 0 3.3.87 4.5 2.38-3.96 2.17-3.32 7.82.78 9.56z"/></svg><span><span class="small">Download on the</span><span class="big">App Store</span></span></a>
+          <a class="badge" href="/support.html#availability" aria-label="Get it on Google Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#18E0C8" d="M3.6 2.3 13 11.7l-2.6 2.6z"/><path fill="#7C5CFF" d="M3.6 2.3c-.3.2-.5.6-.5 1v17.4c0 .4.2.8.5 1l7.8-9.7z"/><path fill="#ffd479" d="M16.9 8.5 13 11.7l3.9 3.9 3.1-1.8c.9-.5.9-1.8 0-2.3z"/><path fill="#ff6b9d" d="M3.6 21.7 13 12.3l2.6 2.6-9.5 5.5c-.7.4-1.6.3-2.5-.7z"/></svg><span><span class="small">GET IT ON</span><span class="big">Google Play</span></span></a>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="foot">
+      <div>
+        <a class="brand" href="/"><img src="/favicon.svg" alt="" width="32" height="32" /> Fasti</a>
+        <p>One planner that brings your classes, shifts, commutes and money together — and keeps you ahead of all of it.</p>
+      </div>
+      <div class="foot-links">
+        <div class="foot-col">
+          <h4>Product</h4>
+          <a href="#features">Features</a>
+          <a href="#how">How it works</a>
+          <a href="#pricing">Pricing</a>
+          <a href="/creators.html">Creator partners</a>
+        </div>
+        <div class="foot-col">
+          <h4>Support</h4>
+          <a href="/support.html">Help &amp; contact</a>
+          <a href="mailto:support@getfasti.com">support@getfasti.com</a>
+          <a href="/delete-account.html">Delete account</a>
+        </div>
+        <div class="foot-col">
+          <h4>Legal</h4>
+          <a href="/privacy.html">Privacy Policy</a>
+          <a href="/terms.html">Terms of Use</a>
+        </div>
+      </div>
+    </div>
+    <div class="foot-bottom">
+      <span>© <span id="yr">2026</span> Fasti. All rights reserved.</span>
+      <span>Made with care in Québec, Canada</span>
+    </div>
+  </div>
+</footer>
+
+<script src="/app.js?v=20260607" defer></script>
+</body>
+</html>

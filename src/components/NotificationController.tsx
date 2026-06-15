@@ -1,0 +1,150 @@
+import { useCallback, useEffect, useRef } from "react";
+import { useStore, normalizeRetention } from "../lib/store";
+import { buildRetentionNotificationPlan, syncNotifications } from "../lib/notify";
+import { checkLocation, getCurrentLocation } from "../lib/permissions";
+import { TIERS } from "../lib/tiers";
+import { computeWeek } from "../lib/diagnostics";
+import { buildFirstWeekLoop } from "../lib/retention";
+
+/** Keeps device-scheduled notifications in sync with events + prefs (debounced). */
+export default function NotificationController() {
+  const events = useStore((s) => s.events);
+  const goals = useStore((s) => s.goals);
+  const prefs = useStore((s) => s.notifPrefs);
+  const language = useStore((s) => s.language);
+  const userProfile = useStore((s) => s.userProfile);
+  const tier = useStore((s) => s.tier);
+  const markRetentionAction = useStore((s) => s.markRetentionAction);
+  const setRetentionLaunchAction = useStore((s) => s.setRetentionLaunchAction);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncInFlight = useRef<Promise<void> | null>(null);
+
+  useEffect(() => {
+    let removed = false;
+    let handle: { remove: () => Promise<void> } | null = null;
+    (async () => {
+      try {
+        const { LocalNotifications } = await import("@capacitor/local-notifications");
+        handle = await LocalNotifications.addListener("localNotificationActionPerformed", (action) => {
+          const notification = action.notification as any;
+          const extra = notification?.extra || notification?.data?.extra || notification?.data || {};
+          if (extra?.kind !== "retention") return;
+          useStore.getState().touchRetentionDay();
+          if (action.actionId === "done" && typeof extra.actionId === "string") {
+            markRetentionAction(extra.actionId);
+            return;
+          }
+          if (action.actionId === "snooze") {
+            const actionTypeId = typeof notification.actionTypeId === "string"
+              ? notification.actionTypeId
+              : extra?.intent === "studyBlock" || extra?.intent === "commuteBuffer"
+                ? "fasti-retention-apply"
+                : "fasti-retention";
+            LocalNotifications.schedule({
+              notifications: [{
+                id: Math.floor(Date.now() % 2_000_000_000),
+                title: notification.title || "Fasti",
+                body: notification.body || "Your next action is ready.",
+                schedule: { at: new Date(Date.now() + 90 * 60 * 1000) },
+                actionTypeId,
+                extra,
+              }],
+            }).catch(() => {});
+            return;
+          }
+          if (action.actionId === "apply" && extra?.target?.event) {
+            const state = useStore.getState();
+            const limits = TIERS[state.tier].limits;
+            if (limits.activeEvents < 0 || state.events.length < limits.activeEvents) {
+              state.addEvent(extra.target.event);
+              if (typeof extra.actionId === "string") markRetentionAction(extra.actionId);
+            } else if (typeof extra.actionId === "string") {
+              setRetentionLaunchAction(extra.actionId);
+              window.dispatchEvent(new CustomEvent("fasti-retention-action", { detail: extra }));
+            }
+            return;
+          }
+          if (typeof extra.actionId === "string") setRetentionLaunchAction(extra.actionId);
+          window.dispatchEvent(new CustomEvent("fasti-retention-action", { detail: extra }));
+        });
+        if (removed && handle) await handle.remove();
+      } catch {
+        /* local notifications unavailable */
+      }
+    })();
+    return () => {
+      removed = true;
+      handle?.remove().catch(() => {});
+    };
+  }, [markRetentionAction, setRetentionLaunchAction]);
+
+  const syncNow = useCallback(async () => {
+    if (syncInFlight.current) return syncInFlight.current;
+    const run = (async () => {
+      const enableCommuteAlerts = TIERS[tier].limits.travelWarnings;
+      let currentOrigin: string | null = null;
+      if (enableCommuteAlerts && prefs.enabled && prefs.eventReminders && (await checkLocation()) === "granted") {
+        const pos = await getCurrentLocation();
+        if (pos) currentOrigin = `${pos.lat},${pos.lng}`;
+      }
+      const st = useStore.getState();
+      const metrics = computeWeek(st.events, st.goals, st.investmentProfile);
+      const loop = buildFirstWeekLoop({
+        events: st.events,
+        goals: st.goals,
+        persona: st.persona,
+        areas: st.areas,
+        metrics,
+        checkIns: st.checkIns,
+        importJobs: st.importJobs,
+        onboardedAt: st.onboardedAt,
+        progress: normalizeRetention(st.retention),
+      });
+      await syncNotifications(events, goals, prefs, language, {
+        enableCommuteAlerts,
+        enableWeatherAlerts: TIERS[tier].limits.weatherAlerts,
+        currentOrigin,
+        userProfile,
+        extraPlan: buildRetentionNotificationPlan(loop.actions),
+      });
+    })().catch(() => {});
+    syncInFlight.current = run;
+    try {
+      await run;
+    } finally {
+      if (syncInFlight.current === run) syncInFlight.current = null;
+    }
+  }, [events, goals, prefs, language, tier, userProfile]);
+
+  useEffect(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => { void syncNow(); }, 800);
+    return () => { if (timer.current) clearTimeout(timer.current); };
+  }, [syncNow]);
+
+  useEffect(() => {
+    const run = () => { void syncNow(); };
+    document.addEventListener("visibilitychange", run);
+    let removed = false;
+    let handles: Array<{ remove: () => Promise<void> }> = [];
+    (async () => {
+      try {
+        const { App } = await import("@capacitor/app");
+        const appState = await App.addListener("appStateChange", run);
+        const pause = await App.addListener("pause", run);
+        const resume = await App.addListener("resume", run);
+        handles = [appState, pause, resume];
+        if (removed) handles.forEach((h) => h.remove().catch(() => {}));
+      } catch {
+        /* app lifecycle unavailable on plain web */
+      }
+    })();
+    return () => {
+      removed = true;
+      document.removeEventListener("visibilitychange", run);
+      handles.forEach((h) => h.remove().catch(() => {}));
+    };
+  }, [syncNow]);
+
+  return null;
+}

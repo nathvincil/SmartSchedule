@@ -1,0 +1,25 @@
+node_modules
+dist
+dist-server
+.env
+.env.production
+.secrets/
+.scratch/
+*.local
+.DS_Store
+ios/App/Pods
+ios/App/App/public
+android/app/src/main/assets/public
+android/.gradle
+*.log
+.vscode
+service-account*.json
+*.p8
+*.jks
+*.keystore
+dev.log
+test-*.js
+find_setState_loop*.cjs
+
+# Generated marketing images (reproduce with marketing/capture.sh)
+marketing/out/

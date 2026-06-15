@@ -1,0 +1,214 @@
+import { useEffect, useMemo, useState } from "react";
+import type { User } from "firebase/auth";
+import dayjs from "dayjs";
+import { AlertTriangle, Check, Cloud, GitMerge, Smartphone, Trash2 } from "lucide-react";
+import { Sheet, Tap, PrimaryButton } from "./ui";
+import {
+  resolveSyncConflict,
+  startRealtimeSync,
+  watchCloudUser,
+  type ScheduleConflict,
+  type SyncConflict,
+} from "../lib/cloudSync";
+import { useStore } from "../lib/store";
+import { TIERS } from "../lib/tiers";
+import { haptics } from "../lib/haptics";
+
+export default function AccountSyncController({ onOpenCalendar }: { onOpenCalendar: () => void }) {
+  const [user, setUser] = useState<User | null>(null);
+  const [conflict, setConflict] = useState<SyncConflict | null>(null);
+  const [busy, setBusy] = useState<"local" | "remote" | "merge" | null>(null);
+  const [scheduleConflicts, setScheduleConflicts] = useState<ScheduleConflict[]>([]);
+  const events = useStore((s) => s.events);
+  const deleteEvent = useStore((s) => s.deleteEvent);
+  const deleteEventsByImportLabel = useStore((s) => s.deleteEventsByImportLabel);
+  const cloudSync = useStore((s) => TIERS[s.tier].limits.cloudSync);
+
+  useEffect(() => watchCloudUser(setUser), []);
+
+  useEffect(() => {
+    // only run cloud sync while the user's tier entitles it — downgrading stops it
+    if (!user || !cloudSync) return;
+    return startRealtimeSync(user, {
+      onConflict: setConflict,
+      onScheduleConflicts: setScheduleConflicts,
+    });
+  }, [user, cloudSync]);
+
+  const liveScheduleConflicts = useMemo(() => {
+    if (!scheduleConflicts.length) return [];
+    const byId = new Map(events.map((event) => [event.id, event]));
+    return scheduleConflicts
+      .map((item) => {
+        const a = byId.get(item.a.id);
+        const b = byId.get(item.b.id);
+        return a && b ? { ...item, a, b } : null;
+      })
+      .filter((item): item is ScheduleConflict => !!item);
+  }, [events, scheduleConflicts]);
+
+  const resolve = async (choice: "local" | "remote" | "merge") => {
+    if (!user || !conflict || busy) return;
+    setBusy(choice);
+    try {
+      const conflicts = await resolveSyncConflict(user, conflict, choice);
+      setConflict(null);
+      setScheduleConflicts(conflicts);
+      haptics.success();
+    } catch {
+      haptics.error();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const deleteOne = (id: string) => {
+    deleteEvent(id);
+    haptics.warning();
+  };
+
+  const deleteGroup = (label: string) => {
+    if (!label) return;
+    deleteEventsByImportLabel(label);
+    haptics.warning();
+  };
+
+  return (
+    <>
+      <Sheet open={!!conflict} onClose={() => {}} title="Sync conflict">
+        {conflict && (
+          <div className="space-y-4 pb-2">
+            <div className="rounded-2xl p-3 flex items-start gap-3" style={{ background: "rgba(255,180,84,0.12)", border: "1px solid rgba(255,180,84,0.35)" }}>
+              <AlertTriangle size={18} color="#ffb454" className="shrink-0 mt-0.5" />
+              <div>
+                <div className="text-[14px] font-semibold" style={{ color: "#ffb454" }}>Two devices changed your schedule</div>
+                <div className="text-[12.5px] mt-1 leading-relaxed" style={{ color: "var(--text-dim)" }}>
+                  Choose which progression to keep, or merge both. Merge keeps settings from this device and combines events, courses, goals, imports, and expenses from both devices.
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <ChoiceCard icon={Smartphone} title="This device" sub="Keep the data here and upload it." onClick={() => resolve("local")} loading={busy === "local"} />
+              <ChoiceCard icon={Cloud} title="Cloud" sub="Use the version from Google sync." onClick={() => resolve("remote")} loading={busy === "remote"} />
+            </div>
+            <PrimaryButton loading={busy === "merge"} onClick={() => resolve("merge")}>
+              <span className="inline-flex items-center gap-2"><GitMerge size={16} /> Merge both progressions</span>
+            </PrimaryButton>
+
+            {conflict.conflicts.length > 0 && (
+              <div className="rounded-2xl p-3 text-[12.5px]" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
+                Merge preview found {conflict.conflicts.length} schedule conflict{conflict.conflicts.length === 1 ? "" : "s"}. After merging, you can delete individual events or whole imported groups here.
+              </div>
+            )}
+          </div>
+        )}
+      </Sheet>
+
+      <Sheet open={liveScheduleConflicts.length > 0 && !conflict} onClose={() => setScheduleConflicts([])} title="Schedule conflicts">
+        <div className="space-y-4 pb-2">
+          <div className="text-[13px] leading-relaxed" style={{ color: "var(--text-dim)" }}>
+            These events overlap after sync. Delete the ones you do not want, remove an imported group, or open Calendar to adjust times manually.
+          </div>
+          <div className="space-y-3">
+            {liveScheduleConflicts.slice(0, 8).map((item) => (
+              <ConflictPair
+                key={item.id}
+                conflict={item}
+                onDelete={deleteOne}
+                onDeleteGroup={deleteGroup}
+              />
+            ))}
+          </div>
+          <div className="flex gap-3">
+            <Tap haptic="light" onClick={() => setScheduleConflicts([])} className="flex-1 py-3 rounded-2xl text-[13px] font-semibold glass text-center">
+              Done
+            </Tap>
+            <div className="flex-1">
+              <PrimaryButton onClick={() => { setScheduleConflicts([]); onOpenCalendar(); }}>
+                Open Calendar
+              </PrimaryButton>
+            </div>
+          </div>
+        </div>
+      </Sheet>
+    </>
+  );
+}
+
+function ChoiceCard({
+  icon: Icon,
+  title,
+  sub,
+  onClick,
+  loading,
+}: {
+  icon: typeof Smartphone;
+  title: string;
+  sub: string;
+  onClick: () => void;
+  loading: boolean;
+}) {
+  return (
+    <Tap haptic="medium" disabled={loading} onClick={onClick} className="rounded-2xl p-4 text-left min-w-0"
+      style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+      <div className="w-9 h-9 rounded-xl flex items-center justify-center mb-3" style={{ background: "var(--fill-2)" }}>
+        {loading ? <Check size={16} color="var(--accent-soft)" /> : <Icon size={17} color="var(--accent-soft)" />}
+      </div>
+      <div className="text-[14px] font-bold">{title}</div>
+      <div className="text-[11.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{sub}</div>
+    </Tap>
+  );
+}
+
+function ConflictPair({
+  conflict,
+  onDelete,
+  onDeleteGroup,
+}: {
+  conflict: ScheduleConflict;
+  onDelete: (id: string) => void;
+  onDeleteGroup: (label: string) => void;
+}) {
+  return (
+    <div className="glass rounded-2xl p-3">
+      <div className="text-[11.5px] font-semibold mb-2" style={{ color: "var(--text-dim)" }}>
+        {dayjs(conflict.date).format("ddd, MMM D")}
+      </div>
+      <EventLine event={conflict.a} onDelete={onDelete} onDeleteGroup={onDeleteGroup} />
+      <div className="h-px my-2" style={{ background: "var(--card-border)" }} />
+      <EventLine event={conflict.b} onDelete={onDelete} onDeleteGroup={onDeleteGroup} />
+    </div>
+  );
+}
+
+function EventLine({
+  event,
+  onDelete,
+  onDeleteGroup,
+}: {
+  event: ScheduleConflict["a"];
+  onDelete: (id: string) => void;
+  onDeleteGroup: (label: string) => void;
+}) {
+  return (
+    <div className="flex gap-3 items-start">
+      <div className="flex-1 min-w-0">
+        <div className="text-[13.5px] font-semibold truncate">{event.title}</div>
+        <div className="text-[11.5px]" style={{ color: "var(--text-dim)" }}>{event.start}-{event.end}{event.importLabel ? ` · ${event.importLabel}` : ""}</div>
+      </div>
+      <div className="flex gap-1.5 shrink-0">
+        {event.importLabel && (
+          <Tap haptic="heavy" onClick={() => onDeleteGroup(event.importLabel!)} className="px-2.5 h-8 rounded-xl text-[11px] font-semibold"
+            style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}>
+            Group
+          </Tap>
+        )}
+        <Tap haptic="heavy" onClick={() => onDelete(event.id)} className="w-8 h-8 rounded-xl flex items-center justify-center"
+          style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}>
+          <Trash2 size={14} />
+        </Tap>
+      </div>
+    </div>
+  );
+}

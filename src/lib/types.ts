@@ -1,0 +1,382 @@
+export type Category =
+  | "school"
+  | "work"
+  | "fitness"
+  | "personal"
+  | "health"
+  | "social"
+  | "family"
+  | "project"
+  | "other";
+
+export type Recurrence = "none" | "daily" | "weekly" | "biweekly" | "monthly";
+
+export type CommuteMethod = "walk" | "bike" | "transit" | "car" | "uber" | "lyft";
+export type BottomDockTab = "home" | "calendar" | "courses" | "money" | "assistant";
+
+export interface EventTask {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface SchedEvent {
+  id: string;
+  title: string;
+  category: Category;
+  date: string; // YYYY-MM-DD
+  start: string; // HH:mm
+  end: string; // HH:mm
+  location?: string;
+  notes?: string;
+  color?: string; // optional per-event accent color, independent from category
+  // ── Item kind. A normal event spans start→end and competes for time (overlap, load).
+  // An all-day event belongs to the whole day and must NOT be treated as a midnight–
+  // 23:59 block (so it never reads as "overlapping" everything). A reminder is a
+  // point-in-time nudge with no duration. Both are surfaced in the all-day/reminder
+  // bar at the top of Today and the calendar, the way Apple/Google calendars do it.
+  allDay?: boolean;
+  reminder?: boolean; // a to-do/reminder rather than a scheduled block
+  origin?: "device"; // pulled from a synced OS calendar (vs created in Fasti). absent = user's own
+  done?: boolean; // completion state for check-ins / task-style events
+  // Per-occurrence "done" flags for a recurring series, keyed by YYYY-MM-DD. Marking
+  // a single day done writes to this set rather than the series-wide `done` field, so
+  // every other occurrence stays open.
+  doneDates?: string[];
+  tasks?: EventTask[]; // small checklist inside the event
+  image?: string; // optional user-attached photo (downscaled data URL)
+  importJobId?: string; // import job that created this event; label fallback exists for older data
+  importLabel?: string; // label for events created from the same import
+  importCategory?: Category; // user-selected category for the import batch
+  courseId?: string; // linked course hub record
+  courseItemId?: string; // syllabus/deadline/source item that created it
+  sourceId?: string; // uploaded or pasted course source that created it
+  courseComponent?: CourseComponent; // role of this meeting within its course (lecture/lab/tutorial…)
+  courseSection?: string; // section identifier parsed from the title (e.g. "L01", "A")
+  seriesKey?: string; // stable imported meeting identity: A lecture vs B lab under one course/import umbrella
+  recurrence?: Recurrence;
+  recurrenceEnd?: string; // optional YYYY-MM-DD end date for finite series, e.g. a semester
+  // Explicit days between occurrences. Overrides the default step derived from
+  // `recurrence` — used by A/B(/C) alternating imports so each variation can skip
+  // the other schedules' weeks (e.g. 2 schedules × 1-week rotation → 14-day step).
+  recurrenceStepDays?: number;
+  confidence?: number;
+  payRate?: number; // overrides job wage for work events if set
+  workProfileId?: string; // optional job profile used for pay forecasting
+  commission?: number; // extra commission earned for this work event
+  actualPayReceived?: number; // actual net amount received for this shift/pay item
+  reminderLeadMinutes?: number | null; // per-event reminder override; null disables
+  commuteMethod?: CommuteMethod; // preferred way to get here
+  cancelled?: boolean; // dropped shift / skipped — excluded from pay & load
+  exDates?: string[]; // recurring: dates that have been detached/overridden
+  extId?: string; // device-calendar sync key (set when pulled from or pushed to the OS calendar)
+  deviceSyncIds?: Record<string, string>; // recurring sync keys by occurrence date (YYYY-MM-DD)
+  deviceDirty?: boolean; // edited in Fasti after linking to the OS calendar; push this change back out
+}
+
+export interface CalendarSyncPrefs {
+  enabled: boolean;
+  auto: boolean; // sync automatically on open / foreground
+  lastSync: number | null; // epoch ms
+}
+
+export interface Goals {
+  sleepTarget: number; // hours
+  maxWorkHours: number;
+  studyTarget: number; // hours/week
+  wage: number; // $/hr
+  commuteBuffer: number; // minutes
+  commuteMethod?: CommuteMethod; // default preferred method
+}
+
+export interface UserProfile {
+  birthday?: string; // YYYY-MM-DD, optional; used only for celebratory launch copy
+  region?: string; // country/region code such as US or CA for local holiday copy
+}
+
+export type PayRegion = "auto" | "quebec" | "canada" | "us" | "other";
+
+export type PayFrequency = "weekly" | "biweekly" | "semimonthly" | "monthly";
+
+/** When the user actually gets paid, so pay for worked shifts lands on real paydays. */
+export interface PaySchedule {
+  enabled: boolean;
+  frequency: PayFrequency;
+  anchorDate: string; // YYYY-MM-DD — a known recent payday (drives weekly/biweekly cadence)
+  semiDays: [number, number]; // semimonthly paydays, e.g. [15, 31] (31 = last day of month)
+  monthlyDay: number; // monthly payday day-of-month (31 = last day)
+  lagDays: number; // pay arrives this many days after the work period ends (0 = same day)
+}
+
+export interface WorkProfile {
+  id: string;
+  name: string;
+  color: string;
+  wage?: number;
+  sourceLabels?: string[]; // imported schedule labels that belong to this job
+  active?: boolean;
+}
+
+export interface InvestmentProfile {
+  currentWealth: number;
+  payRegion?: PayRegion;
+  customPayCutPct?: number; // optional override for expected gross-to-net cut
+  payImportLabels?: string[]; // import labels that should count as paid work schedules
+  workProfiles?: WorkProfile[]; // multiple jobs / work schedules
+  paySchedule?: PaySchedule; // payday cadence for real per-paycheck forecasting
+  monthlyBudget?: number; // optional overall discretionary spending budget per month
+  investPayPct: number; // percent of hourly pay invested
+  investCommissionPct: number; // percent of commission invested
+  annualReturnPct: number;
+  years: number;
+  updatedAt?: number;
+}
+
+export type DebtKind = "credit_card" | "line_of_credit" | "loan" | "friend" | "other";
+
+/** A debt the user owes — credit card, line of credit, a loan, money to a friend, etc. */
+export interface Debt {
+  id: string;
+  kind: DebtKind;
+  name: string; // "Visa", "RBC line of credit", "Mom"
+  balance: number; // current amount owed
+  apr?: number; // annual interest %
+  minPayment?: number; // minimum monthly payment
+  monthlyBudget?: number; // amount the user plans to put toward it each month
+  dueDay?: number; // day of month it's due
+  createdAt: number;
+  updatedAt: number;
+}
+
+// Who the user is — steers onboarding copy, app emphasis, and AI tone/suggestions.
+export type Persona = "student" | "studentJob" | "professional" | "freelancer" | "parent" | "general";
+
+export type ExpenseCategory = "food" | "groceries" | "coffee" | "transport" | "housing" | "bills" | "subscription" | "shopping" | "entertainment" | "health" | "school" | "fun" | "other";
+// Income isn't only commission — let users say what kind of extra income it is.
+export type IncomeCategory = "wage" | "tips" | "bonus" | "commission" | "refund" | "sale" | "gift" | "other";
+
+export interface Expense {
+  id: string;
+  title: string;
+  amount: number;
+  category: ExpenseCategory | IncomeCategory;
+  date: string; // YYYY-MM-DD
+  notes?: string;
+  recurring?: "none" | "weekly" | "biweekly" | "monthly" | "daily"; // daily covers coffee/lunch-type habits; biweekly covers paychecks
+  flow?: "income" | "expense"; // one-off income (+) or expense (−); default "expense"
+  essential?: boolean; // committed/needed (rent, transit) vs discretionary (coffee, fun)
+}
+
+export interface LifeArea {
+  key: Category;
+  label: string;
+  emoji: string;
+}
+
+export type GoalKind = "money" | "event";
+
+export type CoursePriority = "low" | "normal" | "high";
+export type CourseSourceType = "syllabus" | "rubric" | "schedule" | "readingList" | "manual";
+export type CourseItemType =
+  | "deadline"
+  | "exam"
+  | "quiz"
+  | "lecture"
+  | "lab"
+  | "officeHours"
+  | "reading"
+  | "topic"
+  | "grading";
+export type CourseItemStatus = "needsReview" | "approved" | "dismissed";
+
+/** Role a recurring class meeting plays within a course. lab/tutorial/etc. are
+ * subsets of the same course, never separate courses. */
+export type CourseComponent =
+  | "lecture"
+  | "lab"
+  | "tutorial"
+  | "seminar"
+  | "conference"
+  | "workshop"
+  | "exam"
+  | "other";
+
+export interface Course {
+  id: string;
+  code: string;
+  name: string;
+  term: string;
+  color: string;
+  priority: CoursePriority;
+  weeklyStudyHours: number;
+  instructor?: string;
+  location?: string;
+  autoCreated?: boolean; // derived from an imported schedule (vs. hand-created)
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CourseSource {
+  id: string;
+  courseId: string;
+  type: CourseSourceType;
+  title: string;
+  fileName?: string;
+  rawText?: string;
+  createdAt: number;
+}
+
+export interface CourseItem {
+  id: string;
+  courseId: string;
+  sourceId?: string;
+  type: CourseItemType;
+  title: string;
+  date?: string;
+  start?: string;
+  end?: string;
+  recurrence?: Recurrence;
+  notes?: string;
+  confidence: number;
+  status: CourseItemStatus;
+  createdEventIds?: string[];
+  createdAt: number;
+}
+
+export interface Goal {
+  id: string;
+  kind: GoalKind;
+  title: string;
+  emoji: string;
+  createdAt: number;
+  // money goals
+  targetAmount?: number;
+  savedAmount?: number;
+  deadline?: string; // YYYY-MM-DD
+  destination?: string; // e.g. "Cuba" — powers trip suggestions
+  // event / journey goals
+  startDate?: string; // YYYY-MM-DD — measure progress since this date
+  cadence?: "daily" | "weekly"; // optional habit cadence
+}
+
+export type MoneyPeriod = "weekly" | "biweekly" | "semimonthly" | "monthly";
+
+export interface ExtractedEvent extends Omit<SchedEvent, "id"> {
+  _selected?: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  pending?: boolean;
+  changeSetId?: string; // preview of changes applied by this message
+  upsell?: "plus" | "pro"; // show an upgrade card for this tier
+  upsellAbility?: string; // i18n key of the specific ability the user asked for
+}
+
+export interface AssistantAction {
+  type: "add" | "edit" | "delete" | "suggest";
+  event?: ExtractedEvent;
+  reason?: string;
+}
+
+export interface DiagnosisInsight {
+  icon: "alert" | "sleep" | "study" | "pay" | "commute" | "weather" | "ok";
+  text: string;
+  severity: "low" | "medium" | "high";
+}
+
+export interface Diagnosis {
+  headline: string;
+  summary: string;
+  insights: DiagnosisInsight[];
+}
+
+export interface Recommendation {
+  icon: "study" | "pay" | "sleep" | "commute" | "balance" | "focus" | "prep" | "weather";
+  title: string;
+  body: string;
+}
+
+export type LinkKind = "requires" | "related";
+
+/**
+ * A dependency between two events.
+ * For "requires": `dependentId` needs `prerequisiteId` done first
+ * (e.g. flight=dependent requires passport=prerequisite).
+ * For "related": the two are simply connected (order-agnostic).
+ */
+export interface EventLink {
+  id: string;
+  dependentId: string;
+  prerequisiteId: string;
+  kind: LinkKind;
+  reason?: string;
+  by: "ai" | "user";
+}
+
+export interface LinkSuggestion {
+  dependentId: string;
+  prerequisiteId: string;
+  kind: LinkKind;
+  reason: string;
+  confidence: number; // 0-1
+  by: "ai" | "heuristic";
+}
+
+// ── Batched, undoable changes (powers chat previews, game plans, check-ins)
+export type EventChange =
+  | { type: "add"; event: Omit<SchedEvent, "id"> }
+  | { type: "edit"; id: string; patch: Partial<SchedEvent> }
+  | { type: "delete"; id: string };
+
+export interface ChangeSet {
+  id: string;
+  ts: number;
+  label: string;
+  affectedDates: string[];
+  beforeByDate: Record<string, SchedEvent[]>; // immutable snapshot for preview
+  afterByDate: Record<string, SchedEvent[]>;
+  before: SchedEvent[]; // snapshots of edited/deleted (for undo)
+  addedIds: string[];
+  undone?: boolean;
+}
+
+export interface CheckInAnswers {
+  manageable: "good" | "tight" | "rough" | null;
+  commuteIssue: boolean;
+  doneIds: string[];
+  missedIds: string[];
+  rescheduleMissedTo?: string;
+  text?: string;
+}
+
+export interface CheckIn {
+  date: string; // YYYY-MM-DD the check-in is about
+  ts: number;
+  answers: CheckInAnswers;
+}
+
+export type BillingInterval = "monthly" | "yearly";
+
+export interface Subscription {
+  tier: "plus" | "pro";
+  interval: BillingInterval;
+  startedAt: number; // epoch ms
+  renewsAt: number; // epoch ms — next charge / period end
+  status: "active" | "cancelled"; // cancelled = active until renewsAt, then downgrades
+  cancelledAt?: number;
+  cancelReason?: string;
+}
+
+export interface NotifPrefs {
+  enabled: boolean;
+  eventReminders: boolean;
+  leadMinutes: number; // remind this many minutes before an event
+  importReminderOverrides?: Record<string, number | null>; // import label → minutes, null = off
+  dailyCheckin: boolean;
+  checkinHour: number; // 0-23
+  morningSummary: boolean;
+  summaryHour: number; // 0-23
+}

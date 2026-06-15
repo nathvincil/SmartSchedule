@@ -1,0 +1,20 @@
+# Keep the Cloud Build upload tiny — only what the Dockerfile needs.
+.git
+node_modules
+dist
+dist-server
+ios
+android
+src
+public
+*.png
+*.jpg
+*.jpeg
+.env
+.env.*
+vibecheck_global
+.claude
+.vscode
+vite.config.ts
+index.html
+capacitor.config.ts

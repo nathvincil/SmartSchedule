@@ -1,0 +1,92 @@
+{
+  "identifier" : "FASTI_LOCAL_STOREKIT",
+  "nonRenewingSubscriptions" : [],
+  "products" : [],
+  "settings" : {
+    "_applicationInternalID" : "6775918509",
+    "_developerTeamID" : "",
+    "_failTransactionsEnabled" : false,
+    "_lastSynchronizedDate" : 0,
+    "_locale" : "en_CA",
+    "_storefront" : "CAN",
+    "_storeKitErrors" : []
+  },
+  "subscriptionGroups" : [
+    {
+      "id" : "22129639",
+      "localizations" : [],
+      "name" : "Fasti Plans",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "6.99",
+          "familyShareable" : false,
+          "groupNumber" : 4,
+          "internalID" : "30000001",
+          "introductoryOffer" : null,
+          "localizations" : [
+            { "description" : "More imports, planner help, money tools, calendar & cloud sync.", "displayName" : "Fasti Plus (Monthly)", "locale" : "en_CA" }
+          ],
+          "productID" : "fasti_plus_monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Fasti Plus Monthly",
+          "subscriptionGroupID" : "22129639",
+          "type" : "RecurringSubscription"
+        },
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "59.99",
+          "familyShareable" : false,
+          "groupNumber" : 3,
+          "internalID" : "30000002",
+          "introductoryOffer" : null,
+          "localizations" : [
+            { "description" : "Everything in Plus, billed yearly — best value.", "displayName" : "Fasti Plus (Annual)", "locale" : "en_CA" }
+          ],
+          "productID" : "fasti_plus_yearly",
+          "recurringSubscriptionPeriod" : "P1Y",
+          "referenceName" : "Fasti Plus Yearly",
+          "subscriptionGroupID" : "22129639",
+          "type" : "RecurringSubscription"
+        },
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "13.99",
+          "familyShareable" : false,
+          "groupNumber" : 2,
+          "internalID" : "30000003",
+          "introductoryOffer" : null,
+          "localizations" : [
+            { "description" : "Everything in Plus, plus study game plans, more planner help, and all themes.", "displayName" : "Fasti Pro (Monthly)", "locale" : "en_CA" }
+          ],
+          "productID" : "fasti_pro_monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Fasti Pro Monthly",
+          "subscriptionGroupID" : "22129639",
+          "type" : "RecurringSubscription"
+        },
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "119.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "30000004",
+          "introductoryOffer" : null,
+          "localizations" : [
+            { "description" : "Everything in Pro, billed yearly — best value.", "displayName" : "Fasti Pro (Annual)", "locale" : "en_CA" }
+          ],
+          "productID" : "fasti_pro_yearly",
+          "recurringSubscriptionPeriod" : "P1Y",
+          "referenceName" : "Fasti Pro Yearly",
+          "subscriptionGroupID" : "22129639",
+          "type" : "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version" : { "major" : 3, "minor" : 0 }
+}

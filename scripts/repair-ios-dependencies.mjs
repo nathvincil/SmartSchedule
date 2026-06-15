@@ -1,0 +1,153 @@
+#!/usr/bin/env node
+
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { readdir, rename, rm, stat } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const iosAppDir = path.join(root, "ios", "App");
+const podsDir = path.join(iosAppDir, "Pods");
+const duplicateName = / \d+(?=(\.[^.]+)?$)/;
+
+const storeKitConfig = path.join(iosAppDir, "Fasti.storekit");
+const sharedScheme = path.join(iosAppDir, "App.xcodeproj", "xcshareddata", "xcschemes", "App.xcscheme");
+
+const canaryFiles = [
+  "Pods/AppAuth/Sources/AppAuthCore/OIDAuthStateChangeDelegate.h",
+  "Pods/AppAuth/Sources/AppAuthCore/OIDClientMetadataParameters.h",
+  "Pods/AppAuth/Sources/AppAuthCore/OIDScopes.h",
+  "Pods/AppAuth/Sources/AppAuthCore/OIDScopeUtilities.h",
+  "Pods/GoogleUtilities/GoogleUtilities/Common/GULLoggerCodes.h",
+  "Pods/RevenueCat/Sources/Networking/Caching/OfferingsCallback.swift",
+  "Pods/RevenueCat/Sources/Purchasing/SimulatedStore/SimulatedStoreTransaction.swift",
+  "Pods/GTMAppAuth/GTMAppAuth/Sources/AuthSessionDelegate.swift",
+  "Pods/GTMAppAuth/GTMAppAuth/Sources/AuthSessionStore.swift",
+  "Pods/FirebaseAppCheckInterop/FirebaseAppCheck/Interop/Public/FirebaseAppCheckInterop/FIRAppCheckTokenResultInterop.h",
+  "Pods/IONGeolocationLib/IONGeolocationLib.xcframework/Info.plist",
+];
+
+async function exists(target) {
+  try {
+    await stat(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isEmptyDir(target) {
+  try {
+    return (await readdir(target)).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+function canonicalName(name) {
+  return name.replace(duplicateName, "");
+}
+
+/** iCloud conflict copies look like "Foo 2.xcframework" while "Foo.xcframework" is empty. */
+async function healDuplicateEntries(dir) {
+  if (!(await exists(dir))) return 0;
+  let healed = 0;
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const fullPath = path.join(dir, entry.name);
+    if (!duplicateName.test(entry.name)) {
+      if (entry.isDirectory()) healed += await healDuplicateEntries(fullPath);
+      continue;
+    }
+
+    const targetName = canonicalName(entry.name);
+    const targetPath = path.join(dir, targetName);
+    const targetPresent = await exists(targetPath);
+    const targetEmpty = targetPresent && entry.isDirectory() && (await isEmptyDir(targetPath));
+
+    if (!targetPresent || targetEmpty) {
+      if (targetEmpty) await rm(targetPath, { recursive: true, force: true });
+      await rename(fullPath, targetPath);
+      console.log(`[repair:ios] restored ${path.relative(iosAppDir, targetPath)}`);
+      healed += 1;
+      if (entry.isDirectory()) healed += await healDuplicateEntries(targetPath);
+      continue;
+    }
+
+    await rm(fullPath, { recursive: true, force: true });
+    console.log(`[repair:ios] removed duplicate ${path.relative(iosAppDir, fullPath)}`);
+    healed += 1;
+  }
+  return healed;
+}
+
+function missingPods() {
+  return canaryFiles.filter((rel) => !existsSync(path.join(iosAppDir, rel)));
+}
+
+function runPodInstall({ clean = false } = {}) {
+  if (clean) {
+    console.log("[repair:ios] removing Pods for a clean reinstall");
+    spawnSync("rm", ["-rf", "Pods", "Podfile.lock"], { cwd: iosAppDir, stdio: "inherit" });
+  } else {
+    console.log("[repair:ios] reinstalling CocoaPods (missing pod files detected)");
+  }
+
+  const result = spawnSync("pod", ["install"], {
+    cwd: iosAppDir,
+    env: { ...process.env, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" },
+    stdio: "inherit",
+  });
+  if ((result.status ?? 1) !== 0) process.exit(result.status ?? 1);
+}
+
+async function ensureStoreKitScheme() {
+  const source = path.join(root, "ios", "Fasti.storekit");
+  if (!(await exists(storeKitConfig)) && (await exists(source))) {
+    const { cp } = await import("node:fs/promises");
+    await cp(source, storeKitConfig);
+    console.log("[repair:ios] copied Fasti.storekit into ios/App");
+  }
+  if (!(await exists(sharedScheme))) {
+    console.warn("[repair:ios] missing shared App.xcscheme — StoreKit config may not load; commit ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme");
+  } else if (!(await exists(storeKitConfig))) {
+    console.warn("[repair:ios] Fasti.storekit missing — RevenueCat offerings will fail in the simulator until StoreKit config is present");
+  }
+}
+
+async function main() {
+  await ensureStoreKitScheme();
+  const healed = await healDuplicateEntries(podsDir);
+  if (healed > 0) console.log(`[repair:ios] healed ${healed} iCloud conflict path(s)`);
+
+  const missing = missingPods();
+  if (missing.length === 0) {
+    console.log("[repair:ios] CocoaPods look intact");
+    return;
+  }
+
+  console.log(`[repair:ios] missing ${missing.length} pod file(s); likely iCloud eviction`);
+  for (const file of missing) console.log(`  - ${file}`);
+  runPodInstall();
+
+  let stillMissing = missingPods();
+  if (stillMissing.length > 0) {
+    runPodInstall({ clean: true });
+    stillMissing = missingPods();
+  }
+
+  if (stillMissing.length > 0) {
+    console.error("[repair:ios] pod install completed but files are still missing:");
+    for (const file of stillMissing) console.error(`  - ${file}`);
+    console.error("[repair:ios] keep the project on local disk (not iCloud) or download Pods before building.");
+    process.exit(1);
+  }
+
+  console.log("[repair:ios] CocoaPods repaired");
+}
+
+main().catch((error) => {
+  console.error("[repair:ios] failed:", error);
+  process.exit(1);
+});

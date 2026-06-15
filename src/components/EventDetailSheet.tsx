@@ -1,0 +1,231 @@
+import { useEffect, useState } from "react";
+import { Pencil, MapPin, Navigation, Clock, FileText, Repeat, Lock, Check, ListChecks } from "lucide-react";
+import dayjs from "dayjs";
+import { Sheet, PrimaryButton, Tap } from "./ui";
+import Paywall from "./Paywall";
+import MiniMap from "./MiniMap";
+import WeatherChip from "./WeatherChip";
+import DirectionsButton from "./DirectionsButton";
+import type { SchedEvent } from "../lib/types";
+import { CATEGORY_META } from "../lib/theme";
+import { fmtTime, durationH, fmtMins } from "../lib/date";
+import { geocode, placeUrl, openExternal, resolveProvider, liveDirections, type GeoPoint, type LiveCommute } from "../lib/maps";
+import { getCurrentLocation } from "../lib/permissions";
+import { distanceKm } from "../lib/commute";
+import { useStore } from "../lib/store";
+import { TIERS } from "../lib/tiers";
+import { haptics } from "../lib/haptics";
+import { useT } from "../lib/useT";
+
+/** Read-only summary card for an event. Edit opens the full editor. */
+export default function EventDetailSheet({
+  event: initialEvent,
+  onClose,
+  onEdit,
+}: {
+  event: SchedEvent | null;
+  onClose: () => void;
+  onEdit: (e: SchedEvent) => void;
+}) {
+  const t = useT();
+  const mapsProvider = useStore((s) => s.mapsProvider);
+  const goals = useStore((s) => s.goals);
+  const updateEvent = useStore((s) => s.updateEvent);
+  const tier = useStore((s) => s.tier);
+  const eventId = initialEvent?.id;
+  const storeEvent = useStore((s) => eventId ? s.events.find((e) => e.id === eventId) : null);
+  const tasks = storeEvent?.tasks || initialEvent?.tasks || [];
+  const event = initialEvent && storeEvent
+    ? { ...storeEvent, date: initialEvent.date, start: initialEvent.start, end: initialEvent.end, tasks }
+    : initialEvent ? { ...initialEvent, tasks } : null;
+  const hasLiveTraffic = TIERS[tier].limits.liveTraffic;
+  const [geo, setGeo] = useState<GeoPoint | null>(null);
+  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [dist, setDist] = useState<number | null>(null);
+  const [live, setLive] = useState<LiveCommute | null>(null);
+  const [paywall, setPaywall] = useState(false);
+
+  const open = !!event;
+  const loc = event?.location?.trim();
+
+  // Resolve the location near the user when possible. This prevents ambiguous
+  // place strings from jumping hundreds of km away.
+  useEffect(() => {
+    setGeo(null); setDist(null); setLive(null); setUserCoords(null);
+    if (!open || !loc) return;
+    let cancelled = false;
+    (async () => {
+      const me = await getCurrentLocation();
+      if (cancelled) return;
+      setUserCoords(me);
+      const g = await geocode(loc, me);
+      if (!cancelled) setGeo(g);
+    })();
+    return () => { cancelled = true; };
+  }, [open, loc]);
+
+  // Pro: distance + live traffic-aware ETA from the user's current location
+  useEffect(() => {
+    if (!open || !hasLiveTraffic || !geo || !userCoords) return;
+    let cancelled = false;
+    setLive(null);
+    setDist(distanceKm({ lat: userCoords.lat, lon: userCoords.lng }, { lat: geo.lat, lon: geo.lon }));
+    const destination = `${geo.lat},${geo.lon}`;
+    liveDirections(`${userCoords.lat},${userCoords.lng}`, destination, event?.commuteMethod || goals.commuteMethod || "car").then((l) => { if (!cancelled) setLive(l); });
+    return () => { cancelled = true; };
+  }, [open, hasLiveTraffic, geo, userCoords, event?.commuteMethod, goals.commuteMethod]);
+
+  if (!event) return <Sheet open={false} onClose={onClose} title=""><div /></Sheet>;
+
+  const m = CATEGORY_META[event.category] || CATEGORY_META.other;
+  const eventColor = event.color || m.color;
+  const target = resolveProvider(mapsProvider);
+  const when = dayjs(`${event.date}T${event.start}`);
+  // Distance from the user right now (all tiers) — drives the "you're already here" state.
+  const hereKm = userCoords && geo ? distanceKm({ lat: userCoords.lat, lon: userCoords.lng }, { lat: geo.lat, lon: geo.lon }) : null;
+  const alreadyHere = hereKm != null && hereKm < 0.16;
+  const dur = Math.round(durationH(event) * 10) / 10;
+  const recurs = event.recurrence && event.recurrence !== "none";
+  const mapDestination = geo ? `${geo.lat},${geo.lon}` : (loc || "");
+  const eventCommuteMethod = event.commuteMethod || goals.commuteMethod || "transit";
+
+  return (
+    <>
+      <Sheet open={open} onClose={onClose} title="">
+        <div className="space-y-4 pb-2">
+          {/* header */}
+          <div className="flex items-start gap-3">
+            <Tap haptic="selection" onClick={() => {
+              // For a recurring series, mark ONLY this occurrence done — write to the
+              // per-date set on the SERIES (event.id is the series id; event.date is the
+              // tapped occurrence). For non-recurring events keep the simple toggle.
+              if (recurs) {
+                const occurrence = event.date;
+                const series = storeEvent || event;
+                const current = new Set(series.doneDates || []);
+                if (current.has(occurrence)) current.delete(occurrence);
+                else current.add(occurrence);
+                updateEvent(event.id, { doneDates: [...current] });
+              } else {
+                updateEvent(event.id, { done: !event.done });
+              }
+            }}
+              className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 text-2xl relative"
+              style={{ background: event.done ? "color-mix(in srgb, #4ade80 18%, transparent)" : m.glow, border: `1px solid ${eventColor}55` }}>
+              {event.done ? <Check size={24} color="#4ade80" strokeWidth={3} /> : m.emoji}
+            </Tap>
+            <div className="min-w-0 flex-1">
+              <h2 className="text-[21px] font-bold leading-tight break-words" style={{ textDecoration: event.cancelled || event.done ? "line-through" : "none" }}>{event.title}</h2>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 text-[12.5px]" style={{ color: "var(--text-dim)" }}>
+                <span style={{ color: eventColor }}>{t(`area.${event.category}`)}</span>
+                {recurs && <span className="inline-flex items-center gap-1"><Repeat size={11} /> {t(`recur.${event.recurrence}`)}</span>}
+                {event.done && <span className="inline-flex items-center gap-1" style={{ color: "#4ade80" }}><Check size={11} /> Done</span>}
+              </div>
+            </div>
+          </div>
+
+          {/* attached photo */}
+          {event.image && (
+            <img src={event.image} alt="" className="w-full rounded-2xl object-cover max-h-56" style={{ border: "1px solid var(--card-border)" }} />
+          )}
+
+          {/* time */}
+          <div className="glass rounded-2xl p-3.5 flex items-center gap-3">
+            <Clock size={18} color="var(--accent-soft)" className="shrink-0" />
+            <div className="text-[14px]">
+              <div className="font-semibold">{when.format("ddd, MMM D")}</div>
+              <div style={{ color: "var(--text-dim)" }}>{fmtTime(event.start)} – {fmtTime(event.end)} · {dur}h</div>
+            </div>
+          </div>
+          <WeatherChip dateISO={event.date} time={event.start} location={event.location} eventTitle={event.title} variant="card" />
+
+          {/* location + minimap */}
+          {loc && (
+            <div className="glass rounded-2xl p-3.5 space-y-3">
+              <div className="flex items-start gap-3">
+                <MapPin size={18} color="var(--accent-soft)" className="shrink-0 mt-0.5" />
+                <div className="text-[14px] font-medium flex-1 min-w-0 break-words">{loc}</div>
+              </div>
+              {geo && (
+                <MiniMap location={loc} height={156} point={geo} near={userCoords} />
+              )}
+              {/* You're already here! */}
+              {alreadyHere ? (
+                <div className="flex items-center gap-2 text-[13.5px] font-semibold" style={{ color: "var(--accent-soft)" }}>
+                  <MapPin size={15} className="shrink-0" /> {t("detail.alreadyHere")}
+                </div>
+              ) : hasLiveTraffic ? (
+                (live || dist != null) && (
+                  <div className="space-y-1.5">
+                    {live && (
+                      <div className="flex items-center gap-2 text-[13.5px] font-semibold" style={{ color: live.delayMin > 0 ? "#ffb454" : "var(--accent-soft)" }}>
+                        <Navigation size={15} className="shrink-0" />
+                        <span>{fmtMins(live.liveMin)}{live.delayMin > 0 ? ` · +${fmtMins(live.delayMin)} ${t("detail.traffic")}` : ` · ${t("detail.clear")}`}</span>
+                      </div>
+                    )}
+                    {dist != null && (
+                      <div className="flex items-center gap-2 text-[12.5px]" style={{ color: "var(--text-dim)" }}>
+                        <MapPin size={13} className="shrink-0" /> {dist < 1 ? `${Math.round(dist * 1000)} m` : `${dist.toFixed(1)} km`} {t("detail.away")}
+                      </div>
+                    )}
+                  </div>
+                )
+              ) : (
+                <Tap haptic="light" onClick={() => { haptics.warning(); setPaywall(true); }} className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-[12.5px] font-semibold"
+                  style={{ background: "color-mix(in srgb, var(--accent) 12%, transparent)", color: "var(--accent-soft)" }}>
+                  <Lock size={13} /> {t("detail.proDistance")}
+                </Tap>
+              )}
+              <div className="flex flex-col min-[390px]:flex-row gap-2">
+                <DirectionsButton
+                  destination={mapDestination}
+                  origin={userCoords ? `${userCoords.lat},${userCoords.lng}` : undefined}
+                  method={eventCommuteMethod}
+                  onMethodChange={(method) => updateEvent(event.id, { commuteMethod: method })}
+                  className="min-w-0 flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-[13px] font-semibold"
+                  style={{ background: "var(--grad)", color: "#fff" }}
+                >
+                  <Navigation size={14} /> {t("detail.directions")}
+                </DirectionsButton>
+                <Tap haptic="light" onClick={() => openExternal(placeUrl(mapDestination, target))} className="min-w-0 px-3 py-2.5 rounded-xl text-[13px] font-semibold text-center" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
+                  <span className="block truncate">{t("detail.openMaps")}</span>
+                </Tap>
+              </div>
+            </div>
+          )}
+
+          {/* notes */}
+          {event.notes?.trim() && (
+            <div className="glass rounded-2xl p-3.5 flex items-start gap-3">
+              <FileText size={18} color="var(--accent-soft)" className="shrink-0 mt-0.5" />
+              <div className="text-[14px] whitespace-pre-wrap leading-relaxed">{event.notes}</div>
+            </div>
+          )}
+
+          {tasks.length > 0 && (
+            <div className="glass rounded-2xl p-3.5 space-y-2.5">
+              <div className="flex items-center gap-2 text-[13px] font-bold" style={{ color: "var(--accent-soft)" }}>
+                <ListChecks size={15} /> Tasks
+              </div>
+              {tasks.map((task) => (
+                <Tap key={task.id} haptic="selection" onClick={() => updateEvent(event.id, { tasks: tasks.map((t) => t.id === task.id ? { ...t, done: !t.done } : t) })}
+                  className="w-full flex items-center gap-2 rounded-xl p-2 text-left"
+                  style={{ background: "var(--fill)", border: "1px solid var(--card-border)", opacity: task.done ? 0.72 : 1 }}>
+                  <span className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0" style={{ background: task.done ? "var(--grad)" : "var(--fill-2)" }}>
+                    {task.done && <Check size={13} color="#fff" strokeWidth={3} />}
+                  </span>
+                  <span className="text-[13.5px] flex-1 min-w-0 truncate" style={{ textDecoration: task.done ? "line-through" : "none" }}>{task.text}</span>
+                </Tap>
+              ))}
+            </div>
+          )}
+
+          <PrimaryButton onClick={() => { haptics.impact("light"); onEdit(event); }}>
+            <span className="inline-flex items-center gap-2"><Pencil size={16} /> {t("detail.edit")}</span>
+          </PrimaryButton>
+        </div>
+      </Sheet>
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="pro" />
+    </>
+  );
+}

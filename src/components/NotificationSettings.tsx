@@ -1,0 +1,172 @@
+import { useState } from "react";
+import { motion } from "motion/react";
+import { Bell, BellRing, Moon, Sunrise, Send } from "lucide-react";
+import { useStore } from "../lib/store";
+import { notifPermission, sendTestNotification, buildPlan } from "../lib/notify";
+import { payImportLabelCounts } from "../lib/finance";
+import { Tap, spring } from "./ui";
+import { useT } from "../lib/useT";
+import { haptics } from "../lib/haptics";
+
+const LEAD_OPTIONS = [10, 15, 30, 60];
+const IMPORT_LEAD_OPTIONS: (number | null | undefined)[] = [undefined, null, 15, 30, 60];
+
+export default function NotificationSettings() {
+  const t = useT();
+  const prefs = useStore((s) => s.notifPrefs);
+  const setNotifPrefs = useStore((s) => s.setNotifPrefs);
+  const events = useStore((s) => s.events);
+  const goals = useStore((s) => s.goals);
+  const language = useStore((s) => s.language);
+  const [granted, setGranted] = useState<boolean | null>(null);
+
+  const planCount = buildPlan(events, goals, prefs, language).length;
+  const importGroups = payImportLabelCounts(events);
+  const setImportReminder = (label: string, value: number | null | undefined) => {
+    const next = { ...(prefs.importReminderOverrides || {}) };
+    if (value === undefined) delete next[label];
+    else next[label] = value;
+    setNotifPrefs({ importReminderOverrides: next });
+  };
+
+  const toggleMaster = async () => {
+    const next = !prefs.enabled;
+    if (next) {
+      const ok = await notifPermission();
+      setGranted(ok);
+    }
+    setNotifPrefs({ enabled: next });
+    haptics.impact("light");
+  };
+
+  return (
+    <div className="mb-6">
+      <div className="text-[12px] uppercase tracking-wide font-semibold mb-2.5 px-1" style={{ color: "var(--text-dim)" }}>{t("notif.title")}</div>
+      <div className="glass rounded-3xl p-4 space-y-1">
+        <Row icon={Bell} label={t("notif.enable")} sub={prefs.enabled ? t("notif.scheduled", { n: planCount }) : t("notif.off")}>
+          <Toggle on={prefs.enabled} onClick={toggleMaster} />
+        </Row>
+
+        {prefs.enabled && (
+          <>
+            <Divider />
+            <Row icon={BellRing} label={t("notif.eventReminders")}>
+              <Toggle on={prefs.eventReminders} onClick={() => { setNotifPrefs({ eventReminders: !prefs.eventReminders }); haptics.selection(); }} />
+            </Row>
+            {prefs.eventReminders && (
+              <div className="space-y-3 pb-2 pl-9">
+                <div className="flex gap-2">
+                  {LEAD_OPTIONS.map((m) => (
+                    <Tap key={m} haptic="selection" onClick={() => { setNotifPrefs({ leadMinutes: m }); haptics.selection(); }}
+                      className="flex-1 py-2 rounded-xl text-[12px] font-semibold"
+                      style={{ background: prefs.leadMinutes === m ? "var(--grad)" : "var(--fill)", color: prefs.leadMinutes === m ? "#fff" : "var(--text-dim)", border: `1px solid ${prefs.leadMinutes === m ? "transparent" : "var(--card-border)"}` }}>
+                      {t("notif.minBefore", { m })}
+                    </Tap>
+                  ))}
+                </div>
+                {importGroups.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("notif.importGroups")}</div>
+                    {importGroups.map((g) => (
+                      <ImportReminderRow
+                        key={g.label}
+                        label={g.label}
+                        value={prefs.importReminderOverrides?.[g.label]}
+                        onChange={(v) => setImportReminder(g.label, v)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <Divider />
+            <Row icon={Moon} label={t("notif.dailyCheckin")} sub={prefs.dailyCheckin ? t("notif.atHour", { h: fmtHour(prefs.checkinHour) }) : undefined}>
+              <Toggle on={prefs.dailyCheckin} onClick={() => { setNotifPrefs({ dailyCheckin: !prefs.dailyCheckin }); haptics.selection(); }} />
+            </Row>
+            {prefs.dailyCheckin && <HourPicker value={prefs.checkinHour} options={[18, 19, 20, 21, 22]} onChange={(h) => setNotifPrefs({ checkinHour: h })} />}
+
+            <Divider />
+            <Row icon={Sunrise} label={t("notif.morningSummary")} sub={prefs.morningSummary ? t("notif.atHour", { h: fmtHour(prefs.summaryHour) }) : undefined}>
+              <Toggle on={prefs.morningSummary} onClick={() => { setNotifPrefs({ morningSummary: !prefs.morningSummary }); haptics.selection(); }} />
+            </Row>
+            {prefs.morningSummary && <HourPicker value={prefs.summaryHour} options={[6, 7, 8, 9]} onChange={(h) => setNotifPrefs({ summaryHour: h })} />}
+
+            <Divider />
+            <Tap haptic="medium" onClick={async () => { const ok = await sendTestNotification(language); setGranted(ok); haptics.success(); }}
+              className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-[13px] font-semibold mt-1" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
+              <Send size={14} /> {t("notif.test")}
+            </Tap>
+            {granted === false && <div className="text-[11.5px] text-center pt-1" style={{ color: "#ffb454" }}>{t("notif.denied")}</div>}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ImportReminderRow({ label, value, onChange }: { label: string; value: number | null | undefined; onChange: (value: number | null | undefined) => void }) {
+  const t = useT();
+  return (
+    <div className="rounded-2xl p-2.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+      <div className="text-[12px] font-semibold truncate mb-2">{label}</div>
+      <div className="grid gap-1.5" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(58px, 1fr))" }}>
+        {IMPORT_LEAD_OPTIONS.map((m, i) => {
+          const active = value === m || (value === undefined && m === undefined);
+          const text = m === undefined ? t("notif.default") : m === null ? t("notif.off") : `${m}m`;
+          return (
+            <Tap key={i} haptic="selection" onClick={() => { onChange(m); haptics.selection(); }} className="py-1.5 rounded-lg text-[10.5px] font-semibold"
+              style={{ background: active ? "var(--grad)" : "var(--fill-2)", color: active ? "#fff" : "var(--text-dim)" }}>
+              {text}
+            </Tap>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function Row({ icon: Icon, label, sub, children }: { icon: typeof Bell; label: string; sub?: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center gap-3 py-2">
+      <Icon size={18} color="var(--accent-soft)" className="shrink-0" />
+      <div className="flex-1 min-w-0">
+        <div className="text-[14px] font-medium">{label}</div>
+        {sub && <div className="text-[11.5px]" style={{ color: "var(--text-dim)" }}>{sub}</div>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function Toggle({ on, onClick }: { on: boolean; onClick: () => void }) {
+  return (
+    <Tap haptic="none" onClick={onClick} className="shrink-0 rounded-full p-0.5" style={{ width: 46, height: 28, background: on ? "var(--grad)" : "var(--fill-2)" }}>
+      <motion.div className="rounded-full bg-white" style={{ width: 24, height: 24 }} animate={{ x: on ? 18 : 0 }} transition={spring} />
+    </Tap>
+  );
+}
+
+function Divider() {
+  return <div className="h-px" style={{ background: "var(--card-border)" }} />;
+}
+
+function HourPicker({ value, options, onChange }: { value: number; options: number[]; onChange: (h: number) => void }) {
+  return (
+    <div className="flex gap-2 pb-2 pl-9">
+      {options.map((h) => (
+        <Tap key={h} haptic="selection" onClick={() => { onChange(h); haptics.selection(); }}
+          className="flex-1 py-2 rounded-xl text-[12px] font-semibold"
+          style={{ background: value === h ? "var(--grad)" : "var(--fill)", color: value === h ? "#fff" : "var(--text-dim)", border: `1px solid ${value === h ? "transparent" : "var(--card-border)"}` }}>
+          {fmtHour(h)}
+        </Tap>
+      ))}
+    </div>
+  );
+}
+
+function fmtHour(h: number): string {
+  const ampm = h >= 12 ? "PM" : "AM";
+  const hh = h % 12 || 12;
+  return `${hh} ${ampm}`;
+}

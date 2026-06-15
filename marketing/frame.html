@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Fasti store frame</title>
+<link rel="stylesheet" href="marketing.css" />
+</head>
+<body>
+<div class="stage">
+  <div class="blob v"></div><div class="blob t"></div>
+  <div class="cap">
+    <div class="ey" id="ey"></div>
+    <h2 id="h2"></h2>
+  </div>
+  <div class="dev-wrap"><div class="dev"><div class="scr" id="scr"></div></div></div>
+  <div class="brandrow"><img src="../web/favicon.svg" alt="Fasti" /> Fasti</div>
+</div>
+
+<script>
+// 5 store scenes. ?n=1..5 selects one.
+var SCENES = [
+  { ey: "Your time + your money",
+    h2: 'Your whole week, <span class="g">in one place</span>',
+    scr: '<h3 class="t">Today <span class="pl">+</span></h3>'
+       + '<div class="ev s"><div class="et">Linear Algebra</div><div class="es">9:00 – 10:30 AM · School</div></div>'
+       + '<div class="ev c"><div class="et">Leave for campus</div><div class="es">Bus ~22min · 8:30 AM</div></div>'
+       + '<div class="ev w"><div class="et">Café shift</div><div class="es">1:00 – 6:00 PM · Work · $96</div></div>'
+       + '<div class="ev f"><div class="et">Gym</div><div class="es">7:00 – 8:00 PM · Fitness</div></div>'
+       + '<div class="ev h"><div class="et">Study: midterm prep</div><div class="es">8:30 – 9:30 PM</div></div>' },
+
+  { ey: "Snap it. Done.",
+    h2: 'Photograph a schedule —<br><span class="g">skip the typing</span>',
+    scr: '<h3 class="t">Import <span class="pl">⤓</span></h3>'
+       + '<div class="glasscard" style="text-align:center"><div style="font-size:5vh">📸</div>'
+       + '<div style="font-weight:700;font-size:2.6vh;margin-top:1vh">Reading your schedule…</div>'
+       + '<div class="mut" style="font-size:2vh;margin-top:.6vh">Found 6 classes across 5 days</div></div>'
+       + '<div class="ev s"><div class="et">CHEM 101 · Lecture</div><div class="es">Mon &amp; Wed · 11:00 AM</div></div>'
+       + '<div class="ev s"><div class="et">CHEM 101 · Lab</div><div class="es">Thu · 2:00 PM · Room B-204</div></div>'
+       + '<div class="ev w"><div class="et">Tutoring</div><div class="es">Fri · 4:00 PM</div></div>' },
+
+  { ey: "Never late again",
+    h2: 'Know exactly <span class="g">when to leave</span>',
+    scr: '<h3 class="t">Up next</h3>'
+       + '<div class="ev s"><div class="et">Linear Algebra</div><div class="es">9:00 AM · Pavillon Roger-Gaudry</div></div>'
+       + '<div class="glasscard"><div style="display:flex;align-items:center;gap:1.4vh"><div style="font-size:3.4vh">🚌</div>'
+       + '<div><div style="font-weight:700;font-size:2.5vh">Leave by 8:30 AM</div>'
+       + '<div class="mut" style="font-size:2vh">Bus ~22min · on time</div></div></div></div>'
+       + '<div class="rowline"><span class="spark">✦</span> Switch to bike (~14min)</div>'
+       + '<div class="ev f" style="margin-top:auto"><div class="et">Gym</div><div class="es">7:00 PM · 12min walk after work</div></div>' },
+
+  { ey: "Money that adds up",
+    h2: 'See what you earn —<br><span class="g">before</span> you earn it',
+    scr: '<h3 class="t">This week</h3>'
+       + '<div class="glasscard" style="display:flex;justify-content:space-around;text-align:center">'
+       + '<div><div style="font-size:3.2vh;font-weight:800;color:#4ade80">$384</div><div class="mut" style="font-size:1.8vh">Take-home</div></div>'
+       + '<div><div style="font-size:3.2vh;font-weight:800;color:#ff6b6b">$92</div><div class="mut" style="font-size:1.8vh">Spent</div></div>'
+       + '<div><div style="font-size:3.2vh;font-weight:800;color:#B9A7FF">$292</div><div class="mut" style="font-size:1.8vh">Net</div></div></div>'
+       + '<div class="ev w"><div class="et">Café · 3 shifts</div><div class="es">18h × $16/h</div></div>'
+       + '<div class="ev w"><div class="et">Tutoring</div><div class="es">+ $120 · Fri</div></div>'
+       + '<div class="ev f"><div class="et">Groceries</div><div class="es">− $54 · Wed</div></div>' },
+
+  { ey: "Built around you",
+    h2: 'Tailored to <span class="g">how you live</span>',
+    scr: '<h3 class="t">You</h3>'
+       + '<div class="glasscard" style="text-align:center"><div style="font-size:4.4vh">🎓💼</div>'
+       + '<div style="font-weight:700;font-size:2.5vh;margin-top:.8vh">Working student</div>'
+       + '<div class="mut" style="font-size:2vh;margin-top:.4vh">Fasti steers everything to fit you</div></div>'
+       + '<div class="rowline"><span class="spark">✦</span> Balance classes, shifts &amp; rest</div>'
+       + '<div class="rowline"><span class="spark">✦</span> Pay forecasts for every shift</div>'
+       + '<div class="rowline"><span class="spark">✦</span> Smarter prep before deadlines</div>'
+       + '<div class="pill" style="margin-top:2.4vh;align-self:center">Make it mine →</div>' },
+];
+
+var n = Math.max(1, Math.min(5, parseInt(new URLSearchParams(location.search).get("n") || "1", 10)));
+var s = SCENES[n - 1];
+document.getElementById("ey").innerHTML = s.ey;
+document.getElementById("h2").innerHTML = s.h2;
+document.getElementById("scr").innerHTML = s.scr;
+</script>
+</body>
+</html>

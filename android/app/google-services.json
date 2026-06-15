@@ -1,0 +1,178 @@
+{
+  "project_info": {
+    "project_number": "896231089376",
+    "project_id": "ai-studio-applet-webapp-b5618",
+    "storage_bucket": "ai-studio-applet-webapp-b5618.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:896231089376:android:1f0b0cf2f0c51337285c85",
+        "android_client_info": {
+          "package_name": "com.getfasti.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "896231089376-kbu7qoocgfc2m2ugvb9e64oh7spdp7gh.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCHfrKD90QsA11P-N5qJR9_2_PTipZ0imQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "896231089376-de1k9mpsaicokmge1htfa74g6p6fp5ar.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "896231089376-4jsh2404sfg1gnks39d3js0m2tq6j8qo.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.nathanael.vibechecktest"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:896231089376:android:8bf835fba824f2e9285c85",
+        "android_client_info": {
+          "package_name": "com.smartschedule.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "896231089376-o0athac1j890qfecu8rvm2hoe8emf18u.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.smartschedule.app",
+            "certificate_hash": "54262ccb2e9d6bc2c643f204328b7e795be1c1f0"
+          }
+        },
+        {
+          "client_id": "896231089376-kbu7qoocgfc2m2ugvb9e64oh7spdp7gh.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCHfrKD90QsA11P-N5qJR9_2_PTipZ0imQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "896231089376-de1k9mpsaicokmge1htfa74g6p6fp5ar.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "896231089376-4jsh2404sfg1gnks39d3js0m2tq6j8qo.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.nathanael.vibechecktest"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:896231089376:android:2c1bc3f59b1ad284285c85",
+        "android_client_info": {
+          "package_name": "com.vibecheck.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "896231089376-lghd48da01rmfb0pn7u5trgtrjvlsaal.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.vibecheck.app",
+            "certificate_hash": "54262ccb2e9d6bc2c643f204328b7e795be1c1f0"
+          }
+        },
+        {
+          "client_id": "896231089376-kbu7qoocgfc2m2ugvb9e64oh7spdp7gh.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCHfrKD90QsA11P-N5qJR9_2_PTipZ0imQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "896231089376-de1k9mpsaicokmge1htfa74g6p6fp5ar.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "896231089376-4jsh2404sfg1gnks39d3js0m2tq6j8qo.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.nathanael.vibechecktest"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:896231089376:android:5a475279d1dd0afa285c85",
+        "android_client_info": {
+          "package_name": "com.vibecheck.montreal"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "896231089376-snvt3d9utrvu0ams0cnjhlnls7suvaaa.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.vibecheck.montreal",
+            "certificate_hash": "54262ccb2e9d6bc2c643f204328b7e795be1c1f0"
+          }
+        },
+        {
+          "client_id": "896231089376-kbu7qoocgfc2m2ugvb9e64oh7spdp7gh.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCHfrKD90QsA11P-N5qJR9_2_PTipZ0imQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "896231089376-de1k9mpsaicokmge1htfa74g6p6fp5ar.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "896231089376-4jsh2404sfg1gnks39d3js0m2tq6j8qo.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.nathanael.vibechecktest"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
