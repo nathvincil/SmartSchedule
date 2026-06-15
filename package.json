@@ -15,6 +15,8 @@
     "calendar:test": "tsx scripts/calendar-sync-self-test.ts",
     "cloud:test": "tsx scripts/cloud-sync-self-test.ts",
     "course:test": "tsx scripts/course-import-self-test.ts",
+    "test": "npm run money:test && npm run calendar:test && npm run cloud:test && npm run course:test && npm run ai:test",
+    "verify": "npm run lint && npm run test",
     "clean:generated": "node scripts/clean-capacitor-generated.mjs",
     "clean:reset": "node scripts/clean-capacitor-generated.mjs --reset-web",
     "clean:native": "node scripts/clean-capacitor-generated.mjs --reset-native",

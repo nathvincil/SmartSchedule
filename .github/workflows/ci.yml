@@ -1,0 +1,27 @@
+name: CI
+
+# Typecheck + the self-test suites on every push and PR, so a bad merge/restore that
+# reverts a fix (it has happened) fails here instead of shipping silently.
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run lint
+
+      - name: Self-tests (money, calendar, cloud, course, ai)
+        run: npm run test
