@@ -115,6 +115,9 @@ export default function App() {
   const [storeHydrated, setStoreHydrated] = useState(() => useStore.persist.hasHydrated());
   const [tab, setTab] = useState<Tab>("home");
   const [calendarDate, setCalendarDate] = useState(todayISO());
+  // Set when a night-before notification is tapped → jump Home to that day. The nonce lets
+  // repeated taps on the same date re-trigger the jump.
+  const [dayJump, setDayJump] = useState<{ date: string; n: number } | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
@@ -238,6 +241,43 @@ export default function App() {
       } catch { /* web, or @capacitor/app not installed */ }
     })();
     return () => { disposed = true; remove?.(); };
+  }, []);
+
+  // Deep links — e.g. the home-screen widget opens fasti://planner to jump into the planner chat.
+  useEffect(() => {
+    let remove: (() => void) | null = null;
+    let disposed = false;
+    const route = (url?: string | null) => {
+      if (!url) return;
+      const u = url.toLowerCase();
+      if (u.includes("planner") || u.includes("assistant")) setTab("assistant");
+      else if (u.includes("calendar")) setTab("calendar");
+      else if (u.includes("import")) setTab("import");
+      else setTab("home");
+    };
+    (async () => {
+      try {
+        const { App: CapApp } = await import("@capacitor/app");
+        const launch = await CapApp.getLaunchUrl();
+        route(launch?.url);
+        const sub = await CapApp.addListener("appUrlOpen", (event) => route(event.url));
+        if (disposed) sub.remove();
+        else remove = () => sub.remove();
+      } catch { /* web, or @capacitor/app not installed */ }
+    })();
+    return () => { disposed = true; remove?.(); };
+  }, []);
+
+  // A tapped night-before reminder asks to open a specific day on Home.
+  useEffect(() => {
+    const onOpenDay = (event: Event) => {
+      const date = (event as CustomEvent<{ date?: string }>).detail?.date;
+      if (!date) return;
+      setTab("home");
+      setDayJump((prev) => ({ date, n: (prev?.n ?? 0) + 1 }));
+    };
+    window.addEventListener("fasti-open-day", onOpenDay);
+    return () => window.removeEventListener("fasti-open-day", onOpenDay);
   }, []);
 
   const quickAddDate = tab === "calendar" ? calendarDate : todayISO();
@@ -370,7 +410,7 @@ export default function App() {
               >
                 <ErrorBoundary label="main">
                   <div key={tab}>
-                    {tab === "home" && <HomeScreen onNavigate={setTab} />}
+                    {tab === "home" && <HomeScreen onNavigate={setTab} openDay={dayJump} />}
                     {tab === "calendar" && <CalendarScreen onSelectedDateChange={setCalendarDate} />}
                     {tab === "courses" && <CourseHubScreen />}
                     {tab === "money" && <MoneyScreen />}

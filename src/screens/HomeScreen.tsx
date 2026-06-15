@@ -33,6 +33,7 @@ import FeatureInfoPrompt from "../components/FeatureInfoPrompt";
 import WeatherChip from "../components/WeatherChip";
 import { useT } from "../lib/useT";
 import { todayISO } from "../lib/date";
+import { forgettability, PREDAY_REMINDER_THRESHOLD } from "../lib/reminderScore";
 import { haptics } from "../lib/haptics";
 import { projectWealth, summarizeMoney } from "../lib/finance";
 import { upcomingPaydays, debtSummary, affordability, moneyHealth, classifyRecurring, canAfford } from "../lib/pay";
@@ -100,7 +101,7 @@ function writeAiCache<T>(key: string, value: T) {
   }
 }
 
-export default function HomeScreen({ onNavigate }: { onNavigate?: (t: any) => void; insights?: boolean }) {
+export default function HomeScreen({ onNavigate, openDay }: { onNavigate?: (t: any) => void; insights?: boolean; openDay?: { date: string; n: number } | null }) {
   const t = useT();
   const events = useStore((s) => s.events);
   const expenses = useStore((s) => s.expenses);
@@ -147,6 +148,12 @@ export default function HomeScreen({ onNavigate }: { onNavigate?: (t: any) => vo
   useEffect(() => {
     useStore.getState().touchRetentionDay();
   }, []);
+
+  // A tapped night-before reminder hands us a date → open that day's detail sheet.
+  useEffect(() => {
+    if (openDay?.date) setDayDetail(openDay.date);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openDay?.n]);
 
   const focusDay = useMemo(() => dayjs().add(view === "today" ? periodOffset : 0, "day"), [view, periodOffset]);
   const weekAnchor = useMemo(() => dayjs().add(view === "week" ? periodOffset : 0, "week").startOf("week"), [view, periodOffset]);
@@ -267,7 +274,8 @@ export default function HomeScreen({ onNavigate }: { onNavigate?: (t: any) => vo
   // ride in the header bar above (the way Apple/Google calendars surface them).
   const focusDayTimed = useMemo(() => focusDayEvents.filter(isTimedEvent), [focusDayEvents]);
   const focusDayHeader = useMemo(() => focusDayEvents.filter((e) => !isTimedEvent(e) && !e.cancelled), [focusDayEvents]);
-  const focusLoad = useMemo(() => focusDayEvents.filter((e) => !e.cancelled).reduce((h, e) => h + durationH(e), 0), [focusDayEvents]);
+  // All-day events / reminders aren't timeline blocks, so they don't add to the day's load.
+  const focusLoad = useMemo(() => focusDayEvents.filter((e) => !e.cancelled && !e.allDay && !e.reminder).reduce((h, e) => h + durationH(e), 0), [focusDayEvents]);
 
   const periodLabel = () => {
     if (view === "week") {
@@ -333,6 +341,16 @@ export default function HomeScreen({ onNavigate }: { onNavigate?: (t: any) => vo
       haptics.success();
     }
   }, [events, markRetentionAction, onNavigate, tryAdd]);
+
+  // Tapping a conflict card's message (not its Fix button) jumps to where the clash is, so the
+  // user can see the two events in context. The Fix button still opens the resolver via onAction.
+  const locateRetentionAction = useCallback((action: FirstWeekAction) => {
+    if (!action.target?.date) return;
+    haptics.selection();
+    setView("week");
+    setPeriodOffset(0);
+    setDayDetail(action.target.date);
+  }, []);
 
   useEffect(() => {
     const handler = (event: Event) => {
@@ -464,7 +482,7 @@ export default function HomeScreen({ onNavigate }: { onNavigate?: (t: any) => vo
               isToday ? (
                 <MotionStack className="space-y-4">
                   <DailyHeader events={events} />
-                  <FirstWeekLoopCard loop={firstWeekLoop} onAction={runRetentionAction} onDismiss={dismissRetentionAction} />
+                  <FirstWeekLoopCard loop={firstWeekLoop} onAction={runRetentionAction} onDismiss={dismissRetentionAction} onLocate={locateRetentionAction} />
                   {!notifPrefs.enabled && !reminderPromptDismissed && events.length > 0 && (
                     <SmartReminderPrompt
                       onEnable={async () => {
@@ -505,7 +523,7 @@ export default function HomeScreen({ onNavigate }: { onNavigate?: (t: any) => vo
               )
             ) : (
               <MotionStack className="space-y-4">
-                {periodOffset === 0 && <FirstWeekLoopCard loop={firstWeekLoop} onAction={runRetentionAction} onDismiss={dismissRetentionAction} compact />}
+                {periodOffset === 0 && <FirstWeekLoopCard loop={firstWeekLoop} onAction={runRetentionAction} onDismiss={dismissRetentionAction} onLocate={locateRetentionAction} compact />}
                 <div className="glass rounded-3xl p-5 grid grid-cols-3 gap-2">
                   <Stat label={t("home.studyNeeded")} value={metrics.requiredStudy} suffix="h" color="var(--accent-soft)" />
                   <Stat label={t("home.workHours")} value={metrics.workHours} suffix="h" color="#18e0c8" />
@@ -580,11 +598,13 @@ function FirstWeekLoopCard({
   loop,
   onAction,
   onDismiss,
+  onLocate,
   compact = false,
 }: {
   loop: FirstWeekLoop;
   onAction: (action: FirstWeekAction) => void;
   onDismiss: (id: string) => void;
+  onLocate?: (action: FirstWeekAction) => void;
   compact?: boolean;
 }) {
   const main = loop.actions[0];
@@ -682,10 +702,18 @@ function FirstWeekLoopCard({
             <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: `color-mix(in srgb, ${main.accent} 20%, transparent)` }}>
               <RetentionIcon action={main} />
             </div>
-            <div className="flex-1 min-w-0">
-              <div className="text-[14px] font-bold leading-snug">{main.title}</div>
-              <div className="text-[12.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{main.body}</div>
-            </div>
+            {onLocate && main.intent === "fixConflict" ? (
+              <Tap haptic="light" onClick={() => onLocate(main)} className="flex-1 min-w-0 text-left">
+                <div className="text-[14px] font-bold leading-snug">{main.title}</div>
+                <div className="text-[12.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{main.body}</div>
+                <div className="text-[11px] font-bold mt-1 flex items-center gap-0.5" style={{ color: main.accent }}>Show me <ChevronRight size={12} /></div>
+              </Tap>
+            ) : (
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] font-bold leading-snug">{main.title}</div>
+                <div className="text-[12.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{main.body}</div>
+              </div>
+            )}
             <Tap haptic="light" onClick={() => onDismiss(main.id)} className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>
               <X size={13} />
             </Tap>
@@ -1584,6 +1612,35 @@ function AllDayReminderBar({ items, onOpen }: { items: SchedEvent[]; onOpen: (e:
   );
 }
 
+/** ⚡ / ⭐ marker for an event's user-set priority (null for normal). Plain emoji, no icons. */
+function priorityMark(e: SchedEvent): string | null {
+  if (e.priority === "urgent") return "⚡";
+  if (e.priority === "important") return "⭐";
+  return null;
+}
+
+/** Tag chips + (for future days) an "easy to forget" hint, shown under an event's title. */
+function EventMetaLine({ event, dayEvents }: { event: SchedEvent; dayEvents: SchedEvent[] }) {
+  const t = useT();
+  const tags = (event.tags || []).slice(0, 3);
+  // Only flag forgettable events that are still ahead — no point nagging about today/the past.
+  const isFuture = event.date > todayISO();
+  const easyToForget = isFuture && !event.done && !event.cancelled && forgettability(event, dayEvents).score >= PREDAY_REMINDER_THRESHOLD;
+  if (!tags.length && !easyToForget) return null;
+  return (
+    <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+      {easyToForget && (
+        <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold" style={{ color: "#ffb454" }}>
+          <Bell size={10} /> {t("home.easyToForget")}
+        </span>
+      )}
+      {tags.map((tag) => (
+        <span key={tag} className="text-[10.5px] font-semibold px-1.5 py-0.5 rounded-full" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>#{tag}</span>
+      ))}
+    </div>
+  );
+}
+
 function TodayList({ events, onEdit, onInsert, onFix }: { events: SchedEvent[]; onEdit?: (e: SchedEvent) => void; onInsert?: (prev?: SchedEvent, next?: SchedEvent) => void; onFix?: (first: SchedEvent, second: SchedEvent) => void }) {
   const t = useT();
   if (events.length === 0) return <div className="glass rounded-3xl p-6 text-center text-[13px]" style={{ color: "var(--text-dim)" }}>{t("cal.nothing")}</div>;
@@ -1609,11 +1666,17 @@ function TodayList({ events, onEdit, onInsert, onFix }: { events: SchedEvent[]; 
           className="w-full text-left glass rounded-2xl p-3.5 flex items-center gap-3"
           style={{ opacity: e.cancelled ? 0.5 : e.done ? 0.72 : 1, ...(overlapping ? { background: "var(--fill-2)", boxShadow: "0 10px 28px -12px rgba(0,0,0,0.7)", borderLeft: "3px solid #ffb454" } : {}) }}>
           <div className="w-1 self-stretch rounded-full" style={{ background: eventColor }} />
-          <span className="text-base">{m.emoji}</span>
-          <span className="flex-1 font-medium truncate text-[14px]" style={{ textDecoration: e.cancelled || e.done ? "line-through" : "none" }}>{e.title}</span>
+          <span className="text-base self-start mt-0.5">{m.emoji}</span>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-1.5">
+              {priorityMark(e) && <span className="text-[13px] shrink-0">{priorityMark(e)}</span>}
+              <span className="font-medium truncate text-[14px]" style={{ textDecoration: e.cancelled || e.done ? "line-through" : "none" }}>{e.title}</span>
+            </div>
+            <EventMetaLine event={e} dayEvents={events} />
+          </div>
           <WeatherChip dateISO={e.date} time={e.start} location={e.location} eventTitle={e.title} variant="mini" interactive={false} />
-          <span className="text-[12px] tabular-nums shrink-0" style={{ color: "var(--text-dim)" }}>{fmtTime(e.start)}–{fmtTime(e.end)}</span>
-          {onEdit && <ChevronRight size={15} color="var(--text-dim)" className="shrink-0" />}
+          <span className="text-[12px] tabular-nums shrink-0 self-start mt-0.5" style={{ color: "var(--text-dim)" }}>{fmtTime(e.start)}–{fmtTime(e.end)}</span>
+          {onEdit && <ChevronRight size={15} color="var(--text-dim)" className="shrink-0 self-start mt-0.5" />}
         </Tap>
       </motion.div>
     );
@@ -1679,7 +1742,7 @@ function DayDetailSheet({ date, onClose, onEditEvent }: { date: string | null; o
       .sort((a, b) => compareEventTimes(a.start, b.start));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [events, date]);
-  const load = dayEvents.filter((e) => !e.cancelled).reduce((h, e) => h + durationH(e), 0);
+  const load = dayEvents.filter((e) => !e.cancelled && !e.allDay && !e.reminder).reduce((h, e) => h + durationH(e), 0);
   const busy = load >= 10;
 
   return (
@@ -1705,8 +1768,9 @@ function DayDetailSheet({ date, onClose, onEditEvent }: { date: string | null; o
                 <div key={e.id} className="glass rounded-2xl p-3 flex items-center gap-3" style={{ opacity: e.cancelled ? 0.5 : e.done ? 0.72 : 1 }}>
                   <div className="w-1 self-stretch rounded-full" style={{ background: eventColor }} />
                   <Tap haptic="light" onClick={() => onEditEvent(e)} className="flex-1 min-w-0 text-left">
-                    <div className="font-semibold text-[14px] truncate" style={{ textDecoration: e.cancelled || e.done ? "line-through" : "none" }}>{m.emoji} {e.title}</div>
+                    <div className="font-semibold text-[14px] truncate" style={{ textDecoration: e.cancelled || e.done ? "line-through" : "none" }}>{priorityMark(e) ? `${priorityMark(e)} ` : ""}{m.emoji} {e.title}</div>
                     <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{fmtTime(e.start)}–{fmtTime(e.end)} · {Math.round(durationH(e) * 10) / 10}h{e.location ? ` · ${e.location}` : ""}</div>
+                    <EventMetaLine event={e} dayEvents={dayEvents} />
                   </Tap>
                   <Tap haptic="medium" onClick={() => { updateEvent(e.id, { cancelled: !e.cancelled }); haptics.impact("light"); }}
                     className="px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold shrink-0"

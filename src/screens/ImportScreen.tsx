@@ -17,7 +17,7 @@ import type { Category, Recurrence, SchedEvent } from "../lib/types";
 
 const IMPORT_CATS = Object.keys(CATEGORY_META) as Category[];
 const IMPORT_REMINDERS: (number | null | undefined)[] = [undefined, null, 10, 15, 30, 60];
-const IMPORT_RECURRENCES: Recurrence[] = ["none", "daily", "weekly", "biweekly", "monthly"];
+const IMPORT_RECURRENCES: Recurrence[] = ["none", "daily", "weekly", "biweekly", "monthly", "yearly"];
 
 function recurrenceEndForImport(dateISO: string, category: Category, recurrence?: Recurrence, kind?: ImportKind): string | undefined {
   if (category !== "school" || kind !== "schedule" || !recurrence || recurrence === "none") return undefined;
