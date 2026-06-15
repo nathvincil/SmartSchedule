@@ -126,8 +126,17 @@ export default function EventDetailSheet({
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 text-[12.5px]" style={{ color: "var(--text-dim)" }}>
                 <span style={{ color: eventColor }}>{t(`area.${event.category}`)}</span>
                 {recurs && <span className="inline-flex items-center gap-1"><Repeat size={11} /> {t(`recur.${event.recurrence}`)}</span>}
+                {event.priority === "urgent" && <span className="font-semibold" style={{ color: "#ff6b6b" }}>{t("editor.priorityUrgent")}</span>}
+                {event.priority === "important" && <span className="font-semibold" style={{ color: "#ffb454" }}>{t("editor.priorityImportant")}</span>}
                 {event.done && <span className="inline-flex items-center gap-1" style={{ color: "#4ade80" }}><Check size={11} /> Done</span>}
               </div>
+              {event.tags && event.tags.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
+                  {event.tags.map((tag) => (
+                    <span key={tag} className="px-2 py-0.5 rounded-full text-[11px] font-semibold" style={{ background: "var(--fill)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}>#{tag}</span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
