@@ -5,6 +5,7 @@ import {
   expandMoneyEntries,
   grossPayForEvent,
   isPayEvent,
+  payImportLabelCounts,
   projectWealth,
   summarizeMoney,
 } from "../src/lib/finance";
@@ -68,6 +69,11 @@ assert.deepEqual(
   ["2026-02-28"],
   "monthly entries on the 31st should land on the last day of shorter months",
 );
+assert.deepEqual(
+  expandMoneyEntries([expense({ id: "daily", date: "2026-06-16", recurring: "daily" })], date("2026-06-14"), date("2026-06-18")).map((e) => e.date),
+  ["2026-06-16", "2026-06-17", "2026-06-18"],
+  "daily entries should start on their real first date and then repeat every day",
+);
 
 const juneMoney = periodMoney(
   [],
@@ -98,14 +104,26 @@ const allDayShift = event({ id: "all-day", allDay: true, start: "00:00", end: "2
 const reminderShift = event({ id: "reminder", reminder: true, start: "12:00", end: "12:00" });
 assert.equal(isPayEvent(allDayShift, baseProfile), false, "all-day items should not count as paid shifts");
 assert.equal(grossPayForEvent(reminderShift, 20, baseProfile), 0, "reminders should not earn shift pay");
+assert.deepEqual(
+  payImportLabelCounts([
+    event({ id: "source-reminder", importLabel: "Cafe Import", reminder: true, category: "work" }),
+    event({ id: "source-all-day", importLabel: "Cafe Import", allDay: true, category: "work" }),
+    event({ id: "source-shift-a", importLabel: " Cafe Import ", category: "work" }),
+    event({ id: "source-shift-b", importLabel: "cafe import", category: "work" }),
+  ]),
+  [{ label: "Cafe Import", category: "work", count: 2 }],
+  "pay source labels should ignore reminders/all-day items and merge harmless label casing/spacing",
+);
 
 const inactiveProfile: InvestmentProfile = {
   ...baseProfile,
   workProfiles: [{ id: "job-1", name: "Cafe", color: "#5b8cff", wage: 20, sourceLabels: ["Cafe Import"], active: false }],
 };
 const importedShift = event({ id: "imported", category: "other", importLabel: "Cafe Import", start: "10:00", end: "12:00" });
+const spacedImportedShift = event({ id: "imported-spaced", category: "other", importLabel: " cafe import ", start: "10:00", end: "12:00" });
 assert.equal(isPayEvent(importedShift, inactiveProfile), false, "inactive imported jobs should not count as pay");
 assert.equal(grossPayForEvent(importedShift, 15, inactiveProfile), 0, "inactive jobs should have zero gross pay");
+assert.equal(isPayEvent(spacedImportedShift, inactiveProfile), false, "inactive imported jobs should still win over legacy labels after label normalization");
 
 const activeProfile: InvestmentProfile = {
   ...baseProfile,
@@ -113,6 +131,7 @@ const activeProfile: InvestmentProfile = {
 };
 assert.equal(isPayEvent(importedShift, activeProfile), true, "active imported jobs should count as pay");
 assert.equal(grossPayForEvent(importedShift, 15, activeProfile), 40, "job wage should override fallback wage");
+assert.equal(grossPayForEvent(spacedImportedShift, 15, activeProfile), 40, "source labels should match imported shifts despite harmless whitespace/case differences");
 
 const actualShift = event({
   id: "actual",
@@ -153,6 +172,48 @@ const paydays = upcomingPaydays(
 assert.equal(paydays.length, 2, "upcoming paydays should honor the requested count");
 assert.equal(paydays[0].date, "2026-06-30", "monthly payday day 31 should clamp to month end");
 assert.equal(paydays[0].gross, 200, "payday gross should include shifts in its work period");
+
+const laggedMonthly = upcomingPaydays(
+  { enabled: true, frequency: "monthly", anchorDate: "2026-06-30", semiDays: [15, 31], monthlyDay: 31, lagDays: 14 },
+  [
+    event({ id: "before-window", date: "2026-05-17", start: "09:00", end: "13:00" }),
+    event({ id: "window-start", date: "2026-05-18", start: "09:00", end: "13:00" }),
+    event({ id: "window-end", date: "2026-06-16", start: "09:00", end: "13:00" }),
+    event({ id: "after-window", date: "2026-06-17", start: "09:00", end: "13:00" }),
+  ],
+  25,
+  baseProfile,
+  1,
+  date("2026-06-01"),
+);
+assert.equal(laggedMonthly[0].periodStart, "2026-05-18", "lagged monthly periods should begin the day after the previous lagged period ended");
+assert.equal(laggedMonthly[0].periodEnd, "2026-06-16", "lagged monthly periods should end payDelay days before payday");
+assert.equal(laggedMonthly[0].gross, 200, "lagged monthly periods should not drop shifts in the cross-month gap");
+
+const laggedSemi = upcomingPaydays(
+  { enabled: true, frequency: "semimonthly", anchorDate: "2026-06-15", semiDays: [15, 31], monthlyDay: 31, lagDays: 7 },
+  [],
+  25,
+  baseProfile,
+  2,
+  date("2026-06-01"),
+);
+assert.equal(laggedSemi[0].periodEnd, "2026-06-08", "semimonthly pay delay should move the period end before payday");
+assert.equal(laggedSemi[1].periodStart, "2026-06-09", "semimonthly periods should be contiguous even with a pay delay");
+
+const duplicateClampedSemi = upcomingPaydays(
+  { enabled: true, frequency: "semimonthly", anchorDate: "2026-02-01", semiDays: [30, 31], monthlyDay: 31, lagDays: 0 },
+  [],
+  25,
+  baseProfile,
+  3,
+  date("2026-02-01"),
+);
+assert.deepEqual(
+  duplicateClampedSemi.map((p) => p.date),
+  ["2026-02-28", "2026-03-30", "2026-03-31"],
+  "semimonthly days that both clamp to month-end should produce only one payday",
+);
 
 const debts = debtSummary([
   debt({ id: "bad-balance", balance: -250, apr: -10, monthlyBudget: Number.NaN }),

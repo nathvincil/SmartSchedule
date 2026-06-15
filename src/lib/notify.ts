@@ -7,8 +7,10 @@ import type { FirstWeekAction } from "./retention";
 import { getWeatherDay, weatherAdvice, weatherHour } from "./weather";
 import { launchGreeting, launchSubtext } from "./launchGreeting";
 import { forgettability, PREDAY_REMINDER_THRESHOLD, startOfDayMinutes } from "./reminderScore";
+import { requestNotifications } from "./permissions";
 
 const native = Capacitor?.isNativePlatform?.() ?? false;
+const SYNC_NOTIFICATION_IDS_KEY = "fasti:syncNotificationIds:v1";
 
 let _mod: typeof import("@capacitor/local-notifications") | null = null;
 async function mod() {
@@ -18,31 +20,7 @@ async function mod() {
 }
 
 export async function notifPermission(): Promise<boolean> {
-  const m = await mod();
-  if (!m) {
-    // web fallback — best-effort
-    try {
-      if (typeof Notification !== "undefined") {
-        const p = await Notification.requestPermission();
-        return p === "granted";
-      }
-    } catch {
-      /* noop */
-    }
-    return false;
-  }
-  const { LocalNotifications } = m;
-  let perm = await LocalNotifications.checkPermissions();
-  if (perm.display !== "granted") perm = await LocalNotifications.requestPermissions();
-  if (perm.display === "granted" && Capacitor.getPlatform() === "android") {
-    try {
-      const exact = await LocalNotifications.checkExactNotificationSetting();
-      if (exact.exact_alarm === "denied") await LocalNotifications.changeExactNotificationSetting();
-    } catch {
-      /* exact-alarm APIs unavailable on this build */
-    }
-  }
-  return perm.display === "granted";
+  return (await requestNotifications()) === "granted";
 }
 
 export interface PlannedNotification {
@@ -262,8 +240,11 @@ export async function syncNotifications(
   const { LocalNotifications } = m;
   try {
     const pending = await LocalNotifications.getPending();
-    if (pending.notifications.length) {
-      await LocalNotifications.cancel({ notifications: pending.notifications.map((n) => ({ id: n.id })) });
+    const planIds = new Set(plan.map((p) => p.id));
+    const registryIds = readSyncNotificationIds();
+    const syncOwned = pending.notifications.filter((n) => isOwnedSyncNotification(n, planIds, registryIds));
+    if (syncOwned.length) {
+      await LocalNotifications.cancel({ notifications: syncOwned.map((n) => ({ id: n.id })) });
     }
     if (plan.length) {
       if (plan.some((p) => p.actionTypeId?.startsWith("fasti-retention"))) {
@@ -300,9 +281,12 @@ export async function syncNotifications(
           largeBody: p.largeBody,
           actionTypeId: p.actionTypeId,
           schedule: { at: p.at },
-          extra: p.extra,
+          extra: { ...(p.extra || {}), fastiSync: true },
         })),
       });
+      writeSyncNotificationIds(plan.map((p) => p.id));
+    } else {
+      writeSyncNotificationIds([]);
     }
   } catch (err) {
     console.warn("[notify] schedule failed", err);
@@ -347,6 +331,7 @@ export async function buildWeatherPlan(
   const out: PlannedNotification[] = [];
 
   for (const e of upcoming) {
+    if (!e.location?.trim()) continue;
     const day = await getWeatherDay(e.date, { location: e.location });
     if (!day) continue;
     const hour = weatherHour(day, e.start);
@@ -400,6 +385,7 @@ export function buildRetentionNotificationPlan(actions: FirstWeekAction[]): Plan
 }
 
 export async function sendTestNotification(lang = "en"): Promise<boolean> {
+  if (!(await notifPermission())) return false;
   const m = await mod();
   if (!m) {
     try {
@@ -414,7 +400,7 @@ export async function sendTestNotification(lang = "en"): Promise<boolean> {
   }
   try {
     await m.LocalNotifications.schedule({
-      notifications: [{ id: 999999, title: "Fasti", body: strings(lang).test, schedule: { at: new Date(Date.now() + 4000) } }],
+      notifications: [{ id: 999999, title: "Fasti", body: strings(lang).test, schedule: { at: new Date(Date.now() + 4000) }, extra: { kind: "test" } }],
     });
     return true;
   } catch {
@@ -451,6 +437,36 @@ export async function sendImportDoneNotification(label: string, ok: boolean): Pr
   } catch {
     return false;
   }
+}
+
+function readSyncNotificationIds(): Set<number> {
+  try {
+    if (typeof localStorage === "undefined") return new Set();
+    const raw = localStorage.getItem(SYNC_NOTIFICATION_IDS_KEY);
+    const ids = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(ids) ? ids.filter((id) => Number.isInteger(id)) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeSyncNotificationIds(ids: number[]) {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(SYNC_NOTIFICATION_IDS_KEY, JSON.stringify([...new Set(ids)]));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function isOwnedSyncNotification(n: { id: number; extra?: any; data?: any }, planIds: Set<number>, registryIds: Set<number>): boolean {
+  if (planIds.has(n.id) || registryIds.has(n.id)) return true;
+  const extra = notificationExtra(n);
+  return extra?.fastiSync === true;
+}
+
+function notificationExtra(n: { extra?: any; data?: any }): any {
+  const data = n.data || {};
+  return n.extra || data.extra || data.cap_extra || {};
 }
 
 function hashId(s: string): number {

@@ -10,15 +10,21 @@ import { useStore } from "../lib/store";
  */
 export default function CourseSyncController() {
   const sync = useStore((s) => s.syncCoursesFromSchedule);
-  // signature = number of school events not yet linked to a course
-  const unlinkedSchool = useStore((s) => s.events.reduce((n, e) => n + (e.category === "school" && !e.courseId ? 1 : 0), 0));
+  // signature = school events that either need a first course link or carry a stale course id
+  const linkableSchool = useStore((s) => {
+    const courseIds = new Set(s.courses.map((c) => c.id));
+    return s.events.reduce(
+      (n, e) => n + (e.category === "school" && !e.courseAutoLinkSuppressed && (!e.courseId || !courseIds.has(e.courseId)) ? 1 : 0),
+      0,
+    );
+  });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => sync(), 700);
     return () => { if (timer.current) clearTimeout(timer.current); };
-  }, [unlinkedSchool, sync]);
+  }, [linkableSchool, sync]);
 
   return null;
 }

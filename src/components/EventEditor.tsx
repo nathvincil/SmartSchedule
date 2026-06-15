@@ -4,7 +4,8 @@ import { Trash2, Lock, Link2, ArrowRight, X, Plus, Ban, GraduationCap, Repeat, L
 import { AnimatePresence, motion } from "motion/react";
 import { Sheet, PrimaryButton, Tap } from "./ui";
 import { CATEGORY_META } from "../lib/theme";
-import type { SchedEvent, Category, Recurrence, EventTask } from "../lib/types";
+import type { SchedEvent, Category, Recurrence, EventTask, EventPriority } from "../lib/types";
+import { TAG_PRESETS } from "../lib/types";
 import { haptics } from "../lib/haptics";
 import { todayISO, conflictsFor, fmtTime, toMin, fromMin } from "../lib/date";
 import { useStore } from "../lib/store";
@@ -12,12 +13,22 @@ import { TIERS } from "../lib/tiers";
 import { inferCategory, linksFor, otherId } from "../lib/links";
 import { useT } from "../lib/useT";
 import { CommuteMethodMark, RIDESHARE_METHODS, STANDARD_COMMUTE_METHODS } from "./CommuteMethodMark";
+import { isPayEvent } from "../lib/finance";
 
 const CATS = Object.keys(CATEGORY_META) as Category[];
 const RECUR: Recurrence[] = ["none", "daily", "weekly", "biweekly", "monthly"];
 const REMINDERS: (number | null | undefined)[] = [undefined, null, 10, 15, 30, 60];
+const PRIORITIES: { value: EventPriority; key: string; tone: string }[] = [
+  { value: "normal", key: "editor.priorityNormal", tone: "var(--accent)" },
+  { value: "important", key: "editor.priorityImportant", tone: "#ffb454" },
+  { value: "urgent", key: "editor.priorityUrgent", tone: "#ff6b6b" },
+];
 const EVENT_COLORS = ["#7c5cff", "#18e0c8", "#4ade80", "#60a5fa", "#ffb454", "#ff6b9d", "#f472b6", "#a78bfa", "#94a3b8"];
 const taskId = () => Math.random().toString(36).slice(2, 9);
+
+function uniqDates(dates: (string | undefined)[]): string[] {
+  return [...new Set(dates.filter(Boolean) as string[])].sort();
+}
 
 export default function EventEditor({
   open,
@@ -51,16 +62,23 @@ export default function EventEditor({
   const [titlePrompt, setTitlePrompt] = useState(false);
   const [colorPrompt, setColorPrompt] = useState(false);
   const [conflictPrompt, setConflictPrompt] = useState(false);
+  const [deleteScopePrompt, setDeleteScopePrompt] = useState(false);
   const [e, setE] = useState<Omit<SchedEvent, "id">>(blank());
   useEffect(() => {
     if (open) {
-      setE({ ...blank(), ...initial } as Omit<SchedEvent, "id">);
+      // Drop the stored `deviceDirty` flag when loading an event to edit. If the synced value
+      // (false) survived into the save payload, the store's `patch.deviceDirty ?? …` would keep
+      // it false and the edit would never queue to push — so the next calendar pull would mirror
+      // the device's old values back over the change (the all-day revert bug). Leaving it
+      // undefined lets updateEvent recompute dirtiness from the actual field changes.
+      setE({ ...blank(), ...initial, deviceDirty: undefined } as Omit<SchedEvent, "id">);
       setCatTouched(!!initial?.id); // existing events keep their category
       setTitlePrompt(false);
       setLocationPrompt(false);
       setColorPrompt(false);
       setScopePrompt(false);
       setConflictPrompt(false);
+      setDeleteScopePrompt(false);
     }
   }, [open, initial]);
 
@@ -78,10 +96,19 @@ export default function EventEditor({
 
   const myId = initial?.id;
   const myLinks = myId ? linksFor(myId, links) : [];
-  const countsAsPay = e.category === "work" || (!!e.importLabel && !!investmentProfile.payImportLabels?.includes(e.importLabel));
+  const countsAsPay = isPayEvent({ ...e, id: myId || "__draft__" } as SchedEvent, investmentProfile);
   const linkedCourse = e.courseId ? courses.find((course) => course.id === e.courseId) : null;
 
-  const isRecurringEvent = !!e.recurrence && e.recurrence !== "none";
+  const seriesBase = myId ? allEvents.find((x) => x.id === myId) : null;
+  const wasRecurringEvent = !!(seriesBase?.recurrence && seriesBase.recurrence !== "none") || !!(initial?.recurrence && initial.recurrence !== "none");
+  const isRecurringEvent = wasRecurringEvent || (!!e.recurrence && e.recurrence !== "none");
+  const savePayload = (draft: Omit<SchedEvent, "id">): Omit<SchedEvent, "id"> => {
+    if (wasRecurringEvent && seriesBase && initial?.date && initial.date !== seriesBase.date) {
+      return { ...draft, date: seriesBase.date };
+    }
+    return draft;
+  };
+  const occurrenceDate = initial?.date || e.date;
 
   // "Same meeting" matching for the scope prompt. Sharing a course/import is NOT enough —
   // ENGR LEC and ENGR TUT live under the same course but are different meetings, and a 9am
@@ -116,6 +143,7 @@ export default function EventEditor({
     (linkedCourse ? linkedCourse.code || linkedCourse.name : e.importLabel) ||
     e.title;
   const timeChanged = !!myId && (initial!.start !== e.start || initial!.end !== e.end);
+  const groupScopeAvailable = timeChanged && groupSiblings.length > 0;
 
   // live time-clash detection — any other event (recurring ones expanded) that
   // overlaps this one on its date. Warns as the user picks the date/time.
@@ -153,11 +181,47 @@ export default function EventEditor({
   const colorSiblings = colorChanged
     ? (groupSiblings.length ? groupSiblings : allEvents.filter((x) => x.id !== myId && !x.cancelled && norm(x.title) === initialTitleNorm && sameFamily(x)))
     : [];
+  const scheduleChanged = !!myId && (
+    initial!.date !== e.date ||
+    initial!.start !== e.start ||
+    initial!.end !== e.end ||
+    !!initial!.allDay !== !!e.allDay ||
+    !!initial!.reminder !== !!e.reminder
+  );
+  const doneChanged = !!myId && !!wasRecurringEvent && !!initial && !!initial.done !== !!e.done;
+  const recurringScopedChanged = !!myId && !!wasRecurringEvent && !!initial && (
+    scheduleChanged ||
+    initial.title !== e.title ||
+    initial.category !== e.category ||
+    (initial.location || "") !== (e.location || "") ||
+    (initial.notes || "") !== (e.notes || "") ||
+    (initial.color || "") !== (e.color || "") ||
+    !!initial.cancelled !== !!e.cancelled ||
+    (initial.recurrence || "none") !== (e.recurrence || "none") ||
+    (initial.recurrenceEnd || "") !== (e.recurrenceEnd || "") ||
+    (initial.recurrenceStepDays || 0) !== (e.recurrenceStepDays || 0) ||
+    initial.reminderLeadMinutes !== e.reminderLeadMinutes ||
+    (initial.commuteMethod || "") !== (e.commuteMethod || "") ||
+    (initial.image || "") !== (e.image || "") ||
+    JSON.stringify(initial.tasks || []) !== JSON.stringify(e.tasks || [])
+  );
+  const onlyRecurringDoneChanged = doneChanged && !recurringScopedChanged;
+
+  const toggleRecurringDoneForOccurrence = () => {
+    if (!myId || !wasRecurringEvent) return false;
+    const base = allEvents.find((x) => x.id === myId);
+    if (!base) return false;
+    const next = new Set(base.doneDates || []);
+    if (e.done) next.add(occurrenceDate);
+    else next.delete(occurrenceDate);
+    updateEvent(myId, { doneDates: [...next].sort() });
+    return true;
+  };
 
   const saveDirect = () => {
     haptics.success();
     const changed = !!myId && (initial!.date !== e.date || initial!.start !== e.start);
-    onSave(e);
+    onSave(savePayload(e));
     if (myId && changed && myLinks.length) {
       const oldStart = dayjs(`${initial!.date}T${initial!.start || "00:00"}`);
       const newStart = dayjs(`${e.date}T${e.start || "00:00"}`);
@@ -195,8 +259,14 @@ export default function EventEditor({
       setConflictPrompt(true);
       return;
     }
+    if (onlyRecurringDoneChanged) {
+      haptics.success();
+      toggleRecurringDoneForOccurrence();
+      onClose();
+      return;
+    }
     // editing a time on a recurring or grouped event → ask how widely to apply it
-    if (timeChanged && (isRecurringEvent || groupSiblings.length > 0)) {
+    if (recurringScopedChanged || groupScopeAvailable) {
       haptics.warning();
       setScopePrompt(true);
       return;
@@ -204,21 +274,21 @@ export default function EventEditor({
     // renaming an event that shares its original title → ask whether to rename
     // all matching siblings, too.
     if (titleChanged && titleSiblings.length > 0) {
-      updateEvent(myId, e);
+      updateEvent(myId, savePayload(e));
       haptics.warning();
       setTitlePrompt(true);
       return;
     }
     // setting a location on an event that shares its name with others → offer to copy it across
     if (locationChanged && locationSiblings.length > 0) {
-      updateEvent(myId, e); // persist this event without unmounting the editor first
+      updateEvent(myId, savePayload(e)); // persist this event without unmounting the editor first
       haptics.warning();
       setLocationPrompt(true); // …then ask about the similar events
       return;
     }
     // custom color → offer to color matching events in the same group/title too.
     if (colorChanged && colorSiblings.length > 0) {
-      updateEvent(myId, e);
+      updateEvent(myId, savePayload(e));
       haptics.warning();
       setColorPrompt(true);
       return;
@@ -260,25 +330,59 @@ export default function EventEditor({
 
   /** Apply the edit at the chosen scope: just this date, the whole series, or every meeting in the group. */
   const applyScope = (scope: "this" | "series" | "group") => {
-    if (scope === "this" && isRecurringEvent && myId) {
+    if (scope === "this" && wasRecurringEvent && myId) {
       // detach this single occurrence as a one-off carrying the edit; exclude its date from the series
-      const { recurrence: _r, exDates: _x, ...rest } = e as Omit<SchedEvent, "id"> & { exDates?: string[] };
+      const {
+        recurrence: _r,
+        recurrenceEnd: _re,
+        recurrenceStepDays: _rs,
+        exDates: _x,
+        doneDates: _doneDates,
+        deviceSyncIds: _deviceSyncIds,
+        extId: _extId,
+        deviceDirty: _deviceDirty,
+        deviceDeletePending: _deviceDeletePending,
+        origin: _origin,
+        ...rest
+      } = e as Omit<SchedEvent, "id"> & { exDates?: string[] };
       addEvent({ ...rest, recurrence: "none" });
       const base = allEvents.find((x) => x.id === myId);
-      updateEvent(myId, { exDates: [...(base?.exDates || []), initial!.date!] });
+      updateEvent(myId, {
+        exDates: uniqDates([...(base?.exDates || []), initial!.date!]),
+        doneDates: uniqDates((base?.doneDates || []).filter((date) => date !== initial!.date)),
+      });
     } else if (scope === "group") {
       // save THIS event with the new values, then copy the new start/end onto
       // every sibling meeting so they all match the time you just entered.
       if (myId) updateEvent(myId, { start: e.start, end: e.end });
-      onSave(e);
+      onSave(savePayload(e));
       for (const sib of groupSiblings) {
         updateEvent(sib.id, { start: e.start, end: e.end });
       }
     } else {
-      onSave(e); // "series" (recurring) or "only this event" (non-recurring)
+      onSave(savePayload(e)); // "series" (recurring) or "only this event" (non-recurring)
     }
     haptics.success();
     setScopePrompt(false);
+    onClose();
+  };
+
+  const deleteThisOccurrence = () => {
+    if (!myId || !wasRecurringEvent) return;
+    const base = allEvents.find((x) => x.id === myId);
+    updateEvent(myId, {
+      exDates: uniqDates([...(base?.exDates || []), occurrenceDate]),
+      doneDates: uniqDates((base?.doneDates || []).filter((date) => date !== occurrenceDate)),
+    });
+    haptics.warning();
+    setDeleteScopePrompt(false);
+    onClose();
+  };
+
+  const deleteAllOccurrences = () => {
+    haptics.warning();
+    onDelete?.();
+    setDeleteScopePrompt(false);
     onClose();
   };
 
@@ -498,6 +602,25 @@ export default function EventEditor({
           </div>
         )}
 
+        <Field label={t("editor.priority")}>
+          <div className="grid grid-cols-3 gap-2">
+            {PRIORITIES.map((p) => {
+              const active = (e.priority || "normal") === p.value;
+              return (
+                <Tap key={p.value} haptic="selection" onClick={() => set("priority", p.value === "normal" ? undefined : p.value)}
+                  className="min-w-0 px-1.5 py-2.5 rounded-xl text-[12.5px] font-semibold text-center leading-tight"
+                  style={{ background: active ? `color-mix(in srgb, ${p.tone} 18%, transparent)` : "var(--fill)", border: `1px solid ${active ? `color-mix(in srgb, ${p.tone} 55%, transparent)` : "var(--card-border)"}`, color: active ? p.tone : "var(--text-dim)" }}>
+                  {t(p.key)}
+                </Tap>
+              );
+            })}
+          </div>
+        </Field>
+
+        <Field label={t("editor.tags")}>
+          <TagPicker tags={e.tags || []} onChange={(next) => set("tags", next.length ? next : undefined)} />
+        </Field>
+
         <Field label={t("notif.eventReminder")}>
           <div className="grid grid-cols-[repeat(3,minmax(0,1fr))] gap-2">
             {REMINDERS.map((m, i) => {
@@ -631,9 +754,12 @@ export default function EventEditor({
             <Tap
               haptic="heavy"
               onClick={() => {
-                haptics.warning();
-                onDelete();
-                onClose();
+                if (wasRecurringEvent) {
+                  haptics.warning();
+                  setDeleteScopePrompt(true);
+                  return;
+                }
+                deleteAllOccurrences();
               }}
               className="px-4 rounded-2xl flex items-center justify-center"
               style={{ background: "rgba(255,80,80,0.14)", border: "1px solid rgba(255,80,80,0.4)" }}
@@ -684,12 +810,12 @@ export default function EventEditor({
           )}
           <ScopeOption
             icon={Repeat}
-            title={isRecurringEvent ? (groupSiblings.length ? t("recur.thisSeries", { label: groupLabel, day: dayjs(e.date).format("dddd") }) : t("recur.all")) : t("recur.onlyThisEvent")}
-            sub={isRecurringEvent ? (groupSiblings.length ? t("recur.thisSeriesSub", { day: dayjs(e.date).format("dddd") }) : t("recur.allSub")) : t("recur.onlyThisEventSub")}
-            grad={groupSiblings.length === 0}
+            title={isRecurringEvent ? (groupScopeAvailable ? t("recur.thisSeries", { label: groupLabel, day: dayjs(e.date).format("dddd") }) : t("recur.all")) : t("recur.onlyThisEvent")}
+            sub={isRecurringEvent ? (groupScopeAvailable ? t("recur.thisSeriesSub", { day: dayjs(e.date).format("dddd") }) : t("recur.allSub")) : t("recur.onlyThisEventSub")}
+            grad={!groupScopeAvailable}
             onClick={() => applyScope("series")}
           />
-          {groupSiblings.length > 0 && (
+          {groupScopeAvailable && (
             <ScopeOption
               icon={Layers}
               title={t("recur.allGroup", { label: groupLabel })}
@@ -699,6 +825,18 @@ export default function EventEditor({
             />
           )}
           <Tap haptic="light" onClick={() => setScopePrompt(false)} className="w-full py-3 rounded-2xl text-[13px] font-semibold text-center" style={{ color: "var(--text-dim)" }}>
+            {t("common.cancel")}
+          </Tap>
+        </div>
+      </Sheet>
+
+      {/* Delete recurring occurrence prompt */}
+      <Sheet open={deleteScopePrompt} onClose={() => setDeleteScopePrompt(false)} title={t("recur.title")}>
+        <p className="text-[13px] mb-4" style={{ color: "var(--text-dim)" }}>{t("recur.sub")}</p>
+        <div className="space-y-2.5 pb-1">
+          <ScopeOption icon={CalendarClock} title={t("recur.thisOnly")} sub={t("recur.thisSub")} onClick={deleteThisOccurrence} />
+          <ScopeOption icon={Trash2} title={t("recur.all")} sub={t("recur.allSub")} onClick={deleteAllOccurrences} />
+          <Tap haptic="light" onClick={() => setDeleteScopePrompt(false)} className="w-full py-3 rounded-2xl text-[13px] font-semibold text-center" style={{ color: "var(--text-dim)" }}>
             {t("common.cancel")}
           </Tap>
         </div>
@@ -894,6 +1032,61 @@ function EventCategoryDropdown({ value, onChange, autoGuess }: { value: Category
           </motion.div>
         )}
       </AnimatePresence>
+    </div>
+  );
+}
+
+/** Free-form tag editor: preset chips toggle, plus an input for custom tags. Tags are
+ *  lower-cased, trimmed, de-duped, and capped so they stay tidy on the device calendar. */
+function TagPicker({ tags, onChange }: { tags: string[]; onChange: (next: string[]) => void }) {
+  const t = useT();
+  const [draft, setDraft] = useState("");
+  const MAX_TAGS = 8;
+  const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ").slice(0, 24);
+  const has = (tag: string) => tags.some((x) => x.toLowerCase() === tag.toLowerCase());
+  const toggle = (tag: string) => {
+    const v = norm(tag);
+    if (!v) return;
+    if (has(v)) onChange(tags.filter((x) => x.toLowerCase() !== v.toLowerCase()));
+    else if (tags.length < MAX_TAGS) { onChange([...tags, v]); haptics.selection(); }
+    else haptics.warning();
+  };
+  const addDraft = () => { if (draft.trim()) { toggle(draft); setDraft(""); } };
+  const customTags = tags.filter((x) => !TAG_PRESETS.includes(x.toLowerCase() as (typeof TAG_PRESETS)[number]));
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-1.5">
+        {TAG_PRESETS.map((preset) => {
+          const active = has(preset);
+          return (
+            <Tap key={preset} haptic="none" onClick={() => toggle(preset)}
+              className="px-2.5 py-1.5 rounded-full text-[12px] font-semibold"
+              style={{ background: active ? "var(--grad)" : "var(--fill)", color: active ? "#fff" : "var(--text-dim)", border: `1px solid ${active ? "transparent" : "var(--card-border)"}` }}>
+              {active ? "✓ " : "#"}{preset}
+            </Tap>
+          );
+        })}
+        {customTags.map((tag) => (
+          <Tap key={tag} haptic="none" onClick={() => toggle(tag)}
+            className="px-2.5 py-1.5 rounded-full text-[12px] font-semibold flex items-center gap-1"
+            style={{ background: "var(--grad)", color: "#fff" }}>
+            {tag} <X size={11} />
+          </Tap>
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <input
+          value={draft}
+          onChange={(ev) => setDraft(ev.target.value)}
+          onKeyDown={(ev) => { if (ev.key === "Enter") { ev.preventDefault(); addDraft(); } }}
+          placeholder={t("editor.tagsPh")}
+          maxLength={24}
+          className="input flex-1"
+        />
+        <Tap haptic="light" onClick={addDraft} className="px-3 rounded-xl flex items-center justify-center glass" ariaLabel={t("common.add")}>
+          <Plus size={16} />
+        </Tap>
+      </div>
     </div>
   );
 }

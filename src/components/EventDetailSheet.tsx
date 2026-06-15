@@ -86,6 +86,13 @@ export default function EventDetailSheet({
   const alreadyHere = hereKm != null && hereKm < 0.16;
   const dur = Math.round(durationH(event) * 10) / 10;
   const recurs = event.recurrence && event.recurrence !== "none";
+  const allDay = !!event.allDay && !event.reminder;
+  const reminder = !!event.reminder;
+  const timeLabel = allDay
+    ? "All day"
+    : reminder
+      ? fmtTime(event.start)
+      : `${fmtTime(event.start)} – ${fmtTime(event.end)} · ${dur}h`;
   const mapDestination = geo ? `${geo.lat},${geo.lon}` : (loc || "");
   const eventCommuteMethod = event.commuteMethod || goals.commuteMethod || "transit";
 
@@ -134,10 +141,10 @@ export default function EventDetailSheet({
             <Clock size={18} color="var(--accent-soft)" className="shrink-0" />
             <div className="text-[14px]">
               <div className="font-semibold">{when.format("ddd, MMM D")}</div>
-              <div style={{ color: "var(--text-dim)" }}>{fmtTime(event.start)} – {fmtTime(event.end)} · {dur}h</div>
+              <div style={{ color: "var(--text-dim)" }}>{timeLabel}</div>
             </div>
           </div>
-          <WeatherChip dateISO={event.date} time={event.start} location={event.location} eventTitle={event.title} variant="card" />
+          <WeatherChip dateISO={event.date} time={allDay ? undefined : event.start} location={event.location} eventTitle={event.title} variant="card" />
 
           {/* location + minimap */}
           {loc && (

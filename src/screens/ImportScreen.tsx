@@ -20,7 +20,8 @@ const IMPORT_REMINDERS: (number | null | undefined)[] = [undefined, null, 10, 15
 const IMPORT_RECURRENCES: Recurrence[] = ["none", "daily", "weekly", "biweekly", "monthly", "yearly"];
 
 function recurrenceEndForImport(dateISO: string, category: Category, recurrence?: Recurrence, kind?: ImportKind): string | undefined {
-  if (category !== "school" || kind !== "schedule" || !recurrence || recurrence === "none") return undefined;
+  if (category !== "school" || !recurrence || recurrence === "none") return undefined;
+  void kind;
   const d = dayjs(dateISO);
   const m = d.month();
   const endMonth = m <= 3 ? 3 : m <= 7 ? 7 : 11;
@@ -225,6 +226,9 @@ export default function ImportScreen({
 
   const applyJobRecurrence = (job: ImportJob, next: Recurrence, nextVariation: ImportVariation = job.variation) => {
     const shift = importVariationShift(job, next, nextVariation);
+    const recurrenceStepDays = next === "weekly" && job.rotationCount && job.rotationCount > 1
+      ? job.rotationCount * (job.rotationWeeks ?? 1) * 7
+      : undefined;
     const results = job.results?.map((r) => {
       const date = shift ? dayjs(r.date).add(shift, "day").format("YYYY-MM-DD") : r.date;
       return {
@@ -232,6 +236,7 @@ export default function ImportScreen({
         date,
         recurrence: next,
         recurrenceEnd: recurrenceEndForImport(date, job.category, next, job.kind),
+        recurrenceStepDays,
         seriesKey: importSeriesKey(job, { ...r, date }, nextVariation),
       };
     });
@@ -246,6 +251,7 @@ export default function ImportScreen({
         date,
         recurrence: next,
         recurrenceEnd: recurrenceEndForImport(date, job.category, next, job.kind),
+        recurrenceStepDays,
         seriesKey: importSeriesKey(job, { ...event, date }, nextVariation),
       });
     }
@@ -264,15 +270,13 @@ export default function ImportScreen({
     }
     // enforce active-events cap
     if (limits.activeEvents >= 0) {
-      const room = Math.max(0, limits.activeEvents - events.length);
+      const activeEventCount = events.filter((e) => !e.cancelled && !e.deviceDeletePending).length;
+      const room = Math.max(0, limits.activeEvents - activeEventCount);
       if (chosen.length > room) {
-        chosen = chosen.slice(0, room);
         haptics.warning();
         setPaywall(true);
-        if (room === 0) {
-          setError(t("limit.eventsBody", { n: limits.activeEvents, tier: TIERS[tier].name }));
-          return;
-        }
+        setError(t("limit.eventsBody", { n: limits.activeEvents, tier: TIERS[tier].name }));
+        return;
       }
     }
     addEvents(chosen);

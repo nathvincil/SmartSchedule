@@ -16,6 +16,7 @@ const CAT_EMOJI: Record<string, string> = {
   other: "•",
 };
 type Flow = "income" | "expense";
+const DEFAULT_CATEGORY: Record<Flow, ExpenseCategory | IncomeCategory> = { income: "wage", expense: "food" };
 
 export default function ExpenseSheet({
   open,
@@ -43,13 +44,17 @@ export default function ExpenseSheet({
   useEffect(() => {
     if (!open) return;
     if (initial) {
-      setFlow(initial.flow || "expense"); setTitle(initial.title); setAmount(String(initial.amount)); setCategory(initial.category); setDate(initial.date); setRecurring(initial.recurring || "none");
+      const nextFlow = initial.flow || "expense";
+      setFlow(nextFlow); setTitle(initial.title); setAmount(String(initial.amount)); setCategory(validCategory(initial.category, nextFlow)); setDate(initial.date); setRecurring(initial.recurring || "none");
     } else {
-      setFlow(initialFlow || "expense"); setTitle(""); setAmount(""); setCategory("food"); setDate(todayISO()); setRecurring("none");
+      const nextFlow = initialFlow || "expense";
+      setFlow(nextFlow); setTitle(""); setAmount(""); setCategory(DEFAULT_CATEGORY[nextFlow]); setDate(todayISO()); setRecurring("none");
     }
   }, [open, initial, initialFlow]);
 
   const income = flow === "income";
+  const parsedAmount = Number(amount);
+  const canSave = !!title.trim() && Number.isFinite(parsedAmount) && parsedAmount > 0;
 
   // keep the selected category valid for the current flow
   const setFlowAndCategory = (f: Flow) => {
@@ -61,9 +66,8 @@ export default function ExpenseSheet({
   };
 
   const save = () => {
-    const n = Number(amount);
-    if (!title.trim() || !Number.isFinite(n) || n <= 0) return;
-    onSave({ title: title.trim(), amount: n, category, date, recurring, flow });
+    if (!canSave) return;
+    onSave({ title: title.trim(), amount: parsedAmount, category: validCategory(category, flow), date, recurring, flow });
     onClose();
   };
 
@@ -118,8 +122,8 @@ export default function ExpenseSheet({
         {/* repeats — segmented control */}
         <div>
           <FieldLabel>{t("editor.repeats")}</FieldLabel>
-          <div className="grid grid-cols-[repeat(4,minmax(0,1fr))] p-1 rounded-2xl gap-1" style={{ background: "var(--fill)" }}>
-            {(["none", "weekly", "biweekly", "monthly"] as const).map((r) => {
+          <div className="grid grid-cols-[repeat(3,minmax(0,1fr))] min-[430px]:grid-cols-[repeat(5,minmax(0,1fr))] p-1 rounded-2xl gap-1" style={{ background: "var(--fill)" }}>
+            {(["none", "daily", "weekly", "biweekly", "monthly"] as const).map((r) => {
               const sel = recurring === r;
               return (
                 <Tap key={r} haptic="selection" onClick={() => setRecurring(r)}
@@ -139,12 +143,17 @@ export default function ExpenseSheet({
               <Trash2 size={18} color="#ff6b6b" />
             </Tap>
           )}
-          <div className="flex-1 min-w-0"><PrimaryButton disabled={!title.trim() || !Number(amount)} onClick={save}>{initial ? t("common.save") : income ? t("money.addIncome") : t("money.saveExpense")}</PrimaryButton></div>
+          <div className="flex-1 min-w-0"><PrimaryButton disabled={!canSave} onClick={save}>{initial ? t("common.save") : income ? t("money.addIncome") : t("money.saveExpense")}</PrimaryButton></div>
         </div>
       </div>
       <style>{`.expense-sheet-form,.expense-sheet-form *{box-sizing:border-box;min-width:0}.money-input{width:100%;max-width:100%;min-width:0;background:var(--fill);border:1px solid var(--card-border);border-radius:14px;padding:12px 14px;color:var(--text);font-size:15px;outline:none}.money-input:focus{border-color:var(--accent)}.money-input::placeholder{color:var(--text-dim);opacity:.7}`}</style>
     </Sheet>
   );
+}
+
+function validCategory(category: ExpenseCategory | IncomeCategory, flow: Flow): ExpenseCategory | IncomeCategory {
+  const valid = (flow === "income" ? INCOME_CATS : EXPENSE_CATS) as readonly string[];
+  return valid.includes(category) ? category : DEFAULT_CATEGORY[flow];
 }
 
 function FieldLabel({ children }: { children: ReactNode }) {

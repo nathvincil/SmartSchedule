@@ -34,6 +34,11 @@ export function parseLatLng(value?: string | null): LatLng | null {
   return { lat, lng };
 }
 
+function currentLocationAlias(value?: string | null): boolean {
+  const raw = value?.trim();
+  return !!raw && (/^(current|my|your)\s+location$/i.test(raw) || /^here$/i.test(raw));
+}
+
 /** URL that shows a place (search) in the chosen maps app. */
 export function placeUrl(query: string, target: MapsTarget): string {
   return target === "apple"
@@ -45,12 +50,13 @@ export function placeUrl(query: string, target: MapsTarget): string {
  * given origin ("lat,lng" or an address). Without an origin the maps app uses
  * the device's current location automatically. */
 export function directionsUrl(destination: string, target: MapsTarget, origin?: string, method: CommuteMethod = "car"): string {
-  const o = origin ? enc(origin) : "";
+  const cleanOrigin = currentLocationAlias(origin) ? undefined : origin?.trim();
+  const o = cleanOrigin ? enc(cleanOrigin) : "";
   const appleMode = method === "walk" ? "w" : method === "transit" ? "r" : method === "bike" ? "b" : "d";
   const googleMode = method === "walk" ? "walking" : method === "transit" ? "transit" : method === "bike" ? "bicycling" : "driving";
   return target === "apple"
-    ? `https://maps.apple.com/?daddr=${enc(destination)}${origin ? `&saddr=${o}` : ""}&dirflg=${appleMode}`
-    : `https://www.google.com/maps/dir/?api=1&destination=${enc(destination)}${origin ? `&origin=${o}` : ""}&travelmode=${googleMode}`;
+    ? `https://maps.apple.com/?daddr=${enc(destination)}${cleanOrigin ? `&saddr=${o}` : ""}&dirflg=${appleMode}`
+    : `https://www.google.com/maps/dir/?api=1&destination=${enc(destination)}${cleanOrigin ? `&origin=${o}` : ""}&travelmode=${googleMode}`;
 }
 
 export function rideShareUrl(destination: string, method: Extract<CommuteMethod, "uber" | "lyft">, origin?: string): string {
@@ -80,22 +86,45 @@ export interface GeoPoint {
   label: string;
 }
 
-import { apiHeaders } from "./ai";
+import { apiHeadersAsync } from "./ai";
 
 const API_BASE = (import.meta as any).env?.VITE_API_BASE?.replace(/\/$/, "") || "";
 const MAPS_TIMEOUT_MS = 8000;
+const GEOCODE_CACHE_MS = 12 * 60 * 60 * 1000;
+const GEOCODE_NEGATIVE_CACHE_MS = 60 * 1000;
+
+const geoCache = new Map<string, { ts: number; result: GeoPoint | null }>();
 
 /** Geocode an address string to coordinates via the backend (OSM Nominatim).
  * When a nearby device coordinate is available, pass it so ambiguous places
  * like "1500 McGill college" resolve near the user instead of across the map. */
 export async function geocode(query: string, near?: LatLng | null): Promise<GeoPoint | null> {
+  const clean = query.trim();
+  if (!clean) return null;
+  const literal = parseLatLng(clean);
+  if (literal) return { lat: literal.lat, lon: literal.lng, label: clean };
+
+  const key = `${clean.toLowerCase()}@${near ? `${near.lat.toFixed(2)},${near.lng.toFixed(2)}` : "anywhere"}`;
+  const hit = geoCache.get(key);
+  if (hit) {
+    const ttl = hit.result ? GEOCODE_CACHE_MS : GEOCODE_NEGATIVE_CACHE_MS;
+    if (Date.now() - hit.ts < ttl) return hit.result;
+    geoCache.delete(key);
+  }
+
+  const result = await backendGeocode(clean, near) || await fallbackGeocode(clean, near);
+  geoCache.set(key, { ts: Date.now(), result });
+  return result;
+}
+
+async function backendGeocode(query: string, near?: LatLng | null): Promise<GeoPoint | null> {
   try {
     const params = new URLSearchParams({ q: query });
     if (near && Number.isFinite(near.lat) && Number.isFinite(near.lng)) {
       params.set("lat", String(near.lat));
       params.set("lng", String(near.lng));
     }
-    const res = await fetchWithTimeout(`${API_BASE}/api/geocode?${params.toString()}`, { headers: apiHeaders() });
+    const res = await fetchWithTimeout(`${API_BASE}/api/geocode?${params.toString()}`, { headers: await apiHeadersAsync() });
     if (!res.ok) return null;
     const data = await res.json();
     return data.result || null;
@@ -104,10 +133,46 @@ export async function geocode(query: string, near?: LatLng | null): Promise<GeoP
   }
 }
 
+async function openMeteoGeocode(query: string, near?: LatLng | null): Promise<GeoPoint | null> {
+  try {
+    const params = new URLSearchParams({
+      name: query,
+      count: "6",
+      language: "en",
+      format: "json",
+    });
+    const res = await fetchWithTimeout(`https://geocoding-api.open-meteo.com/v1/search?${params.toString()}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const results = Array.isArray(data?.results) ? data.results : [];
+    const valid = results
+      .map((r: any) => ({
+        lat: Number(r.latitude),
+        lon: Number(r.longitude),
+        label: [r.name, r.admin1, r.country_code || r.country].filter(Boolean).join(", "),
+      }))
+      .filter((r: GeoPoint) => Number.isFinite(r.lat) && Number.isFinite(r.lon));
+    if (!valid.length) return null;
+    return near
+      ? valid.sort((a: GeoPoint, b: GeoPoint) => roughDistance(near, a) - roughDistance(near, b))[0]
+      : valid[0];
+  } catch {
+    return null;
+  }
+}
+
+function fallbackGeocode(query: string, near?: LatLng | null): Promise<GeoPoint | null> {
+  // Open-Meteo's geocoder is good for cities/known places, but not street
+  // addresses or room codes. Avoid returning a broad city match for "H-820"
+  // or "1500 McGill College Ave" when the backend geocoder is unavailable.
+  if (/\d/.test(query)) return Promise.resolve(null);
+  return openMeteoGeocode(query, near);
+}
+
 export async function reverseGeocodeRegion(point: LatLng): Promise<string | null> {
   try {
     const params = new URLSearchParams({ lat: String(point.lat), lng: String(point.lng) });
-    const res = await fetchWithTimeout(`${API_BASE}/api/reverse-geocode?${params.toString()}`, { headers: apiHeaders() });
+    const res = await fetchWithTimeout(`${API_BASE}/api/reverse-geocode?${params.toString()}`, { headers: await apiHeadersAsync() });
     if (!res.ok) return null;
     const data = await res.json();
     const code = data?.result?.countryCode;
@@ -129,8 +194,12 @@ export interface LiveCommute {
 /** Live, traffic-aware travel time via the backend (Google Directions). Plus+ only —
  * the server rejects free-tier callers, so this returns null for them. */
 export async function liveDirections(from: string, to: string, mode: CommuteMethod = "car"): Promise<LiveCommute | null> {
+  const cleanFrom = from.trim();
+  const cleanTo = to.trim();
+  if (!cleanFrom || !cleanTo) return null;
+  const travelMode = (mode === "uber" || mode === "lyft") ? "car" : mode;
   try {
-    const res = await fetchWithTimeout(`${API_BASE}/api/directions?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&mode=${encodeURIComponent(mode)}`, { headers: apiHeaders() });
+    const res = await fetchWithTimeout(`${API_BASE}/api/directions?from=${encodeURIComponent(cleanFrom)}&to=${encodeURIComponent(cleanTo)}&mode=${encodeURIComponent(travelMode)}`, { headers: await apiHeadersAsync() });
     if (!res.ok) return null;
     const data = await res.json();
     return data.result || null;
@@ -151,6 +220,12 @@ export function openExternal(url: string) {
 
 function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), MAPS_TIMEOUT_MS);
-  return fetch(input, { ...init, signal: controller.signal }).finally(() => window.clearTimeout(timer));
+  const timer = globalThis.setTimeout(() => controller.abort(), MAPS_TIMEOUT_MS);
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => globalThis.clearTimeout(timer));
+}
+
+function roughDistance(a: LatLng, b: { lat: number; lon: number }): number {
+  const dx = a.lat - b.lat;
+  const dy = a.lng - b.lon;
+  return dx * dx + dy * dy;
 }

@@ -73,6 +73,7 @@ export interface SchedEvent {
   courseId?: string; // linked course hub record
   courseItemId?: string; // syllabus/deadline/source item that created it
   sourceId?: string; // uploaded or pasted course source that created it
+  courseAutoLinkSuppressed?: boolean; // user explicitly unlinked this event from Course Hub; do not auto-link it again
   courseComponent?: CourseComponent; // role of this meeting within its course (lecture/lab/tutorial…)
   courseSection?: string; // section identifier parsed from the title (e.g. "L01", "A")
   seriesKey?: string; // stable imported meeting identity: A lecture vs B lab under one course/import umbrella

@@ -11,21 +11,49 @@ const APPROVE_TYPES = new Set<CourseItemType>(["deadline", "exam", "quiz", "lect
  * dated items are pre-approved so they can be published / planned immediately. */
 const MEETING_TYPES = new Set<CourseItemType>(["lecture", "lab", "officeHours"]);
 const isBlank = (v?: string) => !v || /^(null|undefined|n\/?a|none|-)$/i.test(v.trim());
+const SYLLABUS_RECURRENCES = new Set<Recurrence>(["none", "daily", "weekly", "biweekly", "monthly", "yearly"]);
+
+function cleanDateValue(value?: string): string | undefined {
+  if (isBlank(value)) return undefined;
+  const m = value!.trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!m) return undefined;
+  return safeDate(Number(m[1]), Number(m[2]) - 1, Number(m[3]))?.date;
+}
+
+function cleanTimeValue(value?: string): string | undefined {
+  if (isBlank(value)) return undefined;
+  const m = value!.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return undefined;
+  const hour = Number(m[1]);
+  const minute = Number(m[2]);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute) || hour > 23 || minute > 59) return undefined;
+  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
+function cleanRecurrenceValue(value?: string): Recurrence | undefined {
+  const raw = value?.trim().toLowerCase();
+  return raw && SYLLABUS_RECURRENCES.has(raw as Recurrence) ? raw as Recurrence : undefined;
+}
 
 export function syllabusItemToCourseItem(courseId: string, sourceId: string, it: SyllabusItem): Omit<CourseItem, "id" | "createdAt"> {
+  const date = cleanDateValue(it.date);
+  const start = cleanTimeValue(it.start);
+  const rawEnd = cleanTimeValue(it.end);
+  const end = start && rawEnd && toMin(rawEnd) > toMin(start) ? rawEnd : undefined;
   const weight = isBlank(it.weight) ? "" : it.weight!.trim();
   const notes = [isBlank(it.notes) ? "" : it.notes!.trim(), weight ? `Weight: ${weight}` : ""].filter(Boolean).join("\n") || undefined;
   // a meeting with a time but no explicit cadence is almost always weekly
-  const recurrence = it.recurrence && it.recurrence !== "none" ? it.recurrence : MEETING_TYPES.has(it.type) && it.start ? "weekly" : it.recurrence;
-  const approved = it.confidence >= 0.75 && !!it.date && APPROVE_TYPES.has(it.type);
+  const parsedRecurrence = cleanRecurrenceValue(it.recurrence);
+  const recurrence = parsedRecurrence && parsedRecurrence !== "none" ? parsedRecurrence : MEETING_TYPES.has(it.type) && start ? "weekly" : parsedRecurrence;
+  const approved = it.confidence >= 0.75 && !!date && APPROVE_TYPES.has(it.type);
   return {
     courseId,
     sourceId,
     type: it.type,
     title: it.title,
-    date: isBlank(it.date) ? undefined : it.date,
-    start: isBlank(it.start) ? undefined : it.start,
-    end: isBlank(it.end) ? undefined : it.end,
+    date,
+    start,
+    end,
     recurrence,
     notes,
     confidence: it.confidence,
@@ -103,16 +131,20 @@ export function extractCourseItems(courseId: string, sourceId: string, text: str
 }
 
 export function courseItemToEvent(course: Course, item: CourseItem): Omit<SchedEvent, "id"> | null {
-  if (!item.date) return null;
+  const date = cleanDateValue(item.date);
+  if (!date) return null;
   const isDeadline = item.type === "deadline" || item.type === "reading";
-  const start = item.start || (isDeadline ? "23:00" : "09:00");
-  const end = item.end || (isDeadline ? "23:59" : addMinutes(start, item.type === "exam" ? 120 : 75));
+  const itemStart = cleanTimeValue(item.start);
+  const itemEnd = cleanTimeValue(item.end);
+  const start = itemStart || (isDeadline ? "23:00" : "09:00");
+  const end = itemEnd && toMin(itemEnd) > toMin(start) ? itemEnd : (isDeadline ? "23:59" : addMinutes(start, item.type === "exam" ? 120 : 75));
   const titlePrefix = item.type === "deadline" ? "Due" : labelForItemType(item.type);
-  const recurrence = item.recurrence && item.recurrence !== "none" ? item.recurrence : "none";
+  const itemRecurrence = cleanRecurrenceValue(item.recurrence);
+  const recurrence = itemRecurrence && itemRecurrence !== "none" ? itemRecurrence : "none";
   return {
     title: `${titlePrefix}: ${course.code || course.name} - ${item.title}`.replace(/\s+-\s+$/, ""),
     category: "school",
-    date: item.date,
+    date,
     start,
     end,
     location: course.location,
@@ -123,7 +155,7 @@ export function courseItemToEvent(course: Course, item: CourseItem): Omit<SchedE
     courseItemId: item.id,
     sourceId: item.sourceId,
     recurrence,
-    recurrenceEnd: recurrence !== "none" ? semesterEndFor(item.date) : undefined,
+    recurrenceEnd: recurrence !== "none" ? semesterEndFor(date) : undefined,
     reminderLeadMinutes: item.type === "exam" ? 1440 : item.type === "deadline" || item.type === "quiz" ? 720 : undefined,
   };
 }

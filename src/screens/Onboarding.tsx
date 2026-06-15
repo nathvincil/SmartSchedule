@@ -265,6 +265,11 @@ export default function Onboarding({
   const jobStatus = firstImportJob?.status;
   const readyResults = firstImportJob?.status === "ready" && firstImportJob.results ? firstImportJob.results : [];
   const selectedCount = readyResults.filter((r) => r._selected).length;
+  const activeEventCount = events.filter((e) => !e.cancelled && !e.deviceDeletePending).length;
+  const activeEventLimit = TIERS[tier].limits.activeEvents;
+  const activeEventRoom = activeEventLimit >= 0 ? Math.max(0, activeEventLimit - activeEventCount) : Infinity;
+  const selectedOverCap = activeEventLimit >= 0 && selectedCount > activeEventRoom;
+  const firstImportCanActivate = firstImportJob?.status === "ready" && selectedCount > 0 && !selectedOverCap;
 
   const goals = useMemo(() => ({ sleepTarget: sleep, wage, studyTarget: study }), [sleep, wage, study]);
   const featurePicks = useMemo(() => recommendedFeatures(role, challenge, areas), [role, challenge, areas]);
@@ -347,7 +352,8 @@ export default function Onboarding({
   };
 
   const tryApplyFirstImport = (): boolean => {
-    const jb = firstImportJob;
+    const state = useStore.getState();
+    const jb = firstImportId ? state.importJobs.find((j) => j.id === firstImportId) || null : firstImportJob;
     if (!jb || jb.accepted || jb.dismissed || jb.status !== "ready" || !jb.results?.length) return false;
     try {
       const importLabel = jb.label;
@@ -358,20 +364,21 @@ export default function Onboarding({
         );
 
       if (jb.category === "school") {
-        const { kept } = filterDuplicateMeetings(chosen, events);
+        const { kept } = filterDuplicateMeetings(chosen, state.events);
         chosen = kept;
       }
 
-      const limits = TIERS[tier].limits;
+      const limits = TIERS[state.tier].limits;
       if (limits.activeEvents >= 0) {
-        const room = Math.max(0, limits.activeEvents - events.length);
-        chosen = chosen.slice(0, room);
+        const activeEventCount = state.events.filter((e) => !e.cancelled && !e.deviceDeletePending).length;
+        const room = Math.max(0, limits.activeEvents - activeEventCount);
+        if (chosen.length > room) return false;
       }
 
-      if (chosen.length) addEvents(chosen);
-      if (jb.category === "school" && chosen.length) syncCoursesFromSchedule();
-      updateImportJob(jb.id, { accepted: true, addedCount: chosen.length, dismissed: true });
-      markRetentionAction(`ret:import:${jb.id}`);
+      if (chosen.length) state.addEvents(chosen);
+      if (jb.category === "school" && chosen.length) state.syncCoursesFromSchedule();
+      state.updateImportJob(jb.id, { accepted: true, addedCount: chosen.length, dismissed: true });
+      state.markRetentionAction(`ret:import:${jb.id}`);
       return true;
     } catch (err) {
       console.error("[onboarding] import apply failed", err);
@@ -695,8 +702,14 @@ export default function Onboarding({
                     <Metric label="Found" value={`${readyResults.length}`} />
                     <Metric label="Selected" value={`${selectedCount}`} />
                   </div>
+                  {selectedOverCap && (
+                    <div className="rounded-2xl p-3 flex gap-2 text-[12.5px] leading-snug" style={{ background: "rgba(255,180,80,0.12)", border: "1px solid rgba(255,180,80,0.32)", color: "var(--text)" }}>
+                      <AlertCircle size={16} className="shrink-0 mt-0.5" color="#ffbf69" />
+                      <span>Free can add {activeEventRoom} more event{activeEventRoom === 1 ? "" : "s"}. Deselect a few or continue to unlock the full import.</span>
+                    </div>
+                  )}
                   <div className="rounded-3xl overflow-hidden" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
-                    {readyResults.slice(0, 6).map((item, i) => (
+                    {readyResults.map((item, i) => (
                       <Tap key={`${item.title}-${item.date}-${i}`} haptic="selection" onClick={() => toggleResult(i)} className="w-full flex gap-3 p-4 text-left border-b last:border-b-0" style={{ borderColor: "var(--card-border)" }}>
                         <span className="w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5" style={{ background: item._selected ? "var(--grad)" : "var(--fill-2)" }}>
                           {item._selected && <Check size={14} color="#fff" strokeWidth={3} />}
@@ -708,13 +721,10 @@ export default function Onboarding({
                       </Tap>
                     ))}
                   </div>
-                  {readyResults.length > 6 && (
-                    <div className="text-[12px] text-center" style={{ color: "var(--text-dim)" }}>+{readyResults.length - 6} more will be added if selected.</div>
-                  )}
                 </div>
               )}
             </div>
-            <TrialOfferCard activated={firstImportJob?.status === "ready" && selectedCount > 0} />
+            <TrialOfferCard activated={!!firstImportCanActivate} />
             <TransparencyCard />
           </Step>
         )}

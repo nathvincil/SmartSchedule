@@ -20,19 +20,37 @@ export default function CalendarSyncController() {
   const enabled = useStore((s) => s.calendarSync.enabled);
   const auto = useStore((s) => s.calendarSync.auto);
   const entitled = useStore((s) => TIERS[s.tier].limits.calendarSync);
-  // CRITICAL: trigger auto-sync only when the USER'S OWN events change — never from sync's
-  // own writes. A sync mutates `events` (pulls in device-origin events, sets extId /
-  // deviceSyncIds / deviceDirty, dedupes). Depending on the raw `events` array re-fired this
-  // effect on every such write → another sync → another write → an infinite loop where events
-  // visibly appear, disappear, and reappear. This signature ignores normal device-origin
-  // mirrors, but DOES include delete tombstones: those are real user intent and must push out
-  // to the OS calendar after the quiet window.
+  // CRITICAL: trigger auto-sync from the user's app-owned events, not the raw event array.
+  // A sync mutates `events` (pulls in device-origin events, sets extId / deviceSyncIds /
+  // deviceDirty, dedupes). This signature ignores normal device-origin mirrors but keeps the
+  // small native-link fields that prove there is pending calendar work. At worst, sync cleanup
+  // causes one quiet no-op pass; it cannot loop on hidden device mirrors.
   const userEventsSig = useStore((s) =>
     s.events
       .filter((e) => e.origin !== "device" || e.deviceDeletePending)
       .map((e) => e.deviceDeletePending
         ? `delete:${e.id}:${e.extId || ""}:${Object.values(e.deviceSyncIds || {}).join(",")}`
-        : `${e.id}:${e.title}:${e.date}:${e.start}:${e.end}:${e.allDay ? 1 : 0}:${e.reminder ? 1 : 0}:${e.cancelled ? 1 : 0}:${e.recurrence || "none"}:${e.priority || ""}:${(e.tags || []).join(",")}`)
+        : [
+          e.id,
+          e.title,
+          e.date,
+          e.start,
+          e.end,
+          e.allDay ? 1 : 0,
+          e.reminder ? 1 : 0,
+          e.cancelled ? 1 : 0,
+          e.recurrence || "none",
+          e.recurrenceEnd || "",
+          e.recurrenceStepDays || "",
+          (e.exDates || []).join(","),
+          e.location || "",
+          e.notes || "",
+          e.priority || "",
+          (e.tags || []).join(","),
+          e.deviceDirty ? 1 : 0,
+          e.extId || "",
+          Object.values(e.deviceSyncIds || {}).join(","),
+        ].join(":"))
       .join("|"),
   );
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);

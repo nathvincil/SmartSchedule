@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Sun, Bell, ArrowLeftRight, Check } from "lucide-react";
 import type { SchedEvent } from "../lib/types";
 import { Tap } from "./ui";
@@ -14,6 +14,10 @@ export default function AllDayReminderBar({ items, onOpen }: { items: SchedEvent
   const reminders = items.filter((e) => e.reminder);
   const hasBoth = allDay.length > 0 && reminders.length > 0;
   const [tab, setTab] = useState<"allday" | "reminders">(allDay.length ? "allday" : "reminders");
+  useEffect(() => {
+    if (!allDay.length && reminders.length) setTab("reminders");
+    if (allDay.length && !reminders.length) setTab("allday");
+  }, [allDay.length, reminders.length]);
   if (!allDay.length && !reminders.length) return null;
   // never get stuck on an empty tab
   const effective: "allday" | "reminders" = (tab === "allday" && allDay.length) || (tab === "reminders" && reminders.length)

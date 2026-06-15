@@ -25,6 +25,7 @@ export interface WeatherDay {
 
 const CACHE_KEY = "fasti-weather-v1";
 const WEATHER_TIMEOUT_MS = 7000;
+const CURRENT_LOCATION_MAX_AGE_MS = 30 * 60_000;
 
 type Cache = Record<string, { ts: number; day: WeatherDay }>;
 
@@ -60,22 +61,31 @@ function weatherCode(code: number): { label: string; icon: string } {
 
 function fetchWithTimeout(input: RequestInfo | URL): Promise<Response> {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), WEATHER_TIMEOUT_MS);
-  return fetch(input, { signal: controller.signal }).finally(() => window.clearTimeout(timer));
+  const timer = globalThis.setTimeout(() => controller.abort(), WEATHER_TIMEOUT_MS);
+  return fetch(input, { signal: controller.signal }).finally(() => globalThis.clearTimeout(timer));
 }
 
-async function resolvePoint(location?: string | null, near?: LatLng | null): Promise<{ point: LatLng; label: string } | null> {
+async function resolvePoint(location?: string | null, near?: LatLng | null, allowCurrentLocation = false): Promise<{ point: LatLng; label: string } | null> {
   const clean = location?.trim();
   if (clean) {
     const geo = await geocode(clean, near);
     if (geo) return { point: { lat: geo.lat, lng: geo.lon }, label: clean };
+    return null;
   }
-  const current = await getCurrentLocation();
+  if (!allowCurrentLocation) return null;
+  const current = await getCurrentLocation({
+    allowCached: true,
+    cacheMaxAgeMs: CURRENT_LOCATION_MAX_AGE_MS,
+    highAccuracy: false,
+    timeoutMs: 4500,
+    maximumAgeMs: CURRENT_LOCATION_MAX_AGE_MS,
+    requestPermission: false,
+  });
   return current ? { point: current, label: "current location" } : null;
 }
 
-export async function getWeatherDay(dateISO: string, opts: { location?: string | null; near?: LatLng | null } = {}): Promise<WeatherDay | null> {
-  const resolved = await resolvePoint(opts.location, opts.near);
+export async function getWeatherDay(dateISO: string, opts: { location?: string | null; near?: LatLng | null; allowCurrentLocation?: boolean } = {}): Promise<WeatherDay | null> {
+  const resolved = await resolvePoint(opts.location, opts.near, !!opts.allowCurrentLocation);
   if (!resolved) return null;
 
   const key = cacheKey(resolved.point, dateISO, resolved.label);

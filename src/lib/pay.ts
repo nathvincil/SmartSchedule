@@ -14,6 +14,18 @@ function domDate(monthStart: dayjs.Dayjs, dom: number): dayjs.Dayjs {
   return monthStart.date(Math.min(Math.max(1, dom), monthStart.daysInMonth()));
 }
 
+function uniqueDays(days: dayjs.Dayjs[]): dayjs.Dayjs[] {
+  const seen = new Set<string>();
+  const out: dayjs.Dayjs[] = [];
+  for (const d of days.sort((a, b) => a.valueOf() - b.valueOf())) {
+    const key = d.format("YYYY-MM-DD");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(d);
+  }
+  return out;
+}
+
 function validDate(value?: string): dayjs.Dayjs {
   const d = dayjs(value);
   return d.isValid() ? d : dayjs();
@@ -70,17 +82,9 @@ export interface PayPeriodWindow {
 
 function payPeriodForPayday(scheduleInput: PaySchedule, pay: dayjs.Dayjs): PayPeriodWindow {
   const schedule = normalizePaySchedule(scheduleInput);
-  const periodEnd = pay.subtract(schedule.lagDays, "day");
-  let periodStart: dayjs.Dayjs;
-  if (schedule.frequency === "weekly") {
-    periodStart = periodEnd.subtract(6, "day");
-  } else if (schedule.frequency === "biweekly") {
-    periodStart = periodEnd.subtract(13, "day");
-  } else if (schedule.frequency === "monthly") {
-    periodStart = periodEnd.startOf("month");
-  } else {
-    periodStart = periodEnd.date() > 15 ? periodEnd.date(16) : periodEnd.startOf("month");
-  }
+  const periodEnd = pay.startOf("day").subtract(schedule.lagDays, "day");
+  const previousEnd = previousPayday(schedule, pay).startOf("day").subtract(schedule.lagDays, "day");
+  const periodStart = previousEnd.add(1, "day");
   return {
     payDate: pay.format("YYYY-MM-DD"),
     periodStart: periodStart.format("YYYY-MM-DD"),
@@ -88,16 +92,41 @@ function payPeriodForPayday(scheduleInput: PaySchedule, pay: dayjs.Dayjs): PayPe
   };
 }
 
+function previousPayday(scheduleInput: PaySchedule, pay: dayjs.Dayjs): dayjs.Dayjs {
+  const schedule = normalizePaySchedule(scheduleInput);
+  const payday = pay.startOf("day");
+  if (schedule.frequency === "weekly" || schedule.frequency === "biweekly") {
+    return payday.subtract(schedule.frequency === "weekly" ? 7 : 14, "day");
+  }
+  if (schedule.frequency === "monthly") {
+    return domDate(payday.startOf("month").subtract(1, "month"), schedule.monthlyDay);
+  }
+
+  const candidates: dayjs.Dayjs[] = [];
+  const days = [...schedule.semiDays].sort((a, b) => a - b);
+  for (let i = -2; i <= 0; i++) {
+    const month = payday.startOf("month").add(i, "month");
+    for (const dom of days) {
+      const d = domDate(month, dom);
+      if (d.isBefore(payday, "day")) candidates.push(d);
+    }
+  }
+  return uniqueDays(candidates).at(-1) || payday.subtract(15, "day");
+}
+
 function paydaysBetween(scheduleInput: PaySchedule, start: dayjs.Dayjs, end: dayjs.Dayjs): dayjs.Dayjs[] {
   const schedule = normalizePaySchedule(scheduleInput);
   const out: dayjs.Dayjs[] = [];
+  const push = (d: dayjs.Dayjs) => {
+    if (!d.isBefore(start) && !d.isAfter(end)) out.push(d.startOf("day"));
+  };
   if (schedule.frequency === "weekly" || schedule.frequency === "biweekly") {
     const step = schedule.frequency === "weekly" ? 7 : 14;
     let d = dayjs(schedule.anchorDate).startOf("day");
     while (d.isAfter(start)) d = d.subtract(step, "day");
     while (d.isBefore(start)) d = d.add(step, "day");
     while (!d.isAfter(end)) {
-      out.push(d);
+      push(d);
       d = d.add(step, "day");
     }
   } else if (schedule.frequency === "semimonthly") {
@@ -106,8 +135,7 @@ function paydaysBetween(scheduleInput: PaySchedule, start: dayjs.Dayjs, end: day
     const last = end.endOf("month");
     while (!cursor.isAfter(last)) {
       for (const dom of days) {
-        const d = domDate(cursor, dom);
-        if (!d.isBefore(start) && !d.isAfter(end)) out.push(d);
+        push(domDate(cursor, dom));
       }
       cursor = cursor.add(1, "month");
     }
@@ -115,18 +143,17 @@ function paydaysBetween(scheduleInput: PaySchedule, start: dayjs.Dayjs, end: day
     let cursor = start.startOf("month");
     const last = end.endOf("month");
     while (!cursor.isAfter(last)) {
-      const d = domDate(cursor, schedule.monthlyDay);
-      if (!d.isBefore(start) && !d.isAfter(end)) out.push(d);
+      push(domDate(cursor, schedule.monthlyDay));
       cursor = cursor.add(1, "month");
     }
   }
-  return out.sort((a, b) => a.valueOf() - b.valueOf());
+  return uniqueDays(out);
 }
 
 export function payPeriodContaining(scheduleInput: PaySchedule, anchor = dayjs()): PayPeriodWindow {
   const schedule = normalizePaySchedule(scheduleInput);
-  const start = anchor.subtract(90, "day").startOf("day");
-  const end = anchor.add(120, "day").endOf("day");
+  const start = anchor.subtract(180, "day").startOf("day");
+  const end = anchor.add(240, "day").endOf("day");
   const windows = paydaysBetween(schedule, start, end).map((pay) => payPeriodForPayday(schedule, pay));
   const hit = windows.find((w) => {
     const a = dayjs(w.periodStart);
@@ -174,7 +201,7 @@ export function upcomingPaydays(
     const period = payPeriodForPayday(schedule, pay);
     const periodStart = dayjs(period.periodStart);
     const periodEnd = dayjs(period.periodEnd);
-    const shifts = expandEvents(events, periodStart.startOf("day"), periodEnd.endOf("day")).filter((e) => isPayEvent(e, profile) && !e.cancelled);
+    const shifts = expandEvents(events, periodStart.startOf("day"), periodEnd.endOf("day")).filter((e) => inDayRange(e.date, periodStart, periodEnd) && isPayEvent(e, profile) && !e.cancelled);
     const gross = shifts.reduce((s, e) => s + grossPayForEvent(e, wage, profile), 0);
     out.push({
       date: period.payDate,
@@ -297,6 +324,10 @@ export function moneyHealth(summary: MoneySummary, debts: DebtSummary, aff: Affo
 
 function clampApr(value: number | null | undefined): number {
   return Math.max(0, Math.min(100, safeNonNegative(value)));
+}
+
+function inDayRange(iso: string, start: dayjs.Dayjs, end: dayjs.Dayjs): boolean {
+  return iso >= start.format("YYYY-MM-DD") && iso <= end.format("YYYY-MM-DD");
 }
 
 /** Compact, labeled financial picture handed to the assistant so it can reason

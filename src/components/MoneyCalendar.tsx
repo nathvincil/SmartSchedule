@@ -62,7 +62,7 @@ export default function MoneyCalendar({
   // collapse back to the first page whenever the period or filter changes
   useEffect(() => { setShowAll(false); }, [mFilter, period, offset]);
   useEffect(() => { setPeriod(preferredPeriod); setOffset(0); }, [preferredPeriod]);
-  const rangeLabel = period === "monthly" ? anchor.format("MMMM YYYY") : `${range.start.format("MMM D")} – ${range.end.format("MMM D")}`;
+  const rangeLabel = range.payDate || period !== "monthly" ? `${range.start.format("MMM D")} – ${range.end.format("MMM D")}` : anchor.format("MMMM YYYY");
 
   return (
     <div className="space-y-4">
@@ -137,8 +137,19 @@ export default function MoneyCalendar({
             );
           })()}
           <AnimatePresence mode="popLayout">
+            {filtered.length === 0 && (
+              <motion.div key="empty-filter" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={spring}
+                className="glass rounded-3xl p-6 text-center text-[13px]" style={{ color: "var(--text-dim)" }}>
+                {t("money.noItems")}
+              </motion.div>
+            )}
             {(showAll ? filtered : filtered.slice(0, PAGE)).map((it) => {
               const income = it.amount >= 0;
+              const details = [
+                dayjs(it.date).format("ddd, MMM D"),
+                it.category ? t(`${it.kind === "income" ? "money.inc" : "money.cat"}.${it.category}`) : "",
+                it.meta || "",
+              ].filter(Boolean).join(" · ");
               return (
                 <motion.div key={it.id} layout initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95 }} transition={spring}>
                   <Tap haptic="light" onClick={() => (it.kind === "shift" ? onEditShift(it.srcId) : onEditExpense(it.srcId))}
@@ -148,7 +159,7 @@ export default function MoneyCalendar({
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="text-[14px] font-semibold truncate">{it.title}</div>
-                      <div className="text-[11.5px]" style={{ color: "var(--text-dim)" }}>{dayjs(it.date).format("ddd, MMM D")}{it.category ? ` · ${t(`${it.kind === "income" ? "money.inc" : "money.cat"}.${it.category}`)}` : ""}</div>
+                      <div className="text-[11.5px] truncate" style={{ color: "var(--text-dim)" }}>{details}</div>
                     </div>
                     <div className="text-[14px] font-bold tabular-nums" style={{ color: income ? "#4ade80" : "#ff6b6b" }}>{income ? "+" : "−"}${Math.round(Math.abs(it.amount))}</div>
                   </Tap>

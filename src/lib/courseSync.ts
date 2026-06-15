@@ -134,7 +134,7 @@ export interface CourseGroup {
   code: string;
   name: string;
   earliestDate: string | null;
-  members: { eventId: string; component: CourseComponent; section: string | null }[];
+  members: { eventId: string; component: CourseComponent; section: string | null; clearStaleLinks?: boolean }[];
 }
 
 /**
@@ -145,16 +145,19 @@ export interface CourseGroup {
 export function deriveCourseGroups(events: SchedEvent[], courses: Course[]): CourseGroup[] {
   const existingByKey = new Map<string, string>();
   for (const c of courses) existingByKey.set(courseKeyForCourse(c), c.id);
+  const courseIds = new Set(courses.map((c) => c.id));
 
   // events already linked anchor their key → courseId (so siblings attach to the same course)
   const groups = new Map<string, CourseGroup>();
   for (const e of events) {
     if (e.category !== "school") continue;
+    if (e.courseAutoLinkSuppressed) continue;
     const parsed = parseCourseTitle(e.title, isRecurring(e.recurrence));
     if (!isClassMeeting(parsed, e)) continue;
     const key = courseKey(parsed);
-    if (e.courseId) {
-      if (!existingByKey.has(key)) existingByKey.set(key, e.courseId);
+    const liveCourseId = e.courseId && courseIds.has(e.courseId) ? e.courseId : null;
+    if (liveCourseId) {
+      if (!existingByKey.has(key)) existingByKey.set(key, liveCourseId);
       continue; // already linked — nothing to do
     }
     let g = groups.get(key);
@@ -166,7 +169,7 @@ export function deriveCourseGroups(events: SchedEvent[], courses: Course[]): Cou
     // prefer a lecture's name as the canonical course name
     if (parsed.component === "lecture" && parsed.name) g.name = parsed.name;
     if (e.date && (!g.earliestDate || e.date < g.earliestDate)) g.earliestDate = e.date;
-    g.members.push({ eventId: e.id, component: parsed.component, section: parsed.section });
+    g.members.push({ eventId: e.id, component: parsed.component, section: parsed.section, clearStaleLinks: !!e.courseId });
   }
 
   // re-resolve existing matches now that linked events may have registered keys

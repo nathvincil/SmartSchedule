@@ -31,9 +31,18 @@ export function toEventChange(c: any): EventChange | null {
   }
   if (c.op === "edit" && c.id) {
     const p: any = {};
-    for (const k of ["title", "category", "date", "start", "end", "location", "notes", "recurrence", "allDay", "reminder", "reminderLeadMinutes"]) {
-      if (c.patch && c.patch[k] != null && c.patch[k] !== "") p[k] = c.patch[k];
+    const patch = c.patch && typeof c.patch === "object" ? c.patch : {};
+    if (typeof patch.title === "string" && patch.title.trim()) p.title = patch.title;
+    if (VALID_CATS.has(patch.category)) p.category = patch.category;
+    for (const k of ["date", "start", "end", "recurrence"] as const) {
+      if (typeof patch[k] === "string" && patch[k].trim()) p[k] = patch[k];
     }
+    for (const k of ["location", "notes"] as const) {
+      if (Object.prototype.hasOwnProperty.call(patch, k) && typeof patch[k] === "string") p[k] = patch[k];
+    }
+    if (typeof patch.allDay === "boolean") p.allDay = patch.allDay;
+    if (typeof patch.reminder === "boolean") p.reminder = patch.reminder;
+    if (typeof patch.reminderLeadMinutes === "number" || patch.reminderLeadMinutes === null) p.reminderLeadMinutes = patch.reminderLeadMinutes;
     if (p.allDay === true) {
       p.reminder = false;
       p.start = "00:00";
@@ -43,6 +52,7 @@ export function toEventChange(c: any): EventChange | null {
       p.start = p.start || "00:00";
       p.end = p.start;
     }
+    if (Object.keys(p).length === 0) return null;
     return { type: "edit", id: c.id, patch: p };
   }
   if (c.op === "delete" && c.id) return { type: "delete", id: c.id };
@@ -209,6 +219,26 @@ export function apiHeaders(extra?: Record<string, string>): Record<string, strin
   };
 }
 
+async function currentAuthHeader(): Promise<Record<string, string>> {
+  const { auth } = await import("./firebase");
+  const user = auth?.currentUser;
+  if (!user?.getIdToken) return {};
+  try {
+    const token = await Promise.race([
+      user.getIdToken(false),
+      new Promise<string>((_, reject) => globalThis.setTimeout(() => reject(new Error("auth token timeout")), 3000)),
+    ]);
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Async version for server routes that can use Firebase claims for trusted entitlements. */
+export async function apiHeadersAsync(extra?: Record<string, string>): Promise<Record<string, string>> {
+  return { ...apiHeaders(extra), ...(await currentAuthHeader()) };
+}
+
 async function responseError(res: Response, label: string): Promise<ApiError> {
   let data: any = null;
   try {
@@ -222,7 +252,7 @@ async function responseError(res: Response, label: string): Promise<ApiError> {
 async function postJSON<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     method: "POST",
-    headers: apiHeaders({ "Content-Type": "application/json" }),
+    headers: await apiHeadersAsync({ "Content-Type": "application/json" }),
     body: JSON.stringify(body),
   });
   if (!res.ok) throw await responseError(res, path);
@@ -232,7 +262,7 @@ async function postJSON<T>(path: string, body: unknown): Promise<T> {
 /** Reset this device's server-side upload quota (after "delete all data"). Server caps it to 2/month. */
 export async function resetUploadQuota(): Promise<{ ok: boolean; remaining?: number }> {
   try {
-    const res = await fetch(`${API_BASE}/api/quota/reset`, { method: "POST", headers: apiHeaders() });
+    const res = await fetch(`${API_BASE}/api/quota/reset`, { method: "POST", headers: await apiHeadersAsync() });
     if (!res.ok) return { ok: false };
     return (await res.json()) as { ok: boolean; remaining?: number };
   } catch {
@@ -269,7 +299,7 @@ async function postExtract(build: () => FormData): Promise<ExtractResult> {
     try {
       const res = await fetch(`${API_BASE}/api/extract`, {
         method: "POST",
-        headers: apiHeaders(),
+        headers: await apiHeadersAsync(),
         body: build(),
         signal: controller.signal,
       });
@@ -318,7 +348,7 @@ export async function transcribePlannerAudio(file: File, today: string): Promise
     fd.append("today", today);
     const res = await fetch(`${API_BASE}/api/transcribe`, {
       method: "POST",
-      headers: apiHeaders(),
+      headers: await apiHeadersAsync(),
       body: fd,
       signal: controller.signal,
     });
@@ -363,7 +393,7 @@ export async function extractSyllabus(
   if (input.text) fd.append("text", input.text);
   fd.append("today", today);
   if (courseHint) fd.append("course", courseHint);
-  const res = await fetch(`${API_BASE}/api/syllabus`, { method: "POST", headers: apiHeaders(), body: fd });
+  const res = await fetch(`${API_BASE}/api/syllabus`, { method: "POST", headers: await apiHeadersAsync(), body: fd });
   if (!res.ok) throw await responseError(res, "syllabus");
   const data = await res.json();
   return { items: (data.items || []) as SyllabusItem[], context: (data.context || {}) as SyllabusContext };
@@ -445,7 +475,7 @@ export async function detectLinks(
 
 export async function checkHealth(): Promise<boolean> {
   try {
-    const res = await fetch(`${API_BASE}/api/health`, { headers: apiHeaders() });
+    const res = await fetch(`${API_BASE}/api/health`, { headers: await apiHeadersAsync() });
     return res.ok;
   } catch {
     return false;

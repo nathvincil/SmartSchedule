@@ -205,15 +205,26 @@ export default function HomeScreen({ onNavigate, openDay }: { onNavigate?: (t: a
     [events, goals.commuteBuffer, goals.maxWorkHours, goals.sleepTarget, goals.studyTarget, goals.wage, language, weekAnchor]
   );
 
+  // Guards that keep the weekly review from flickering or looping the (paid) analysis:
+  // `diagInFlight` prevents stacking concurrent AI calls; `lastRunKey` records the last key we
+  // already analyzed (or tried) so a transient key flip during a sync can't trigger an endless
+  // re-analyze cycle.
+  const diagInFlight = useRef(false);
+  const lastRunKey = useRef<string | null>(null);
+
   const runDiagnosis = async (force = false) => {
     if (events.length === 0) return;
     if (!force) {
       const cached = readAiCache<Diagnosis>(diagCacheKey);
       if (cached) {
         setDiag(cached);
+        lastRunKey.current = diagCacheKey;
         return;
       }
     }
+    if (diagInFlight.current) return; // never run two analyses at once
+    diagInFlight.current = true;
+    lastRunKey.current = diagCacheKey;
     setLoading(true);
     haptics.impact("medium");
     try {
@@ -225,17 +236,31 @@ export default function HomeScreen({ onNavigate, openDay }: { onNavigate?: (t: a
       haptics.error();
     } finally {
       setLoading(false);
+      diagInFlight.current = false;
     }
   };
 
+  // When the schedule changes: swap in a cached result instantly if we have one, otherwise KEEP
+  // the current card visible and debounce a refresh. We never blank an existing diagnosis on a
+  // key change — that was the source of the disappear/reappear flicker when a sync briefly
+  // perturbed the events list.
   useEffect(() => {
-    setDiag(events.length ? readAiCache<Diagnosis>(diagCacheKey) : null);
-  }, [diagCacheKey, events.length]);
-
-  useEffect(() => {
-    if (events.length && !diag) runDiagnosis();
+    if (!events.length) {
+      setDiag(null);
+      lastRunKey.current = null;
+      return;
+    }
+    const cached = readAiCache<Diagnosis>(diagCacheKey);
+    if (cached) {
+      setDiag(cached);
+      lastRunKey.current = diagCacheKey;
+      return;
+    }
+    if (lastRunKey.current === diagCacheKey) return; // already analyzed/attempted this exact state
+    const id = window.setTimeout(() => { void runDiagnosis(); }, 1500); // let sync churn settle
+    return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [diag, diagCacheKey, events.length]);
+  }, [diagCacheKey, events.length]);
 
   const tryAdd = useCallback((e: Omit<SchedEvent, "id">) => {
     if (limits.activeEvents >= 0 && events.length >= limits.activeEvents) {
@@ -1102,25 +1127,34 @@ function RollingCard({ onAdd }: { onAdd: (e: Omit<SchedEvent, "id">) => void }) 
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const stops = useMemo(() => suggestStops(events).filter((s) => !dismissed.has(s.id)), [events, dismissed]);
+  const lastRecKey = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     if (!events.length) {
       setRecs([]);
+      lastRecKey.current = null;
       return () => { cancelled = true; };
     }
     const cached = readAiCache<Recommendation[]>(recCacheKey);
     if (cached) {
       setRecs(cached);
+      lastRecKey.current = recCacheKey;
       return () => { cancelled = true; };
     }
-    getRecommendations(metrics, events, goals, language).then((r) => {
-      if (!cancelled) {
-        setRecs(r);
-        writeAiCache(recCacheKey, r);
-      }
-    }).catch(() => {});
-    return () => { cancelled = true; };
+    // Don't re-request for a state we've already fetched/attempted (guards against a transient
+    // sync key flip looping the call). Debounce so rapid sync churn coalesces.
+    if (lastRecKey.current === recCacheKey) return () => { cancelled = true; };
+    const id = window.setTimeout(() => {
+      lastRecKey.current = recCacheKey;
+      getRecommendations(metrics, events, goals, language).then((r) => {
+        if (!cancelled) {
+          setRecs(r);
+          writeAiCache(recCacheKey, r);
+        }
+      }).catch(() => {});
+    }, 1500);
+    return () => { cancelled = true; window.clearTimeout(id); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [events.length, recCacheKey]);
 
@@ -1256,10 +1290,11 @@ function CommentsSection() {
   const askAi = async () => {
     if (busy) return;
     if (aiLimit >= 0 && freshUsage().aiAsks >= aiLimit) { haptics.warning(); setPaywall(true); return; }
-    bumpAiAsks(); setBusy(true); haptics.impact("medium");
+    setBusy(true); haptics.impact("medium");
     try {
       const recent = comments.slice(0, 3).map((c) => `${c.author}: ${c.text}`).join("\n");
       const res = await askAssistant(`My recent notes:\n${recent || "(none)"}\nGive ONE short, warm, specific comment about my week. 1-2 sentences.`, { today: todayISO(), goals, metrics, events: events.slice(0, 60) }, [], language);
+      bumpAiAsks();
       addComment(res.reply, "ai"); haptics.success();
     } catch (err) {
       if (isQuotaError(err, "planner")) {

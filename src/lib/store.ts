@@ -289,6 +289,9 @@ const DEFAULT_RETENTION: RetentionProgress = {
   dismissedActionIds: [],
   streakDates: [],
 };
+const DEFAULT_NOTIF_PREFS: NotifPrefs = { enabled: false, eventReminders: true, leadMinutes: 30, dailyCheckin: true, checkinHour: 20, morningSummary: false, summaryHour: 7, predayReminders: true, predayHour: 20 };
+const DEFAULT_CALENDAR_SYNC: CalendarSyncPrefs = { enabled: false, auto: true, lastSync: null };
+const DEFAULT_WIDGET_ORDER = ["health", "today", "next", "ring", "study", "ask"];
 const VALID_TIERS = new Set<Tier>(["free", "plus", "pro"]);
 
 function asArray<T>(value: unknown): T[] {
@@ -318,13 +321,12 @@ function normalizeTier(value: unknown): Tier {
   return typeof value === "string" && VALID_TIERS.has(value as Tier) ? (value as Tier) : "free";
 }
 
-function tierFromPersistedAccess(p: Partial<State>, fallback: Tier): Tier {
-  const base = normalizeTier(p.tier ?? fallback);
+function tierFromPersistedAccess(p: Partial<State>, _fallback: Tier): Tier {
   const now = Date.now();
   if (p.promo && typeof p.promo.until === "number" && now < p.promo.until) return "pro";
   const sub = p.subscription;
   if (sub?.status === "active" && sub.renewsAt > now) return normalizeTier(sub.tier);
-  return base;
+  return "free";
 }
 
 const DEFAULT_BOTTOM_TABS: BottomDockTab[] = ["home", "calendar", "assistant"];
@@ -337,12 +339,17 @@ function sanitizeBottomTabs(ids?: BottomDockTab[] | string[]): BottomDockTab[] {
   return [...uniqTabs, ...required].slice(0, 5);
 }
 
-const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "date", "start", "end", "allDay", "reminder", "location", "notes", "cancelled", "priority", "tags"];
+const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "date", "start", "end", "allDay", "reminder", "location", "notes", "cancelled", "priority", "tags", "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates"];
 
 function eventPatchMarksDeviceDirty(event: SchedEvent, patch: Partial<SchedEvent>): boolean {
   if (!(event.extId || Object.keys(event.deviceSyncIds || {}).length)) return false;
   if (patch.deviceDirty === false) return false;
   return DEVICE_DIRTY_KEYS.some((key) => Object.prototype.hasOwnProperty.call(patch, key));
+}
+
+function applyEventPatch(event: SchedEvent, patch: Partial<SchedEvent>): SchedEvent {
+  const deviceDirty = patch.deviceDirty ?? (eventPatchMarksDeviceDirty(event, patch) ? true : event.deviceDirty);
+  return { ...event, ...patch, deviceDirty };
 }
 
 function entitlementPatch(tier: Tier, accent: Accent): Partial<State> {
@@ -405,6 +412,18 @@ function rewireEventLinks(links: EventLink[], repair: EventRepairResult, extraRe
     out.push({ ...link, dependentId, prerequisiteId });
   }
   return out;
+}
+
+function pruneCalMatches(matches: CalMatch[], events: SchedEvent[]): CalMatch[] {
+  if (!matches.length) return matches;
+  const eventIds = new Set(events.map((event) => event.id));
+  const seen = new Set<string>();
+  return matches.filter((match) => {
+    if (!eventIds.has(match.localId) || !eventIds.has(match.deviceEventId)) return false;
+    if (seen.has(match.pairKey)) return false;
+    seen.add(match.pairKey);
+    return true;
+  });
 }
 
 function lockedFeaturePatch(tier: Tier, s: State): Partial<State> {
@@ -488,12 +507,12 @@ export const useStore = create<State>()(
       checkIns: [],
       chatMessages: [],
       subscription: null,
-      notifPrefs: { enabled: false, eventReminders: true, leadMinutes: 30, dailyCheckin: true, checkinHour: 20, morningSummary: false, summaryHour: 7, predayReminders: true, predayHour: 20 },
-      calendarSync: { enabled: false, auto: true, lastSync: null },
+      notifPrefs: DEFAULT_NOTIF_PREFS,
+      calendarSync: DEFAULT_CALENDAR_SYNC,
       investmentProfile: DEFAULT_INVESTMENT_PROFILE,
       featurePrompts: {},
       retention: DEFAULT_RETENTION,
-      widgetOrder: ["health", "today", "next", "ring", "study", "ask"],
+      widgetOrder: DEFAULT_WIDGET_ORDER,
       bottomTabs: DEFAULT_BOTTOM_TABS,
       mapsSheetLocation: null,
       retentionLaunchActionId: null,
@@ -530,17 +549,25 @@ export const useStore = create<State>()(
       applyImportRotation: (parentId, { rotationCount, rotationWeeks }) =>
         set((s) => {
           const cycleStepDays = rotationCount * rotationWeeks * 7;
+          const rotationJobIds = new Set(
+            s.importJobs
+              .filter((j) => j.id === parentId || j.parentImportId === parentId)
+              .map((j) => j.id),
+          );
           return {
-            // Mark the parent as rotating so the UI / handler know A is part of a set.
+            // Mark every sibling as rotating so later A/B/C changes do not leave
+            // already-imported B/C events on the old cadence.
             importJobs: s.importJobs.map((j) =>
-              j.id === parentId ? { ...j, rotationCount, rotationWeeks, variation: "a" as const } : j,
+              rotationJobIds.has(j.id)
+                ? { ...j, rotationCount, rotationWeeks, variation: j.id === parentId ? "a" as const : j.variation }
+                : j,
             ),
-            // Patch already-imported A events so they skip the B/C weeks. Only weekly
+            // Patch already-imported A/B/C events so they skip the other weeks. Only weekly
             // recurring events get the explicit step; one-offs and other recurrences
             // (daily, monthly, biweekly) are left as-is — rotation only applies to
             // weekly-cadence schedules, which is the realistic A/B-timetable case.
             events: s.events.map((e) =>
-              e.importJobId === parentId && e.recurrence === "weekly"
+              e.importJobId && rotationJobIds.has(e.importJobId) && e.recurrence === "weekly"
                 ? { ...e, recurrenceStepDays: cycleStepDays }
                 : e,
             ),
@@ -568,7 +595,17 @@ export const useStore = create<State>()(
           courseSources: s.courseSources.filter((src) => src.courseId !== id),
           courseItems: s.courseItems.filter((item) => item.courseId !== id),
           events: s.events.map((e) => (
-            e.courseId === id ? { ...e, courseId: undefined, courseItemId: undefined, sourceId: undefined } : e
+            e.courseId === id
+              ? {
+                  ...e,
+                  courseId: undefined,
+                  courseItemId: undefined,
+                  sourceId: undefined,
+                  courseComponent: undefined,
+                  courseSection: undefined,
+                  courseAutoLinkSuppressed: true,
+                }
+              : e
           )),
         })),
       addCourseSource: (source) => {
@@ -610,8 +647,9 @@ export const useStore = create<State>()(
       addCalMatches: (matches) =>
         set((s) => {
           const known = new Set(s.pendingCalMatches.map((m) => m.pairKey));
-          const fresh = matches.filter((m) => !known.has(m.pairKey) && !s.dismissedMatchKeys.includes(m.pairKey));
-          return fresh.length ? { pendingCalMatches: [...s.pendingCalMatches, ...fresh] } : s;
+          const fresh = pruneCalMatches(matches, s.events).filter((m) => !known.has(m.pairKey) && !s.dismissedMatchKeys.includes(m.pairKey));
+          const pendingCalMatches = pruneCalMatches([...s.pendingCalMatches, ...fresh], s.events);
+          return pendingCalMatches.length !== s.pendingCalMatches.length || fresh.length ? { pendingCalMatches } : s;
         }),
       resolveCalMatch: (id, keep) =>
         set((s) => {
@@ -623,21 +661,28 @@ export const useStore = create<State>()(
             // and flag it dirty so the next push overwrites the calendar copy with theirs.
             events = events
               .filter((e) => e.id !== match.deviceEventId)
-              .map((e) => (e.id === match.localId ? { ...e, extId: match.deviceKey, origin: undefined, deviceDirty: true } : e));
+              .map((e) => {
+                if (e.id !== match.localId) return e;
+                if (e.recurrence && e.recurrence !== "none") {
+                  const date = match.deviceKey.match(/:(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}$/)?.[1] || e.date;
+                  return { ...e, deviceSyncIds: { ...(e.deviceSyncIds || {}), [date]: match.deviceKey }, origin: undefined, deviceDirty: true };
+                }
+                return { ...e, extId: match.deviceKey, origin: undefined, deviceDirty: true };
+              });
           } else if (keep === "theirs") {
             // keep the calendar version, remove the user's near-duplicate.
             events = events.filter((e) => e.id !== match.localId);
           }
           return {
             events,
-            pendingCalMatches: s.pendingCalMatches.filter((m) => m.id !== id),
+            pendingCalMatches: pruneCalMatches(s.pendingCalMatches.filter((m) => m.id !== id), events),
             dismissedMatchKeys: [...new Set([...s.dismissedMatchKeys, match.pairKey])].slice(-200),
           };
         }),
       dedupeContentEvents: () =>
         set((s) => {
           const repaired = repairEventCollection(s.events);
-          return repaired.changed ? { events: repaired.events, links: rewireEventLinks(s.links, repaired) } : s;
+          return repaired.changed ? { events: repaired.events, links: rewireEventLinks(s.links, repaired), pendingCalMatches: pruneCalMatches(s.pendingCalMatches, repaired.events) } : s;
         }),
       deleteCourseItem: (id) =>
         set((s) => ({
@@ -660,7 +705,7 @@ export const useStore = create<State>()(
           if (!groups.length) return s;
           const now = Date.now();
           const newCourses: Course[] = [];
-          const patch = new Map<string, { courseId: string; courseComponent: CourseComponent; courseSection?: string }>();
+          const patch = new Map<string, { courseId: string; courseComponent: CourseComponent; courseSection?: string; clearStaleLinks?: boolean }>();
           let colorIdx = s.courses.length;
           for (const g of groups) {
             let courseId = g.existingCourseId;
@@ -680,7 +725,7 @@ export const useStore = create<State>()(
               });
             }
             for (const m of g.members) {
-              patch.set(m.eventId, { courseId, courseComponent: m.component, courseSection: m.section ?? undefined });
+              patch.set(m.eventId, { courseId, courseComponent: m.component, courseSection: m.section ?? undefined, clearStaleLinks: m.clearStaleLinks });
             }
           }
           if (!newCourses.length && patch.size === 0) return s;
@@ -688,46 +733,59 @@ export const useStore = create<State>()(
             courses: newCourses.length ? [...newCourses, ...s.courses] : s.courses,
             events: s.events.map((e) => {
               const p = patch.get(e.id);
-              return p ? { ...e, courseId: p.courseId, courseComponent: p.courseComponent, courseSection: p.courseSection } : e;
+              return p
+                ? {
+                    ...e,
+                    courseId: p.courseId,
+                    courseComponent: p.courseComponent,
+                    courseSection: p.courseSection,
+                    courseAutoLinkSuppressed: undefined,
+                    ...(p.clearStaleLinks ? { courseItemId: undefined, sourceId: undefined } : {}),
+                  }
+                : e;
             }),
           };
         }),
       updateEvent: (id, patch) =>
         set((s) => ({
-          events: s.events.map((e) => {
-            if (e.id !== id) return e;
-            const deviceDirty = patch.deviceDirty ?? (eventPatchMarksDeviceDirty(e, patch) ? true : e.deviceDirty);
-            return { ...e, ...patch, deviceDirty };
-          }),
+          events: s.events.map((e) => (e.id === id ? applyEventPatch(e, patch) : e)),
         })),
       deleteEvent: (id, opts) =>
-        set((s) => ({
-          events: s.events.flatMap((e) => {
+        set((s) => {
+          const events = s.events.flatMap((e) => {
             if (e.id !== id) return [e];
             return shouldTombstoneForDeviceDelete(s.events, e, opts) ? [deviceDeleteTombstone(e)] : [];
-          }),
-          links: s.links.filter((l) => l.dependentId !== id && l.prerequisiteId !== id),
-        })),
+          });
+          return {
+            events,
+            links: s.links.filter((l) => l.dependentId !== id && l.prerequisiteId !== id),
+            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events),
+          };
+        }),
       deleteEventsByImportJob: (jobId, fallbackLabel) =>
         set((s) => {
           const ids = new Set(s.events.filter((e) => e.importJobId === jobId || (!e.importJobId && !!fallbackLabel && e.importLabel === fallbackLabel)).map((e) => e.id));
+          const events = s.events.flatMap((e) => {
+            if (!ids.has(e.id)) return [e];
+            return shouldTombstoneForDeviceDelete(s.events, e) ? [deviceDeleteTombstone(e)] : [];
+          });
           return {
-            events: s.events.flatMap((e) => {
-              if (!ids.has(e.id)) return [e];
-              return shouldTombstoneForDeviceDelete(s.events, e) ? [deviceDeleteTombstone(e)] : [];
-            }),
+            events,
             links: s.links.filter((l) => !ids.has(l.dependentId) && !ids.has(l.prerequisiteId)),
+            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events),
           };
         }),
       deleteEventsByImportLabel: (label) =>
         set((s) => {
           const ids = new Set(s.events.filter((e) => e.importLabel === label).map((e) => e.id));
+          const events = s.events.flatMap((e) => {
+            if (e.importLabel !== label) return [e];
+            return shouldTombstoneForDeviceDelete(s.events, e) ? [deviceDeleteTombstone(e)] : [];
+          });
           return {
-            events: s.events.flatMap((e) => {
-              if (e.importLabel !== label) return [e];
-              return shouldTombstoneForDeviceDelete(s.events, e) ? [deviceDeleteTombstone(e)] : [];
-            }),
+            events,
             links: s.links.filter((l) => !ids.has(l.dependentId) && !ids.has(l.prerequisiteId)),
+            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events),
           };
         }),
       addDebt: (d) => {
@@ -844,6 +902,10 @@ export const useStore = create<State>()(
           const sub = s.subscription;
           if (!sub) return s;
           if (sub.status === "active") {
+            if (sub.source === "store") {
+              if (now >= sub.renewsAt) return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
+              return s;
+            }
             // simulate recurring charges: roll the renewal date forward past now
             let renewsAt = sub.renewsAt;
             const unit = sub.interval === "yearly" ? "year" : "month";
@@ -948,7 +1010,7 @@ export const useStore = create<State>()(
 
         for (const ch of changes) {
           if (ch.type === "add") { const nid = uid(); events.push({ ...sanitizeEventDraft(ch.event), id: nid }); addedIds.push(nid); aiAddedIds.add(nid); }
-          else if (ch.type === "edit") events = events.map((e) => (e.id === ch.id ? { ...e, ...ch.patch } : e));
+          else if (ch.type === "edit") events = events.map((e) => (e.id === ch.id ? applyEventPatch(e, ch.patch) : e));
           else if (ch.type === "delete") {
             const target = events.find((e) => e.id === ch.id);
             events = events.flatMap((e) => {
@@ -963,20 +1025,27 @@ export const useStore = create<State>()(
         for (const d of affected) afterByDate[d] = events.filter((e) => e.date === d).map((e) => ({ ...e }));
 
         const cs: ChangeSet = { id: uid(), ts: Date.now(), label, affectedDates: [...affected].sort(), beforeByDate, afterByDate, before, addedIds };
-        set({ events, links: rewireEventLinks(state.links, repaired), history: [cs, ...state.history].slice(0, 20) });
+        set({ events, links: rewireEventLinks(state.links, repaired), pendingCalMatches: pruneCalMatches(state.pendingCalMatches, events), history: [cs, ...state.history].slice(0, 20) });
         return cs;
       },
       undoChangeSet: (id) =>
         set((s) => {
           const cs = s.history.find((c) => c.id === id);
           if (!cs || cs.undone) return s;
-          let events = s.events.filter((e) => !cs.addedIds.includes(e.id));
+          let events = s.events.flatMap((e) => {
+            if (!cs.addedIds.includes(e.id)) return [e];
+            return shouldTombstoneForDeviceDelete(s.events, e) ? [deviceDeleteTombstone(e)] : [];
+          });
           for (const snap of cs.before) {
             const i = events.findIndex((e) => e.id === snap.id);
-            if (i >= 0) events[i] = { ...snap };
-            else events.push({ ...snap });
+            if (i >= 0) {
+              const linked = hasCalendarLink(events[i]) || hasCalendarLink(snap);
+              events[i] = linked ? { ...snap, deviceDirty: true } : { ...snap };
+            } else {
+              events.push({ ...snap });
+            }
           }
-          return { events, history: s.history.map((c) => (c.id === id ? { ...c, undone: true } : c)) };
+          return { events, pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events), history: s.history.map((c) => (c.id === id ? { ...c, undone: true } : c)) };
         }),
       setSyllabus: (course, text) => set((s) => ({ syllabi: { ...s.syllabi, [course.trim().toLowerCase()]: text } })),
       addCheckIn: (date, answers) =>
@@ -1003,7 +1072,11 @@ export const useStore = create<State>()(
           courses: [],
           courseSources: [],
           courseItems: [],
+          courseImports: [],
+          pendingCalMatches: [],
+          dismissedMatchKeys: [],
           tier: "free",
+          promo: null,
           accent: "default",
           themeMode: "dark",
           mapsProvider: "auto",
@@ -1015,9 +1088,13 @@ export const useStore = create<State>()(
           checkIns: [],
           chatMessages: [],
           subscription: null,
+          notifPrefs: DEFAULT_NOTIF_PREFS,
+          calendarSync: DEFAULT_CALENDAR_SYNC,
           investmentProfile: DEFAULT_INVESTMENT_PROFILE,
           featurePrompts: {},
           retention: DEFAULT_RETENTION,
+          widgetOrder: DEFAULT_WIDGET_ORDER,
+          mapsSheetLocation: null,
           retentionLaunchActionId: null,
           bottomTabs: DEFAULT_BOTTOM_TABS,
         }),

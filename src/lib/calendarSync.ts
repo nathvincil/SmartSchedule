@@ -20,6 +20,37 @@ import { isDuplicateLikeEvent, normalizeEventTitleForMatch } from "./eventIdenti
 import { syncLog } from "./syncDebug";
 import { runSyncTransaction } from "./syncCoordinator";
 
+type CalendarDeviceAdapter = {
+  calendarPlatformSupported: typeof calendarPlatformSupported;
+  hasCalendarAccess: typeof hasCalendarAccess;
+  requestCalendarAccess: typeof requestCalendarAccess;
+  listDeviceEvents: typeof listDeviceEvents;
+  createDeviceEvent: typeof createDeviceEvent;
+  modifyDeviceEvent: typeof modifyDeviceEvent;
+  deleteDeviceEvent: typeof deleteDeviceEvent;
+  commitCalendarChanges: typeof commitCalendarChanges;
+};
+
+const productionCalendarDevice: CalendarDeviceAdapter = {
+  calendarPlatformSupported,
+  hasCalendarAccess,
+  requestCalendarAccess,
+  listDeviceEvents,
+  createDeviceEvent,
+  modifyDeviceEvent,
+  deleteDeviceEvent,
+  commitCalendarChanges,
+};
+
+let calendarDevice = productionCalendarDevice;
+
+export function __setCalendarSyncDeviceForTests(adapter?: Partial<CalendarDeviceAdapter>): void {
+  calendarDevice = adapter ? { ...productionCalendarDevice, ...adapter } : productionCalendarDevice;
+  _running = false;
+  _runStartedAt = 0;
+  _lastRunAt = 0;
+}
+
 /*
  * ── Calendar sync, rebuilt on identity ──────────────────────────────────────────────────
  *
@@ -390,7 +421,7 @@ async function runCalendarSyncUnsafe(
   const st = useStore.getState();
   if (!opts?.force && !st.calendarSync.enabled) return null;
   if (!TIERS[st.tier].limits.calendarSync) return null; // entitlement revoked → no sync
-  if (!calendarPlatformSupported()) return null;
+  if (!calendarDevice.calendarPlatformSupported()) return null;
 
   _running = true;
   _runStartedAt = Date.now();
@@ -398,7 +429,7 @@ async function runCalendarSyncUnsafe(
   syncLog("cal.run.start", { force: !!opts?.force, reason: opts?.reason, events: st.events.length });
   const deadline = _runStartedAt + RUN_BUDGET_MS;
   try {
-    const ok = (await hasCalendarAccess()) || (await requestCalendarAccess());
+    const ok = (await calendarDevice.hasCalendarAccess()) || (await calendarDevice.requestCalendarAccess());
     if (!ok) return null;
 
     const now = dayjs();
@@ -415,7 +446,11 @@ async function runCalendarSyncUnsafe(
     if (healed > 0) syncLog("cal.heal", { removed: healed });
 
     // ── PULL: reconcile device occurrences → local mirrors, purely by identity.
-    const deviceEvents = await listDeviceEvents(fromMs, toMs);
+    const deviceEvents = await calendarDevice.listDeviceEvents(fromMs, toMs);
+    if (!deviceEvents) {
+      syncLog("cal.abort.readFailed");
+      return null;
+    }
     const deviceKeys = new Set(deviceEvents.map((d) => syncKey(d.nativeId, d)));
     const seenNativeIds = new Set(deviceEvents.map((d) => d.nativeId));
     const events = useStore.getState().events;
@@ -787,7 +822,7 @@ async function runCalendarSyncUnsafe(
       const deleteSpan = e.recurrence && e.recurrence !== "none" ? "future" : "this";
       for (const nativeId of nativeIds) {
         if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) break;
-        if (await deleteDeviceEvent(nativeId, deleteSpan)) {
+        if (await calendarDevice.deleteDeviceEvent(nativeId, deleteSpan)) {
           rememberRoundTrip(e, { nativeId, eventId: e.id, action: "pushed" });
           deleted++;
           pushed++;
@@ -809,6 +844,22 @@ async function runCalendarSyncUnsafe(
     for (const e of activeEvents) {
       if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) break;
       if (!e.deviceDirty || e.deviceDeletePending) continue;
+      if (e.reminder) {
+        const nativeIds = [...new Set(nativeIdsOf(e))];
+        let deleted = 0;
+        for (const nativeId of nativeIds) {
+          if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) break;
+          if (await calendarDevice.deleteDeviceEvent(nativeId, "this")) {
+            rememberRoundTrip(e, { nativeId, eventId: e.id, action: "pushed" });
+            deleted++;
+            pushed++;
+          }
+        }
+        if (deleted === nativeIds.length) {
+          useStore.getState().updateEvent(e.id, { extId: undefined, deviceSyncIds: {}, deviceDirty: false });
+        }
+        continue;
+      }
       if (e.recurrence && e.recurrence !== "none") {
         let modified = false;
         for (const occurrence of expandEvents([e], dayjs(fromMs), dayjs(toMs))) {
@@ -816,7 +867,7 @@ async function runCalendarSyncUnsafe(
           const nativeId = nativeIdFromSyncKey(e.deviceSyncIds?.[occurrence.date]);
           if (!nativeId) continue;
           const { startMs, endMs } = timeBounds(occurrence);
-          if (await modifyDeviceEvent(nativeId, { title: occurrence.title, startMs, endMs, allDay: occurrence.allDay, location: occurrence.location, notes: deviceNotes(occurrence) })) {
+          if (await calendarDevice.modifyDeviceEvent(nativeId, { title: occurrence.title, startMs, endMs, allDay: occurrence.allDay, location: occurrence.location, notes: deviceNotes(occurrence) })) {
             const nextIds = { ...(e.deviceSyncIds || {}), [occurrence.date]: syncKey(nativeId, occurrence) };
             useStore.getState().updateEvent(e.id, { deviceSyncIds: nextIds, deviceDirty: false });
             e.deviceSyncIds = nextIds;
@@ -831,7 +882,7 @@ async function runCalendarSyncUnsafe(
       const nativeId = nativeIdFromSyncKey(e.extId);
       if (!nativeId) continue;
       const { startMs, endMs } = timeBounds(e);
-      if (await modifyDeviceEvent(nativeId, { title: e.title, startMs, endMs, allDay: e.allDay, location: e.location, notes: deviceNotes(e) })) {
+      if (await calendarDevice.modifyDeviceEvent(nativeId, { title: e.title, startMs, endMs, allDay: e.allDay, location: e.location, notes: deviceNotes(e) })) {
         rememberRoundTrip(e, { nativeId, eventId: e.id, action: "pushed" });
         useStore.getState().updateEvent(e.id, { extId: syncKey(nativeId, e), deviceDirty: false });
         pushed++;
@@ -845,6 +896,7 @@ async function runCalendarSyncUnsafe(
     const pushable = activeEvents
       .flatMap((e) => {
         if (e.origin === "device") return []; // already lives on the device
+        if (e.reminder) return []; // reminders are local-notification items, not OS calendar blocks
         if (!e.recurrence || e.recurrence === "none") return !e.extId ? [{ base: e, occurrence: e }] : [];
         return expandEvents([e], dayjs(fromMs), dayjs(toMs))
           .filter((occurrence) => !e.deviceSyncIds?.[occurrence.date])
@@ -859,7 +911,7 @@ async function runCalendarSyncUnsafe(
         syncLog("cal.push.reuse", { eventId: base.id, nativeId });
         usedNativeIds.add(nativeId);
       } else {
-        nativeId = await createDeviceEvent({ title: occurrence.title, startMs, endMs, allDay: occurrence.allDay, location: occurrence.location, notes: deviceNotes(occurrence) });
+        nativeId = await calendarDevice.createDeviceEvent({ title: occurrence.title, startMs, endMs, allDay: occurrence.allDay, location: occurrence.location, notes: deviceNotes(occurrence) });
         if (nativeId) usedNativeIds.add(nativeId);
       }
       if (nativeId) {
@@ -876,7 +928,7 @@ async function runCalendarSyncUnsafe(
       }
     }
 
-    await commitCalendarChanges();
+    await calendarDevice.commitCalendarChanges();
     const beforeFinalHeal = useStore.getState().events.length;
     useStore.getState().dedupeContentEvents();
     const finalHealed = beforeFinalHeal - useStore.getState().events.length;

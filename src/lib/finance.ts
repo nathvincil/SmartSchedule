@@ -107,22 +107,23 @@ export function summarizeMoney(
 export function jobForEvent(e: SchedEvent, profile?: InvestmentProfile) {
   const jobs = profile?.workProfiles || [];
   if (!jobs.length) return null;
+  const importLabel = normalizeLabel(e.importLabel);
   return (
     jobs.find((job) => job.id === e.workProfileId) ||
-    jobs.find((job) => !!e.importLabel && (job.sourceLabels || []).includes(e.importLabel)) ||
+    jobs.find((job) => !!importLabel && (job.sourceLabels || []).some((label) => normalizeLabel(label) === importLabel)) ||
     null
   );
 }
 
 export function grossPayForEvent(e: SchedEvent, fallbackWage: number, profile?: InvestmentProfile): number {
-  if (e.cancelled || e.allDay || e.reminder) return 0;
+  if (!canBePayEvent(e)) return 0;
   const job = jobForEvent(e, profile);
   if (job?.active === false) return 0;
   return roundMoney(hourlyPayForEvent(e, fallbackWage, profile) + commissionForEvent(e));
 }
 
 export function hourlyPayForEvent(e: SchedEvent, fallbackWage: number, profile?: InvestmentProfile): number {
-  if (e.cancelled || e.allDay || e.reminder) return 0;
+  if (!canBePayEvent(e)) return 0;
   const job = jobForEvent(e, profile);
   if (job?.active === false) return 0;
   const rate = safeNonNegative(e.payRate ?? job?.wage ?? fallbackWage);
@@ -130,34 +131,38 @@ export function hourlyPayForEvent(e: SchedEvent, fallbackWage: number, profile?:
 }
 
 export function commissionForEvent(e: SchedEvent): number {
-  if (e.cancelled || e.allDay || e.reminder) return 0;
+  if (!canBePayEvent(e)) return 0;
   return roundMoney(safeNonNegative(e.commission));
 }
 
 export function isPayEvent(e: SchedEvent, profile?: InvestmentProfile): boolean {
-  if (e.cancelled || e.allDay || e.reminder) return false;
+  if (!canBePayEvent(e)) return false;
   const jobs = profile?.workProfiles || [];
   if (e.workProfileId) {
     const explicitJob = jobs.find((job) => job.id === e.workProfileId);
-    return !!explicitJob && explicitJob.active !== false;
+    if (explicitJob) return explicitJob.active !== false;
   }
-  if (e.importLabel) {
-    const sourceJob = jobs.find((job) => (job.sourceLabels || []).includes(e.importLabel!));
+  const importLabel = normalizeLabel(e.importLabel);
+  if (importLabel) {
+    const sourceJob = jobs.find((job) => (job.sourceLabels || []).some((label) => normalizeLabel(label) === importLabel));
     if (sourceJob) return sourceJob.active !== false;
   }
-  const labels = profile?.payImportLabels?.map((l) => l.trim()).filter(Boolean) || [];
+  const labels = profile?.payImportLabels?.map(normalizeLabel).filter(Boolean) || [];
   if (!labels.length) return e.category === "work";
-  if (e.importLabel) return labels.includes(e.importLabel);
+  if (importLabel) return labels.includes(importLabel);
   return e.category === "work";
 }
 
 export function payImportLabelCounts(events: SchedEvent[]): { label: string; category: SchedEvent["category"]; count: number; jobId?: string }[] {
   const byLabel = new Map<string, { label: string; category: SchedEvent["category"]; count: number }>();
   for (const e of events) {
+    if (!canBePayEvent(e)) continue;
     const label = e.importLabel?.trim();
     if (!label) continue;
-    const prev = byLabel.get(label);
-    byLabel.set(label, { label, category: prev?.category || e.importCategory || e.category, count: (prev?.count || 0) + 1 });
+    const key = normalizeLabel(label);
+    if (!key) continue;
+    const prev = byLabel.get(key);
+    byLabel.set(key, { label: prev?.label || label, category: prev?.category || e.importCategory || e.category, count: (prev?.count || 0) + 1 });
   }
   return [...byLabel.values()].sort((a, b) => a.label.localeCompare(b.label));
 }
@@ -177,7 +182,7 @@ function learnPayCutPct(events: SchedEvent[], fallbackWage: number, profile?: In
 }
 
 function eventHours(e: SchedEvent): number {
-  if (e.allDay || e.reminder) return 0;
+  if (!canBePayEvent(e)) return 0;
   const start = timeToMinutes(e.start);
   const end = timeToMinutes(e.end);
   if (start == null || end == null) return 0;
@@ -277,6 +282,14 @@ function normalizedRecurring(recurring: Expense["recurring"]): Exclude<Expense["
 function monthlyOccurrence(base: dayjs.Dayjs, monthsFromBase: number): dayjs.Dayjs {
   const month = base.startOf("month").add(monthsFromBase, "month");
   return month.date(Math.min(base.date(), month.daysInMonth()));
+}
+
+function canBePayEvent(e: SchedEvent): boolean {
+  return !e.cancelled && !e.allDay && !e.reminder && !e.deviceDeletePending;
+}
+
+function normalizeLabel(label?: string): string {
+  return (label || "").trim().toLowerCase();
 }
 
 function timeToMinutes(value?: string): number | null {

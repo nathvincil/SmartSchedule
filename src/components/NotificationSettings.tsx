@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { Bell, BellRing, Moon, Sunrise, Send, Lightbulb } from "lucide-react";
 import { useStore } from "../lib/store";
 import { notifPermission, sendTestNotification, buildPlan } from "../lib/notify";
+import { checkNotifications } from "../lib/permissions";
 import { payImportLabelCounts } from "../lib/finance";
 import { Tap, spring } from "./ui";
 import { useT } from "../lib/useT";
@@ -22,6 +23,22 @@ export default function NotificationSettings() {
 
   const planCount = buildPlan(events, goals, prefs, language).length;
   const importGroups = payImportLabelCounts(events);
+
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = () => {
+      checkNotifications().then((state) => {
+        if (!cancelled) setGranted(state === "granted" ? true : state === "denied" ? false : null);
+      }).catch(() => {});
+    };
+    refresh();
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
+
   const setImportReminder = (label: string, value: number | null | undefined) => {
     const next = { ...(prefs.importReminderOverrides || {}) };
     if (value === undefined) delete next[label];
@@ -34,6 +51,11 @@ export default function NotificationSettings() {
     if (next) {
       const ok = await notifPermission();
       setGranted(ok);
+      if (!ok) {
+        setNotifPrefs({ enabled: false });
+        haptics.warning();
+        return;
+      }
     }
     setNotifPrefs({ enabled: next });
     haptics.impact("light");
@@ -99,7 +121,7 @@ export default function NotificationSettings() {
             {prefs.predayReminders !== false && <HourPicker value={prefs.predayHour ?? 20} options={[18, 19, 20, 21, 22]} onChange={(h) => setNotifPrefs({ predayHour: h })} />}
 
             <Divider />
-            <Tap haptic="medium" onClick={async () => { const ok = await sendTestNotification(language); setGranted(ok); haptics.success(); }}
+            <Tap haptic="medium" onClick={async () => { const ok = await sendTestNotification(language); setGranted(ok); ok ? haptics.success() : haptics.warning(); }}
               className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-[13px] font-semibold mt-1" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
               <Send size={14} /> {t("notif.test")}
             </Tap>

@@ -133,12 +133,13 @@ export interface DeviceEvent {
  * no series grouping — that cleverness is exactly what made the old sync oscillate. A weekly
  * class simply shows as one event per week, which is precisely what the device calendar holds.
  */
-export async function listDeviceEvents(fromMs: number, toMs: number): Promise<DeviceEvent[]> {
+export async function listDeviceEvents(fromMs: number, toMs: number): Promise<DeviceEvent[] | null> {
   const wrapped = await plugin();
   const c = wrapped?.p;
-  if (!c) return [];
+  if (!c) return null;
   try {
-    const res = await callCalendar<any>(c, "listEventsInRange", { from: fromMs, to: toMs });
+    const res = await callCalendar<any>(c, "listEventsInRange", { from: fromMs, to: toMs }, 12000, null);
+    if (res === null) return null;
     const arr: any[] = res?.result ?? res?.events ?? [];
     const out: DeviceEvent[] = [];
     for (const e of arr) {
@@ -179,7 +180,7 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
     }
     return out;
   } catch {
-    return [];
+    return null;
   }
 }
 

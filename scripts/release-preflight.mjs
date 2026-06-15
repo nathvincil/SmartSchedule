@@ -22,6 +22,34 @@ function cleanEnvValue(value) {
   return String(value ?? "").trim().replace(/^['"]|['"]$/g, "");
 }
 
+function envValue(env, name) {
+  return cleanEnvValue(env[name]) || cleanEnvValue(process.env[name]);
+}
+
+function isEnabled(value) {
+  const clean = cleanEnvValue(value).toLowerCase();
+  return clean === "1" || clean === "true" || clean === "yes";
+}
+
+function isWeakSecret(value, minLength = 24) {
+  const clean = cleanEnvValue(value);
+  return (
+    clean.length < minLength ||
+    /^(changeme|change-me|todo|test|testing|secret|password|example|demo|dev|local)$/i.test(clean) ||
+    /^0+$/.test(clean)
+  );
+}
+
+function urlOrigin(value) {
+  const clean = cleanEnvValue(value);
+  if (!clean) return "";
+  try {
+    return new URL(clean).origin;
+  } catch {
+    return "";
+  }
+}
+
 async function loadEnv(mode = "production") {
   const files = [".env", ".env.local", `.env.${mode}`, `.env.${mode}.local`];
   const env = {};
@@ -43,34 +71,98 @@ async function main() {
   const errors = [];
   const warnings = [];
 
-  const debugTiers = cleanEnvValue(env.VITE_DEBUG_TIERS);
-  if (debugTiers === "true") {
+  const debugTiers = envValue(env, "VITE_DEBUG_TIERS");
+  if (isEnabled(debugTiers)) {
     errors.push("`VITE_DEBUG_TIERS=true` is still enabled in production env.");
   }
 
-  const allowTestStore = cleanEnvValue(env.VITE_REVENUECAT_ALLOW_TEST_STORE);
-  if (allowTestStore === "true") {
+  const allowTestStore = envValue(env, "VITE_REVENUECAT_ALLOW_TEST_STORE");
+  if (isEnabled(allowTestStore)) {
     errors.push("`VITE_REVENUECAT_ALLOW_TEST_STORE=true` must be off for release.");
   }
 
-  const iosKey = cleanEnvValue(env.VITE_REVENUECAT_IOS_KEY);
+  const iosKey = envValue(env, "VITE_REVENUECAT_IOS_KEY");
   if (!/^appl_[A-Za-z0-9]+$/.test(iosKey)) {
     errors.push("`VITE_REVENUECAT_IOS_KEY` must be a real iOS public SDK key (`appl_...`).");
   }
 
-  const androidKey = cleanEnvValue(env.VITE_REVENUECAT_ANDROID_KEY);
+  const androidKey = envValue(env, "VITE_REVENUECAT_ANDROID_KEY");
   if (!/^goog_[A-Za-z0-9]+$/.test(androidKey)) {
     errors.push("`VITE_REVENUECAT_ANDROID_KEY` must be a real Android public SDK key (`goog_...`).");
   }
 
-  const appKey = cleanEnvValue(env.VITE_APP_API_KEY || process.env.APP_API_KEY);
-  if (!appKey) {
-    errors.push("Missing shared app/API key (`VITE_APP_API_KEY` or `APP_API_KEY`).");
+  const appKey = envValue(env, "APP_API_KEY");
+  const viteAppKey = envValue(env, "VITE_APP_API_KEY");
+  const effectiveAppKey = appKey || viteAppKey;
+  if (!effectiveAppKey) {
+    errors.push("Missing shared app/API key (`APP_API_KEY` on the server and `VITE_APP_API_KEY` in the app build).");
+  } else if (isWeakSecret(effectiveAppKey, 32)) {
+    errors.push("`APP_API_KEY` / `VITE_APP_API_KEY` must be a high-entropy secret-like value (32+ chars, not a placeholder).");
+  }
+  if (appKey && viteAppKey && appKey !== viteAppKey) {
+    errors.push("`APP_API_KEY` and `VITE_APP_API_KEY` differ; the app build will be rejected by the API.");
+  }
+  if (isEnabled(envValue(env, "ALLOW_UNAUTHENTICATED_API"))) {
+    errors.push("`ALLOW_UNAUTHENTICATED_API` is enabled; protected API routes would fail open.");
+  }
+  if (isEnabled(envValue(env, "TRUST_CLIENT_INSTALL_ID"))) {
+    errors.push("`TRUST_CLIENT_INSTALL_ID` is enabled; production quota enforcement must not trust client-controlled install ids.");
+  }
+  const overrideKey = envValue(env, "SERVER_TIER_OVERRIDE_KEY");
+  if (overrideKey && isWeakSecret(overrideKey, 32)) {
+    errors.push("`SERVER_TIER_OVERRIDE_KEY`, when set, must be a high-entropy 32+ character secret.");
   }
 
-  const mapsKey = cleanEnvValue(env.GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY);
+  const mapsKey = envValue(env, "GOOGLE_MAPS_API_KEY");
   if (!mapsKey) {
     warnings.push("`GOOGLE_MAPS_API_KEY` is unset, so live traffic directions stay disabled.");
+  }
+  if (envValue(env, "VITE_GOOGLE_MAPS_API_KEY")) {
+    errors.push("`VITE_GOOGLE_MAPS_API_KEY` must not be set; the Google Maps key belongs on the API server only.");
+  }
+
+  const webBilling = envValue(env, "WEB_BILLING") || envValue(env, "VITE_WEB_BILLING");
+  const squareConfigured = [
+    "SQUARE_ACCESS_TOKEN",
+    "SQUARE_PLAN_PLUS_MONTHLY",
+    "SQUARE_PLAN_PLUS_YEARLY",
+    "SQUARE_PLAN_PRO_MONTHLY",
+    "SQUARE_PLAN_PRO_YEARLY",
+  ].some((name) => envValue(env, name));
+  if (webBilling && webBilling !== "square") {
+    errors.push("`WEB_BILLING` / `VITE_WEB_BILLING` must be blank or `square`.");
+  }
+  if (webBilling === "square") {
+    const requiredSquare = [
+      "SQUARE_ACCESS_TOKEN",
+      "SQUARE_PLAN_PLUS_MONTHLY",
+      "SQUARE_PLAN_PLUS_YEARLY",
+      "SQUARE_PLAN_PRO_MONTHLY",
+      "SQUARE_PLAN_PRO_YEARLY",
+    ];
+    for (const name of requiredSquare) {
+      if (!envValue(env, name)) errors.push(`Web billing is enabled but \`${name}\` is missing.`);
+    }
+    const squareEnv = envValue(env, "SQUARE_ENVIRONMENT") || "sandbox";
+    if (!["sandbox", "production"].includes(squareEnv)) {
+      errors.push("`SQUARE_ENVIRONMENT` must be `sandbox` or `production`.");
+    }
+    if (squareEnv !== "production") {
+      warnings.push("Square web billing is enabled with `SQUARE_ENVIRONMENT` not set to `production`.");
+    }
+    const redirect = envValue(env, "SQUARE_CHECKOUT_REDIRECT_URL");
+    const redirectOrigin = urlOrigin(redirect);
+    const webOrigins = (envValue(env, "WEB_ORIGINS") || "https://getfasti.com,https://www.getfasti.com")
+      .split(",")
+      .map((origin) => urlOrigin(origin) || cleanEnvValue(origin).replace(/\/$/, ""))
+      .filter(Boolean);
+    if (!redirectOrigin || !redirect.startsWith("https://")) {
+      errors.push("`SQUARE_CHECKOUT_REDIRECT_URL` must be a valid HTTPS URL for release.");
+    } else if (!webOrigins.includes(redirectOrigin)) {
+      errors.push("`SQUARE_CHECKOUT_REDIRECT_URL` origin must be listed in `WEB_ORIGINS`.");
+    }
+  } else if (squareConfigured) {
+    warnings.push("Square credentials/plan ids are present but web billing is not enabled with `WEB_BILLING=square` or `VITE_WEB_BILLING=square`.");
   }
 
   const rootFiles = await readdir(root);
@@ -82,6 +174,7 @@ async function main() {
   }
 
   const iosFirebasePath = path.join(root, "ios", "App", "App", "GoogleService-Info.plist");
+  let iosFirebaseProject = "";
   if (await exists(iosFirebasePath)) {
     const plist = await readFile(iosFirebasePath, "utf8");
     const bundleId = extractPlistValue(plist, "BUNDLE_ID");
@@ -90,19 +183,33 @@ async function main() {
     }
     const reversedClientId = extractPlistValue(plist, "REVERSED_CLIENT_ID");
     if (!reversedClientId) warnings.push("iOS Firebase plist is missing `REVERSED_CLIENT_ID`.");
+    iosFirebaseProject = extractPlistValue(plist, "PROJECT_ID");
   } else {
     errors.push("Missing `ios/App/App/GoogleService-Info.plist`.");
   }
 
   const androidFirebasePath = path.join(root, "android", "app", "google-services.json");
+  let androidFirebaseProject = "";
   if (await exists(androidFirebasePath)) {
     const json = JSON.parse(await readFile(androidFirebasePath, "utf8"));
     const hasClient = Array.isArray(json.client) && json.client.some((client) => client?.client_info?.android_client_info?.package_name === EXPECTED_APP_ID);
     if (!hasClient) {
       errors.push(`Android Firebase config does not include package \`${EXPECTED_APP_ID}\`.`);
     }
+    androidFirebaseProject = cleanEnvValue(json?.project_info?.project_id);
   } else {
     errors.push("Missing `android/app/google-services.json`.");
+  }
+
+  const serverFirebaseProject = envValue(env, "FIREBASE_PROJECT_ID") || envValue(env, "GOOGLE_CLOUD_PROJECT");
+  const clientFirebaseProject = envValue(env, "VITE_FIREBASE_PROJECT_ID");
+  if (clientFirebaseProject && serverFirebaseProject && clientFirebaseProject !== serverFirebaseProject) {
+    errors.push("`VITE_FIREBASE_PROJECT_ID` and server `FIREBASE_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` differ; portal auth tokens may verify against the wrong project.");
+  }
+  for (const [label, projectId] of [["iOS Firebase plist", iosFirebaseProject], ["Android Firebase config", androidFirebaseProject]]) {
+    if (clientFirebaseProject && projectId && projectId !== clientFirebaseProject) {
+      errors.push(`${label} PROJECT_ID is \`${projectId}\`, expected \`${clientFirebaseProject}\`.`);
+    }
   }
 
   const entitlementsPath = path.join(root, "ios", "App", "App", "App.entitlements");
@@ -118,8 +225,11 @@ async function main() {
     errors.push("Missing `ios/App/App/App.entitlements`.");
   }
 
-  if (!cleanEnvValue(process.env.FEEDBACK_ADMIN_KEY)) {
-    warnings.push("`FEEDBACK_ADMIN_KEY` is not set in this shell; the admin feedback inbox will stay disabled until deploy-time config adds it.");
+  const feedbackAdminKey = envValue(env, "FEEDBACK_ADMIN_KEY") || envValue(env, "ADMIN_VIEW_KEY");
+  if (!feedbackAdminKey) {
+    warnings.push("`FEEDBACK_ADMIN_KEY` is not set; the admin feedback inbox will stay disabled until deploy-time config adds it.");
+  } else if (isWeakSecret(feedbackAdminKey, 32)) {
+    errors.push("`FEEDBACK_ADMIN_KEY` / `ADMIN_VIEW_KEY` must be a high-entropy 32+ character secret.");
   }
 
   if (errors.length) {

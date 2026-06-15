@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import dayjs from "dayjs";
 import { motion } from "motion/react";
 import {
@@ -338,6 +338,7 @@ export default function CourseHubScreen() {
   const [editingEvent, setEditingEvent] = useState<SchedEvent | null>(null);
   const [linkEventOpen, setLinkEventOpen] = useState(false);
   const [mergeCandidates, setMergeCandidates] = useState<MergeCandidate[]>([]);
+  const mergeScanKeyRef = useRef("");
   const [notice, setNotice] = useState("");
   const [paywallOpen, setPaywallOpen] = useState(false);
   const syllabusAi = TIERS[tier].limits.syllabusAi;
@@ -424,6 +425,7 @@ export default function CourseHubScreen() {
       importCategory: "school",
       importLabel: selectedCourse.code || selectedCourse.name,
       courseId: selectedCourse.id,
+      courseAutoLinkSuppressed: undefined,
     });
     setNotice(`Linked ${event.title} to ${courseLabel(selectedCourse)}.`);
     setLinkEventOpen(false);
@@ -438,6 +440,7 @@ export default function CourseHubScreen() {
       sourceId: undefined,
       courseComponent: undefined,
       courseSection: undefined,
+      courseAutoLinkSuppressed: true,
     });
     setNotice(`Removed ${event.title} from ${courseLabel(selectedCourse)}.`);
     haptics.warning();
@@ -462,6 +465,20 @@ export default function CourseHubScreen() {
     return created;
   };
 
+  useEffect(() => {
+    if (!selectedCourse || mergeCandidates.length) return;
+    const reviewable = selectedItems.filter((item) => item.status !== "dismissed" && !item.createdEventIds?.length);
+    const scanKey = [
+      selectedCourse.id,
+      reviewable.map((item) => `${item.id}:${item.status}:${item.date || ""}:${item.start || ""}`).join("|"),
+      selectedEvents.map((event) => `${event.id}:${event.date}:${event.start}:${event.end}:${event.courseItemId || ""}`).join("|"),
+    ].join("::");
+    if (mergeScanKeyRef.current === scanKey) return;
+    mergeScanKeyRef.current = scanKey;
+    const candidates = findCourseMergeCandidates(selectedCourse, reviewable, events);
+    if (candidates.length) setMergeCandidates(candidates);
+  }, [events, mergeCandidates.length, selectedCourse, selectedEvents, selectedItems]);
+
   const mergeCourseCandidate = (candidate: MergeCandidate) => {
     if (!selectedCourse) return;
     const nextStart = minTime(candidate.event.start, candidate.item.start) || candidate.event.start;
@@ -474,6 +491,7 @@ export default function CourseHubScreen() {
       courseId: selectedCourse.id,
       courseItemId: candidate.item.id,
       sourceId: candidate.item.sourceId,
+      courseAutoLinkSuppressed: undefined,
       start: nextStart,
       end: nextEnd,
       notes: mergedCourseNotes(candidate.event, candidate.item),

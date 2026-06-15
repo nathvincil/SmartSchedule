@@ -141,11 +141,11 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
     if (!limits.aiEdits) { setResult({ reply: t("checkin.thanks") }); setStep(99); return; }
     if (limits.aiAsksPerMonth >= 0 && freshUsage().aiAsks >= limits.aiAsksPerMonth) { setPaywall(true); setResult({ reply: t("checkin.thanks") }); setStep(99); return; }
 
-    bumpAiAsks();
     setBusy(true);
     setStep(99);
     try {
       const res = await checkinSuggest({ answers, dayEvents: todays, events, goals, today: iso, lang: language });
+      bumpAiAsks();
       if (res.changes.length > 0) {
         const cs = applyChanges(res.changes, t("checkin.planLabel"));
         setResult({ reply: res.reply, changeSetId: cs.id });

@@ -18,7 +18,7 @@ import sharp from "sharp";
 import { GoogleGenAI as PlanningProviderClient, Type } from "@google/genai";
 import { Firestore, FieldValue } from "@google-cloud/firestore";
 import { OAuth2Client } from "google-auth-library";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 const PORT = Number(process.env.PORT || 8787);
 const PROJECT = process.env.GOOGLE_CLOUD_PROJECT || "ai-studio-applet-webapp-b5618";
@@ -38,6 +38,8 @@ const EXTRACT_MODEL = process.env.EXTRACT_MODEL || "gemini-2.5-pro";
 const EXTRACT_GRID_MODEL = process.env.EXTRACT_GRID_MODEL || EXTRACT_MODEL;
 const EXTRACT_FALLBACK_MODEL = process.env.EXTRACT_FALLBACK_MODEL || "gemini-2.5-flash";
 const EXTRACT_FAST_MODEL = process.env.EXTRACT_FAST_MODEL || "gemini-2.5-flash";
+const AI_REQUEST_TIMEOUT_MS = Math.max(10_000, Number(process.env.AI_REQUEST_TIMEOUT_MS || 60_000));
+const GOOGLE_FETCH_TIMEOUT_MS = Math.max(3_000, Number(process.env.GOOGLE_FETCH_TIMEOUT_MS || 9_000));
 
 // Cap the longest image edge before it reaches the model. Gemini tiles/downscales
 // large images internally, so a 4000px phone photo just costs many extra tiles
@@ -99,7 +101,14 @@ app.set("trust proxy", true); // Cloud Run terminates TLS; real client IP is in 
 // Native fetches send no Origin (or a capacitor:// scheme) — those are allowed.
 const WEB_ORIGINS = (process.env.WEB_ORIGINS || process.env.WEB_ORIGIN || "https://getfasti.com,https://www.getfasti.com")
   .split(",")
-  .map((origin) => origin.trim())
+  .map((origin) => {
+    const trimmed = origin.trim().replace(/\/$/, "");
+    try {
+      return new URL(trimmed).origin;
+    } catch {
+      return trimmed;
+    }
+  })
   .filter(Boolean);
 const ALLOWED_ORIGINS = new Set([
   "capacitor://localhost", "ionic://localhost",
@@ -111,10 +120,20 @@ const ALLOWED_ORIGINS = new Set([
 app.use(
   cors({
     origin: (origin, cb) => cb(null, !origin || ALLOWED_ORIGINS.has(origin)),
-    allowedHeaders: ["Content-Type", "Authorization", "X-SS-Key", "X-SS-Install", "X-SS-Tier", "X-SS-Persona", "X-SS-Admin", "X-SS-Version"],
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      "X-SS-Key",
+      "X-SS-Install",
+      "X-SS-Tier",
+      "X-SS-Persona",
+      "X-SS-Admin",
+      "X-SS-Version",
+      "X-SS-Entitlement-Key",
+      "X-SS-Entitlement-Tier",
+    ],
   }),
 );
-app.use(express.json({ limit: "12mb" }));
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 12 * 1024 * 1024, fieldSize: 80 * 1024, fields: 8, files: 1 },
@@ -125,17 +144,25 @@ const upload = multer({
 // are what actually bound abuse (a client-embedded key is, by nature, extractable).
 const APP_KEY = process.env.APP_API_KEY || process.env.VITE_APP_API_KEY || "";
 const FEEDBACK_ADMIN_KEY = process.env.FEEDBACK_ADMIN_KEY || process.env.ADMIN_VIEW_KEY || "";
+const ALLOW_UNAUTHENTICATED_API = process.env.ALLOW_UNAUTHENTICATED_API === "1";
+const TRUST_CLIENT_INSTALL_ID = process.env.TRUST_CLIENT_INSTALL_ID === "1";
+const SERVER_TIER_OVERRIDE_KEY = process.env.SERVER_TIER_OVERRIDE_KEY || "";
 const PUBLIC_API_PATHS = new Set(["/api/health", "/api/billing/checkout"]);
-if (!APP_KEY) console.warn("[security] APP_API_KEY not set — API is UNAUTHENTICATED (ok for local dev only)");
+if (!APP_KEY && !ALLOW_UNAUTHENTICATED_API) console.error("[security] APP_API_KEY not set — protected API routes will fail closed");
+if (!APP_KEY && ALLOW_UNAUTHENTICATED_API) console.warn("[security] ALLOW_UNAUTHENTICATED_API=1 — protected API routes are open for local/dev only");
 if (!FEEDBACK_ADMIN_KEY) console.warn("[feedback] FEEDBACK_ADMIN_KEY not set — admin feedback inbox disabled");
 if (!process.env.GOOGLE_MAPS_API_KEY) console.warn("[maps] GOOGLE_MAPS_API_KEY not set — /api/directions live traffic disabled");
 app.use((req, res, next) => {
   if (req.method === "OPTIONS" || PUBLIC_API_PATHS.has(req.path)) return next();
   if (req.path.startsWith("/api/portal/")) return next();
-  if (!APP_KEY) return next(); // not configured (local dev) → allow
-  if (req.get("x-ss-key") === APP_KEY) return next();
+  if (!APP_KEY) {
+    if (ALLOW_UNAUTHENTICATED_API) return next();
+    return res.status(503).json({ error: "api_key_not_configured" });
+  }
+  if (safeSecretEqual(req.get("x-ss-key"), APP_KEY)) return next();
   return res.status(401).json({ error: "unauthorized" });
 });
+app.use(express.json({ limit: "12mb" }));
 
 // ── In-memory sliding-window rate limiter (per IP). Per-instance, which is fine
 // as a guard given max-instances caps the fleet; tighten the expensive AI routes.
@@ -171,6 +198,7 @@ type ServerTier = "free" | "plus" | "pro";
 type QuotaBucket = "uploads" | "planner" | "auto";
 type QuotaRecord = { month: string; uploads: number; planner: number; auto: number };
 type QuotaChargeMeta = { key: string; bucket: QuotaBucket; month: string };
+type TrustedRequestContext = { tier: ServerTier; subject: string; source: "firebase" | "override" | "ip" | "install" };
 type FeedbackEntry = {
   id: string;
   message: string;
@@ -302,20 +330,21 @@ async function refundUploadUsage(req: Request, count = 1): Promise<void> {
 
 async function adjustUploadUsage(req: Request, delta: number): Promise<void> {
   if (delta === 0) return;
-  const install = (req.get("x-ss-install") || req.ip || req.get("x-forwarded-for") || "unknown").slice(0, 160);
-  const key = `${quotaMonth()}_${hashId(install)}`;
+  const meta = (req as any).ssQuota as QuotaChargeMeta | undefined;
+  const month = meta?.month || quotaMonth();
+  const key = meta?.key || quotaUsageKey(month, (await trustedRequestContext(req)).subject);
   const fs = quotaStore();
   if (fs) {
     try {
       const ref = fs.collection("ai_usage").doc(key);
       if (delta > 0) {
-        await ref.set({ uploads: FieldValue.increment(delta), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+        await ref.set({ month, uploads: FieldValue.increment(delta), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
       } else {
         await fs.runTransaction(async (tx) => {
           const snap = await tx.get(ref);
           const data = (snap.exists ? snap.data() : null) || {};
           const used = typeof (data as any).uploads === "number" ? (data as any).uploads : 0;
-          tx.set(ref, { uploads: Math.max(0, used + delta), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+          tx.set(ref, { month, uploads: Math.max(0, used + delta), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
         });
       }
       return;
@@ -348,6 +377,78 @@ function hashId(raw: string): string {
 
 function normalizeServerTier(raw: string | undefined): ServerTier {
   return raw === "plus" || raw === "pro" ? raw : "free";
+}
+
+function safeSecretEqual(actual: unknown, expected: string): boolean {
+  const left = Buffer.from(String(actual ?? ""));
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function tierFromFirebaseClaims(payload: any): ServerTier | null {
+  const direct = normalizeServerTier(
+    payload?.fastiTier ||
+    payload?.subscriptionTier ||
+    payload?.tier ||
+    payload?.plan,
+  );
+  if (direct !== "free") return direct;
+  const entitlements = payload?.entitlements || payload?.revenueCatEntitlements || payload?.claims?.entitlements;
+  if (entitlements && typeof entitlements === "object") {
+    const active = (key: string) => {
+      const value = entitlements[key] ?? entitlements[key.toLowerCase()] ?? entitlements[key.toUpperCase()];
+      return value === true || value === "active" || value?.active === true;
+    };
+    if (active("Pro")) return "pro";
+    if (active("Plus")) return "plus";
+  }
+  return null;
+}
+
+function requestIp(req: Request): string {
+  return String(req.ip || req.get("x-forwarded-for") || "unknown").split(",")[0].trim().slice(0, 160) || "unknown";
+}
+
+function quotaSubjectForRequest(req: Request, uid?: string): { subject: string; source: TrustedRequestContext["source"] } {
+  if (uid) return { subject: `uid:${uid}`, source: "firebase" };
+  if (TRUST_CLIENT_INSTALL_ID) {
+    const install = String(req.get("x-ss-install") || "").trim().slice(0, 160);
+    if (install) return { subject: `install:${install}`, source: "install" };
+  }
+  return { subject: `ip:${requestIp(req)}`, source: "ip" };
+}
+
+function quotaUsageKey(month: string, subject: string): string {
+  return `${month}_${hashId(subject)}`;
+}
+
+async function trustedRequestContext(req: Request): Promise<TrustedRequestContext> {
+  if (SERVER_TIER_OVERRIDE_KEY && safeSecretEqual(req.get("x-ss-entitlement-key"), SERVER_TIER_OVERRIDE_KEY)) {
+    const fallback = quotaSubjectForRequest(req);
+    return {
+      tier: normalizeServerTier(req.get("x-ss-entitlement-tier") || req.get("x-ss-tier")),
+      subject: fallback.subject,
+      source: "override",
+    };
+  }
+
+  const header = req.get("authorization") || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  if (token) {
+    try {
+      const verified = await verifyFirebaseIdToken(token);
+      return {
+        tier: verified.tier || "free",
+        subject: quotaSubjectForRequest(req, verified.uid).subject,
+        source: "firebase",
+      };
+    } catch (e: any) {
+      console.warn("[auth] ignoring untrusted entitlement token:", e?.message || e);
+    }
+  }
+
+  const fallback = quotaSubjectForRequest(req);
+  return { tier: "free", subject: fallback.subject, source: fallback.source };
 }
 
 function cleanPortalText(value: unknown, max = 240): string {
@@ -447,7 +548,7 @@ function defaultPortalRecord(email: string, patch?: Partial<PortalUserRecord>): 
 async function firebaseCerts(): Promise<Record<string, string>> {
   const now = Date.now();
   if (firebaseCertCache && firebaseCertCache.expiresAt > now + 10_000) return firebaseCertCache.certs;
-  const res = await fetch(FIREBASE_CERT_URL);
+  const res = await fetchWithServerTimeout(FIREBASE_CERT_URL, undefined, GOOGLE_FETCH_TIMEOUT_MS);
   if (!res.ok) throw new Error("firebase_certs_unavailable");
   const certs = await res.json() as Record<string, string>;
   const cacheControl = res.headers.get("cache-control") || "";
@@ -457,7 +558,7 @@ async function firebaseCerts(): Promise<Record<string, string>> {
   return certs;
 }
 
-async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email: string; name: string }> {
+async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email: string; name: string; tier: ServerTier | null }> {
   const certs = await firebaseCerts();
   const ticket = await oauthClient.verifySignedJwtWithCertsAsync(
     idToken,
@@ -468,10 +569,12 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; em
   const payload = ticket.getPayload();
   const email = normalizeEmail(payload?.email);
   if (!payload?.sub || !email) throw new Error("invalid_firebase_token");
+  if ((payload as any).email_verified === false) throw new Error("firebase_email_not_verified");
   return {
     uid: payload.sub,
     email,
     name: cleanPortalText(payload.name || payload.email, 120) || email,
+    tier: tierFromFirebaseClaims(payload),
   };
 }
 
@@ -578,7 +681,7 @@ async function requirePortalAdmin(req: Request, res: Response, next: NextFunctio
 
 function requireFeedbackAdmin(req: Request, res: Response, next: NextFunction) {
   if (!FEEDBACK_ADMIN_KEY) return res.status(503).json({ error: "feedback_admin_not_configured" });
-  if (req.get("x-ss-admin") === FEEDBACK_ADMIN_KEY) return next();
+  if (safeSecretEqual(req.get("x-ss-admin"), FEEDBACK_ADMIN_KEY)) return next();
   return res.status(401).json({ error: "unauthorized_admin" });
 }
 
@@ -652,7 +755,7 @@ async function summarizeFeedbackWithAI(entries: FeedbackEntry[]): Promise<{ summ
     platform: entry.platform,
     message: entry.message,
   }));
-  const response = await aiClient().models.generateContent({
+  const response = await generateContentWithTimeout({
     model: MODEL,
     contents: [
       {
@@ -696,7 +799,7 @@ async function buildFeedbackFixPrompt(entries: FeedbackEntry[]): Promise<{ promp
     platform: entry.platform,
     message: entry.message,
   }));
-  const response = await aiClient().models.generateContent({
+  const response = await generateContentWithTimeout({
     model: MODEL,
     contents: [
       {
@@ -758,15 +861,16 @@ function jsonPayloadGuard(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
-// Monthly per-install quotas mirror the product tiers and add a separate budget
-// for automatic AI helpers — the cost guard that bounds Vertex spend per device.
+// Monthly quotas mirror the product tiers and add a separate budget for automatic
+// AI helpers. The subject is trusted Firebase uid when present, otherwise IP
+// (client-provided install ids are intentionally not trusted in production).
 async function serverQuotaGuard(req: Request, res: Response, next: NextFunction) {
   const bucket = quotaBucket(routePath(req));
   if (!bucket) return next();
-  const tier = normalizeServerTier(req.get("x-ss-tier"));
-  const install = (req.get("x-ss-install") || req.ip || req.get("x-forwarded-for") || "unknown").slice(0, 160);
+  const trusted = await trustedRequestContext(req);
+  const tier = trusted.tier;
   const month = quotaMonth();
-  const key = `${month}_${hashId(install)}`;
+  const key = quotaUsageKey(month, trusted.subject);
   const limit = SERVER_QUOTAS[tier][bucket];
 
   let result: QuotaCheck;
@@ -788,7 +892,9 @@ async function serverQuotaGuard(req: Request, res: Response, next: NextFunction)
     });
   }
   res.set("X-SS-Quota-Remaining", String(result.remaining));
-  res.locals.ssQuota = { key, bucket, month } satisfies QuotaChargeMeta;
+  const meta = { key, bucket, month } satisfies QuotaChargeMeta;
+  res.locals.ssQuota = meta;
+  (req as any).ssQuota = meta;
   next();
 }
 
@@ -801,13 +907,13 @@ setInterval(() => {
 
 app.use(AI_ROUTE_PATHS, aiLimit, jsonPayloadGuard, serverQuotaGuard);
 
-// ── Reset a device's upload quota (used after "delete all data"). Capped at
-// MAX_QUOTA_RESETS per install per month so it can't be abused for free uploads.
+// ── Reset this subject's upload quota (used after "delete all data"). Capped at
+// MAX_QUOTA_RESETS per subject per month so it can't be abused for free uploads.
 const MAX_QUOTA_RESETS = 2;
 app.post("/api/quota/reset", async (req, res) => {
-  const install = (req.get("x-ss-install") || req.ip || req.get("x-forwarded-for") || "unknown").slice(0, 160);
+  const trusted = await trustedRequestContext(req);
   const month = quotaMonth();
-  const usageKey = `${month}_${hashId(install)}`;
+  const usageKey = quotaUsageKey(month, trusted.subject);
   const fs = quotaStore();
 
   if (!fs) {
@@ -843,13 +949,14 @@ app.post("/api/feedback", async (req, res) => {
       return res.status(400).json({ error: "feedback_too_short", message: "Please share a bit more detail." });
     }
     const installId = (req.get("x-ss-install") || req.ip || req.get("x-forwarded-for") || "unknown").slice(0, 160);
+    const trusted = await trustedRequestContext(req);
     const entry = await saveFeedback({
       message,
       email,
       createdAt: isoNow(),
       installId,
       installHash: hashId(installId),
-      tier: normalizeServerTier(req.get("x-ss-tier")),
+      tier: trusted.tier,
       persona: cleanFeedbackText(req.get("x-ss-persona"), 64) || "general",
       appVersion,
       platform,
@@ -1102,6 +1209,21 @@ function safeJsonParse<T = any>(text: string | undefined | null, fallback: T): T
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+function withOperationTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<T>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label}_timeout`)), timeoutMs);
+    (timer as any).unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function generateContentWithTimeout(args: any, timeoutMs = AI_REQUEST_TIMEOUT_MS): Promise<any> {
+  return withOperationTimeout(aiClient().models.generateContent(args), timeoutMs, "ai_generate_content");
+}
+
 /**
  * Run generateContent with retries and model fallback. Tries each model in
  * `models` up to `attempts` times before moving to the next, so a transient
@@ -1116,7 +1238,7 @@ async function generateRobust(
   for (const model of models) {
     for (let i = 0; i < attempts; i++) {
       try {
-        const r = await aiClient().models.generateContent({ ...base, model });
+        const r = await generateContentWithTimeout({ ...base, model });
         if (r && typeof r.text === "string" && r.text.trim()) return r;
         lastErr = new Error("empty model response");
       } catch (e: any) {
@@ -1209,7 +1331,17 @@ function normalizeTime(t: unknown): string | null {
 function normalizeDate(d: unknown, todayISO: string): string | null {
   if (!d) return null;
   const s = String(d).trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+  if (iso) {
+    const year = Number(iso[1]);
+    const month = Number(iso[2]);
+    const day = Number(iso[3]);
+    const parsed = new Date(Date.UTC(year, month - 1, day, 12));
+    if (parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day) {
+      return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    }
+    return null;
+  }
   const parsed = new Date(s);
   if (!isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
   void todayISO;
@@ -1260,11 +1392,15 @@ function normalizeEvents(raw: any, todayISO: string): any[] {
     if (!e || typeof e !== "object") continue;
     const title = String(e.title ?? "").trim();
     if (!title) continue;
-    const date = normalizeDate(e.date, todayISO) || todayISO;
+    const date = normalizeDate(e.date, todayISO);
+    if (!date) continue;
     const reminder = e.reminder === true;
     const explicitAllDay = e.allDay === true && !reminder;
-    const start = normalizeTime(e.start) || (explicitAllDay || reminder ? "00:00" : "09:00");
-    let end = explicitAllDay ? "23:59" : normalizeTime(e.end);
+    const rawStart = normalizeTime(e.start);
+    const rawEnd = normalizeTime(e.end);
+    if (!explicitAllDay && !reminder && !rawStart) continue;
+    const start = rawStart || "00:00";
+    let end = explicitAllDay ? "23:59" : rawEnd;
     let conf = typeof e.confidence === "number" ? Math.max(0, Math.min(1, e.confidence)) : 0.6;
     if (reminder) end = end || start;
     else if (!end) { end = fromMin(toMin(start) + 60); conf = Math.min(conf, 0.5); }
@@ -1559,6 +1695,26 @@ app.post("/api/promo", express.json(), async (req, res) => {
 // A Square webhook (subscription.created/updated) should then write the user's
 // entitlement so the app can read their tier on next launch.
 let _square: any = null;
+const WEB_BILLING_MODE = process.env.WEB_BILLING || process.env.VITE_WEB_BILLING || "";
+
+function squareWebBillingEnabled(): boolean {
+  return WEB_BILLING_MODE === "square";
+}
+
+function squareRedirectUrl(): string | undefined {
+  const raw = String(process.env.SQUARE_CHECKOUT_REDIRECT_URL || "").trim();
+  if (!raw) return undefined;
+  try {
+    const url = new URL(raw);
+    const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+    if (url.protocol !== "https:" && !(local && url.protocol === "http:")) return undefined;
+    if (!local && WEB_ORIGINS.length && !WEB_ORIGINS.includes(url.origin)) return undefined;
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 async function squareClient(): Promise<any | null> {
   if (!process.env.SQUARE_ACCESS_TOKEN) return null;
   if (_square) return _square;
@@ -1577,6 +1733,7 @@ async function squareClient(): Promise<any | null> {
 
 app.post("/api/billing/checkout", billingLimit, async (req, res) => {
   try {
+    if (!squareWebBillingEnabled()) return res.status(404).json({ error: "web_billing_disabled" });
     const tier = req.body?.tier === "pro" ? "pro" : req.body?.tier === "plus" ? "plus" : null;
     const interval = req.body?.interval === "yearly" ? "yearly" : req.body?.interval === "monthly" ? "monthly" : null;
     if (!tier || !interval) return res.status(400).json({ error: "Choose a valid Fasti plan" });
@@ -1584,22 +1741,26 @@ app.post("/api/billing/checkout", billingLimit, async (req, res) => {
     const planId = process.env[`SQUARE_PLAN_${tier.toUpperCase()}_${interval.toUpperCase()}`];
     const client = await squareClient();
     if (!client || !planId) return res.status(400).json({ error: "Square is not configured for web subscriptions" });
+    const redirectUrl = squareRedirectUrl();
+    if (process.env.SQUARE_CHECKOUT_REDIRECT_URL && !redirectUrl) {
+      return res.status(500).json({ error: "Square checkout redirect is not allowed" });
+    }
 
-    const checkout = await client.checkout.paymentLinks.create({
+    const checkout = await withOperationTimeout(client.checkout.paymentLinks.create({
       idempotencyKey: `sub_${tier}_${interval}_${randomBytes(12).toString("hex")}`,
       checkoutOptions: {
         subscriptionPlanId: planId,
-        redirectUrl: process.env.SQUARE_CHECKOUT_REDIRECT_URL || undefined,
+        redirectUrl,
       },
       description: `Fasti ${tier} (${interval})`,
-    } as any);
+    } as any), 15_000, "square_checkout");
     const anyRes = checkout as any;
     const url = anyRes?.paymentLink?.url || anyRes?.result?.paymentLink?.url;
     if (!url) return res.status(502).json({ error: "Square did not return a checkout URL" });
     res.json({ ok: true, url, checkoutUrl: url, tier, interval });
   } catch (err: any) {
     console.error("[billing] checkout error:", err?.message || err);
-    res.status(500).json({ error: err?.message || "Checkout failed" });
+    res.status(502).json({ error: "checkout_failed" });
   }
 });
 
@@ -1875,7 +2036,7 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
     }
     contents.push({ role: "user", parts: [{ text: message }] });
 
-    const response = await aiClient().models.generateContent({
+    const response = await generateContentWithTimeout({
       model: MODEL,
       contents,
       config: {
@@ -1919,7 +2080,7 @@ GOALS: ${JSON.stringify(goals ?? {})}
 DEVICE CALENDAR SYNC: ${JSON.stringify(deviceCalendarSync ?? calendarSync ?? {})}
 EVENTS: ${JSON.stringify((events ?? []).slice(0, 60))}`;
 
-    const response = await aiClient().models.generateContent({
+    const response = await generateContentWithTimeout({
       model: MODEL,
       contents: prompt,
       config: {
@@ -1978,7 +2139,7 @@ GOALS: ${JSON.stringify(goals ?? {})}
 DEVICE CALENDAR SYNC: ${JSON.stringify(deviceCalendarSync ?? calendarSync ?? {})}
 EVENTS: ${JSON.stringify((events ?? []).slice(0, 50))}`;
 
-    const response = await aiClient().models.generateContent({
+    const response = await generateContentWithTimeout({
       model: MODEL,
       contents: prompt,
       config: {
@@ -2032,7 +2193,7 @@ ${PLANNER_SYNC_POLICY}
 NEW_EVENTS: ${JSON.stringify((newEvents ?? []).map((e: any) => ({ id: e.id, kind: e.kind, title: e.title, date: e.date, start: e.start, end: e.end, category: e.category, allDay: e.allDay, reminder: e.reminder, courseComponent: e.courseComponent, importLabel: e.importLabel, origin: e.origin, calendarLinked: e.calendarLinked })))}
 EXISTING_EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, kind: e.kind, title: e.title, date: e.date, start: e.start, end: e.end, category: e.category, allDay: e.allDay, reminder: e.reminder, courseComponent: e.courseComponent, importLabel: e.importLabel, origin: e.origin, calendarLinked: e.calendarLinked })))}`;
 
-    const response = await aiClient().models.generateContent({
+    const response = await generateContentWithTimeout({
       model: MODEL,
       contents: prompt,
       config: {
@@ -2099,7 +2260,7 @@ CALENDAR SYNC: ${JSON.stringify(calendarSync ?? {})}
 EXISTING EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty })))}
 GOALS: ${JSON.stringify(goals ?? {})}`;
 
-    const response = await aiClient().models.generateContent({
+    const response = await generateContentWithTimeout({
       model: MODEL,
       contents: prompt,
       config: {
@@ -2150,7 +2311,7 @@ TODAY'S EVENTS (with ids): ${JSON.stringify((dayEvents ?? []).map((e: any) => ({
 UPCOMING EVENTS: ${JSON.stringify((events ?? []).slice(0, 40).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty })))}
 GOALS: ${JSON.stringify(goals ?? {})}`;
 
-    const response = await aiClient().models.generateContent({
+    const response = await generateContentWithTimeout({
       model: MODEL,
       contents: prompt,
       config: {
@@ -2335,7 +2496,7 @@ function durationSeconds(value: unknown): number | null {
 }
 
 async function googleRoutesLive(key: string, from: string, to: string): Promise<any | null> {
-  const r = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
+  const r = await fetchWithServerTimeout("https://routes.googleapis.com/directions/v2:computeRoutes", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -2351,7 +2512,7 @@ async function googleRoutesLive(key: string, from: string, to: string): Promise<
       computeAlternativeRoutes: false,
       units: "METRIC",
     }),
-  });
+  }, GOOGLE_FETCH_TIMEOUT_MS);
   const data: any = r.ok ? await r.json() : {};
   const route = data?.routes?.[0];
   const liveSec = durationSeconds(route?.duration);
@@ -2371,7 +2532,7 @@ async function googleRoutesLive(key: string, from: string, to: string): Promise<
 async function googleLegacyDirections(key: string, from: string, to: string, gmode: string): Promise<{ result: any | null; status?: string }> {
   const traffic = gmode === "driving" ? "&departure_time=now&traffic_model=best_guess" : "";
   const url = `https://maps.googleapis.com/maps/api/directions/json?origin=${encodeURIComponent(from)}&destination=${encodeURIComponent(to)}&mode=${gmode}${traffic}&key=${key}`;
-  const r = await fetch(url);
+  const r = await fetchWithServerTimeout(url, undefined, GOOGLE_FETCH_TIMEOUT_MS);
   const data: any = r.ok ? await r.json() : {};
   const leg = data?.routes?.[0]?.legs?.[0];
   if (!leg) return { result: null, status: data?.status };
@@ -2401,8 +2562,8 @@ app.get("/api/directions", async (req, res) => {
     if (!from || !to) return res.json({ result: null });
 
     // Plus+ — protects the paid Directions API from free-tier usage.
-    const tier = req.get("X-SS-Tier") || "free";
-    if (tier !== "plus" && tier !== "pro") return res.json({ error: "plus_only" });
+    const trusted = await trustedRequestContext(req);
+    if (trusted.tier !== "plus" && trusted.tier !== "pro") return res.status(403).json({ error: "plus_only" });
 
     const key = process.env.GOOGLE_MAPS_API_KEY;
     if (!key) return res.json({ error: "not_configured" });
@@ -2431,6 +2592,12 @@ app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
       limit: err.field,
       message: err.message || "Upload is too large",
     });
+  }
+  if (err?.type === "entity.too.large") {
+    return res.status(413).json({ error: "payload_too_large", message: "Request body is too large" });
+  }
+  if (err instanceof SyntaxError && "body" in err) {
+    return res.status(400).json({ error: "invalid_json" });
   }
   next(err);
 });

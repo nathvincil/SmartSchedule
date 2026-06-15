@@ -16,6 +16,7 @@ const META_KEY = "smartschedule-sync-meta-v1";
 const DEVICE_KEY = "smartschedule-device-id";
 const SYNC_DOC_PATH = ["apps", "smartschedule", "users"] as const;
 const CLOUD_PUSH_QUIET_MS = 6500;
+const DELETED_RECORD_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 // What syncs to the cloud = real cross-device DATA. Device-/UI-specific PREFERENCES are
 // deliberately NOT here: they live in this device's localStorage only. Syncing them caused the
@@ -31,25 +32,41 @@ const SYNC_KEYS = [
   "goals",
   "events",
   "expenses",
+  "debts",
   "userGoals",
   "importJobs",
   "courses",
   "courseSources",
   "courseItems",
-  "tier",
   "usage",
   "comments",
   "links",
   "history",
   "syllabi",
   "checkIns",
-  "subscription",
   "investmentProfile",
   "featurePrompts",
 ] as const;
 
 type SyncKey = (typeof SYNC_KEYS)[number];
 type SyncState = Partial<Record<SyncKey, unknown>>;
+const RECORD_SYNC_KEYS = [
+  "events",
+  "expenses",
+  "debts",
+  "userGoals",
+  "importJobs",
+  "courses",
+  "courseSources",
+  "courseItems",
+  "comments",
+  "links",
+  "history",
+  "checkIns",
+] as const satisfies readonly SyncKey[];
+type RecordSyncKey = (typeof RECORD_SYNC_KEYS)[number];
+type DeletedRecords = Partial<Record<RecordSyncKey, Record<string, number>>>;
+type RecordKeys = Partial<Record<RecordSyncKey, string[]>>;
 
 export interface CloudSyncStatus {
   active: boolean;
@@ -84,6 +101,8 @@ interface SyncMeta {
   lastAppliedRevision?: string;
   lastSyncedHash?: string;
   lastSyncedAt?: number;
+  deletedRecords?: DeletedRecords;
+  recordKeys?: RecordKeys;
 }
 
 interface CloudDoc {
@@ -96,6 +115,7 @@ interface CloudDoc {
 let status: CloudSyncStatus = { active: false, syncing: false, paused: false };
 let muted = false;
 let pausedForConflict = false;
+const accountDeletesInFlight = new Set<string>();
 const statusListeners = new Set<(status: CloudSyncStatus) => void>();
 
 export function watchCloudUser(cb: (user: User | null) => void) {
@@ -187,32 +207,47 @@ export async function deleteCloudAccount(): Promise<void> {
   if (!auth) throw new Error("Cloud sync is not configured");
   let user = auth.currentUser;
   if (!user) throw new Error("Not signed in");
+  const deletingUids = new Set<string>([user.uid]);
+  accountDeletesInFlight.add(user.uid);
+  muted = true;
 
   const wipeData = async (u: User) => {
     if (db) { try { await deleteDoc(syncRef(u)); } catch { /* best effort */ } }
   };
 
-  await wipeData(user);
   try {
-    await user.delete();
-  } catch (e: any) {
-    if (e?.code === "auth/requires-recent-login") {
-      await reauthenticateCloudUser(); // re-prompt, then retry
-      user = auth.currentUser;
-      if (user) { await wipeData(user); await user.delete(); }
-    } else {
-      throw e;
-    }
-  }
-
-  // clear the native plugin session too
-  if (Capacitor.isNativePlatform()) {
+    await wipeData(user);
     try {
-      const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
-      await FirebaseAuthentication.signOut();
-    } catch { /* native plugin unavailable */ }
+      await user.delete();
+    } catch (e: any) {
+      if (e?.code === "auth/requires-recent-login") {
+        await reauthenticateCloudUser(); // re-prompt, then retry
+        user = auth.currentUser;
+        if (user) {
+          deletingUids.add(user.uid);
+          accountDeletesInFlight.add(user.uid);
+          await wipeData(user);
+          await user.delete();
+        }
+      } else {
+        throw e;
+      }
+    }
+
+    // clear the native plugin session too
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
+        await FirebaseAuthentication.signOut();
+      } catch { /* native plugin unavailable */ }
+    }
+    clearSyncMeta();
+    pausedForConflict = false;
+    emitStatus({ active: false, syncing: false, paused: false, userEmail: undefined, message: "Account deleted" });
+  } finally {
+    for (const uid of deletingUids) accountDeletesInFlight.delete(uid);
+    muted = false;
   }
-  emitStatus({ active: false, syncing: false, paused: false, userEmail: undefined, message: "Account deleted" });
 }
 
 async function reauthenticateCloudUser(): Promise<User> {
@@ -254,6 +289,11 @@ export function startRealtimeSync(
     (snap) => {
       void runSyncTransaction("cloud:snapshot", async () => {
         const data = snap.data() as CloudDoc | undefined;
+        if (accountDeletesInFlight.has(user.uid)) {
+          ready = true;
+          emitStatus({ active: false, syncing: false, paused: false, userEmail: undefined, message: "Account deleted" });
+          return;
+        }
         if (!snap.exists() || !data?.payload || !data.revision) {
           ready = true;
           await pushLocalStateUnsafe(user);
@@ -268,14 +308,14 @@ export function startRealtimeSync(
 
         if (fromThisDevice && localHash !== remoteHash) {
           ready = true;
-          setSyncMeta({ ...meta, lastAppliedRevision: data.revision, lastSyncedHash: remoteHash, lastSyncedAt: Date.now() });
+          setSyncMetaFromPayload(data.payload, data.revision, remoteHash);
           schedulePushIfChanged();
           return;
         }
 
         if (fromThisDevice || localHash === remoteHash) {
           ready = true;
-          setSyncMeta({ ...meta, lastAppliedRevision: data.revision, lastSyncedHash: remoteHash, lastSyncedAt: Date.now() });
+          setSyncMetaFromPayload(data.payload, data.revision, remoteHash);
           pausedForConflict = false;
           emitStatus({ active: true, syncing: false, paused: false, lastSyncedAt: Date.now(), message: "Synced", error: undefined });
           return;
@@ -283,6 +323,12 @@ export function startRealtimeSync(
 
         const localChanged = !!meta.lastSyncedHash && localHash !== meta.lastSyncedHash;
         const remoteChanged = data.revision !== meta.lastAppliedRevision;
+        if (localChanged && !remoteChanged) {
+          ready = true;
+          setSyncMetaFromPayload(data.payload, data.revision, remoteHash);
+          schedulePushIfChanged();
+          return;
+        }
         if (!meta.lastSyncedHash || (localChanged && remoteChanged)) {
           ready = true;
           pausedForConflict = true;
@@ -324,6 +370,7 @@ export async function pushLocalState(user: User) {
 
 async function pushLocalStateUnsafe(user: User) {
   if (!db) throw new Error("Cloud sync is not configured");
+  if (accountDeletesInFlight.has(user.uid)) return;
   const payload = currentSyncPayload();
   const hash = hashPayload(payload);
   const revision = makeRevision();
@@ -335,7 +382,7 @@ async function pushLocalStateUnsafe(user: User) {
     updatedAt: serverTimestamp(),
   });
   pausedForConflict = false;
-  setSyncMeta({ ...getSyncMeta(), lastAppliedRevision: revision, lastSyncedHash: hash, lastSyncedAt: Date.now() });
+  setSyncMetaFromPayload(payload, revision, hash);
   emitStatus({ active: true, syncing: false, paused: false, lastSyncedAt: Date.now(), message: "Synced", error: undefined });
 }
 
@@ -345,6 +392,7 @@ export async function pushIfChanged(user: User) {
 
 async function pushIfChangedUnsafe(user: User) {
   if (!db) throw new Error("Cloud sync is not configured");
+  if (accountDeletesInFlight.has(user.uid)) return;
   const meta = getSyncMeta();
   const payload = currentSyncPayload();
   const hash = hashPayload(payload);
@@ -444,6 +492,30 @@ function stripDeviceLinkage(e: SchedEvent): SchedEvent {
   return rest as SchedEvent;
 }
 
+function hasDeviceLink(e: SchedEvent): boolean {
+  return !!e.extId || Object.keys(e.deviceSyncIds || {}).length > 0 || !!e.deviceDirty;
+}
+
+function calendarLinkKeys(e: SchedEvent): string[] {
+  return [e.extId, ...Object.values(e.deviceSyncIds || {})].filter(Boolean) as string[];
+}
+
+function calendarLinkClaimedByOther(events: SchedEvent[], event: SchedEvent): boolean {
+  const keys = new Set(calendarLinkKeys(event));
+  if (!keys.size) return false;
+  return events.some((other) => other.id !== event.id && calendarLinkKeys(other).some((key) => keys.has(key)));
+}
+
+function deviceDeleteTombstone(event: SchedEvent): SchedEvent {
+  return {
+    ...event,
+    cancelled: true,
+    done: false,
+    deviceDirty: true,
+    deviceDeletePending: true,
+  };
+}
+
 function writeMergedPersistedStore(syncState: SyncState, version = 0) {
   try {
     const existing = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
@@ -470,23 +542,24 @@ function currentSyncPayload() {
     state.events = repaired.events;
     if (Array.isArray(state.links)) state.links = rewireEventLinks(state.links as EventLink[], repaired);
   }
-  return JSON.stringify({ state, version: 0 });
+  normalizeSyncStateReferences(state);
+  const meta = getSyncMeta();
+  let deleted = collectDeletedRecords(state, meta);
+  applyDeletedRecordsToState(state, deleted);
+  normalizeSyncStateReferences(state);
+  deleted = collectDeletedRecords(state, { ...meta, deletedRecords: deleted });
+  if (!sameDeletedRecords(deleted, meta.deletedRecords)) setSyncMeta({ ...meta, deletedRecords: deleted });
+  return JSON.stringify({ state, deleted, version: 0 });
 }
 
 function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
   const parsed = parsePayload(payload);
+  const meta = getSyncMeta();
+  parsed.deleted = mergeDeletedRecords(parsed.deleted, impliedRemoteDeletedRecords(parsed.state, meta.recordKeys));
+  applyDeletedRecordsToState(parsed.state, parsed.deleted);
+  normalizeSyncStateReferences(parsed.state);
+  const cloudRecordKeys = recordKeysFromState(parsed.state);
   muted = true;
-  const localState = useStore.getState();
-  const localPromoActive = !!localState.promo && Date.now() < localState.promo.until;
-  const localOverrideActive =
-    !!localState.subscription &&
-    localState.subscription.status === "active" &&
-    localState.subscription.renewsAt > Date.now() &&
-    (localState.subscription.source === "debug" || localState.subscription.source === "promo");
-  if (localPromoActive || localOverrideActive) {
-    parsed.state.tier = localPromoActive ? "pro" : localState.tier;
-    parsed.state.subscription = localState.subscription;
-  }
   // Keep this device's own calendar linkage. The cloud payload carries pure event CONTENT
   // (no native ids, no device-mirror events). Re-attach local device-mirror events and graft
   // local linkage back onto matching synced events — so applying the cloud copy never disturbs
@@ -497,6 +570,16 @@ function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
     const localTombstones = localEvents.filter((e) => e.deviceDeletePending);
     const tombstoneIds = new Set(localTombstones.map((e) => e.id));
     const localById = new Map(localEvents.map((e) => [e.id, e]));
+    const incomingIds = new Set(Array.isArray(parsed.state.events) ? (parsed.state.events as SchedEvent[]).map((e) => e.id) : []);
+    const remoteDeletedLinked = localEvents
+      .filter((e) =>
+        !isDeviceMirror(e) &&
+        !e.deviceDeletePending &&
+        !incomingIds.has(e.id) &&
+        hasDeviceLink(e) &&
+        !calendarLinkClaimedByOther(localEvents, e)
+      )
+      .map(deviceDeleteTombstone);
     const incoming = (Array.isArray(parsed.state.events) ? (parsed.state.events as SchedEvent[]) : [])
       .filter((e) => !isDeviceMirror(e))
       .filter((e) => !tombstoneIds.has(e.id))
@@ -506,32 +589,35 @@ function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
           ? { ...e, extId: local.extId, deviceSyncIds: local.deviceSyncIds, deviceDirty: local.deviceDirty, deviceDeletePending: local.deviceDeletePending }
           : e;
       });
-    const repaired = repairEventCollection([...incoming, ...localDevice, ...localTombstones]);
+    const repaired = repairEventCollection([...incoming, ...localDevice, ...localTombstones, ...remoteDeletedLinked]);
     parsed.state.events = repaired.events;
     if (Array.isArray(parsed.state.links)) parsed.state.links = rewireEventLinks(parsed.state.links as EventLink[], repaired);
-    syncLog("cloud.apply", { incoming: incoming.length, localDevice: localDevice.length, localTombstones: localTombstones.length });
+    syncLog("cloud.apply", { incoming: incoming.length, localDevice: localDevice.length, localTombstones: localTombstones.length, remoteDeletedLinked: remoteDeletedLinked.length });
   }
   useStore.setState(parsed.state as never, false);
   writeMergedPersistedStore(parsed.state, parsed.version ?? 0);
   const nextHash = hash ?? hashPayload(payload);
-  setSyncMeta({ ...getSyncMeta(), lastAppliedRevision: revision, lastSyncedHash: nextHash, lastSyncedAt: Date.now() });
+  setSyncMeta({ ...getSyncMeta(), lastAppliedRevision: revision, lastSyncedHash: nextHash, lastSyncedAt: Date.now(), deletedRecords: parsed.deleted, recordKeys: cloudRecordKeys });
   emitStatus({ active: true, syncing: false, paused: false, lastSyncedAt: Date.now(), message: "Synced", error: undefined });
   queueMicrotask(() => { muted = false; });
 }
 
-function parsePayload(payload: string): { state: SyncState; version?: number } {
+function parsePayload(payload: string): { state: SyncState; version?: number; deleted: DeletedRecords } {
   const raw = JSON.parse(payload);
   const input = raw?.state && typeof raw.state === "object" ? raw.state : raw;
   const state: SyncState = {};
   for (const key of SYNC_KEYS) {
     if (key in input) state[key] = input[key];
   }
-  return { state, version: typeof raw?.version === "number" ? raw.version : 0 };
+  return { state, version: typeof raw?.version === "number" ? raw.version : 0, deleted: normalizeDeletedRecords(raw?.deleted) };
 }
 
 function mergePayloads(localPayload: string, remotePayload: string) {
-  const local = parsePayload(localPayload).state;
-  const remote = parsePayload(remotePayload).state;
+  const localParsed = parsePayload(localPayload);
+  const remoteParsed = parsePayload(remotePayload);
+  const local = localParsed.state;
+  const remote = remoteParsed.state;
+  const deleted = mergeDeletedRecords(remoteParsed.deleted, localParsed.deleted);
   const merged: SyncState = { ...remote, ...local };
 
   merged.goals = { ...(remote.goals as object | undefined), ...(local.goals as object | undefined) };
@@ -539,23 +625,31 @@ function mergePayloads(localPayload: string, remotePayload: string) {
   merged.featurePrompts = { ...(remote.featurePrompts as object | undefined), ...(local.featurePrompts as object | undefined) };
   merged.syllabi = { ...(remote.syllabi as object | undefined), ...(local.syllabi as object | undefined) };
 
-  for (const key of ["events", "expenses", "userGoals", "importJobs", "courses", "courseSources", "courseItems", "comments", "links", "history", "checkIns"] as SyncKey[]) {
-    merged[key] = mergeRecords(remote[key], local[key]);
+  for (const key of ["events", "expenses", "debts", "userGoals", "importJobs", "courses", "courseSources", "courseItems", "comments", "links", "history", "checkIns"] as SyncKey[]) {
+    merged[key] = mergeRecords(remote[key], local[key], deleted[key as RecordSyncKey]);
   }
+  applyDeletedRecordsToState(merged, deleted);
+  normalizeSyncStateReferences(merged);
   if (Array.isArray(merged.events)) {
     const repaired = repairEventCollection(merged.events as SchedEvent[]);
     merged.events = repaired.events.sort((a, b) => (a.date + a.start + a.title).localeCompare(b.date + b.start + b.title));
     if (Array.isArray(merged.links)) merged.links = rewireEventLinks(merged.links as EventLink[], repaired);
   }
-  return JSON.stringify({ state: merged, version: 0 });
+  return JSON.stringify({ state: merged, deleted, version: 0 });
 }
 
-function mergeRecords(remoteValue: unknown, localValue: unknown) {
+function mergeRecords(remoteValue: unknown, localValue: unknown, deleted?: Record<string, number>) {
   const remote = Array.isArray(remoteValue) ? remoteValue : [];
   const local = Array.isArray(localValue) ? localValue : [];
   const byKey = new Map<string, unknown>();
-  for (const item of remote) byKey.set(recordKey(item), item);
-  for (const item of local) byKey.set(recordKey(item), item);
+  for (const item of remote) {
+    const key = recordKey(item);
+    if (!deleted?.[key]) byKey.set(key, item);
+  }
+  for (const item of local) {
+    const key = recordKey(item);
+    if (!deleted?.[key]) byKey.set(key, item);
+  }
   return [...byKey.values()];
 }
 
@@ -597,6 +691,111 @@ function rewireEventLinks(links: EventLink[], repair: EventRepairResult): EventL
   return out;
 }
 
+function normalizeDeletedRecords(value: unknown): DeletedRecords {
+  if (!value || typeof value !== "object") return {};
+  const now = Date.now();
+  const out: DeletedRecords = {};
+  for (const key of RECORD_SYNC_KEYS) {
+    const bucket = (value as Record<string, unknown>)[key];
+    if (!bucket || typeof bucket !== "object") continue;
+    const entries = Object.entries(bucket as Record<string, unknown>)
+      .filter((entry): entry is [string, number] => typeof entry[0] === "string" && typeof entry[1] === "number" && Number.isFinite(entry[1]) && now - entry[1] <= DELETED_RECORD_TTL_MS)
+      .sort(([a], [b]) => a.localeCompare(b));
+    if (entries.length) out[key] = Object.fromEntries(entries);
+  }
+  return out;
+}
+
+function mergeDeletedRecords(...values: Array<DeletedRecords | undefined>): DeletedRecords {
+  const merged: DeletedRecords = {};
+  for (const value of values) {
+    const normalized = normalizeDeletedRecords(value);
+    for (const key of RECORD_SYNC_KEYS) {
+      const bucket = normalized[key];
+      if (!bucket) continue;
+      const target = merged[key] || {};
+      for (const [record, ts] of Object.entries(bucket)) target[record] = Math.max(target[record] || 0, ts);
+      merged[key] = target;
+    }
+  }
+  return normalizeDeletedRecords(merged);
+}
+
+function sameDeletedRecords(a?: DeletedRecords, b?: DeletedRecords): boolean {
+  return JSON.stringify(normalizeDeletedRecords(a)) === JSON.stringify(normalizeDeletedRecords(b));
+}
+
+function recordKeysFromState(state: SyncState): RecordKeys {
+  const out: RecordKeys = {};
+  for (const key of RECORD_SYNC_KEYS) {
+    const value = state[key];
+    if (!Array.isArray(value)) continue;
+    out[key] = [...new Set(value.map(recordKey))].sort();
+  }
+  return out;
+}
+
+function impliedRemoteDeletedRecords(state: SyncState, previous?: RecordKeys): DeletedRecords {
+  if (!previous) return {};
+  const now = Date.now();
+  const current = recordKeysFromState(state);
+  const out: DeletedRecords = {};
+  for (const key of RECORD_SYNC_KEYS) {
+    if (!Array.isArray(state[key])) continue;
+    const currentKeys = new Set(current[key] || []);
+    const missing = (previous[key] || []).filter((record) => !currentKeys.has(record));
+    if (missing.length) out[key] = Object.fromEntries(missing.map((record) => [record, now]));
+  }
+  return out;
+}
+
+function collectDeletedRecords(state: SyncState, meta: SyncMeta): DeletedRecords {
+  return mergeDeletedRecords(meta.deletedRecords, impliedRemoteDeletedRecords(state, meta.recordKeys));
+}
+
+function applyDeletedRecordsToState(state: SyncState, deleted: DeletedRecords): void {
+  for (const key of RECORD_SYNC_KEYS) {
+    const bucket = deleted[key];
+    if (!bucket || !Array.isArray(state[key])) continue;
+    state[key] = (state[key] as unknown[]).filter((item) => !bucket[recordKey(item)]);
+  }
+}
+
+function normalizeSyncStateReferences(state: SyncState): void {
+  if (!Array.isArray(state.events)) return;
+  const eventIds = new Set((state.events as SchedEvent[]).map((e) => e.id));
+  if (Array.isArray(state.links)) {
+    const seen = new Set<string>();
+    state.links = (state.links as EventLink[]).filter((link) => {
+      if (!eventIds.has(link.dependentId) || !eventIds.has(link.prerequisiteId) || link.dependentId === link.prerequisiteId) return false;
+      const key = `${link.dependentId}|${link.prerequisiteId}|${link.kind}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+  if (Array.isArray(state.courseItems)) {
+    state.courseItems = (state.courseItems as Array<Record<string, unknown>>).map((item) => {
+      const createdEventIds = Array.isArray(item.createdEventIds) ? item.createdEventIds.filter((id) => typeof id === "string" && eventIds.has(id)) : undefined;
+      if (!Array.isArray(item.createdEventIds)) return item;
+      return { ...item, createdEventIds };
+    });
+  }
+}
+
+function setSyncMetaFromPayload(payload: string, revision?: string, hash?: string) {
+  const parsed = parsePayload(payload);
+  const deleted = normalizeDeletedRecords(parsed.deleted);
+  setSyncMeta({
+    ...getSyncMeta(),
+    lastAppliedRevision: revision,
+    lastSyncedHash: hash ?? hashPayload(payload),
+    lastSyncedAt: Date.now(),
+    deletedRecords: deleted,
+    recordKeys: recordKeysFromState(parsed.state),
+  });
+}
+
 function getSyncMeta(): SyncMeta {
   const fallback = { deviceId: getDeviceId() };
   try {
@@ -609,6 +808,10 @@ function getSyncMeta(): SyncMeta {
 
 function setSyncMeta(meta: SyncMeta) {
   localStorage.setItem(META_KEY, JSON.stringify({ ...meta, deviceId: getDeviceId() }));
+}
+
+function clearSyncMeta() {
+  localStorage.removeItem(META_KEY);
 }
 
 function getDeviceId() {
@@ -637,6 +840,16 @@ function emitStatus(patch: Partial<CloudSyncStatus>) {
   status = { ...status, ...patch };
   for (const cb of statusListeners) cb(status);
 }
+
+export const __cloudSyncInternalsForTests = {
+  applyPayloadUnsafe,
+  currentSyncPayload,
+  getSyncMeta,
+  mergePayloads,
+  parsePayload,
+  setSyncMeta,
+  clearSyncMeta,
+};
 
 function toMin(hhmm: string) {
   const [h, m] = hhmm.split(":").map(Number);

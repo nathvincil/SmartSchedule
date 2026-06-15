@@ -27,6 +27,7 @@ export default function WeatherChip({
 }) {
   const eventScoped = !!location?.trim();
   const exactEventWeather = eventScoped;
+  const allowCurrentLocationWeather = !exactEventWeather && variant !== "mini";
   const [day, setDay] = useState<WeatherDay | null>(null);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
@@ -34,13 +35,16 @@ export default function WeatherChip({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    getWeatherDay(dateISO, { location: exactEventWeather ? location : null }).then((next) => {
+    getWeatherDay(dateISO, {
+      location: exactEventWeather ? location : null,
+      allowCurrentLocation: allowCurrentLocationWeather,
+    }).then((next) => {
       if (!cancelled) setDay(next);
     }).finally(() => {
       if (!cancelled) setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [dateISO, exactEventWeather, location]);
+  }, [allowCurrentLocationWeather, dateISO, exactEventWeather, location]);
 
   const hour = useMemo(() => day ? weatherHour(day, time) : null, [day, time]);
   const Icon = iconFor(day?.icon);
@@ -50,7 +54,7 @@ export default function WeatherChip({
   const rainLikely = !!day && ((hour?.precipProb ?? day.precipProb) >= 45 || (hour?.precipMm ?? day.precipMm) > 0.2 || day.icon === "rain" || day.icon === "storm");
   const dateLabel = dayjs(dateISO).isSame(dayjs(), "day") ? "today" : dayjs(dateISO).format("MMM D");
 
-  if (!loading && !day && variant !== "card") return null;
+  if (!loading && !day) return null;
 
   const openWeather = () => {
     haptics.impact("light");

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import type { MutableRefObject, PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent } from "react";
 import { AnimatePresence, motion, useMotionValue } from "motion/react";
 import dayjs from "dayjs";
-import { ChevronLeft, ChevronRight, Check, ArrowLeftRight, Trash2, CheckSquare, Repeat, AlertTriangle, Tag, DollarSign, CalendarDays, Pencil, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight, Check, ArrowLeftRight, Trash2, CheckSquare, Repeat, AlertTriangle, Tag, DollarSign, CalendarDays, Pencil, Plus, Layers } from "lucide-react";
 import { useStore } from "../lib/store";
 import { CATEGORY_META } from "../lib/theme";
 import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, shiftTime, overlapMinutes, isTimedEvent } from "../lib/date";
@@ -15,6 +15,7 @@ import OverlapFixSheet from "../components/OverlapFixSheet";
 import MoneyCalendar from "../components/MoneyCalendar";
 import ExpenseSheet from "../components/ExpenseSheet";
 import GoalEditor from "../components/GoalEditor";
+import AllDayReminderBar from "../components/AllDayReminderBar";
 import Paywall from "../components/Paywall";
 import LocationLink from "../components/LocationLink";
 import WeatherChip from "../components/WeatherChip";
@@ -25,8 +26,33 @@ import { specialDayLabel } from "../lib/launchGreeting";
 const isRecurring = (e?: SchedEvent | null) => !!e && !!e.recurrence && e.recurrence !== "none";
 const overlaps = (aS: string, aE: string, bS: string, bE: string) => toMin(aS) < toMin(bE) && toMin(bS) < toMin(aE);
 type CalendarView = "day" | "week" | "month";
+type PendingSwap = { draggedId: string; targetId: string; groupIds?: string[] };
+type PendingDelete = { events: SchedEvent[] };
+type PendingBulkPatch = { events: SchedEvent[]; patch: Partial<SchedEvent> };
 const HOLD_TO_DRAG_MS = 650;
 const HOLD_CANCEL_PX = 20;
+
+function uniqDates(dates: (string | undefined)[]): string[] {
+  return [...new Set(dates.filter(Boolean) as string[])].sort();
+}
+
+function detachOccurrenceDraft(ev: SchedEvent, patch: Partial<SchedEvent> = {}): Omit<SchedEvent, "id"> {
+  const {
+    id: _id,
+    recurrence: _recurrence,
+    recurrenceEnd: _recurrenceEnd,
+    recurrenceStepDays: _recurrenceStepDays,
+    exDates: _exDates,
+    doneDates: _doneDates,
+    deviceSyncIds: _deviceSyncIds,
+    extId: _extId,
+    deviceDirty: _deviceDirty,
+    deviceDeletePending: _deviceDeletePending,
+    origin: _origin,
+    ...rest
+  } = ev;
+  return { ...rest, ...patch, date: patch.date || ev.date, recurrence: "none" };
+}
 
 export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDateChange?: (date: string) => void }) {
   const t = useT();
@@ -41,7 +67,9 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
   const updateExpense = useStore((s) => s.updateExpense);
   const deleteExpense = useStore((s) => s.deleteExpense);
   const tier = useStore((s) => s.tier);
-  const [pendingSwap, setPendingSwap] = useState<{ draggedId: string; targetId: string } | null>(null);
+  const [pendingSwap, setPendingSwap] = useState<PendingSwap | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  const [pendingBulkPatch, setPendingBulkPatch] = useState<PendingBulkPatch | null>(null);
 
   // money mode
   const [mode, setMode] = useState<"calendar" | "money">("calendar");
@@ -128,6 +156,33 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
   }, [events, monthEnd, monthStart]);
 
   const evById = (id: string) => dayEventsRef.current.find((e) => e.id === id);
+  const selectedEvents = () => dayEventsRef.current.filter((e) => pickedRef.current.has(e.id));
+
+  const excludeOccurrence = (ev: SchedEvent) => {
+    const base = rawEvents.find((x) => x.id === ev.id);
+    if (!base) return;
+    updateEvent(base.id, {
+      exDates: uniqDates([...(base.exDates || []), ev.date]),
+      doneDates: uniqDates((base.doneDates || []).filter((date) => date !== ev.date)),
+    });
+  };
+
+  const updateOccurrenceOrSeries = (ev: SchedEvent, patch: Partial<SchedEvent>, scope: "this" | "all") => {
+    if (scope === "this" && isRecurring(ev)) {
+      addEvent(detachOccurrenceDraft(ev, patch));
+      excludeOccurrence(ev);
+      return;
+    }
+    updateEvent(ev.id, patch);
+  };
+
+  const deleteOccurrenceOrSeries = (ev: SchedEvent, scope: "this" | "all") => {
+    if (scope === "this" && isRecurring(ev)) {
+      excludeOccurrence(ev);
+      return;
+    }
+    deleteEvent(ev.id);
+  };
 
   const onCardClick = (e: SchedEvent) => {
     if (selectMode) {
@@ -188,6 +243,30 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
     haptics.success();
   };
 
+  const selectedSwapSnapshot = (swap: PendingSwap): SchedEvent[] => {
+    if (!swap.groupIds?.length) return [] as SchedEvent[];
+    const ids = new Set(swap.groupIds);
+    return dayEventsRef.current.filter((e) => ids.has(e.id));
+  };
+
+  const swapMoves = (swap: PendingSwap): [SchedEvent, { start: string; end: string }][] => {
+    const dragged = evById(swap.draggedId);
+    const target = evById(swap.targetId);
+    if (!dragged || !target) return [] as [SchedEvent, { start: string; end: string }][];
+    const group = selectedSwapSnapshot(swap);
+    if (group.length && group.some((e) => e.id === dragged.id)) {
+      const delta = toMin(target.start) - toMin(dragged.start);
+      return [
+        [target, { start: dragged.start, end: dragged.end }],
+        ...group.map((ev) => [ev, { start: shiftTime(ev.start, delta), end: shiftTime(ev.end, delta) }] as [SchedEvent, { start: string; end: string }]),
+      ];
+    }
+    return [
+      [dragged, { start: target.start, end: target.end }],
+      [target, { start: dragged.start, end: dragged.end }],
+    ] as [SchedEvent, { start: string; end: string }][];
+  };
+
   const onDragEnd = (draggedId: string) => {
     const dropTargetId = hoverIdRef.current;
     const activePicked = pickedRef.current;
@@ -195,8 +274,10 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
       const dragged = evById(draggedId);
       const target = evById(dropTargetId);
       const groupMode = activePicked.size >= 1 && activePicked.has(draggedId);
-      if (!groupMode && (isRecurring(dragged) || isRecurring(target))) {
-        setPendingSwap({ draggedId, targetId: dropTargetId }); // ask: this day or all?
+      const swap: PendingSwap = groupMode ? { draggedId, targetId: dropTargetId, groupIds: [...activePicked] } : { draggedId, targetId: dropTargetId };
+      const participants = groupMode ? [...selectedSwapSnapshot(swap), target].filter(Boolean) as SchedEvent[] : [dragged, target].filter(Boolean) as SchedEvent[];
+      if (participants.some(isRecurring)) {
+        setPendingSwap(swap); // ask: this day or all?
       } else {
         commitSwap(draggedId, dropTargetId);
       }
@@ -212,22 +293,10 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
   /** Apply a swap honoring recurrence scope ("this" overrides one date, "all" moves the series). */
   const applyScopedSwap = (scope: "this" | "all") => {
     if (!pendingSwap) return;
-    const a = evById(pendingSwap.draggedId);
-    const b = evById(pendingSwap.targetId);
-    if (!a || !b) { setPendingSwap(null); return; }
-    const moves: [SchedEvent, { start: string; end: string }][] = [
-      [a, { start: b.start, end: b.end }],
-      [b, { start: a.start, end: a.end }],
-    ];
+    const moves = swapMoves(pendingSwap);
+    if (!moves.length) { setPendingSwap(null); return; }
     for (const [ev, nt] of moves) {
-      if (isRecurring(ev) && scope === "this") {
-        const { id, exDates, recurrence, ...rest } = ev;
-        addEvent({ ...rest, start: nt.start, end: nt.end, recurrence: "none" });
-        const base = rawEvents.find((x) => x.id === ev.id);
-        updateEvent(ev.id, { exDates: [...(base?.exDates || []), ev.date] });
-      } else {
-        updateEvent(ev.id, { start: nt.start, end: nt.end });
-      }
+      updateOccurrenceOrSeries(ev, nt, scope);
     }
     haptics.success();
     setPendingSwap(null);
@@ -236,9 +305,9 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
   // look-ahead conflicts for "move all occurrences"
   const swapConflicts = useMemo(() => {
     if (!pendingSwap) return [] as { title: string; date: string }[];
-    const a = evById(pendingSwap.draggedId);
-    const b = evById(pendingSwap.targetId);
-    if (!a || !b) return [];
+    const moved = swapMoves(pendingSwap);
+    if (!moved.length) return [];
+    const movingIds = new Set(moved.map(([ev]) => ev.id));
     const out: { title: string; date: string }[] = [];
     const check = (ev: SchedEvent, nt: { start: string; end: string }) => {
       if (!isRecurring(ev)) return;
@@ -248,12 +317,11 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
           : dayjs(ev.date).add((ev.recurrence === "daily" ? 1 : ev.recurrence === "weekly" ? 7 : 14) * k, "day");
         const iso = d.format("YYYY-MM-DD");
         const dayEvs = expandEvents(rawEvents, d.startOf("day"), d.endOf("day"))
-          .filter((x) => x.date === iso && x.id !== a.id && x.id !== b.id && !x.cancelled);
+          .filter((x) => x.date === iso && !movingIds.has(x.id) && !x.cancelled);
         for (const x of dayEvs) if (overlaps(nt.start, nt.end, x.start, x.end)) out.push({ title: x.title, date: iso });
       }
     };
-    check(a, { start: b.start, end: b.end });
-    check(b, { start: a.start, end: a.end });
+    for (const [ev, nt] of moved) check(ev, nt);
     return out.slice(0, 4);
   }, [pendingSwap, rawEvents]);
 
@@ -263,15 +331,50 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
   };
 
   const deleteSelected = () => {
+    const selection = selectedEvents();
+    if (selection.some(isRecurring)) {
+      haptics.warning();
+      setPendingDelete({ events: selection });
+      return;
+    }
     haptics.warning();
-    picked.forEach((id) => deleteEvent(id));
+    selection.forEach((event) => deleteEvent(event.id));
     exitSelect();
   };
 
   const applyBulkEdit = (patch: Partial<SchedEvent>) => {
-    picked.forEach((id) => updateEvent(id, patch));
+    const selection = selectedEvents();
+    if (selection.some(isRecurring)) {
+      haptics.warning();
+      setBulkEditOpen(false);
+      setPendingBulkPatch({ events: selection, patch });
+      return;
+    }
+    selection.forEach((event) => updateEvent(event.id, patch));
     haptics.success();
     setBulkEditOpen(false);
+    exitSelect();
+  };
+
+  const applyScopedDelete = (scope: "this" | "all") => {
+    const eventsToDelete = pendingDelete?.events || [];
+    for (const event of eventsToDelete) deleteOccurrenceOrSeries(event, scope);
+    haptics.warning();
+    setPendingDelete(null);
+    exitSelect();
+  };
+
+  const applyScopedBulkEdit = (scope: "this" | "all") => {
+    const pending = pendingBulkPatch;
+    if (!pending) return;
+    for (const event of pending.events) {
+      const patch = scope === "this" && isRecurring(event)
+        ? { ...pending.patch, recurrence: "none" as Recurrence }
+        : pending.patch;
+      updateOccurrenceOrSeries(event, patch, scope);
+    }
+    haptics.success();
+    setPendingBulkPatch(null);
     exitSelect();
   };
 
@@ -367,6 +470,9 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
             <WeekStrip days={days} selected={selected} eventCountByDay={eventCountByDay} userProfile={userProfile} onPick={(iso) => { setSelected(iso); exitSelect(); }} />
             <DayHeader selected={selected} dayEvents={dayEvents} selectMode={selectMode} picked={picked} onSelect={() => { setSelectMode(true); haptics.impact("light"); }} onDelete={deleteSelected} onEdit={() => setBulkEditOpen(true)} onDone={exitSelect} />
             <WeatherChip dateISO={selected} variant="card" className="mb-4" />
+            {dayHeaderItems.length > 0 && <div className="mb-4">
+              <AllDayReminderBar items={dayHeaderItems} onOpen={(event) => setDetailEvent(event)} />
+            </div>}
             <DragHint draggingId={draggingId} hoverId={hoverId} />
             <DayEvents
               dayEvents={dayEvents}
@@ -431,6 +537,36 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
           </Tap>
         </div>
       </Sheet>
+
+      {/* Recurring delete scope prompt */}
+      <Sheet open={!!pendingDelete} onClose={() => setPendingDelete(null)} title={t("recur.title")}>
+        <p className="text-[13px] mb-4" style={{ color: "var(--text-dim)" }}>{t("recur.sub")}</p>
+        <div className="space-y-2.5 pb-2">
+          <Tap haptic="none" onClick={() => applyScopedDelete("this")} className="w-full flex items-center gap-3 rounded-2xl p-4" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+            <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}><Repeat size={16} color="var(--accent-soft)" /></div>
+            <div className="text-left"><div className="text-[15px] font-semibold">{t("recur.thisOnly")}</div><div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{t("recur.thisSub")}</div></div>
+          </Tap>
+          <Tap haptic="none" onClick={() => applyScopedDelete("all")} className="w-full flex items-center gap-3 rounded-2xl p-4" style={{ background: "rgba(255,80,80,0.14)", border: "1px solid rgba(255,80,80,0.4)" }}>
+            <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: "rgba(255,80,80,0.12)" }}><Trash2 size={16} color="#ff6b6b" /></div>
+            <div className="text-left"><div className="text-[15px] font-semibold" style={{ color: "#ff6b6b" }}>{t("recur.all")}</div><div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{t("recur.allSub")}</div></div>
+          </Tap>
+        </div>
+      </Sheet>
+
+      {/* Recurring bulk-edit scope prompt */}
+      <Sheet open={!!pendingBulkPatch} onClose={() => setPendingBulkPatch(null)} title={t("recur.title")}>
+        <p className="text-[13px] mb-4" style={{ color: "var(--text-dim)" }}>{t("recur.sub")}</p>
+        <div className="space-y-2.5 pb-2">
+          <Tap haptic="none" onClick={() => applyScopedBulkEdit("this")} className="w-full flex items-center gap-3 rounded-2xl p-4" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+            <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}><Repeat size={16} color="var(--accent-soft)" /></div>
+            <div className="text-left"><div className="text-[15px] font-semibold">{t("recur.thisOnly")}</div><div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{t("recur.thisSub")}</div></div>
+          </Tap>
+          <Tap haptic="none" onClick={() => applyScopedBulkEdit("all")} className="w-full flex items-center gap-3 rounded-2xl p-4" style={{ background: "var(--grad)" }}>
+            <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: "rgba(255,255,255,0.2)" }}><Layers size={16} color="#fff" /></div>
+            <div className="text-left"><div className="text-[15px] font-semibold text-white">{t("recur.all")}</div><div className="text-[12px]" style={{ color: "rgba(255,255,255,0.8)" }}>{t("recur.allSub")}</div></div>
+          </Tap>
+        </div>
+      </Sheet>
     </div>
   );
 }
@@ -454,6 +590,15 @@ function BulkEventEditor({
   const [cancelled, setCancelled] = useState<"keep" | "yes" | "no">("keep");
   const cats: Category[] = ["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"];
   const recs: Recurrence[] = ["none", "daily", "weekly", "biweekly", "monthly"];
+
+  useEffect(() => {
+    if (!open) return;
+    setCategory("keep");
+    setRecurrence("keep");
+    setLocation("");
+    setNotes("");
+    setCancelled("keep");
+  }, [open]);
 
   const apply = () => {
     const patch: Partial<SchedEvent> = {};

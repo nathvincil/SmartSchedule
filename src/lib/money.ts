@@ -54,7 +54,7 @@ export function periodMoney(
   // pay-cut % is period-independent — borrow it from the weekly summary
   const cutPct = summarizeMoney(0, [], profile, events, wage, anchor).projectedPayCutPct;
 
-  const shifts = expandEvents(events, start, end).filter((e) => isPayEvent(e, profile) && !e.cancelled);
+  const shifts = expandEvents(events, start, end).filter((e) => inDayRange(e.date, start, end) && isPayEvent(e, profile) && !e.cancelled);
   const items: MoneyItem[] = [];
   let gross = 0;
   let hourlyGross = 0;
@@ -67,7 +67,8 @@ export function periodMoney(
     hourlyGross += hourly;
     commission += shiftCommission;
     if (pay > 0) {
-      items.push({ id: `${e.id}:${e.date}:shift`, srcId: e.id, title: e.title, date: e.date, amount: pay, kind: "shift", meta: e.location });
+      const meta = [e.importLabel, e.location].map((v) => v?.trim()).filter(Boolean).join(" · ");
+      items.push({ id: `${e.id}:${e.date}:shift`, srcId: e.id, title: e.title, date: e.date, amount: pay, kind: "shift", meta });
     }
   }
 
@@ -164,4 +165,8 @@ export function projectMoney(events: SchedEvent[], expenses: Expense[], wage: nu
 
 function round(n: number) {
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
+function inDayRange(iso: string, start: dayjs.Dayjs, end: dayjs.Dayjs): boolean {
+  return iso >= start.format("YYYY-MM-DD") && iso <= end.format("YYYY-MM-DD");
 }

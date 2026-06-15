@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowUp, GraduationCap, Mic, MessageCircle, Paperclip, SquarePen, UploadCloud } from "lucide-react";
+import { ArrowUp, GraduationCap, Mic, MessageCircle, Paperclip, SquarePen, UploadCloud, Volume2, X } from "lucide-react";
 import { useStore } from "../lib/store";
 import { computeWeek } from "../lib/diagnostics";
-import { askAssistant, generateGamePlan, isQuotaError } from "../lib/ai";
+import { askAssistant, generateGamePlan, isQuotaError, transcribePlannerAudio } from "../lib/ai";
+import { speak, cancelSpeech, speechSupported } from "../lib/speech";
 import type { ChatMessage, EventChange } from "../lib/types";
 import type { BackgroundImportInput } from "../lib/importJob";
 import { Tap, Spinner, spring } from "../components/ui";
@@ -72,6 +73,14 @@ export default function AssistantScreen({
   const [localImportActive, setLocalImportActive] = useState(false);
   const [liveImportMods, setLiveImportMods] = useState(0);
   const [recording, setRecording] = useState(false);
+  // Hands-free voice conversation: the planner speaks its replies aloud and re-opens the mic
+  // after each turn, so you talk back and forth instead of typing. `voiceModeRef` mirrors the
+  // state for use inside async callbacks (speech end, recorder stop).
+  const [voiceMode, setVoiceMode] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [transcribingAudio, setTranscribingAudio] = useState(false);
+  const voiceModeRef = useRef(false);
+  voiceModeRef.current = voiceMode;
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -84,6 +93,9 @@ export default function AssistantScreen({
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [messages]);
+
+  // Never let the planner keep talking after the user leaves the planner.
+  useEffect(() => () => { cancelSpeech(); }, []);
 
   const activePlannerImports = useMemo(
     () => importJobs.filter((job) => job.status === "uploading" && /^Planner/i.test(job.label)),
@@ -162,13 +174,51 @@ export default function AssistantScreen({
     });
   };
 
-  const toggleRecording = async () => {
-    if (recording) {
-      recorderRef.current?.stop();
-      return;
+  // Voice CONVERSATION: the mic transcribes what you say into a chat message, the planner
+  // replies (and speaks the reply aloud), then re-opens the mic — a back-and-forth, not a
+  // one-shot "voice schedule import". (Importing a schedule from audio still works via the
+  // attach button.)
+  const handleVoiceMessage = async (file: File) => {
+    if (busy || transcribingAudio) { haptics.warning(); return; }
+    if (aiLimit >= 0 && freshUsage().aiAsks >= aiLimit) { haptics.warning(); setPaywall(tier === "free" ? "plus" : "pro"); return; }
+    setTranscribingAudio(true);
+    try {
+      const transcript = await transcribePlannerAudio(file, todayISO());
+      if (!transcript) {
+        addChatMessages([{ id: rid(), role: "assistant", text: "I couldn't hear that clearly. Try again a bit closer to the mic." }]);
+        haptics.warning();
+        return;
+      }
+      await send(transcript, { spoken: voiceModeRef.current });
+    } catch (err) {
+      if (isQuotaError(err, "planner")) setPaywall(tier === "free" ? "plus" : "pro");
+      else addChatMessages([{ id: rid(), role: "assistant", text: "I couldn't transcribe that. Try again, or type it in." }]);
+      haptics.warning();
+    } finally {
+      setTranscribingAudio(false);
     }
+  };
+
+  // Leave the hands-free conversation entirely: stop speaking, stop recording, clear the flag.
+  const endVoiceMode = () => {
+    setVoiceMode(false);
+    voiceModeRef.current = false;
+    cancelSpeech();
+    setSpeaking(false);
+    if (recording) { try { recorderRef.current?.stop(); } catch { setRecording(false); } }
+    haptics.selection();
+  };
+
+  const toggleRecording = async () => {
+    if (recording) { try { recorderRef.current?.stop(); } catch { setRecording(false); } return; }
+    if (speaking) { cancelSpeech(); setSpeaking(false); void beginRecording(); return; } // barge-in
+    await beginRecording();
+  };
+
+  const beginRecording = async () => {
+    if (recording || busy || transcribingAudio) { haptics.warning(); return; }
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      addChatMessages([{ id: rid(), role: "assistant", text: "Voice recording is not available here, but you can attach an audio file and I’ll import the schedule from it." }]);
+      addChatMessages([{ id: rid(), role: "assistant", text: "Voice isn’t available here — type to me, or attach an audio file to import a schedule." }]);
       haptics.warning();
       return;
     }
@@ -177,27 +227,28 @@ export default function AssistantScreen({
       recordChunksRef.current = [];
       const recorder = new MediaRecorder(stream);
       recorderRef.current = recorder;
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) recordChunksRef.current.push(event.data);
-      };
+      recorder.ondataavailable = (event) => { if (event.data.size > 0) recordChunksRef.current.push(event.data); };
       recorder.onstop = () => {
         stream.getTracks().forEach((track) => track.stop());
         setRecording(false);
+        if (!recordChunksRef.current.length) return;
         const blob = new Blob(recordChunksRef.current, { type: recorder.mimeType || "audio/webm" });
         const file = new File([blob], `planner-voice-${Date.now()}.webm`, { type: blob.type || "audio/webm" });
-        startFileImports([file]);
+        void handleVoiceMessage(file);
       };
       recorder.start();
       setRecording(true);
+      setVoiceMode(true);
+      voiceModeRef.current = true;
       haptics.impact("medium");
     } catch {
       setRecording(false);
-      addChatMessages([{ id: rid(), role: "assistant", text: "I couldn’t access the microphone. You can still upload a voice memo or audio file." }]);
+      addChatMessages([{ id: rid(), role: "assistant", text: "I couldn’t access the microphone. You can still type, or attach a voice memo to import a schedule." }]);
       haptics.warning();
     }
   };
 
-  const send = async (text?: string) => {
+  const send = async (text?: string, opts?: { spoken?: boolean }) => {
     const msg = (text ?? input).trim();
     if (!msg || busy) return;
     const { isGamePlan } = computeIntent(msg);
@@ -236,7 +287,6 @@ export default function AssistantScreen({
 
     if (aiLimit >= 0 && freshUsage().aiAsks >= aiLimit) { haptics.warning(); setPaywall(tier === "free" ? "plus" : "pro"); return; }
 
-    bumpAiAsks();
     haptics.impact("medium");
     // snapshot prior turns for the model BEFORE appending this exchange
     const history = recentHistory();
@@ -245,6 +295,21 @@ export default function AssistantScreen({
     setInput("");
     setBusy(true);
     await runRequest(msg, pending.id, history);
+    if (opts?.spoken) await speakReplyAndContinue(pending.id);
+  };
+
+  /** Speak the planner's reply aloud, then — if still in voice mode — re-open the mic so the
+   *  conversation keeps flowing hands-free. TTS is on-device (free); each new listen still
+   *  needs the user to actually talk + stop, so it can't loop on its own. */
+  const speakReplyAndContinue = async (pendingId: string) => {
+    if (!voiceModeRef.current || !speechSupported()) return;
+    const reply = useStore.getState().chatMessages.find((m) => m.id === pendingId)?.text?.trim();
+    if (!reply) return;
+    setSpeaking(true);
+    try { await speak(reply, language); } finally { setSpeaking(false); }
+    if (voiceModeRef.current && !busy && !recording && !transcribingAudio && document.visibilityState === "visible") {
+      void beginRecording();
+    }
   };
 
   /** Runs the planner work (gating already passed) and fills in the pending message. */
@@ -257,6 +322,7 @@ export default function AssistantScreen({
           request: msg, syllabus: syl, courseName: lastPlan.current?.courseName, midtermDate: lastPlan.current?.midtermDate,
           priorSessions: lastPlan.current?.sessions, events, goals, today: todayISO(), lang: language,
         });
+        bumpAiAsks();
         if (isRefine && lastPlan.current?.csId) undoChangeSet(lastPlan.current.csId);
         let csId: string | undefined;
         if (res.changes.length > 0) {
@@ -275,6 +341,7 @@ export default function AssistantScreen({
       } else {
         const context = { today: todayISO(), goals, metrics, moneySummary, financial, payProfile: investmentProfile, events: events.slice(0, 80), expenses: expenses.slice(0, 80) };
         const res = await askAssistant(msg, context, history, language, limits.aiEdits);
+        bumpAiAsks();
         finishWithChanges(pendingId, res.reply, res.changes, t("assist.changeLabel"));
       }
       haptics.success();
@@ -303,7 +370,6 @@ export default function AssistantScreen({
       setPaywall(tier === "free" ? "plus" : "pro");
       return;
     }
-    bumpAiAsks();
     const history = recentHistory();
     const pending: ChatMessage = { id: rid(), role: "assistant", text: "", pending: true };
     addChatMessages([{ id: rid(), role: "assistant", text: t("upsell.unlocked", { tier: TIERS[tier].name }) }, pending]);
@@ -380,6 +446,13 @@ export default function AssistantScreen({
         className="px-4 pt-2 shrink-0"
         style={{ paddingBottom: keyboardOpen ? "calc(var(--safe-bottom) + 10px)" : "calc(var(--safe-bottom) + 100px)" }}
       >
+        {voiceMode && (
+          <div className="flex items-center justify-center gap-2 mb-2 text-[12px] font-semibold" style={{ color: "var(--accent-soft)" }}>
+            <motion.span className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--accent-soft)" }}
+              animate={{ opacity: [0.3, 1, 0.3] }} transition={{ duration: 1.2, repeat: Infinity }} />
+            {recording ? t("assist.voiceListening") : transcribingAudio ? t("assist.voiceThinking") : speaking ? t("assist.voiceSpeaking") : t("assist.voiceTapToTalk")}
+          </div>
+        )}
         <div className="glass rounded-[24px] flex items-end gap-2 p-2 pl-3">
           <input
             ref={fileInputRef}
@@ -412,15 +485,34 @@ export default function AssistantScreen({
           >
             <UploadCloud size={16} />
           </Tap>
+          {voiceMode && (
+            <Tap
+              haptic="light"
+              onClick={endVoiceMode}
+              className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+              style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}
+              ariaLabel="End voice conversation"
+            >
+              <X size={16} />
+            </Tap>
+          )}
           <Tap
             haptic="medium"
-            disabled={!onStartImport}
+            disabled={transcribingAudio || (busy && !recording)}
             onClick={toggleRecording}
-            className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
-            style={{ background: recording ? "rgba(255,107,107,0.18)" : "var(--fill)", color: recording ? "#ff6b6b" : "var(--text-dim)" }}
-            ariaLabel={recording ? "Stop voice import" : "Record voice import"}
+            className="relative w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+            style={{
+              background: recording ? "rgba(255,107,107,0.18)" : speaking ? "color-mix(in srgb, var(--accent) 18%, transparent)" : "var(--fill)",
+              color: recording ? "#ff6b6b" : speaking ? "var(--accent-soft)" : "var(--text-dim)",
+            }}
+            ariaLabel={recording ? "Stop and send" : speaking ? "Tap to interrupt and talk" : transcribingAudio ? "Transcribing" : "Talk to Planner"}
           >
-            <Mic size={16} />
+            {(recording || speaking) && (
+              <motion.span className="absolute inset-0 rounded-full"
+                style={{ border: `1px solid ${recording ? "rgba(255,107,107,0.6)" : "color-mix(in srgb, var(--accent) 60%, transparent)"}` }}
+                animate={{ scale: [1, 1.28], opacity: [0.8, 0] }} transition={{ repeat: Infinity, duration: 1.1, ease: "easeOut" }} />
+            )}
+            {transcribingAudio ? <Spinner size={16} /> : speaking ? <Volume2 size={16} /> : <Mic size={16} />}
           </Tap>
           <textarea value={input} onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}

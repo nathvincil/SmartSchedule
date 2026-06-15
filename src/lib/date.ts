@@ -172,7 +172,7 @@ export function expandEvents(events: SchedEvent[], from: dayjs.Dayjs, to: dayjs.
     if (calUnit) {
       const ex = new Set(e.exDates || []);
       let cur = base;
-      while (cur.isAfter(from)) cur = cur.subtract(1, calUnit);
+      while (cur.isBefore(from) && (!seriesEnd || cur.isBefore(seriesEnd))) cur = cur.add(1, calUnit);
       while (cur.isBefore(to.add(1, "day"))) {
         const iso = cur.format("YYYY-MM-DD");
         if (seriesEnd && cur.isAfter(seriesEnd)) break;
@@ -185,10 +185,12 @@ export function expandEvents(events: SchedEvent[], from: dayjs.Dayjs, to: dayjs.
       if (base.isAfter(from.subtract(1, "day")) && base.isBefore(to.add(1, "day"))) out.push(e);
       continue;
     }
-    // walk forward/backward from base to fill the window
+    // Walk forward from the series anchor to fill the window. The event date is the
+    // start of the series; generating dates before it invents occurrences that never
+    // existed and can leak into sync, pay, and load calculations.
     const ex = new Set(e.exDates || []);
     let cur = base;
-    while (cur.isAfter(from)) cur = cur.subtract(step, "day");
+    while (cur.isBefore(from) && (!seriesEnd || cur.isBefore(seriesEnd))) cur = cur.add(step, "day");
     while (cur.isBefore(to.add(1, "day"))) {
       const iso = cur.format("YYYY-MM-DD");
       if (seriesEnd && cur.isAfter(seriesEnd)) break;

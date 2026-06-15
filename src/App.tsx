@@ -6,11 +6,12 @@ import { useStore } from "./lib/store";
 import { useT } from "./lib/useT";
 import { haptics } from "./lib/haptics";
 import { Spinner, Tap, spring } from "./components/ui";
-import type { BottomDockTab, SchedEvent } from "./lib/types";
+import type { BottomDockTab, Recurrence, SchedEvent } from "./lib/types";
 import type { BackgroundImportInput } from "./lib/importJob";
 import { TIERS } from "./lib/tiers";
 import { todayISO } from "./lib/date";
-import { normalizeDateValue, sanitizeEventDraft } from "./lib/eventSanitize";
+import { normalizeTimeValue, sanitizeEventDraft } from "./lib/eventSanitize";
+import { filterDuplicateMeetings } from "./lib/courseSync";
 import { extractFromFile, extractFromText, isQuotaError } from "./lib/ai";
 import Onboarding from "./screens/Onboarding";
 import HomeScreen from "./screens/HomeScreen";
@@ -48,12 +49,30 @@ const TABS: { key: Tab; icon: LucideIcon; labelKey?: string; label?: string }[] 
   { key: "assistant", icon: ClipboardList, labelKey: "nav.planner" },
 ];
 
-function semesterEndForImport(dateISO: string, category: string, recurrence?: string, kind?: string): string | undefined {
-  if (category !== "school" || kind !== "schedule" || !recurrence || recurrence === "none") return undefined;
+const VALID_IMPORT_RECURRENCES = new Set<Recurrence>(["none", "daily", "weekly", "biweekly", "monthly", "yearly"]);
+
+function semesterEndForImport(dateISO: string, category: string, recurrence?: string, _kind?: string): string | undefined {
+  if (category !== "school" || !recurrence || recurrence === "none") return undefined;
   const d = dayjs(dateISO);
   const m = d.month();
   const endMonth = m <= 3 ? 3 : m <= 7 ? 7 : 11;
   return d.month(endMonth).endOf("month").format("YYYY-MM-DD");
+}
+
+function normalizeImportDate(raw?: string | null): string | null {
+  const m = String(raw || "").trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day, 12));
+  if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) return null;
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function normalizeImportRecurrence(raw?: string): Recurrence {
+  const value = String(raw || "none").trim().toLowerCase() as Recurrence;
+  return VALID_IMPORT_RECURRENCES.has(value) ? value : "none";
 }
 
 /** Applies color mode + accent theme to <html> and native system bars whenever they change.
@@ -338,34 +357,51 @@ export default function App() {
         const isRotating = rotationCount > 1 && input.recurrence === "weekly";
         const cycleStepDays = isRotating ? rotationCount * rotationWeeks * 7 : 0;
         const offsetDays = isRotating ? variationIdx * rotationWeeks * 7 : (input.recurrence === "biweekly" && input.variation === "b" ? 7 : 0);
+        let results = evs.flatMap((e) => {
+          const baseDate = normalizeImportDate(e.date);
+          if (!baseDate) return [];
+          const rawStart = normalizeTimeValue(e.start);
+          const rawEnd = normalizeTimeValue(e.end);
+          const timed = !e.allDay && !e.reminder;
+          if (timed && (!rawStart || !rawEnd || rawEnd <= rawStart)) return [];
+          const date = offsetDays ? dayjs(baseDate).add(offsetDays, "day").format("YYYY-MM-DD") : baseDate;
+          const recurrence = input.kind === "syllabus" ? normalizeImportRecurrence(e.recurrence) : input.recurrence;
+          const recurrenceStepDays = recurrence === "weekly" && cycleStepDays ? cycleStepDays : undefined;
+          const weekday = dayjs(date).format("d");
+          const draft = sanitizeEventDraft({
+            ...e,
+            category: input.category,
+            importCategory: input.category,
+            date,
+            recurrence,
+            recurrenceEnd: semesterEndForImport(date, input.category, recurrence, input.kind),
+            recurrenceStepDays,
+            reminderLeadMinutes: input.reminderLeadMinutes,
+            notes: input.kind === "syllabus" ? [e.notes, "Imported from syllabus"].filter(Boolean).join("\n") : e.notes,
+          });
+          const seriesKey = [
+            input.label,
+            input.variation,
+            draft.title.toLowerCase().replace(/\s+/g, " ").trim(),
+            weekday,
+            draft.start,
+            input.category,
+          ].join("|");
+          return [{ ...draft, seriesKey, _selected: true }];
+        });
+        if (input.category === "school") {
+          results = filterDuplicateMeetings(results, useStore.getState().events).kept;
+        }
+        if (!results.length) {
+          updateImportJob(id, { status: "error", messageKey: "import.errNone" });
+          void notifyDone(false);
+          haptics.warning();
+          return;
+        }
         bumpUploads(scheduleCount); // only successful schedules with usable results count
         updateImportJob(id, {
           status: "ready",
-          results: evs.map((e) => {
-            const baseDate = normalizeDateValue(e.date);
-            const date = offsetDays ? dayjs(baseDate).add(offsetDays, "day").format("YYYY-MM-DD") : baseDate;
-            const weekday = dayjs(date).format("d");
-            const draft = sanitizeEventDraft({
-              ...e,
-              category: input.category,
-              importCategory: input.category,
-              date,
-              recurrence: input.recurrence,
-              recurrenceEnd: semesterEndForImport(date, input.category, input.recurrence, input.kind),
-              recurrenceStepDays: cycleStepDays || undefined,
-              reminderLeadMinutes: input.reminderLeadMinutes,
-              notes: input.kind === "syllabus" ? [e.notes, "Imported from syllabus"].filter(Boolean).join("\n") : e.notes,
-            });
-            const seriesKey = [
-              input.label,
-              input.variation,
-              draft.title.toLowerCase().replace(/\s+/g, " ").trim(),
-              weekday,
-              draft.start,
-              input.category,
-            ].join("|");
-            return { ...draft, seriesKey, _selected: true };
-          }),
+          results,
         });
         void notifyDone(true);
         haptics.success();
