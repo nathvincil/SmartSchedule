@@ -518,7 +518,56 @@ async function testRecurringDeviceEditNotReverted() {
   assert.equal(useStore.getState().events.find((e) => e.id === id)?.title, "Chem Lecture (moved)", "stays put on subsequent syncs");
 }
 
+// ── Reproductions of the user's real-world reports: editing/deleting a synced event must
+// update the device copy in place, never spawn a second one; a pushed event must not re-pull
+// as a duplicate. These model the editor save path exactly (full object, deviceDirty undefined).
+function editorSave(id: string, patch: Partial<SchedEvent>) {
+  const stored = useStore.getState().events.find((e) => e.id === id)!;
+  const { id: _omit, ...rest } = stored;
+  useStore.getState().updateEvent(id, { ...rest, ...patch, deviceDirty: undefined });
+}
+
+async function testEditSyncedEventModifiesNotDuplicates() {
+  resetStore();
+  const device = makeDevice([{ nativeId: "dev-edit", title: "Lab", date: today, start: "10:00", end: "11:00" }]);
+  await sync();
+  const id = useStore.getState().events[0].id;
+  editorSave(id, { title: "Lab renamed" });
+  await sync();
+  assert.equal(useStore.getState().events.length, 1, "editing a synced event must not create a second local event");
+  assert.equal(device.events.length, 1, "editing must MODIFY the device event, not add a duplicate");
+  assert.equal(device.events[0].title, "Lab renamed", "the device copy reflects the in-app edit");
+  assert.ok(device.calls.modified.length >= 1 && device.calls.created.length === 0, "edit goes through modify, never create");
+}
+
+async function testEditTimeRelinksNoDuplicate() {
+  resetStore();
+  const device = makeDevice([{ nativeId: "dev-time", title: "Shift", date: today, start: "10:00", end: "11:00" }]);
+  await sync();
+  const id = useStore.getState().events[0].id;
+  editorSave(id, { start: "14:00", end: "15:00" }); // changing the time changes the sync key
+  await sync();
+  assert.equal(device.events[0].start, "14:00", "device event moves to the new time");
+  await sync(); // the dangerous second pass: stale key must not re-pull a duplicate
+  assert.equal(useStore.getState().events.length, 1, "a time edit must not duplicate after re-link");
+  assert.equal(device.events.length, 1, "still exactly one device event after a time edit");
+}
+
+async function testCreateThenResyncNoDuplicate() {
+  resetStore();
+  const device = makeDevice([]);
+  useStore.getState().addEvent(event("mine-create", { title: "Dentist", category: "health", start: "15:00", end: "16:00" }));
+  await sync(); // pushes → creates one device event
+  assert.equal(device.events.length, 1, "app event creates exactly one device event");
+  await sync(); // pull pass: the just-created device event must re-link, not re-import
+  assert.equal(useStore.getState().events.length, 1, "a pushed event must not re-pull as a second app event");
+  assert.equal(device.events.length, 1, "no duplicate device event after re-sync");
+}
+
 try {
+  await testEditSyncedEventModifiesNotDuplicates();
+  await testEditTimeRelinksNoDuplicate();
+  await testCreateThenResyncNoDuplicate();
   await testPullIsIdempotent();
   await testDeviceEditsMirrorIntoLinkedEvent();
   await testLocalCreateUpdateDeleteRoundTrip();
