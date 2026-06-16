@@ -71,7 +71,7 @@ export default function AccountSyncSettings() {
         {!user ? (
           <div className="space-y-2">
             {appleSignInEnabled && (
-              <PrimaryButton disabled={!firebaseReady || busy === "apple"} loading={busy === "apple"} onClick={() => run("apple", signInWithApple, t("sync.signedIn"))}>
+              <PrimaryButton disabled={!firebaseReady || !!busy} loading={busy === "apple"} onClick={() => run("apple", signInWithApple, t("sync.signedIn"))}>
                 <span className="inline-flex items-center gap-2"><LogIn size={16} /> {t("sync.signInApple")}</span>
               </PrimaryButton>
             )}
@@ -109,8 +109,8 @@ export default function AccountSyncSettings() {
                   <PrimaryButton onClick={() => { setPaywall(true); haptics.warning(); }}>
                     <span className="inline-flex items-center gap-2"><Lock size={15} /> {t("sync.unlock", { tier: TIERS.plus.name })}</span>
                   </PrimaryButton>
-                  <Tap haptic="heavy" onClick={() => run("out", signOutCloud, t("sync.signedOut"))}
-                    className="w-full py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}>
+                  <Tap haptic="heavy" disabled={!!busy} onClick={() => run("out", signOutCloud, t("sync.signedOut"))}
+                    className="w-full py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b", opacity: busy ? 0.6 : 1 }}>
                     <LogOut size={14} /> {t("sync.signOut")}
                   </Tap>
                 </div>
@@ -130,16 +130,16 @@ export default function AccountSyncSettings() {
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
-                  <Tap haptic="medium" onClick={() => run("push", () => pushLocalState(user), t("sync.pushed"))}
-                    className="py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
+                  <Tap haptic="medium" disabled={!!busy} onClick={() => run("push", () => pushLocalState(user), t("sync.pushed"))}
+                    className="py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)", opacity: busy ? 0.6 : 1 }}>
                     <Upload size={14} /> {t("sync.syncNow")}
                   </Tap>
-                  <Tap haptic="medium" onClick={() => run("pull", () => pullCloudState(user), t("sync.pulled"))}
-                    className="py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
+                  <Tap haptic="medium" disabled={!!busy} onClick={() => run("pull", () => pullCloudState(user), t("sync.pulled"))}
+                    className="py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)", opacity: busy ? 0.6 : 1 }}>
                     <Download size={14} /> {t("sync.download")}
                   </Tap>
-                  <Tap haptic="heavy" onClick={() => run("out", signOutCloud, t("sync.signedOut"))}
-                    className="col-span-2 py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}>
+                  <Tap haptic="heavy" disabled={!!busy} onClick={() => run("out", signOutCloud, t("sync.signedOut"))}
+                    className="col-span-2 py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b", opacity: busy ? 0.6 : 1 }}>
                     <LogOut size={14} /> {t("sync.signOut")}
                   </Tap>
                 </div>
@@ -163,7 +163,7 @@ export default function AccountSyncSettings() {
                     className="flex-1 py-2.5 rounded-xl text-[13px] font-semibold text-center" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
                     {t("common.cancel")}
                   </Tap>
-                  <Tap haptic="heavy" onClick={() => { setConfirmDelete(false); run("delete", deleteCloudAccount, t("sync.deleted")); }}
+                  <Tap haptic="heavy" disabled={!!busy} onClick={() => { setConfirmDelete(false); run("delete", deleteCloudAccount, t("sync.deleted")); }}
                     className="flex-1 py-2.5 rounded-xl text-[13px] font-bold text-center flex items-center justify-center gap-1.5" style={{ background: "#ff6b6b", color: "#fff", opacity: busy === "delete" ? 0.6 : 1 }}>
                     <Trash2 size={14} /> {t("sync.deleteConfirm")}
                   </Tap>

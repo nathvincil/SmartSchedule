@@ -5,6 +5,10 @@
 
 set -e
 
+if [ "${CONFIGURATION:-}" != "Debug" ]; then
+  exit 0
+fi
+
 if [ "${EFFECTIVE_PLATFORM_NAME}" != "-iphoneos" ]; then
   exit 0
 fi

@@ -73,6 +73,7 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
   const goals = useStore((s) => s.goals);
   const tier = useStore((s) => s.tier);
   const language = useStore((s) => s.language);
+  const calendarSync = useStore((s) => s.calendarSync);
   const addCheckIn = useStore((s) => s.addCheckIn);
   const updateEvent = useStore((s) => s.updateEvent);
   const applyChanges = useStore((s) => s.applyChanges);
@@ -144,7 +145,7 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
     setBusy(true);
     setStep(99);
     try {
-      const res = await checkinSuggest({ answers, dayEvents: todays, events, goals, today: iso, lang: language });
+      const res = await checkinSuggest({ answers, dayEvents: todays, events, goals, calendarSync, today: iso, lang: language });
       bumpAiAsks();
       if (res.changes.length > 0) {
         const cs = applyChanges(res.changes, t("checkin.planLabel"));

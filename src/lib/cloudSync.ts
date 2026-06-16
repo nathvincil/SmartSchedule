@@ -1,5 +1,5 @@
 import { Capacitor } from "@capacitor/core";
-import { GoogleAuthProvider, OAuthProvider, onAuthStateChanged, signInWithCredential, signInWithPopup, signOut, type User } from "firebase/auth";
+import { GoogleAuthProvider, OAuthProvider, onAuthStateChanged, reauthenticateWithCredential, reauthenticateWithPopup, signInWithCredential, signInWithPopup, signOut, type AuthCredential, type User } from "firebase/auth";
 import { deleteDoc, doc, getDoc, onSnapshot, serverTimestamp, setDoc, type Unsubscribe } from "firebase/firestore";
 import dayjs from "dayjs";
 import { auth, db, firebaseReady } from "./firebase";
@@ -116,7 +116,10 @@ let status: CloudSyncStatus = { active: false, syncing: false, paused: false };
 let muted = false;
 let pausedForConflict = false;
 const accountDeletesInFlight = new Set<string>();
+const cloudResetsInFlight = new Set<string>();
 const statusListeners = new Set<(status: CloudSyncStatus) => void>();
+let memorySyncMeta: SyncMeta | null = null;
+let memoryDeviceId = "";
 
 export function watchCloudUser(cb: (user: User | null) => void) {
   if (!auth) {
@@ -134,22 +137,10 @@ export function watchSyncStatus(cb: (status: CloudSyncStatus) => void) {
 
 export async function signInWithGoogle(): Promise<User> {
   if (!firebaseReady || !auth) throw new Error("Firebase is not configured");
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: "select_account" });
+  const provider = googleProvider();
 
   if (Capacitor.isNativePlatform()) {
-    const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
-    const signInResult = await Promise.race([
-      FirebaseAuthentication.signInWithGoogle(),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Google sign-in timed out")), 30000)),
-    ]);
-    const idToken = signInResult.credential?.idToken;
-    const accessToken = signInResult.credential?.accessToken;
-    const tokenResult = !idToken ? await FirebaseAuthentication.getIdToken({ forceRefresh: false }) : null;
-    const credentialToken = idToken || tokenResult?.token;
-    if (!credentialToken) throw new Error("Google sign-in completed without an ID token");
-    const credential = GoogleAuthProvider.credential(credentialToken, accessToken ?? undefined);
-    const result = await signInWithCredential(auth, credential);
+    const result = await signInWithCredential(auth, await nativeGoogleCredential());
     return result.user;
   }
 
@@ -159,23 +150,10 @@ export async function signInWithGoogle(): Promise<User> {
 
 export async function signInWithApple(): Promise<User> {
   if (!firebaseReady || !auth) throw new Error("Firebase is not configured");
-  const provider = new OAuthProvider("apple.com");
-  provider.addScope("email");
-  provider.addScope("name");
+  const provider = appleProvider();
 
   if (Capacitor.isNativePlatform()) {
-    const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
-    const signInResult = await Promise.race([
-      FirebaseAuthentication.signInWithApple(),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Apple sign-in timed out")), 30000)),
-    ]);
-    const idToken = signInResult.credential?.idToken;
-    if (!idToken) throw new Error("Apple sign-in completed without an ID token");
-    const credential = provider.credential({
-      idToken,
-      rawNonce: signInResult.credential?.nonce,
-    });
-    const result = await signInWithCredential(auth, credential);
+    const result = await signInWithCredential(auth, await nativeAppleCredential(provider));
     return result.user;
   }
 
@@ -205,30 +183,35 @@ export async function signOutCloud() {
  */
 export async function deleteCloudAccount(): Promise<void> {
   if (!auth) throw new Error("Cloud sync is not configured");
-  let user = auth.currentUser;
+  const cloudAuth = auth;
+  let user = cloudAuth.currentUser;
   if (!user) throw new Error("Not signed in");
-  const deletingUids = new Set<string>([user.uid]);
-  accountDeletesInFlight.add(user.uid);
+  const targetUid = user.uid;
+  const deletingUids = new Set<string>([targetUid]);
+  accountDeletesInFlight.add(targetUid);
   muted = true;
 
   const wipeData = async (u: User) => {
     if (db) { try { await deleteDoc(syncRef(u)); } catch { /* best effort */ } }
   };
+  const currentTargetUser = () => {
+    const next = cloudAuth.currentUser;
+    if (!next || next.uid !== targetUid) throw new Error("Sign in again with the account you want to delete.");
+    return next;
+  };
 
   try {
+    await reauthenticateCloudUser(user);
+    user = currentTargetUser();
     await wipeData(user);
     try {
       await user.delete();
     } catch (e: any) {
       if (e?.code === "auth/requires-recent-login") {
-        await reauthenticateCloudUser(); // re-prompt, then retry
-        user = auth.currentUser;
-        if (user) {
-          deletingUids.add(user.uid);
-          accountDeletesInFlight.add(user.uid);
-          await wipeData(user);
-          await user.delete();
-        }
+        await reauthenticateCloudUser(currentTargetUser());
+        user = currentTargetUser();
+        await wipeData(user);
+        await user.delete();
       } else {
         throw e;
       }
@@ -250,9 +233,58 @@ export async function deleteCloudAccount(): Promise<void> {
   }
 }
 
-async function reauthenticateCloudUser(): Promise<User> {
-  const providerId = auth?.currentUser?.providerData?.[0]?.providerId;
-  return providerId === "apple.com" ? signInWithApple() : signInWithGoogle();
+function googleProvider() {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+  return provider;
+}
+
+function appleProvider() {
+  const provider = new OAuthProvider("apple.com");
+  provider.addScope("email");
+  provider.addScope("name");
+  return provider;
+}
+
+async function nativeGoogleCredential(): Promise<AuthCredential> {
+  const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
+  const signInResult = await Promise.race([
+    FirebaseAuthentication.signInWithGoogle(),
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Google sign-in timed out")), 30000)),
+  ]);
+  const idToken = signInResult.credential?.idToken;
+  const accessToken = signInResult.credential?.accessToken;
+  const tokenResult = !idToken ? await FirebaseAuthentication.getIdToken({ forceRefresh: false }) : null;
+  const credentialToken = idToken || tokenResult?.token;
+  if (!credentialToken) throw new Error("Google sign-in completed without an ID token");
+  return GoogleAuthProvider.credential(credentialToken, accessToken ?? undefined);
+}
+
+async function nativeAppleCredential(provider = appleProvider()): Promise<AuthCredential> {
+  const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
+  const signInResult = await Promise.race([
+    FirebaseAuthentication.signInWithApple(),
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Apple sign-in timed out")), 30000)),
+  ]);
+  const idToken = signInResult.credential?.idToken;
+  if (!idToken) throw new Error("Apple sign-in completed without an ID token");
+  return provider.credential({
+    idToken,
+    rawNonce: signInResult.credential?.nonce,
+  });
+}
+
+async function reauthenticateCloudUser(user: User): Promise<User> {
+  const providerId = user.providerData.find((p) => p.providerId === "apple.com" || p.providerId === "google.com")?.providerId;
+  if (Capacitor.isNativePlatform()) {
+    const credential = providerId === "apple.com" ? await nativeAppleCredential() : await nativeGoogleCredential();
+    const result = await reauthenticateWithCredential(user, credential);
+    return result.user;
+  }
+
+  const provider = providerId === "apple.com" ? appleProvider() : googleProvider();
+  const result = await reauthenticateWithPopup(user, provider);
+  return result.user;
 }
 
 export function startRealtimeSync(
@@ -289,6 +321,10 @@ export function startRealtimeSync(
     (snap) => {
       void runSyncTransaction("cloud:snapshot", async () => {
         const data = snap.data() as CloudDoc | undefined;
+        if (cloudResetsInFlight.has(user.uid)) {
+          ready = true;
+          return;
+        }
         if (accountDeletesInFlight.has(user.uid)) {
           ready = true;
           emitStatus({ active: false, syncing: false, paused: false, userEmail: undefined, message: "Account deleted" });
@@ -371,6 +407,7 @@ export async function pushLocalState(user: User) {
 async function pushLocalStateUnsafe(user: User) {
   if (!db) throw new Error("Cloud sync is not configured");
   if (accountDeletesInFlight.has(user.uid)) return;
+  if (cloudResetsInFlight.has(user.uid)) return;
   const payload = currentSyncPayload();
   const hash = hashPayload(payload);
   const revision = makeRevision();
@@ -444,6 +481,51 @@ export async function resolveSyncConflict(user: User, conflict: SyncConflict, re
     pausedForConflict = false;
     return findScheduleConflicts(useStore.getState().events || []);
   });
+}
+
+/** Reset the local store and make the cloud copy reflect that reset immediately.
+ * This does not rely on AccountSyncController staying mounted/entitled after the
+ * reset downgrades the local tier to free. */
+export async function resetLocalAndCloudData(): Promise<void> {
+  const user = auth?.currentUser || null;
+  const uid = user?.uid;
+  if (uid) cloudResetsInFlight.add(uid);
+  muted = true;
+  pausedForConflict = false;
+  try {
+    if (user && db) {
+      await deleteDoc(syncRef(user)).catch(() => {
+        /* setDoc below is the authoritative reset if delete fails */
+      });
+    }
+    clearSyncMeta();
+    try {
+      useStore.getState().reset();
+    } catch (err) {
+      // Zustand persist writes after mutating memory. A full/private localStorage
+      // should not block the reset or the authoritative cloud reset payload.
+      syncLog("cloud.reset.persistFailed", { message: err instanceof Error ? err.message : String(err) });
+    }
+    if (user && db) {
+      const payload = currentSyncPayload();
+      const hash = hashPayload(payload);
+      const revision = makeRevision();
+      await setDoc(syncRef(user), {
+        payload,
+        revision,
+        deviceId: getDeviceId(),
+        clientUpdatedAt: Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+      setSyncMetaFromPayload(payload, revision, hash);
+      emitStatus({ active: true, syncing: false, paused: false, userEmail: user.email || user.displayName || undefined, lastSyncedAt: Date.now(), message: "Reset synced", error: undefined });
+    } else {
+      emitStatus({ active: false, syncing: false, paused: false, message: "Reset", error: undefined });
+    }
+  } finally {
+    if (uid) cloudResetsInFlight.delete(uid);
+    muted = false;
+  }
 }
 
 export function findScheduleConflicts(events: SchedEvent[], horizonDays = 120): ScheduleConflict[] {
@@ -529,7 +611,11 @@ function writeMergedPersistedStore(syncState: SyncState, version = 0) {
       }),
     );
   } catch {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: syncState, version }));
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: syncState, version }));
+    } catch {
+      /* storage can be unavailable/full; Zustand still holds the applied state */
+    }
   }
 }
 
@@ -560,46 +646,55 @@ function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
   normalizeSyncStateReferences(parsed.state);
   const cloudRecordKeys = recordKeysFromState(parsed.state);
   muted = true;
-  // Keep this device's own calendar linkage. The cloud payload carries pure event CONTENT
-  // (no native ids, no device-mirror events). Re-attach local device-mirror events and graft
-  // local linkage back onto matching synced events — so applying the cloud copy never disturbs
-  // the calendar mirror. This is what stops the cloud↔calendar oscillation.
-  if ("events" in parsed.state) {
-    const localEvents = useStore.getState().events || [];
-    const localDevice = localEvents.filter((e) => isDeviceMirror(e));
-    const localTombstones = localEvents.filter((e) => e.deviceDeletePending);
-    const tombstoneIds = new Set(localTombstones.map((e) => e.id));
-    const localById = new Map(localEvents.map((e) => [e.id, e]));
-    const incomingIds = new Set(Array.isArray(parsed.state.events) ? (parsed.state.events as SchedEvent[]).map((e) => e.id) : []);
-    const remoteDeletedLinked = localEvents
-      .filter((e) =>
-        !isDeviceMirror(e) &&
-        !e.deviceDeletePending &&
-        !incomingIds.has(e.id) &&
-        hasDeviceLink(e) &&
-        !calendarLinkClaimedByOther(localEvents, e)
-      )
-      .map(deviceDeleteTombstone);
-    const incoming = (Array.isArray(parsed.state.events) ? (parsed.state.events as SchedEvent[]) : [])
-      .filter((e) => !isDeviceMirror(e))
-      .filter((e) => !tombstoneIds.has(e.id))
-      .map((e) => {
-        const local = localById.get(e.id);
-        return local
-          ? { ...e, extId: local.extId, deviceSyncIds: local.deviceSyncIds, deviceDirty: local.deviceDirty, deviceDeletePending: local.deviceDeletePending }
-          : e;
-      });
-    const repaired = repairEventCollection([...incoming, ...localDevice, ...localTombstones, ...remoteDeletedLinked]);
-    parsed.state.events = repaired.events;
-    if (Array.isArray(parsed.state.links)) parsed.state.links = rewireEventLinks(parsed.state.links as EventLink[], repaired);
-    syncLog("cloud.apply", { incoming: incoming.length, localDevice: localDevice.length, localTombstones: localTombstones.length, remoteDeletedLinked: remoteDeletedLinked.length });
+  try {
+    // Keep this device's own calendar linkage. The cloud payload carries pure event CONTENT
+    // (no native ids, no device-mirror events). Re-attach local device-mirror events and graft
+    // local linkage back onto matching synced events — so applying the cloud copy never disturbs
+    // the calendar mirror. This is what stops the cloud↔calendar oscillation.
+    if ("events" in parsed.state) {
+      const localEvents = useStore.getState().events || [];
+      const localDevice = localEvents.filter((e) => isDeviceMirror(e));
+      const localTombstones = localEvents.filter((e) => e.deviceDeletePending);
+      const tombstoneIds = new Set(localTombstones.map((e) => e.id));
+      const localById = new Map(localEvents.map((e) => [e.id, e]));
+      const incomingIds = new Set(Array.isArray(parsed.state.events) ? (parsed.state.events as SchedEvent[]).map((e) => e.id) : []);
+      const remoteDeletedLinked = localEvents
+        .filter((e) =>
+          !isDeviceMirror(e) &&
+          !e.deviceDeletePending &&
+          !incomingIds.has(e.id) &&
+          hasDeviceLink(e) &&
+          !calendarLinkClaimedByOther(localEvents, e)
+        )
+        .map(deviceDeleteTombstone);
+      const incoming = (Array.isArray(parsed.state.events) ? (parsed.state.events as SchedEvent[]) : [])
+        .filter((e) => !isDeviceMirror(e))
+        .filter((e) => !tombstoneIds.has(e.id))
+        .map((e) => {
+          const local = localById.get(e.id);
+          return local
+            ? { ...e, extId: local.extId, deviceSyncIds: local.deviceSyncIds, deviceDirty: local.deviceDirty, deviceDeletePending: local.deviceDeletePending }
+            : e;
+        });
+      const repaired = repairEventCollection([...incoming, ...localDevice, ...localTombstones, ...remoteDeletedLinked]);
+      parsed.state.events = repaired.events;
+      if (Array.isArray(parsed.state.links)) parsed.state.links = rewireEventLinks(parsed.state.links as EventLink[], repaired);
+      syncLog("cloud.apply", { incoming: incoming.length, localDevice: localDevice.length, localTombstones: localTombstones.length, remoteDeletedLinked: remoteDeletedLinked.length });
+    }
+    try {
+      useStore.setState(parsed.state as never, false);
+    } catch (err) {
+      // Zustand persist writes through localStorage after mutating in-memory state.
+      // If storage is full/private, keep the applied in-memory state and continue.
+      syncLog("cloud.apply.persistFailed", { message: err instanceof Error ? err.message : String(err) });
+    }
+    writeMergedPersistedStore(parsed.state, parsed.version ?? 0);
+    const nextHash = hash ?? hashPayload(payload);
+    setSyncMeta({ ...getSyncMeta(), lastAppliedRevision: revision, lastSyncedHash: nextHash, lastSyncedAt: Date.now(), deletedRecords: parsed.deleted, recordKeys: cloudRecordKeys });
+    emitStatus({ active: true, syncing: false, paused: false, lastSyncedAt: Date.now(), message: "Synced", error: undefined });
+  } finally {
+    queueMicrotask(() => { muted = false; });
   }
-  useStore.setState(parsed.state as never, false);
-  writeMergedPersistedStore(parsed.state, parsed.version ?? 0);
-  const nextHash = hash ?? hashPayload(payload);
-  setSyncMeta({ ...getSyncMeta(), lastAppliedRevision: revision, lastSyncedHash: nextHash, lastSyncedAt: Date.now(), deletedRecords: parsed.deleted, recordKeys: cloudRecordKeys });
-  emitStatus({ active: true, syncing: false, paused: false, lastSyncedAt: Date.now(), message: "Synced", error: undefined });
-  queueMicrotask(() => { muted = false; });
 }
 
 function parsePayload(payload: string): { state: SyncState; version?: number; deleted: DeletedRecords } {
@@ -800,27 +895,53 @@ function getSyncMeta(): SyncMeta {
   const fallback = { deviceId: getDeviceId() };
   try {
     const raw = localStorage.getItem(META_KEY);
-    return raw ? { ...fallback, ...JSON.parse(raw), deviceId: getDeviceId() } : fallback;
+    if (raw) {
+      const next = { ...fallback, ...JSON.parse(raw), deviceId: fallback.deviceId };
+      memorySyncMeta = next;
+      return next;
+    }
   } catch {
-    return fallback;
+    /* storage can be disabled/full; use the in-memory meta for this session */
   }
+  return memorySyncMeta ? { ...fallback, ...memorySyncMeta, deviceId: fallback.deviceId } : fallback;
 }
 
 function setSyncMeta(meta: SyncMeta) {
-  localStorage.setItem(META_KEY, JSON.stringify({ ...meta, deviceId: getDeviceId() }));
+  const next = { ...meta, deviceId: getDeviceId() };
+  memorySyncMeta = next;
+  try {
+    localStorage.setItem(META_KEY, JSON.stringify(next));
+  } catch {
+    /* best-effort persistence; memorySyncMeta keeps sync usable until reload */
+  }
 }
 
 function clearSyncMeta() {
-  localStorage.removeItem(META_KEY);
+  memorySyncMeta = null;
+  try {
+    localStorage.removeItem(META_KEY);
+  } catch {
+    /* best-effort */
+  }
 }
 
 function getDeviceId() {
-  let id = localStorage.getItem(DEVICE_KEY);
-  if (!id) {
-    id = `dev_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
-    localStorage.setItem(DEVICE_KEY, id);
+  try {
+    const stored = typeof localStorage !== "undefined" ? localStorage.getItem(DEVICE_KEY) : null;
+    if (stored) {
+      memoryDeviceId = stored;
+      return stored;
+    }
+  } catch {
+    /* use memory fallback */
   }
-  return id;
+  if (!memoryDeviceId) memoryDeviceId = `dev_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(DEVICE_KEY, memoryDeviceId);
+  } catch {
+    /* best-effort */
+  }
+  return memoryDeviceId;
 }
 
 function makeRevision() {

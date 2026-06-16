@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
+import dayjs from "dayjs";
 import { useStore, normalizeRetention } from "../lib/store";
 import { buildRetentionNotificationPlan, syncNotifications } from "../lib/notify";
 import { checkLocation, getCurrentLocation } from "../lib/permissions";
@@ -106,12 +107,21 @@ export default function NotificationController() {
         onboardedAt: st.onboardedAt,
         progress: normalizeRetention(st.retention),
       });
+      // 7-day trial window → drive the trial-ending conversion nudge. Most new subs come via
+      // the "Start 7-day trial" paywall, so a sub still inside its first 7 days is treated as a trial.
+      const sub = st.subscription;
+      const trialEnd = sub && sub.status === "active" ? dayjs(sub.startedAt).add(7, "day").valueOf() : 0;
+      const trial = trialEnd > Date.now() ? { endsAt: trialEnd } : null;
       await syncNotifications(events, goals, prefs, language, {
         enableCommuteAlerts,
         enableWeatherAlerts: TIERS[tier].limits.weatherAlerts,
         currentOrigin,
         userProfile,
         extraPlan: buildRetentionNotificationPlan(loop.actions),
+        streakDates: normalizeRetention(st.retention).streakDates,
+        trial,
+        lastOpenedAt: st.lastOpenedAt,
+        weeklyRitual: prefs.enabled,
       });
     })().catch(() => {});
     syncInFlight.current = run;

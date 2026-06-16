@@ -4,6 +4,7 @@ import type { SchedEvent, Goals, NotifPrefs, CommuteMethod, UserProfile } from "
 import { expandEvents, fmtTime, fmtMins } from "./date";
 import { COMMUTE_METHODS, METHOD_ORDER, estimateCommute, type CommuteEstimate } from "./commute";
 import type { FirstWeekAction } from "./retention";
+import { streakInfo } from "./retention";
 import { getWeatherDay, weatherAdvice, weatherHour } from "./weather";
 import { launchGreeting, launchSubtext } from "./launchGreeting";
 import { forgettability, PREDAY_REMINDER_THRESHOLD, startOfDayMinutes } from "./reminderScore";
@@ -39,6 +40,11 @@ export interface NotificationSyncOptions {
   currentOrigin?: string | null;
   extraPlan?: PlannedNotification[];
   userProfile?: UserProfile;
+  // Growth/retention context (all optional; builders no-op when absent).
+  streakDates?: string[];               // active-day set → streak-save nudge
+  trial?: { endsAt: number } | null;    // 7-day trial end → "trial ending" nudge
+  lastOpenedAt?: number | null;         // → lapsed win-back nudge
+  weeklyRitual?: boolean;               // Sunday "plan your week" push
 }
 
 /** Build the notification schedule for the next 7 days from events + prefs. */
@@ -143,6 +149,86 @@ export function buildPredayPlan(events: SchedEvent[], prefs: NotifPrefs, lang = 
   return out;
 }
 
+/** "Keep your N-day streak" — scheduled for tomorrow evening when the streak is alive but the
+ *  user hasn't acted today. Rebuilt on every app open, so it only actually fires on a day the
+ *  user stays away (loss-aversion habit loop). No-op below a 2-day streak (nothing to protect). */
+export function buildStreakPlan(prefs: NotifPrefs, lang = "en", streakDates?: string[]): PlannedNotification[] {
+  if (!prefs.enabled || !streakDates?.length) return [];
+  const now = dayjs();
+  const info = streakInfo(streakDates, now);
+  if (!info.alive || info.count < 2) return [];
+  const hour = Math.max(0, Math.min(23, prefs.predayHour ?? 20));
+  // If they haven't acted today, nudge tonight; otherwise protect tomorrow.
+  const base = info.includesToday ? now.add(1, "day") : now;
+  const at = base.hour(hour).minute(0).second(0).millisecond(0);
+  const fireAt = at.isAfter(now.add(2, "minute")) ? at : now.add(1, "day").hour(hour).minute(0).second(0).millisecond(0);
+  const s = strings(lang); const fb = strings("en");
+  return [{
+    id: hashId(`streak:${fireAt.format("YYYY-MM-DD")}`),
+    title: (s.streakTitle || fb.streakTitle)(info.count),
+    body: s.streakBody || fb.streakBody,
+    at: fireAt.toDate(),
+    extra: { kind: "streak", count: info.count },
+  }];
+}
+
+/** Trial-ending nudge ~2 days before the 7-day trial converts — the highest-leverage moment for
+ *  trial→paid conversion. Fires once, in the morning, if the trial end is still ahead. */
+export function buildTrialPlan(prefs: NotifPrefs, lang = "en", trial?: { endsAt: number } | null): PlannedNotification[] {
+  if (!prefs.enabled || !trial?.endsAt) return [];
+  const now = dayjs();
+  const end = dayjs(trial.endsAt);
+  if (!end.isAfter(now)) return [];
+  // 2 days before end, at 10:00; clamp into [now+2min, end-1h] so it always lands before renewal.
+  let at = end.subtract(2, "day").hour(10).minute(0).second(0).millisecond(0);
+  if (at.isBefore(now.add(2, "minute"))) at = now.add(2, "minute");
+  if (at.isAfter(end.subtract(1, "hour"))) at = end.subtract(1, "hour");
+  if (!at.isAfter(now)) return [];
+  const s = strings(lang); const fb = strings("en");
+  return [{
+    id: hashId(`trial:${end.format("YYYY-MM-DD")}`),
+    title: s.trialTitle || fb.trialTitle,
+    body: s.trialBody || fb.trialBody,
+    at: at.toDate(),
+    extra: { kind: "trialEnding" },
+  }];
+}
+
+/** Lapsed win-back: a single notification scheduled a few days out. Because the whole plan is
+ *  rebuilt every time the app opens, this is continually pushed forward — so it only ever fires
+ *  once the user has actually been away for the window. */
+export function buildLapsePlan(prefs: NotifPrefs, lang = "en", lastOpenedAt?: number | null): PlannedNotification[] {
+  if (!prefs.enabled || !lastOpenedAt) return [];
+  const now = dayjs();
+  const at = dayjs(lastOpenedAt).add(3, "day").hour(18).minute(0).second(0).millisecond(0);
+  if (!at.isAfter(now.add(2, "minute"))) return []; // already lapsed past the window; don't backfill
+  const s = strings(lang); const fb = strings("en");
+  return [{
+    id: hashId("lapse"),
+    title: s.lapseTitle || fb.lapseTitle,
+    body: s.lapseBody || fb.lapseBody,
+    at: at.toDate(),
+    extra: { kind: "lapse" },
+  }];
+}
+
+/** Sunday-evening "plan your week" ritual nudge that deep-links to the weekly review. */
+export function buildWeeklyRitualPlan(prefs: NotifPrefs, lang = "en", enabled?: boolean): PlannedNotification[] {
+  if (!prefs.enabled || !enabled) return [];
+  const now = dayjs();
+  // next Sunday at 18:00 (today if it's Sunday and still before the hour)
+  let at = now.day(0).hour(18).minute(0).second(0).millisecond(0);
+  if (!at.isAfter(now.add(2, "minute"))) at = at.add(7, "day");
+  const s = strings(lang); const fb = strings("en");
+  return [{
+    id: hashId(`ritual:${at.format("YYYY-MM-DD")}`),
+    title: s.ritualTitle || fb.ritualTitle,
+    body: s.ritualBody || fb.ritualBody,
+    at: at.toDate(),
+    extra: { kind: "weeklyRitual" },
+  }];
+}
+
 function reminderLead(e: SchedEvent, prefs: NotifPrefs): number | null {
   if (e.reminderLeadMinutes !== undefined) return e.reminderLeadMinutes;
   const label = e.importLabel?.trim();
@@ -229,6 +315,10 @@ export async function syncNotifications(
     ...buildPlan(events, goals, prefs, lang),
     ...buildPredayPlan(events, prefs, lang),
     ...buildSpecialDayPlan(prefs, options.userProfile),
+    ...buildStreakPlan(prefs, lang, options.streakDates),
+    ...buildTrialPlan(prefs, lang, options.trial),
+    ...buildLapsePlan(prefs, lang, options.lastOpenedAt),
+    ...buildWeeklyRitualPlan(prefs, lang, options.weeklyRitual),
     ...(await buildCommutePlan(events, goals, prefs, lang, options)),
     ...(await buildWeatherPlan(events, prefs, lang, options)),
     ...(prefs.enabled ? options.extraPlan || [] : []),
@@ -545,7 +635,7 @@ function commuteNotificationCopy(
 // tiny localized notification copy (kept here so it works in background/native)
 function strings(lang: string) {
   const dict: Record<string, any> = {
-    en: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "How did today go?", checkinBody: "Take 20 seconds to tune tomorrow.", summaryTitle: "Today's plan", summaryBody: (n: number) => `${n} event${n !== 1 ? "s" : ""} today. Here's your day.`, test: "Notifications are on", predayTitle: "Don't forget tomorrow", predayPrefix: "Easy to miss:", leaveTitle: (event: string) => `Leave now for ${event}`, bookTitle: (_event: string, method: string) => `Book ${method} now`, leaveBody: (_event: string, method: string, min: number) => `Go via ${method} to arrive on time. Estimated ${fmtMins(min)} with traffic buffer.`, bookBody: (_event: string, method: string, min: number) => `${method} pickup time is included. Estimated ${fmtMins(min)} to arrive on time.`, fasterBody: (method: string, time: string) => `Or take ${method} and leave at ${time}.`, weatherTitle: (event: string) => `Weather for ${event}` },
+    en: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "How did today go?", checkinBody: "Take 20 seconds to tune tomorrow.", summaryTitle: "Today's plan", summaryBody: (n: number) => `${n} event${n !== 1 ? "s" : ""} today. Here's your day.`, test: "Notifications are on", predayTitle: "Don't forget tomorrow", predayPrefix: "Easy to miss:", streakTitle: (n: number) => `🔥 Keep your ${n}-day streak`, streakBody: "Open Fasti today so you don't lose it.", trialTitle: "Your trial ends soon", trialBody: "Keep AI edits, calendar sync, and your weekly review — your 7-day trial ends in 2 days.", lapseTitle: "Your week is waiting", lapseBody: "A lot can shift in a few days. Open Fasti to see what's next.", ritualTitle: "Plan your week", ritualBody: "2 minutes now saves a scramble later — review the week ahead.", leaveTitle: (event: string) => `Leave now for ${event}`, bookTitle: (_event: string, method: string) => `Book ${method} now`, leaveBody: (_event: string, method: string, min: number) => `Go via ${method} to arrive on time. Estimated ${fmtMins(min)} with traffic buffer.`, bookBody: (_event: string, method: string, min: number) => `${method} pickup time is included. Estimated ${fmtMins(min)} to arrive on time.`, fasterBody: (method: string, time: string) => `Or take ${method} and leave at ${time}.`, weatherTitle: (event: string) => `Weather for ${event}` },
     es: { in: (m: number) => `en ${fmtMins(m)}`, checkinTitle: "¿Cómo fue tu día?", checkinBody: "20 segundos para afinar mañana.", summaryTitle: "Plan de hoy", summaryBody: (n: number) => `${n} evento(s) hoy.`, test: "Notificaciones activadas", predayTitle: "No olvides mañana", predayPrefix: "Fácil de olvidar:" },
     fr: { in: (m: number) => `dans ${fmtMins(m)}`, checkinTitle: "Comment s'est passée ta journée ?", checkinBody: "20 secondes pour ajuster demain.", summaryTitle: "Programme du jour", summaryBody: (n: number) => `${n} évènement(s) aujourd'hui.`, test: "Notifications activées", predayTitle: "N'oublie pas demain", predayPrefix: "Facile à oublier :" },
     de: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "Wie war dein Tag?", checkinBody: "20 Sekunden für ein besseres Morgen.", summaryTitle: "Heutiger Plan", summaryBody: (n: number) => `${n} Termin(e) heute.`, test: "Benachrichtigungen aktiv", predayTitle: "Nicht vergessen: morgen", predayPrefix: "Leicht zu vergessen:" },

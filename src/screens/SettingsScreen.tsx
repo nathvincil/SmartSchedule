@@ -14,6 +14,8 @@ import PermissionsSettings from "../components/PermissionsSettings";
 import CalendarSyncSettings from "../components/CalendarSyncSettings";
 import AccountSyncSettings from "../components/AccountSyncSettings";
 import { haptics } from "../lib/haptics";
+import { billingMode, manageSubscription } from "../lib/billing";
+import { resetLocalAndCloudData } from "../lib/cloudSync";
 
 // Debug tier switcher visibility: on in dev, or when VITE_DEBUG_TIERS=true in .env.local.
 // Leave it unset for App Store / Play release builds.
@@ -31,13 +33,14 @@ export default function SettingsScreen() {
   const {
     tier, language, themeMode, accent, events, mapsProvider, subscription,
     goals, bottomTabs, userProfile,
-    setLanguage, setThemeMode, setAccent, setMapsProvider, changeInterval, cancelSubscription, freshUsage, reset, setGoals, setTier, setBottomTabs, setUserProfile,
+    setLanguage, setThemeMode, setAccent, setMapsProvider, changeInterval, cancelSubscription, freshUsage, setGoals, setTier, setBottomTabs, setUserProfile,
   } = useStore();
   const usage = freshUsage();
   const limits = TIERS[tier].limits;
   const [paywall, setPaywall] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
+  const [resetting, setResetting] = useState(false);
 
   const fmtLimit = (n: number) => (n < 0 ? t("settings.unlimited") : String(n));
   const confirmCancel = () => {
@@ -45,6 +48,40 @@ export default function SettingsScreen() {
     setCancelReason("");
     setCancelOpen(false);
     haptics.warning();
+  };
+  const storeManagedSubscription = subscription?.source === "store" || billingMode() === "revenuecat";
+  const openSubscriptionManagement = async () => {
+    const opened = await manageSubscription();
+    if (!opened) setPaywall(true);
+  };
+  const changeBillingInterval = () => {
+    if (storeManagedSubscription) {
+      void openSubscriptionManagement();
+      return;
+    }
+    if (!subscription) return;
+    changeInterval(subscription.interval === "yearly" ? "monthly" : "yearly");
+    haptics.impact("light");
+  };
+  const beginCancel = () => {
+    if (storeManagedSubscription) {
+      void openSubscriptionManagement();
+      return;
+    }
+    setCancelOpen(true);
+  };
+  const resetAllData = async () => {
+    if (resetting || !confirm(t("settings.resetData") + "?")) return;
+    setResetting(true);
+    try {
+      await resetLocalAndCloudData();
+      await resetUploadQuota();
+      haptics.warning();
+    } catch {
+      haptics.error();
+    } finally {
+      setResetting(false);
+    }
   };
 
   const planPrice = tier === "free" ? null : (subscription?.interval === "yearly" ? TIERS[tier].priceYearly : TIERS[tier].priceMonthly);
@@ -102,11 +139,11 @@ export default function SettingsScreen() {
             </div>
             {subscription.status === "active" && (
               <div className="flex gap-2 mt-3">
-                <Tap haptic="light" onClick={() => { changeInterval(subscription.interval === "yearly" ? "monthly" : "yearly"); haptics.impact("light"); }}
+                <Tap haptic="light" onClick={changeBillingInterval}
                   className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-[12.5px] font-semibold" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
                   <RefreshCw size={13} /> {t(subscription.interval === "yearly" ? "billing.switchMonthly" : "billing.switchYearly")}
                 </Tap>
-                <Tap haptic="heavy" onClick={() => setCancelOpen(true)}
+                <Tap haptic="heavy" onClick={beginCancel}
                   className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-[12.5px] font-semibold" style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}>
                   <XCircle size={13} /> {t("billing.cancel")}
                 </Tap>
@@ -330,8 +367,8 @@ export default function SettingsScreen() {
 
       {/* danger */}
       <div className="mt-2 mb-2">
-        <Tap haptic="heavy" onClick={() => { if (confirm(t("settings.resetData") + "?")) { reset(); resetUploadQuota(); haptics.warning(); } }}
-          className="w-full text-center py-3.5 text-[13px] font-semibold rounded-2xl" style={{ color: "#ff6b6b", background: "rgba(255,80,80,0.08)", border: "1px solid rgba(255,80,80,0.16)" }}>
+        <Tap haptic="heavy" disabled={resetting} onClick={resetAllData}
+          className="w-full text-center py-3.5 text-[13px] font-semibold rounded-2xl" style={{ color: "#ff6b6b", background: "rgba(255,80,80,0.08)", border: "1px solid rgba(255,80,80,0.16)", opacity: resetting ? 0.6 : 1 }}>
           {t("settings.resetData")}
         </Tap>
       </div>

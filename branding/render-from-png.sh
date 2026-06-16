@@ -45,6 +45,6 @@ sq 512 "$WEB/icon-512.png"
 B64=$(base64 < "$WEB/icon-512.png" | tr -d '\n')
 printf '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><image href="data:image/png;base64,%s" width="512" height="512"/></svg>\n' "$B64" > "$WEB/favicon.svg"
 cp "$WEB/favicon.svg" "$ROOT/public/favicon.svg"
-magick -size 1200x630 xc:'#0c0c11' "$FULL" -gravity center -resize 520x520 -composite "$WEB/og-image.png"
+magick -size 1200x630 xc:'#0c0c11' \( "$FULL" -resize 520x520 \) -gravity center -composite -strip -depth 8 PNG24:"$WEB/og-image.png"
 
 echo "✓ icons rendered from $SRC"

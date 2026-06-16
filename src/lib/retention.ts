@@ -417,12 +417,25 @@ function firstFreeBlock(events: SchedEvent[], now: dayjs.Dayjs, durationMin: num
 }
 
 function currentStreak(dates: string[]) {
+  return streakInfo(dates).count;
+}
+
+/**
+ * Daily-use streak from the set of active days (YYYY-MM-DD).
+ * - `count`: consecutive days ending today (if today is in the set) or yesterday.
+ * - `includesToday`: today is already counted (no need to nudge).
+ * - `alive`: the streak is still saveable (today or yesterday is in the set).
+ * A streak counted through yesterday is still "alive" — the user just hasn't opened
+ * today yet, which is exactly when a "keep your streak" nudge should fire.
+ */
+export function streakInfo(dates: string[], now: dayjs.Dayjs = dayjs()): { count: number; includesToday: boolean; alive: boolean } {
   const set = new Set(dates);
-  let streak = 0;
-  let cursor = dayjs();
+  const includesToday = set.has(now.format("YYYY-MM-DD"));
+  let cursor = includesToday ? now : now.subtract(1, "day");
+  let count = 0;
   while (set.has(cursor.format("YYYY-MM-DD"))) {
-    streak++;
+    count++;
     cursor = cursor.subtract(1, "day");
   }
-  return streak;
+  return { count, includesToday, alive: count > 0 };
 }

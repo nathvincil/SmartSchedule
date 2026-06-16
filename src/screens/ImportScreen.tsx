@@ -12,7 +12,7 @@ import EventEditor from "../components/EventEditor";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
 import { filterDuplicateMeetings } from "../lib/courseSync";
-import type { ImportJob, ImportKind, ImportVariation } from "../lib/importJob";
+import { defaultImportRecurrence, type ImportJob, type ImportKind, type ImportVariation } from "../lib/importJob";
 import type { Category, Recurrence, SchedEvent } from "../lib/types";
 
 const IMPORT_CATS = Object.keys(CATEGORY_META) as Category[];
@@ -84,6 +84,7 @@ export default function ImportScreen({
   const [text, setText] = useState("");
   const [kind, setKind] = useState<ImportKind>("schedule");
   const [recurrence, setRecurrence] = useState<Recurrence>("none");
+  const [recurrenceTouched, setRecurrenceTouched] = useState(false);
   const [variation, setVariation] = useState<ImportVariation>("a");
   const [reminderLeadMinutes, setReminderLeadMinutes] = useState<number | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
@@ -108,7 +109,8 @@ export default function ImportScreen({
 
   useEffect(() => {
     if (category !== "school" && kind === "syllabus") setKind("schedule");
-  }, [category, kind]);
+    if (!recurrenceTouched) setRecurrence(defaultImportRecurrence(category, category === "school" ? kind : "schedule"));
+  }, [category, kind, recurrenceTouched]);
 
   // if the reviewed job vanished (deleted elsewhere), drop back to the list
   useEffect(() => {
@@ -121,6 +123,7 @@ export default function ImportScreen({
     setText("");
     setKind("schedule");
     setRecurrence("none");
+    setRecurrenceTouched(false);
     setVariation("a");
     setReminderLeadMinutes(undefined);
     setMode("choose");
@@ -413,7 +416,7 @@ export default function ImportScreen({
                     kind={kind}
                     setKind={setKind}
                     recurrence={recurrence}
-                    setRecurrence={setRecurrence}
+                    setRecurrence={(next) => { setRecurrenceTouched(true); setRecurrence(next); }}
                     variation={variation}
                     setVariation={setVariation}
                     reminderLeadMinutes={reminderLeadMinutes}

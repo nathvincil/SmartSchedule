@@ -40,6 +40,7 @@ export function billingMode(): BillingMode {
 
 export interface PurchaseResult {
   tier: Tier | null; // resolved entitlement after purchase (null if pending/cancelled)
+  entitlement?: StoreEntitlement;
   cancelled?: boolean;
   pendingWeb?: boolean; // web checkout opened in a new tab — entitlement lands via webhook
   error?: string;
@@ -241,12 +242,12 @@ export async function manageSubscription(): Promise<boolean> {
   }
 }
 
-export async function restorePurchases(): Promise<Tier | null> {
+export async function restorePurchases(): Promise<StoreEntitlement | null> {
   const Purchases = (await rc())?.Purchases;
   if (!Purchases) return null;
   try {
     const { customerInfo } = await withTimeout<{ customerInfo: any }>(Purchases.restorePurchases(), 45000, "restorePurchases");
-    return tierFromCustomerInfo(customerInfo);
+    return storeEntitlementFromCustomerInfo(customerInfo);
   } catch {
     return null;
   }
@@ -310,7 +311,8 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
         return { tier: null, error: "This plan isn't available from the store yet. Check the product is Approved/active in App Store Connect (or Play) and added to your sandbox / RevenueCat offering." };
       }
       const { customerInfo } = await withTimeout<{ customerInfo: any }>(Purchases.purchasePackage({ aPackage: pkg }), 45000, "purchasePackage");
-      return { tier: tierFromCustomerInfo(customerInfo) };
+      const entitlement = storeEntitlementFromCustomerInfo(customerInfo);
+      return { tier: entitlement.tier, entitlement };
     } catch (e: any) {
       if (e?.userCancelled || e?.code === "PURCHASE_CANCELLED" || e?.code === 1) return { tier: null, cancelled: true };
       console.warn("[billing] purchase failed:", e?.code, e?.message, e);

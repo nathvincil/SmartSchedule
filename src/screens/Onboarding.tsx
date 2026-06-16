@@ -464,10 +464,18 @@ export default function Onboarding({
       style={{ height: "100dvh", paddingTop: "calc(var(--safe-top) + 36px)", paddingBottom: "calc(var(--safe-bottom) + 20px)" }}
     >
       <MagicBackdrop step={step} active={!!firstImportJob} />
-      <div className="relative z-10 flex gap-2 mb-10">
+      <div
+        className="relative z-10 flex gap-2 mb-10"
+        role="progressbar"
+        aria-label="Onboarding progress"
+        aria-valuemin={1}
+        aria-valuemax={STEPS}
+        aria-valuenow={step + 1}
+      >
         {Array.from({ length: STEPS }).map((_, i) => (
           <motion.div
             key={i}
+            aria-hidden="true"
             className="h-1.5 rounded-full flex-1"
             animate={{ background: i <= step ? "var(--grad)" : "var(--fill-2)" }}
             transition={spring}
@@ -585,6 +593,7 @@ export default function Onboarding({
                     <Tap
                       haptic="selection"
                       onClick={() => setImportChoice(option.key)}
+                      ariaPressed={active}
                       className="w-full flex gap-3 p-3.5 rounded-2xl text-left items-center"
                       style={{
                         background: active ? "color-mix(in srgb, var(--accent) 13%, transparent)" : "var(--card)",
@@ -611,6 +620,8 @@ export default function Onboarding({
                 haptic="light"
                 disabled={!importChoice}
                 onClick={() => setPasteOpen((v) => !v)}
+                ariaExpanded={pasteOpen}
+                ariaControls="onboarding-paste-schedule"
                 className="w-full min-h-[46px] rounded-2xl text-[13.5px] font-bold flex items-center justify-center gap-2 disabled:opacity-45"
                 style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
               >
@@ -620,6 +631,7 @@ export default function Onboarding({
             {pasteOpen && (
               <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="mt-3">
                 <textarea
+                  id="onboarding-paste-schedule"
                   value={pasteText}
                   onChange={(e) => setPasteText(e.target.value)}
                   placeholder="Paste shifts, class blocks, or syllabus deadlines…"
@@ -710,7 +722,7 @@ export default function Onboarding({
                   )}
                   <div className="rounded-3xl overflow-hidden" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
                     {readyResults.map((item, i) => (
-                      <Tap key={`${item.title}-${item.date}-${i}`} haptic="selection" onClick={() => toggleResult(i)} className="w-full flex gap-3 p-4 text-left border-b last:border-b-0" style={{ borderColor: "var(--card-border)" }}>
+                      <Tap key={`${item.title}-${item.date}-${i}`} haptic="selection" onClick={() => toggleResult(i)} ariaPressed={!!item._selected} className="w-full flex gap-3 p-4 text-left border-b last:border-b-0" style={{ borderColor: "var(--card-border)" }}>
                         <span className="w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5" style={{ background: item._selected ? "var(--grad)" : "var(--fill-2)" }}>
                           {item._selected && <Check size={14} color="#fff" strokeWidth={3} />}
                         </span>
@@ -779,6 +791,7 @@ function RegionSelector({ value, onChange }: { value: string; onChange: (value: 
               key={option.value || "none"}
               haptic="selection"
               onClick={() => onChange(option.value)}
+              ariaPressed={active}
               className="relative min-h-[44px] rounded-xl px-2 text-[12.5px] font-bold"
             >
               {active && <motion.div layoutId="onboard-region-pill" className="absolute inset-0 rounded-xl" style={{ background: "var(--grad)" }} transition={spring} />}
@@ -1050,7 +1063,7 @@ function Metric({ label, value }: { label: string; value: string }) {
 function ChoiceCard({ emoji, label, active, delay, onClick }: { emoji: string; label: string; active: boolean; delay: number; onClick: () => void }) {
   return (
     <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay }}>
-      <Tap haptic="none" onClick={onClick} className="w-full flex items-center gap-3 p-4 rounded-2xl text-left"
+      <Tap haptic="none" onClick={onClick} ariaPressed={active} className="w-full flex items-center gap-3 p-4 rounded-2xl text-left"
         style={{ background: active ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "var(--card)", border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}` }}>
         <span className="text-2xl shrink-0">{emoji}</span>
         <span className="flex-1 text-[15px] font-semibold">{label}</span>

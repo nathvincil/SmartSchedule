@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import dayjs from "dayjs";
-import { X, ChevronRight, Clock, MapPin, Coffee, Sunrise, Moon, CalendarHeart, PartyPopper } from "lucide-react";
+import { X, ChevronRight, Clock, MapPin, Coffee, Sunrise, Moon, CalendarHeart, PartyPopper, Share2 } from "lucide-react";
+import { shareCard } from "../lib/shareCard";
 import { useStore } from "../lib/store";
 import { useBackHandler } from "../lib/backButton";
 import { computeWrapped, estimateYearDistanceKm, wrappedIsMeaningful, wrappedSeasonYear, type WrappedStats } from "../lib/stats";
@@ -182,6 +183,21 @@ export function WrappedSheet({ open, onClose, stats }: { open: boolean; onClose:
   };
   const prev = () => { if (i > 0) { haptics.selection(); setI((v) => v - 1); } };
 
+  const [sharing, setSharing] = useState(false);
+  const onShare = async () => {
+    if (sharing) return;
+    setSharing(true);
+    haptics.impact("light");
+    try {
+      await shareCard(
+        { kicker: slide.kicker, big: slide.big, sub: slide.sub },
+        `My ${stats.year} on Fasti 📅`,
+      );
+    } finally {
+      setSharing(false);
+    }
+  };
+
   // Render through a portal to <body> so the full-screen story escapes every
   // in-page stacking context (header layers, the z-0 content wrapper, etc.) and
   // always sits above the whole app — including the bottom dock.
@@ -247,8 +263,11 @@ export function WrappedSheet({ open, onClose, stats }: { open: boolean; onClose:
             ))}
           </div>
 
-          {/* close */}
-          <div className="absolute right-3 z-40" style={{ top: "max(env(safe-area-inset-top,0px), 16px)" }}>
+          {/* share + close */}
+          <div className="absolute right-3 z-40 flex items-center gap-2" style={{ top: "max(env(safe-area-inset-top,0px), 16px)" }}>
+            <Tap haptic="medium" onClick={onShare} ariaLabel="Share this card" className="h-9 px-3 rounded-full flex items-center justify-center gap-1.5 text-[13px] font-bold" style={{ background: "rgba(255,255,255,0.92)", color: "#1a1430", marginTop: 12 }}>
+              <Share2 size={15} /> Share
+            </Tap>
             <Tap haptic="light" onClick={onClose} ariaLabel="Close" className="w-9 h-9 rounded-full flex items-center justify-center" style={{ background: "rgba(0,0,0,0.22)", marginTop: 12 }}>
               <X size={18} color="#fff" />
             </Tap>

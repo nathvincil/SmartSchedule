@@ -106,6 +106,12 @@ export function weekRange(anchor = dayjs()): { start: dayjs.Dayjs; end: dayjs.Da
   return { start, end: start.add(6, "day"), days };
 }
 
+function calendarOccurrence(base: dayjs.Dayjs, offset: number, unit: "month" | "year"): dayjs.Dayjs {
+  const anchorDay = base.date();
+  const target = base.date(1).add(offset, unit);
+  return target.date(Math.min(anchorDay, target.daysInMonth()));
+}
+
 /** Expand recurring events into concrete instances within [from, to]. */
 /** Two timed ranges overlap when each starts before the other ends. Touching
  * edges (9–10 and 10–11) do NOT count as a conflict. */
@@ -171,13 +177,18 @@ export function expandEvents(events: SchedEvent[], from: dayjs.Dayjs, to: dayjs.
       : defaultStep;
     if (calUnit) {
       const ex = new Set(e.exDates || []);
-      let cur = base;
-      while (cur.isBefore(from) && (!seriesEnd || cur.isBefore(seriesEnd))) cur = cur.add(1, calUnit);
+      let offset = 0;
+      let cur = calendarOccurrence(base, offset, calUnit);
+      while (cur.isBefore(from) && (!seriesEnd || cur.isBefore(seriesEnd))) {
+        offset++;
+        cur = calendarOccurrence(base, offset, calUnit);
+      }
       while (cur.isBefore(to.add(1, "day"))) {
         const iso = cur.format("YYYY-MM-DD");
         if (seriesEnd && cur.isAfter(seriesEnd)) break;
         if (cur.isAfter(from.subtract(1, "day")) && !ex.has(iso)) out.push({ ...e, date: iso, done: occurrenceDone(e, iso) });
-        cur = cur.add(1, calUnit);
+        offset++;
+        cur = calendarOccurrence(base, offset, calUnit);
       }
       continue;
     }

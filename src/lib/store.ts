@@ -181,6 +181,7 @@ interface State {
   investmentProfile: InvestmentProfile;
   featurePrompts: Record<string, boolean>;
   retention: RetentionProgress;
+  lastOpenedAt: number | null; // last app-open (drives the lapsed win-back notification)
   widgetOrder: string[]; // enabled widget ids, in display order
   bottomTabs: BottomDockTab[]; // user-customized main bottom dock tabs
   mapsSheetLocation: string | null; // transient (not persisted)
@@ -512,6 +513,7 @@ export const useStore = create<State>()(
       investmentProfile: DEFAULT_INVESTMENT_PROFILE,
       featurePrompts: {},
       retention: DEFAULT_RETENTION,
+      lastOpenedAt: null,
       widgetOrder: DEFAULT_WIDGET_ORDER,
       bottomTabs: DEFAULT_BOTTOM_TABS,
       mapsSheetLocation: null,
@@ -842,29 +844,36 @@ export const useStore = create<State>()(
         }),
       applyStoreEntitlement: (entitlement) =>
         set((s) => {
+          const now = Date.now();
+          const promoActive = !!s.promo && now < s.promo.until;
           if (entitlement.tier === "free") {
-            const now = Date.now();
-            const promoActive = !!s.promo && now < s.promo.until;
             const localOverrideActive =
               !!s.subscription &&
               s.subscription.status === "active" &&
               s.subscription.renewsAt > now &&
               (s.subscription.source === "debug" || s.subscription.source === "promo");
-            if (promoActive || localOverrideActive) return s;
+            if (promoActive) {
+              const subscription =
+                s.subscription?.source === "debug" || s.subscription?.source === "promo" ? s.subscription : null;
+              return { tier: "pro", subscription, ...tierStatePatch("pro", s) };
+            }
+            if (localOverrideActive) return s;
             return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
           }
           const product = entitlement.productIdentifier?.toLowerCase() || "";
+          const existingStoreSub = s.subscription?.source === "store" ? s.subscription : null;
           const interval: BillingInterval =
-            product.includes("year") || product.includes("annual") ? "yearly" : s.subscription?.interval || "monthly";
-          const startedAt = s.subscription?.tier === entitlement.tier ? s.subscription.startedAt : Date.now();
+            product.includes("year") || product.includes("annual") ? "yearly" : existingStoreSub?.interval || s.subscription?.interval || "monthly";
+          const startedAt = existingStoreSub?.tier === entitlement.tier ? existingStoreSub.startedAt : now;
           const fallbackRenewsAt = dayjs(startedAt).add(1, interval === "yearly" ? "year" : "month").valueOf();
-          const renewsAt = entitlement.renewsAt && entitlement.renewsAt > Date.now()
+          const renewsAt = entitlement.renewsAt && entitlement.renewsAt > now
             ? entitlement.renewsAt
-            : s.subscription?.renewsAt || fallbackRenewsAt;
+            : existingStoreSub?.renewsAt && existingStoreSub.renewsAt > now ? existingStoreSub.renewsAt : fallbackRenewsAt;
+          const effectiveTier = promoActive ? "pro" : entitlement.tier;
           return {
-            tier: entitlement.tier,
+            tier: effectiveTier,
             subscription: { tier: entitlement.tier, interval, startedAt, renewsAt, status: "active", source: "store" },
-            ...tierStatePatch(entitlement.tier, s),
+            ...tierStatePatch(effectiveTier, s),
           };
         }),
       subscribe: (tier, interval) => {
@@ -896,8 +905,9 @@ export const useStore = create<State>()(
           // unless a real subscription has since taken over.
           if (s.promo && now > s.promo.until) {
             const promoSub = s.subscription?.source === "promo" ? null : s.subscription;
-            const fallback: Tier = promoSub?.status === "active" ? s.tier : s.promo.priorTier;
-            return { promo: null, subscription: promoSub, tier: fallback, ...tierStatePatch(fallback, s) };
+            const promoSubActive = !!promoSub && promoSub.status === "active" && promoSub.renewsAt > now;
+            const fallback: Tier = promoSubActive ? promoSub.tier : s.promo.priorTier;
+            return { promo: null, subscription: promoSubActive ? promoSub : null, tier: fallback, ...tierStatePatch(fallback, s) };
           }
           const sub = s.subscription;
           if (!sub) return s;
@@ -951,9 +961,11 @@ export const useStore = create<State>()(
         set((s) => {
           const today = dayjs().format("YYYY-MM-DD");
           const retention = normalizeRetention(s.retention);
-          // No-op when today is already logged — avoids pointless persist + re-render cascades.
-          if (retention.streakDates.includes(today)) return s;
+          // Always refresh lastOpenedAt (drives the lapsed win-back); only touch the streak
+          // once per day to avoid pointless persist + re-render cascades.
+          if (retention.streakDates.includes(today)) return { lastOpenedAt: Date.now() };
           return {
+            lastOpenedAt: Date.now(),
             retention: {
               ...retention,
               streakDates: uniq([today, ...retention.streakDates]).slice(0, 90),

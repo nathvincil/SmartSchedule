@@ -35,6 +35,7 @@ export default function WeatherChip({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setDay(null);
     getWeatherDay(dateISO, {
       location: exactEventWeather ? location : null,
       allowCurrentLocation: allowCurrentLocationWeather,

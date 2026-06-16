@@ -8,6 +8,7 @@ import dotenv from "dotenv";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const EXPECTED_APP_ID = "com.getfasti.app";
 const EXPECTED_APP_GROUP = "group.com.getfasti.app";
+const EXPECTED_URL_SCHEME = "fasti";
 
 async function exists(target) {
   try {
@@ -93,10 +94,9 @@ async function main() {
 
   const appKey = envValue(env, "APP_API_KEY");
   const viteAppKey = envValue(env, "VITE_APP_API_KEY");
-  const effectiveAppKey = appKey || viteAppKey;
-  if (!effectiveAppKey) {
-    errors.push("Missing shared app/API key (`APP_API_KEY` on the server and `VITE_APP_API_KEY` in the app build).");
-  } else if (isWeakSecret(effectiveAppKey, 32)) {
+  if (!appKey || !viteAppKey) {
+    errors.push("Missing shared app/API key (`APP_API_KEY` on the server and matching `VITE_APP_API_KEY` in the app build).");
+  } else if (isWeakSecret(appKey, 32) || isWeakSecret(viteAppKey, 32)) {
     errors.push("`APP_API_KEY` / `VITE_APP_API_KEY` must be a high-entropy secret-like value (32+ chars, not a placeholder).");
   }
   if (appKey && viteAppKey && appKey !== viteAppKey) {
@@ -223,6 +223,26 @@ async function main() {
     }
   } else {
     errors.push("Missing `ios/App/App/App.entitlements`.");
+  }
+
+  const iosInfoPath = path.join(root, "ios", "App", "App", "Info.plist");
+  if (await exists(iosInfoPath)) {
+    const infoPlist = await readFile(iosInfoPath, "utf8");
+    if (!infoPlist.includes(`<string>${EXPECTED_URL_SCHEME}</string>`)) {
+      errors.push(`iOS Info.plist is missing the \`${EXPECTED_URL_SCHEME}://\` URL scheme for app deep links.`);
+    }
+  } else {
+    errors.push("Missing `ios/App/App/Info.plist`.");
+  }
+
+  const androidManifestPath = path.join(root, "android", "app", "src", "main", "AndroidManifest.xml");
+  if (await exists(androidManifestPath)) {
+    const manifest = await readFile(androidManifestPath, "utf8");
+    if (!manifest.includes(`android:scheme="${EXPECTED_URL_SCHEME}"`) || !manifest.includes("android.intent.action.VIEW")) {
+      errors.push(`AndroidManifest.xml is missing the \`${EXPECTED_URL_SCHEME}://\` VIEW intent filter for app deep links.`);
+    }
+  } else {
+    errors.push("Missing `android/app/src/main/AndroidManifest.xml`.");
   }
 
   const feedbackAdminKey = envValue(env, "FEEDBACK_ADMIN_KEY") || envValue(env, "ADMIN_VIEW_KEY");

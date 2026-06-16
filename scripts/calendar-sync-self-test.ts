@@ -20,6 +20,7 @@ type MutableDeviceEvent = DeviceEvent & { startMs?: number; endMs?: number };
 
 const today = dayjs().add(2, "day").format("YYYY-MM-DD");
 const nextWeek = dayjs(today).add(7, "day").format("YYYY-MM-DD");
+const twoWeeks = dayjs(today).add(14, "day").format("YYYY-MM-DD");
 
 function resetStore(events: SchedEvent[] = []) {
   storage.clear();
@@ -171,6 +172,15 @@ async function testLocalCreateUpdateDeleteRoundTrip() {
   assert.equal(useStore.getState().events.some((item) => item.id === id), false, "delete tombstone should be removed after native delete");
 }
 
+async function testDeviceDeleteRemovesLinkedLocalEvent() {
+  resetStore([event("linked-local", { title: "Dentist", extId: deviceKey("native-deleted") })]);
+  makeDevice([]);
+
+  await sync();
+
+  assert.equal(useStore.getState().events.some((item) => item.id === "linked-local"), false, "deleting a linked native event should remove the local linked event too");
+}
+
 async function testAllDayCoercionAndAdoption() {
   resetStore();
   makeDevice([{ nativeId: "dev-3", title: "Conference", date: today, start: "00:00", end: "23:59", allDay: false }]);
@@ -183,6 +193,17 @@ async function testAllDayCoercionAndAdoption() {
   const events = useStore.getState().events;
   assert.equal(events.length, 1, "matching unlinked local event should be adopted, not duplicated");
   assert.ok(events[0].extId, "adopted local event should receive device key");
+}
+
+async function testAllDayPushUsesExclusiveNativeEnd() {
+  resetStore([event("local-allday", { title: "Conference", allDay: true, start: "00:00", end: "23:59" })]);
+  const device = makeDevice([]);
+
+  await sync();
+
+  assert.equal(device.calls.created.length, 1, "all-day local event should create one native event");
+  assert.equal(device.calls.created[0].startMs, dayjs(today).startOf("day").valueOf());
+  assert.equal(device.calls.created[0].endMs, dayjs(today).add(1, "day").startOf("day").valueOf(), "native all-day writes should use the exclusive next-midnight end");
 }
 
 async function testAmbiguousCalendarMatchesAreSurfaced() {
@@ -217,6 +238,121 @@ async function testRecurringExpansionDoesNotInventPastOccurrences() {
     [anchor, dayjs(anchor).add(7, "day").format("YYYY-MM-DD"), end],
     "recurring expansion should start at the series anchor, never before it",
   );
+}
+
+async function testCalendarUnitRecurrenceKeepsAnchorDay() {
+  const monthly = expandEvents(
+    [event("month-end-series", { date: "2026-01-31", recurrence: "monthly", recurrenceEnd: "2026-05-31" })],
+    dayjs("2026-01-01"),
+    dayjs("2026-05-31"),
+  );
+  assert.deepEqual(
+    monthly.map((item) => item.date),
+    ["2026-01-31", "2026-02-28", "2026-03-31", "2026-04-30", "2026-05-31"],
+    "monthly recurrence should stay anchored to the original day instead of drifting after short months",
+  );
+
+  const yearly = expandEvents(
+    [event("leap-day-series", { date: "2024-02-29", recurrence: "yearly", recurrenceEnd: "2028-02-29" })],
+    dayjs("2024-01-01"),
+    dayjs("2028-03-01"),
+  );
+  assert.deepEqual(
+    yearly.map((item) => item.date),
+    ["2024-02-29", "2025-02-28", "2026-02-28", "2027-02-28", "2028-02-29"],
+    "yearly recurrence should return to Feb 29 on leap years instead of drifting permanently to Feb 28",
+  );
+}
+
+async function testRecurringExDateDeletesUniqueNativeOccurrence() {
+  resetStore([event("series-exdate", {
+    title: "Chem Lecture",
+    recurrence: "weekly",
+    recurrenceEnd: nextWeek,
+    deviceSyncIds: {
+      [today]: deviceKey("native-today"),
+      [nextWeek]: deviceKey("native-next", nextWeek),
+    },
+  })]);
+  const device = makeDevice([
+    { nativeId: "native-today", title: "Chem Lecture", date: today, start: "10:00", end: "11:00" },
+    { nativeId: "native-next", title: "Chem Lecture", date: nextWeek, start: "10:00", end: "11:00" },
+  ]);
+
+  useStore.getState().updateEvent("series-exdate", { exDates: [today] });
+  await sync();
+
+  const local = useStore.getState().events.find((item) => item.id === "series-exdate")!;
+  assert.equal(device.calls.deleted.length, 1, "excluding a uniquely linked occurrence should delete that native occurrence");
+  assert.deepEqual(device.calls.deleted[0], { id: "native-today", span: "this" });
+  assert.equal(device.events.some((item) => item.nativeId === "native-today"), false);
+  assert.equal(local.deviceSyncIds?.[today], undefined, "excluded occurrence link should be removed after native cleanup");
+  assert.ok(local.deviceSyncIds?.[nextWeek], "remaining occurrence link should be preserved");
+  assert.deepEqual(expandEvents([local], dayjs(today), dayjs(nextWeek)).map((item) => item.date), [nextWeek]);
+
+  await sync();
+  assert.equal(device.calls.deleted.length, 1, "excluded occurrence cleanup should be idempotent");
+  assert.equal(useStore.getState().events.length, 1, "excluded native occurrence should not pull back as a duplicate");
+}
+
+async function testRecurringExDateDoesNotResurrectSharedNativeSeries() {
+  resetStore([event("shared-series", {
+    title: "Bio Seminar",
+    recurrence: "weekly",
+    recurrenceEnd: nextWeek,
+    deviceSyncIds: {
+      [today]: deviceKey("shared-native"),
+      [nextWeek]: deviceKey("shared-native", nextWeek),
+    },
+  })]);
+  const device = makeDevice([
+    { nativeId: "shared-native", title: "Bio Seminar", date: today, start: "10:00", end: "11:00" },
+    { nativeId: "shared-native", title: "Bio Seminar", date: nextWeek, start: "10:00", end: "11:00" },
+  ]);
+
+  useStore.getState().updateEvent("shared-series", { exDates: [today] });
+  await sync();
+
+  let local = useStore.getState().events.find((item) => item.id === "shared-series")!;
+  assert.equal(device.calls.deleted.length, 0, "shared native ids should not be deleted as a single occurrence");
+  assert.equal(device.events.length, 2, "unsafe native occurrence cleanup should leave the native series untouched");
+  assert.equal(useStore.getState().events.length, 1, "excluded shared-native occurrence should not reappear as a separate mirror");
+  assert.deepEqual(expandEvents([local], dayjs(today), dayjs(nextWeek)).map((item) => item.date), [nextWeek]);
+
+  await sync();
+  local = useStore.getState().events.find((item) => item.id === "shared-series")!;
+  assert.equal(useStore.getState().events.length, 1, "future pulls should continue to respect the local exDate");
+  assert.deepEqual(expandEvents([local], dayjs(today), dayjs(nextWeek)).map((item) => item.date), [nextWeek]);
+}
+
+async function testDeviceDeleteAddsExDateForLinkedRecurringOccurrence() {
+  resetStore([event("remote-missing-occurrence", {
+    title: "Studio",
+    recurrence: "weekly",
+    recurrenceEnd: twoWeeks,
+    deviceSyncIds: {
+      [today]: deviceKey("shared-native", today),
+      [nextWeek]: deviceKey("shared-native", nextWeek),
+      [twoWeeks]: deviceKey("shared-native", twoWeeks),
+    },
+  })]);
+  const device = makeDevice([
+    { nativeId: "shared-native", title: "Studio", date: today, start: "10:00", end: "11:00" },
+    { nativeId: "shared-native", title: "Studio", date: twoWeeks, start: "10:00", end: "11:00" },
+  ]);
+
+  await sync();
+
+  const local = useStore.getState().events.find((item) => item.id === "remote-missing-occurrence")!;
+  assert.ok(local, "series should remain when only one native occurrence was deleted");
+  assert.equal(local.recurrence, "weekly", "a missing weekly occurrence must not coarsen the series into biweekly");
+  assert.deepEqual(local.exDates, [nextWeek], "missing linked native occurrence should become a local exDate");
+  assert.equal(local.deviceSyncIds?.[nextWeek], undefined, "missing occurrence link should be cleared");
+  assert.ok(local.deviceSyncIds?.[today], "remaining first occurrence link should stay");
+  assert.ok(local.deviceSyncIds?.[twoWeeks], "remaining future occurrence link should stay");
+  assert.deepEqual(expandEvents([local], dayjs(today), dayjs(twoWeeks)).map((item) => item.date), [today, twoWeeks]);
+  assert.equal(device.calls.created.length, 0, "deleted native occurrence should not be recreated");
+  assert.equal(device.calls.deleted.length, 0, "already-deleted native occurrence should not be deleted again");
 }
 
 async function testReminderDoesNotCreateDeviceEvent() {
@@ -386,10 +522,16 @@ try {
   await testPullIsIdempotent();
   await testDeviceEditsMirrorIntoLinkedEvent();
   await testLocalCreateUpdateDeleteRoundTrip();
+  await testDeviceDeleteRemovesLinkedLocalEvent();
   await testAllDayCoercionAndAdoption();
+  await testAllDayPushUsesExclusiveNativeEnd();
   await testAmbiguousCalendarMatchesAreSurfaced();
   await testRecurringPushesOccurrences();
   await testRecurringExpansionDoesNotInventPastOccurrences();
+  await testCalendarUnitRecurrenceKeepsAnchorDay();
+  await testRecurringExDateDeletesUniqueNativeOccurrence();
+  await testRecurringExDateDoesNotResurrectSharedNativeSeries();
+  await testDeviceDeleteAddsExDateForLinkedRecurringOccurrence();
   await testReminderDoesNotCreateDeviceEvent();
   await testReminderConversionDeletesNativeLink();
   await testDeviceReadFailureDoesNotDeleteMirrors();

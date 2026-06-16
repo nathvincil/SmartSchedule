@@ -1,6 +1,7 @@
 import { motion, AnimatePresence, useReducedMotion } from "motion/react";
-import type { ReactNode } from "react";
-import { Children, useEffect } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import type { HTMLMotionProps } from "motion/react";
+import { Children, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { haptics } from "../lib/haptics";
 import { useBackHandler } from "../lib/backButton";
@@ -11,6 +12,17 @@ export const fadeUp = {
   hidden: { opacity: 0, y: 14, scale: 0.985 },
   show: { opacity: 1, y: 0, scale: 1 },
 };
+
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "[tabindex]:not([tabindex='-1'])",
+].join(",");
+
+let sheetStack: symbol[] = [];
 
 export function MotionStack({
   children,
@@ -52,19 +64,33 @@ export function Tap({
   disabled,
   style,
   ariaLabel,
+  ariaPressed,
+  ariaExpanded,
+  ariaControls,
+  type = "button",
+  ...buttonProps
 }: {
   children: ReactNode;
   onClick?: () => void;
   className?: string;
   haptic?: "light" | "medium" | "heavy" | "selection" | "none";
   disabled?: boolean;
-  style?: React.CSSProperties;
+  style?: CSSProperties;
   ariaLabel?: string;
-}) {
+  ariaPressed?: boolean;
+  ariaExpanded?: boolean;
+  ariaControls?: string;
+  type?: "button" | "submit" | "reset";
+} & Omit<HTMLMotionProps<"button">, "children" | "disabled" | "onClick" | "style" | "type">) {
   const reduceMotion = useReducedMotion();
   return (
     <motion.button
-      aria-label={ariaLabel}
+      {...buttonProps}
+      type={type}
+      aria-label={ariaLabel ?? buttonProps["aria-label"]}
+      aria-pressed={ariaPressed ?? buttonProps["aria-pressed"]}
+      aria-expanded={ariaExpanded ?? buttonProps["aria-expanded"]}
+      aria-controls={ariaControls ?? buttonProps["aria-controls"]}
       whileHover={!disabled && !reduceMotion ? { y: -1 } : undefined}
       whileTap={{ scale: disabled ? 1 : 0.94 }}
       transition={spring}
@@ -149,6 +175,69 @@ export function Sheet({
   }, [open]);
   // Android back button / edge-swipe dismisses the sheet instead of the app.
   useBackHandler(open, onClose);
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const instanceRef = useRef<symbol>(Symbol("sheet"));
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!open || typeof document === "undefined") return;
+    const instance = instanceRef.current;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    sheetStack.push(instance);
+
+    const isTopSheet = () => sheetStack[sheetStack.length - 1] === instance;
+    const focusFirstElement = () => {
+      const dialog = dialogRef.current;
+      if (!dialog || !isTopSheet()) return;
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+        .filter((el) => !el.hasAttribute("disabled") && el.getAttribute("aria-hidden") !== "true");
+      (focusable[0] ?? dialog).focus({ preventScroll: true });
+    };
+    const frame = window.requestAnimationFrame(focusFirstElement);
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isTopSheet()) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+        .filter((el) => !el.hasAttribute("disabled") && el.getClientRects().length > 0);
+      if (!focusable.length) {
+        event.preventDefault();
+        dialog.focus({ preventScroll: true });
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus({ preventScroll: true });
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+      document.removeEventListener("keydown", onKeyDown);
+      sheetStack = sheetStack.filter((item) => item !== instance);
+      if (previousFocus && document.contains(previousFocus)) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
 
   const sheet = (
     <AnimatePresence>
@@ -157,12 +246,19 @@ export function Sheet({
           <motion.div
             className="fixed inset-0"
             style={{ zIndex: 70, background: "rgba(0,0,0,0.55)", backdropFilter: "blur(4px)" }}
+            aria-hidden="true"
             initial={false}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={onClose}
           />
           <motion.div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={title ? titleId : undefined}
+            aria-label={title ? undefined : "Dialog"}
+            tabIndex={-1}
             className="app-sheet fixed left-0 right-0 bottom-0 mx-auto glass-chrome rounded-t-[28px] overflow-hidden max-w-[100vw]"
             style={{
               maxWidth: "min(540px, 100vw)",
@@ -192,7 +288,7 @@ export function Sheet({
             <div className="flex justify-center pt-3 pb-1">
               <div className="w-10 h-1.5 rounded-full" style={{ background: "rgba(255,255,255,0.2)" }} />
             </div>
-            {title && <div className="px-4 sm:px-6 pt-2 pb-1 text-lg font-bold leading-tight break-words min-w-0">{title}</div>}
+            {title && <div id={titleId} className="px-4 sm:px-6 pt-2 pb-1 text-lg font-bold leading-tight break-words min-w-0">{title}</div>}
             <div
               className="app-sheet-content px-4 sm:px-6 pt-2 overflow-y-auto overflow-x-hidden no-scrollbar min-w-0"
               style={{

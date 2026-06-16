@@ -14,6 +14,16 @@
 				<string>com.googleusercontent.apps.896231089376-ddb3ta2sqfrvjg6h83ntqke21bivv2rj</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.getfasti.app.deeplink</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>fasti</string>
+			</array>
+		</dict>
 	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Fasti uses your location to open maps and estimate commute times from where you are.</string>

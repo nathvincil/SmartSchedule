@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { ArrowUp, GraduationCap, Mic, MessageCircle, Paperclip, SquarePen, UploadCloud, Volume2, X } from "lucide-react";
 import { useStore } from "../lib/store";
 import { computeWeek } from "../lib/diagnostics";
-import { askAssistant, generateGamePlan, isQuotaError, transcribePlannerAudio } from "../lib/ai";
+import { askAssistant, generateGamePlan, isQuotaError, plannerEventSummary, plannerSyncContext, transcribePlannerAudio } from "../lib/ai";
 import { speak, cancelSpeech, speechSupported } from "../lib/speech";
 import type { ChatMessage, EventChange } from "../lib/types";
 import type { BackgroundImportInput } from "../lib/importJob";
@@ -38,6 +38,7 @@ export default function AssistantScreen({
   const tier = useStore((s) => s.tier);
   const language = useStore((s) => s.language);
   const syllabi = useStore((s) => s.syllabi);
+  const calendarSync = useStore((s) => s.calendarSync);
   const bumpAiAsks = useStore((s) => s.bumpAiAsks);
   const freshUsage = useStore((s) => s.freshUsage);
   const applyChanges = useStore((s) => s.applyChanges);
@@ -180,10 +181,11 @@ export default function AssistantScreen({
   // attach button.)
   const handleVoiceMessage = async (file: File) => {
     if (busy || transcribingAudio) { haptics.warning(); return; }
-    if (aiLimit >= 0 && freshUsage().aiAsks >= aiLimit) { haptics.warning(); setPaywall(tier === "free" ? "plus" : "pro"); return; }
+    if (aiLimit >= 0 && freshUsage().aiAsks + 2 > aiLimit) { haptics.warning(); setPaywall(tier === "free" ? "plus" : "pro"); return; }
     setTranscribingAudio(true);
     try {
       const transcript = await transcribePlannerAudio(file, todayISO());
+      bumpAiAsks();
       if (!transcript) {
         addChatMessages([{ id: rid(), role: "assistant", text: "I couldn't hear that clearly. Try again a bit closer to the mic." }]);
         haptics.warning();
@@ -320,7 +322,7 @@ export default function AssistantScreen({
         const syl = matchSyllabus(msg, syllabi);
         const res = await generateGamePlan({
           request: msg, syllabus: syl, courseName: lastPlan.current?.courseName, midtermDate: lastPlan.current?.midtermDate,
-          priorSessions: lastPlan.current?.sessions, events, goals, today: todayISO(), lang: language,
+          priorSessions: lastPlan.current?.sessions, events, goals, calendarSync, today: todayISO(), lang: language,
         });
         bumpAiAsks();
         if (isRefine && lastPlan.current?.csId) undoChangeSet(lastPlan.current.csId);
@@ -339,7 +341,17 @@ export default function AssistantScreen({
           csId,
         };
       } else {
-        const context = { today: todayISO(), goals, metrics, moneySummary, financial, payProfile: investmentProfile, events: events.slice(0, 80), expenses: expenses.slice(0, 80) };
+        const context = {
+          today: todayISO(),
+          goals,
+          metrics,
+          moneySummary,
+          financial,
+          payProfile: investmentProfile,
+          events: events.slice(0, 80).map(plannerEventSummary),
+          expenses: expenses.slice(0, 80),
+          ...plannerSyncContext(events, calendarSync),
+        };
         const res = await askAssistant(msg, context, history, language, limits.aiEdits);
         bumpAiAsks();
         finishWithChanges(pendingId, res.reply, res.changes, t("assist.changeLabel"));

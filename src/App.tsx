@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import dayjs from "dayjs";
 import { CalendarPlus, CheckCircle2, House, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, type LucideIcon } from "lucide-react";
@@ -13,14 +13,6 @@ import { todayISO } from "./lib/date";
 import { normalizeTimeValue, sanitizeEventDraft } from "./lib/eventSanitize";
 import { filterDuplicateMeetings } from "./lib/courseSync";
 import { extractFromFile, extractFromText, isQuotaError } from "./lib/ai";
-import Onboarding from "./screens/Onboarding";
-import HomeScreen from "./screens/HomeScreen";
-import CalendarScreen from "./screens/CalendarScreen";
-import AssistantScreen from "./screens/AssistantScreen";
-import ImportScreen from "./screens/ImportScreen";
-import SettingsScreen from "./screens/SettingsScreen";
-import CourseHubScreen from "./screens/CourseHubScreen";
-import MoneyScreen from "./screens/MoneyScreen";
 import LinkDetector from "./components/LinkDetector";
 import GlobalMapsSheet from "./components/GlobalMapsSheet";
 import CalendarMatchPrompt from "./components/CalendarMatchPrompt";
@@ -40,6 +32,15 @@ import { runBackHandler } from "./lib/backButton";
 import { launchGreeting, launchSubtext } from "./lib/launchGreeting";
 
 export type Tab = "home" | "calendar" | "assistant" | "import" | "settings" | "courses" | "money";
+
+const Onboarding = lazy(() => import("./screens/Onboarding"));
+const HomeScreen = lazy(() => import("./screens/HomeScreen"));
+const CalendarScreen = lazy(() => import("./screens/CalendarScreen"));
+const AssistantScreen = lazy(() => import("./screens/AssistantScreen"));
+const ImportScreen = lazy(() => import("./screens/ImportScreen"));
+const SettingsScreen = lazy(() => import("./screens/SettingsScreen"));
+const CourseHubScreen = lazy(() => import("./screens/CourseHubScreen"));
+const MoneyScreen = lazy(() => import("./screens/MoneyScreen"));
 
 const TABS: { key: Tab; icon: LucideIcon; labelKey?: string; label?: string }[] = [
   { key: "home", icon: House, labelKey: "nav.today" },
@@ -113,6 +114,14 @@ function useThemeController() {
       }
     })();
   }, [effective, accent]);
+}
+
+function AppLoading() {
+  return (
+    <div className="flex h-full items-center justify-center" style={{ minHeight: "100dvh" }}>
+      <Spinner size={28} />
+    </div>
+  );
 }
 
 export default function App() {
@@ -424,12 +433,12 @@ export default function App() {
       <div className="app-texture" aria-hidden="true" />
       <div className="relative z-10 h-full" style={{ minHeight: "100dvh" }}>
         {!storeHydrated ? (
-          <div className="flex h-full items-center justify-center" style={{ minHeight: "100dvh" }}>
-            <Spinner size={28} />
-          </div>
+          <AppLoading />
         ) : !onboarded ? (
           <ErrorBoundary label="onboarding">
-            <Onboarding onStartImport={startBackgroundImport} />
+            <Suspense fallback={<AppLoading />}>
+              <Onboarding onStartImport={startBackgroundImport} />
+            </Suspense>
           </ErrorBoundary>
         ) : (
           <div className="h-full">
@@ -445,24 +454,30 @@ export default function App() {
                 }}
               >
                 <ErrorBoundary label="main">
-                  <div key={tab}>
-                    {tab === "home" && <HomeScreen onNavigate={setTab} openDay={dayJump} />}
-                    {tab === "calendar" && <CalendarScreen onSelectedDateChange={setCalendarDate} />}
-                    {tab === "courses" && <CourseHubScreen />}
-                    {tab === "money" && <MoneyScreen />}
-                    {tab === "import" && (
-                      <ImportScreen
-                        onStartImport={startBackgroundImport}
-                        onDone={() => setTab("calendar")}
-                      />
-                    )}
-                    {tab === "settings" && <SettingsScreen />}
-                  </div>
+                  <Suspense fallback={<AppLoading />}>
+                    <div key={tab}>
+                      {tab === "home" && <HomeScreen onNavigate={setTab} openDay={dayJump} />}
+                      {tab === "calendar" && <CalendarScreen onSelectedDateChange={setCalendarDate} />}
+                      {tab === "courses" && <CourseHubScreen />}
+                      {tab === "money" && <MoneyScreen />}
+                      {tab === "import" && (
+                        <ImportScreen
+                          onStartImport={startBackgroundImport}
+                          onDone={() => setTab("calendar")}
+                        />
+                      )}
+                      {tab === "settings" && <SettingsScreen />}
+                    </div>
+                  </Suspense>
                 </ErrorBoundary>
               </div>
               {/* Chat lives OUTSIDE the page scroller: a viewport-fixed surface with a
                   pinned composer, so messages stay contained and the input rides the keyboard. */}
-              {tab === "assistant" && <AssistantScreen keyboardOpen={keyboardOpen} onStartImport={startBackgroundImport} />}
+              {tab === "assistant" && (
+                <Suspense fallback={<AppLoading />}>
+                  <AssistantScreen keyboardOpen={keyboardOpen} onStartImport={startBackgroundImport} />
+                </Suspense>
+              )}
               <EventEditor open={editorOpen} onClose={() => setEditorOpen(false)} initial={{ date: quickAddDate }} onSave={onQuickSave} />
               <GoalEditor open={goalOpen} onClose={() => setGoalOpen(false)} />
               <Paywall open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" />
@@ -580,8 +595,9 @@ function BackgroundImportIndicator({ onOpen }: { onOpen: () => void }) {
         style={{ boxShadow: "0 12px 30px -18px rgba(0,0,0,0.7)", maxWidth: "min(86vw, 360px)", width: "fit-content" }}
       >
         <button
+          type="button"
           onClick={onOpen}
-          className="flex items-center justify-center gap-2 min-w-0"
+          className="flex items-center justify-center gap-2 min-w-0 max-w-full"
           aria-label={t("import.bgOpen")}
         >
           <span className="w-6 h-6 rounded-full flex items-center justify-center shrink-0" style={{ background: error ? "rgba(255,80,80,0.16)" : "var(--fill-2)" }}>
@@ -589,13 +605,14 @@ function BackgroundImportIndicator({ onOpen }: { onOpen: () => void }) {
             {ready && <CheckCircle2 size={14} color="#4ade80" />}
             {error && <AlertCircle size={14} color="#ff9b9b" />}
           </span>
-          <span className="text-[12.5px] font-semibold whitespace-nowrap text-center">{label}</span>
+          <span className="text-[12.5px] font-semibold truncate min-w-0 text-center">{label}</span>
           <span className="text-[12px] truncate max-w-[38vw] text-center" style={{ color: "var(--text-dim)" }}>· {uploading ? t("import.bgUploadingSub") : job.label}</span>
           {extra > 0 && (
             <span className="text-[10.5px] font-bold px-1.5 py-0.5 rounded-full shrink-0" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>+{extra}</span>
           )}
         </button>
         <button
+          type="button"
           aria-label={t("common.dismiss")}
           onClick={(e) => { e.stopPropagation(); dismiss(); }}
           className="w-6 h-6 rounded-full flex items-center justify-center shrink-0"
@@ -628,6 +645,8 @@ function BottomDock({
   bottomTabs: BottomDockTab[];
 }) {
   const t = useT();
+  const actionMenuId = "app-action-menu";
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
   const visibleTabs = bottomTabs
     .map((id) => TABS.find((item) => item.key === id))
     .filter((item): item is (typeof TABS)[number] => Boolean(item));
@@ -644,6 +663,40 @@ function BottomDock({
     })),
     { key: "settings", label: t("nav.settings"), icon: SlidersHorizontal, onClick: () => setTab("settings") },
   ];
+
+  useEffect(() => {
+    if (!menuOpen || typeof document === "undefined") return;
+    const menu = document.getElementById(actionMenuId);
+    const items = () => Array.from(menu?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+    const focusItem = (index: number) => {
+      const menuItems = items();
+      if (!menuItems.length) return;
+      menuItems[(index + menuItems.length) % menuItems.length]?.focus({ preventScroll: true });
+    };
+    const frame = window.requestAnimationFrame(() => focusItem(0));
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!menuOpen) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMenuOpen(false);
+        window.requestAnimationFrame(() => menuButtonRef.current?.focus({ preventScroll: true }));
+        return;
+      }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+      const menuItems = items();
+      if (!menuItems.length) return;
+      const current = menuItems.findIndex((item) => item === document.activeElement);
+      event.preventDefault();
+      if (event.key === "Home") focusItem(0);
+      else if (event.key === "End") focusItem(menuItems.length - 1);
+      else focusItem(current + (event.key === "ArrowDown" ? 1 : -1));
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [actionMenuId, menuOpen, setMenuOpen]);
 
   return (
     <div
@@ -669,6 +722,9 @@ function BottomDock({
               onClick={() => setMenuOpen(false)}
             />
             <motion.div
+              id={actionMenuId}
+              role="menu"
+              aria-label="Actions"
               initial={{ opacity: 0, y: 10, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 8, scale: 0.96 }}
@@ -686,6 +742,7 @@ function BottomDock({
                 <Tap
                   key={key}
                   haptic="light"
+                  role="menuitem"
                   onClick={() => {
                     haptics.impact("light");
                     onClick();
@@ -705,7 +762,7 @@ function BottomDock({
         )}
       </AnimatePresence>
 
-      <div className="flex items-end gap-2">
+      <div className="flex items-end gap-2" role="navigation" aria-label="Primary">
         <div
           className="glass-chrome rounded-[24px] flex flex-1 min-w-0 items-center gap-1 p-1.5"
           style={{
@@ -721,6 +778,7 @@ function BottomDock({
                 key={key}
                 haptic="selection"
                 ariaLabel={displayLabel}
+                aria-current={active ? "page" : undefined}
                 onClick={() => {
                   if (key !== tab) haptics.impact("light");
                   setTab(key);
@@ -751,6 +809,7 @@ function BottomDock({
                   size={20}
                   strokeWidth={active ? 2.45 : 2.15}
                   className="relative z-10"
+                  aria-hidden="true"
                   color={active ? "var(--accent-soft)" : "var(--text-dim)"}
                 />
                 <span
@@ -765,8 +824,12 @@ function BottomDock({
         </div>
 
         <motion.button
+          ref={menuButtonRef}
           type="button"
-          aria-label="Open actions"
+          aria-label={menuOpen ? "Close actions" : "Open actions"}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          aria-controls={actionMenuId}
           onClick={() => {
             haptics.impact("medium");
             setMenuOpen(!menuOpen);

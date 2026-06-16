@@ -18,7 +18,7 @@ console.warn = (...args: unknown[]) => { if (!isFirebaseNodeHarnessWarning(args)
 console.error = (...args: unknown[]) => { if (!isFirebaseNodeHarnessWarning(args)) originalError(...args); };
 
 const { useStore } = await import("../src/lib/store");
-const { __cloudSyncInternalsForTests: sync } = await import("../src/lib/cloudSync");
+const { __cloudSyncInternalsForTests: sync, resetLocalAndCloudData } = await import("../src/lib/cloudSync");
 console.warn = originalWarn;
 console.error = originalError;
 
@@ -138,6 +138,20 @@ async function testApplyPreservesLocalDeviceDirtyLinkage() {
   assert.equal(local?.deviceDirty, true, "cloud apply should not clear pending native pushes");
 }
 
+async function testApplySurvivesStorageWriteFailure() {
+  resetStore({
+    events: [event("local")],
+  });
+  const originalSetItem = (globalThis as any).localStorage.setItem;
+  (globalThis as any).localStorage.setItem = () => { throw new Error("storage full"); };
+  try {
+    sync.applyPayloadUnsafe(payload({ events: [event("remote", { title: "Remote safe" })] }), "remote-storage", "remote-hash");
+    assert.equal(useStore.getState().events.some((item) => item.id === "remote"), true, "cloud apply should still update Zustand when persistence writes fail");
+  } finally {
+    (globalThis as any).localStorage.setItem = originalSetItem;
+  }
+}
+
 async function testDanglingCalendarMatchesArePruned() {
   resetStore({
     events: [event("mine"), event("theirs", { origin: "device", extId: "v2:native-theirs:2026-06-20T10:00" }), event("other")],
@@ -180,11 +194,48 @@ async function testResetClearsSyncDataCompletely() {
   assert.equal(state.mapsSheetLocation, null);
 }
 
+async function testResetHelperClearsLocalStateWithoutCloud() {
+  resetStore({
+    events: [event("reset-helper")],
+    debts: [debt("reset-debt")],
+    tier: "pro",
+  });
+
+  await resetLocalAndCloudData();
+  const state = useStore.getState();
+
+  assert.deepEqual(state.events, []);
+  assert.deepEqual(state.debts, []);
+  assert.equal(state.tier, "free");
+}
+
+async function testResetHelperSurvivesStorageWriteFailure() {
+  resetStore({
+    events: [event("reset-storage")],
+    debts: [debt("reset-debt-storage")],
+    tier: "pro",
+  });
+  const originalSetItem = (globalThis as any).localStorage.setItem;
+  (globalThis as any).localStorage.setItem = () => { throw new Error("storage full"); };
+  try {
+    await resetLocalAndCloudData();
+    const state = useStore.getState();
+    assert.deepEqual(state.events, []);
+    assert.deepEqual(state.debts, []);
+    assert.equal(state.tier, "free");
+  } finally {
+    (globalThis as any).localStorage.setItem = originalSetItem;
+  }
+}
+
 await testDebtSyncsButEntitlementsDoNot();
 await testRemoteDeleteOfLinkedEventBecomesNativeTombstone();
 await testMergeDoesNotResurrectDeletedRecords();
 await testApplyPreservesLocalDeviceDirtyLinkage();
+await testApplySurvivesStorageWriteFailure();
 await testDanglingCalendarMatchesArePruned();
 await testResetClearsSyncDataCompletely();
+await testResetHelperClearsLocalStateWithoutCloud();
+await testResetHelperSurvivesStorageWriteFailure();
 
 console.log("cloud sync self-test passed");

@@ -270,7 +270,11 @@ function looksLikeSame(local: SchedEvent, d: { date: string; start: string; end:
   });
 }
 
-function timeBounds(e: Pick<SchedEvent, "date" | "start" | "end">): { startMs: number; endMs: number } {
+function timeBounds(e: Pick<SchedEvent, "date" | "start" | "end" | "allDay">): { startMs: number; endMs: number } {
+  if (e.allDay) {
+    const start = dayjs(e.date).startOf("day");
+    return { startMs: start.valueOf(), endMs: start.add(1, "day").valueOf() };
+  }
   const startMs = dayjs(`${e.date}T${e.start || "00:00"}`).valueOf();
   let endMs = dayjs(`${e.date}T${e.end || e.start || "00:00"}`).valueOf();
   if (!(endMs > startMs)) endMs = startMs + 60 * 60 * 1000;
@@ -314,6 +318,54 @@ interface DeviceSeriesGroup {
   recurrenceEnd?: string;
   allDay: boolean;
   deviceSyncIds: Record<string, string>;
+}
+
+interface ExcludedDeviceLink {
+  eventId: string;
+  date: string;
+  key: string;
+  nativeId: string;
+}
+
+function isRecurringEvent(e: Pick<SchedEvent, "recurrence">): boolean {
+  return !!e.recurrence && e.recurrence !== "none";
+}
+
+function excludedDeviceLinksByEvent(events: SchedEvent[]): Map<string, ExcludedDeviceLink[]> {
+  const out = new Map<string, ExcludedDeviceLink[]>();
+  for (const event of events) {
+    if (!isRecurringEvent(event) || !event.deviceSyncIds || !event.exDates?.length) continue;
+    const exDates = new Set(event.exDates);
+    for (const [date, key] of Object.entries(event.deviceSyncIds)) {
+      if (!exDates.has(date)) continue;
+      const nativeId = nativeIdFromSyncKey(key);
+      if (!nativeId) continue;
+      out.set(event.id, [...(out.get(event.id) || []), { eventId: event.id, date, key, nativeId }]);
+    }
+  }
+  return out;
+}
+
+function withoutExcludedDeviceSyncIds(event: SchedEvent, ids: Record<string, string>): Record<string, string> {
+  if (!event.exDates?.length) return ids;
+  const next = { ...ids };
+  for (const date of event.exDates) delete next[date];
+  return next;
+}
+
+function dateInSyncWindow(date: string, fromMs: number, toMs: number): boolean {
+  const ms = dayjs(date).valueOf();
+  return ms >= fromMs && ms <= toMs;
+}
+
+function hasLinkedOccurrenceMissingFromGroup(event: SchedEvent, groupSyncIds: Record<string, string>, fromMs: number, toMs: number): boolean {
+  if (!event.deviceSyncIds) return false;
+  const exDates = new Set(event.exDates || []);
+  return Object.keys(event.deviceSyncIds).some((date) =>
+    dateInSyncWindow(date, fromMs, toMs) &&
+    !exDates.has(date) &&
+    !groupSyncIds[date],
+  );
 }
 
 function diffDays(a: string, b: string): number {
@@ -453,7 +505,9 @@ async function runCalendarSyncUnsafe(
     }
     const deviceKeys = new Set(deviceEvents.map((d) => syncKey(d.nativeId, d)));
     const seenNativeIds = new Set(deviceEvents.map((d) => d.nativeId));
+    const deviceNativeDates = new Set(deviceEvents.map((d) => `${d.nativeId}|${d.date}`));
     const events = useStore.getState().events;
+    const excludedDeviceLinks = excludedDeviceLinksByEvent(events);
 
     // Index every native key the app already holds (a mirror's extId, or a recurring app
     // event's per-occurrence deviceSyncIds), so a known occurrence is recognized, never re-added.
@@ -509,6 +563,8 @@ async function runCalendarSyncUnsafe(
         // device event (e.g. to all-day) was reverted on the next pull. When dirty, we skip
         // mirroring the device fields AND keep the dirty flag so the edit still pushes out.
         const safeToMirrorFields = !target.deviceDirty;
+        const deviceSyncIds = withoutExcludedDeviceSyncIds(target, { ...(target.deviceSyncIds || {}), ...group.deviceSyncIds });
+        const preserveLocalCadence = isRecurringEvent(target) && hasLinkedOccurrenceMissingFromGroup(target, group.deviceSyncIds, fromMs, toMs);
         return {
           ...(safeToMirrorFields ? {
             title: first.title,
@@ -520,11 +576,11 @@ async function runCalendarSyncUnsafe(
             location: first.location || "",
             notes: stripDeviceFooter(first.notes),
           } : {}),
-          recurrence: group.recurrence,
-          recurrenceStepDays: group.recurrenceStepDays,
-          recurrenceEnd: group.recurrenceEnd,
+          recurrence: preserveLocalCadence ? target.recurrence : group.recurrence,
+          recurrenceStepDays: preserveLocalCadence ? target.recurrenceStepDays : group.recurrenceStepDays,
+          recurrenceEnd: preserveLocalCadence ? target.recurrenceEnd : group.recurrenceEnd,
           extId: undefined,
-          deviceSyncIds: { ...(target.deviceSyncIds || {}), ...group.deviceSyncIds },
+          deviceSyncIds,
           ...(target.origin === "device" ? { origin: "device" as const, importLabel: "Device calendar" } : {}),
           deviceDirty: !!target.deviceDirty, // keep a pending edit pending; don't clear it on pull
         };
@@ -532,7 +588,12 @@ async function runCalendarSyncUnsafe(
 
       const adoptSeries = (target: SchedEvent, action: RoundTripAction) => {
         useStore.getState().updateEvent(target.id, basePatch(target));
+        const excludedDates = new Set(target.exDates || []);
         for (const d of group.events) {
+          if (excludedDates.has(d.date)) {
+            rememberRoundTrip({ date: d.date, title: d.title, start: d.start, allDay: group.allDay }, { nativeId: d.nativeId, eventId: target.id, action: "skipped" });
+            continue;
+          }
           const K = syncKey(d.nativeId, d);
           byKey.set(K, target);
           byNativeId.set(d.nativeId, target);
@@ -599,6 +660,11 @@ async function runCalendarSyncUnsafe(
       if (groupedDeviceKeys.has(K)) continue;
       const dAllDay = coerceDeviceAllDay(d);
       const hit = byKey.get(K) || byNativeId.get(d.nativeId);
+      if (hit && isRecurringEvent(hit) && hit.exDates?.includes(d.date)) {
+        rememberRoundTrip({ date: d.date, title: d.title, start: d.start, allDay: dAllDay }, { nativeId: d.nativeId, eventId: hit.id, action: "skipped" });
+        syncLog("cal.skip.exDate", { nativeId: d.nativeId, eventId: hit.id, date: d.date });
+        continue;
+      }
       const suppressedByAllDayCompanion = hasAllDayCompanion(d, dAllDay, heldAllDayTitles, deviceAllDayTitles);
       // Never delete an event with a pending local edit. When the user converts THIS event to
       // all-day, its own now-all-day copy registers as a "companion" of the still-timed device
@@ -748,26 +814,46 @@ async function runCalendarSyncUnsafe(
     // longer on the device means that occurrence was deleted/edited away on the device. Pure
     // identity — we never delete based on content, so this can't fight the add step above.
     for (const e of useStore.getState().events) {
-      if (e.origin !== "device" || e.deviceDirty || !e.extId) continue;
-      const inWindow = dayjs(e.date).valueOf() >= fromMs && dayjs(e.date).valueOf() <= toMs;
+      if (e.deviceDirty || !e.extId) continue;
+      const inWindow = dateInSyncWindow(e.date, fromMs, toMs);
       const nativeId = nativeIdFromSyncKey(e.extId);
       if (inWindow && !deviceKeys.has(e.extId) && (!nativeId || !seenNativeIds.has(nativeId))) {
+        syncLog("cal.delete.remoteSingle", { eventId: e.id, nativeId, date: e.date, origin: e.origin });
         useStore.getState().deleteEvent(e.id, { localOnly: true });
       }
     }
     for (const e of useStore.getState().events) {
-      if (e.origin !== "device" || e.deviceDirty || !e.deviceSyncIds || e.extId) continue;
+      if (e.deviceDirty || !isRecurringEvent(e) || !e.deviceSyncIds || e.extId) continue;
       const inWindowKeys = Object.entries(e.deviceSyncIds).filter(([date]) => {
-        const ms = dayjs(date).valueOf();
-        return ms >= fromMs && ms <= toMs;
+        return dateInSyncWindow(date, fromMs, toMs);
       });
       if (!inWindowKeys.length) continue;
+      const missingKeys = inWindowKeys.filter(([date, key]) => {
+        if (deviceKeys.has(key)) return false;
+        const nativeId = nativeIdFromSyncKey(key);
+        return !nativeId || !deviceNativeDates.has(`${nativeId}|${date}`);
+      });
+      if (!missingKeys.length) continue;
       const nativeIds = nativeIdsOf(e);
-      const missingEveryKnownOccurrence = inWindowKeys.every(([, key]) => !deviceKeys.has(key));
+      const missingEveryKnownOccurrence = missingKeys.length === inWindowKeys.length;
       const nativeSeriesGone = nativeIds.length === 0 || nativeIds.every((id) => !seenNativeIds.has(id));
       if (missingEveryKnownOccurrence && nativeSeriesGone) {
+        syncLog("cal.delete.remoteSeries", { eventId: e.id, nativeIds, dates: inWindowKeys.map(([date]) => date), origin: e.origin });
         useStore.getState().deleteEvent(e.id, { localOnly: true });
+        continue;
       }
+      const nextIds = { ...e.deviceSyncIds };
+      const exDates = new Set(e.exDates || []);
+      for (const [date] of missingKeys) {
+        delete nextIds[date];
+        exDates.add(date);
+      }
+      syncLog("cal.delete.remoteOccurrences", { eventId: e.id, dates: missingKeys.map(([date]) => date), origin: e.origin });
+      useStore.getState().updateEvent(e.id, {
+        deviceSyncIds: nextIds,
+        exDates: [...exDates].sort(),
+        deviceDirty: false,
+      });
     }
 
     const beforePostPull = useStore.getState().events.length;
@@ -834,6 +920,56 @@ async function runCalendarSyncUnsafe(
         } else {
           useStore.getState().updateEvent(e.id, { extId: undefined, deviceSyncIds: {}, deviceDirty: false });
         }
+      }
+    }
+
+    // DELETE: single occurrences excluded from a linked recurring series. A local `exDate`
+    // hides the occurrence in Fasti; if that occurrence has its own native id, remove it from
+    // the device calendar too. When a native id is shared by still-active occurrences, do not
+    // risk deleting the whole series; just drop the excluded local link so future pulls skip it.
+    for (const e of appEvents) {
+      if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) break;
+      if (e.cancelled || e.deviceDeletePending || !isRecurringEvent(e)) continue;
+      const links = excludedDeviceLinks.get(e.id) || [];
+      if (!links.length) continue;
+      const exDates = new Set(e.exDates || []);
+      const nextIds = { ...(e.deviceSyncIds || {}) };
+      const activeNativeIds = new Set(
+        Object.entries(nextIds)
+          .filter(([date]) => !exDates.has(date))
+          .map(([, key]) => nativeIdFromSyncKey(key))
+          .filter(Boolean) as string[],
+      );
+      let changedLinks = false;
+      const deletedNativeIds = new Set<string>();
+      for (const link of links) {
+        if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) break;
+        if (!exDates.has(link.date)) continue;
+        if (activeNativeIds.has(link.nativeId)) {
+          delete nextIds[link.date];
+          changedLinks = true;
+          syncLog("cal.exDate.skipSharedNative", { eventId: e.id, nativeId: link.nativeId, date: link.date });
+          continue;
+        }
+        if (deletedNativeIds.has(link.nativeId)) {
+          delete nextIds[link.date];
+          changedLinks = true;
+          continue;
+        }
+        if (await calendarDevice.deleteDeviceEvent(link.nativeId, "this")) {
+          deletedNativeIds.add(link.nativeId);
+          delete nextIds[link.date];
+          changedLinks = true;
+          rememberRoundTrip({ ...e, date: link.date }, { nativeId: link.nativeId, eventId: e.id, action: "pushed" });
+          pushed++;
+        }
+      }
+      if (changedLinks) {
+        useStore.getState().updateEvent(e.id, {
+          deviceSyncIds: nextIds,
+          ...(Object.keys(nextIds).length ? {} : { deviceDirty: false }),
+        });
+        e.deviceSyncIds = nextIds;
       }
     }
 

@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useStore } from "../lib/store";
 import { computeWeek } from "../lib/diagnostics";
-import { diagnoseWeek, getRecommendations, askAssistant, isQuotaError } from "../lib/ai";
+import { diagnoseWeek, getRecommendations, askAssistant, isQuotaError, plannerEventSummary, plannerSyncContext } from "../lib/ai";
 import { suggestStops, type StopSuggestion } from "../lib/stops";
 import type { Diagnosis, DiagnosisInsight, SchedEvent, Recommendation, Expense, ExpenseCategory } from "../lib/types";
 import { CATEGORY_META, categoryMeta } from "../lib/theme";
@@ -38,7 +38,7 @@ import { haptics } from "../lib/haptics";
 import { projectWealth, summarizeMoney } from "../lib/finance";
 import { upcomingPaydays, debtSummary, affordability, moneyHealth, classifyRecurring, canAfford } from "../lib/pay";
 import { MoneyHealthCard, PaydaysCard, DebtsCard } from "../components/MoneyExtras";
-import { buildFirstWeekLoop, type FirstWeekAction, type FirstWeekLoop } from "../lib/retention";
+import { buildFirstWeekLoop, streakInfo, type FirstWeekAction, type FirstWeekLoop } from "../lib/retention";
 import { notifPermission } from "../lib/notify";
 
 const ICON: Record<DiagnosisInsight["icon"], typeof AlertTriangle> = {
@@ -66,6 +66,7 @@ function eventSignature(events: SchedEvent[]): string {
     .map((e) => [
       e.id, e.title, e.category, e.date, e.start, e.end, e.recurrence || "",
       e.location || "", (e.notes || "").slice(0, 160), e.cancelled ? "1" : "0",
+      e.origin || "", e.extId || "", Object.keys(e.deviceSyncIds || {}).sort().join(","), e.deviceDirty ? "1" : "0",
     ].join("~"))
     .sort()
     .join("|");
@@ -113,6 +114,7 @@ export default function HomeScreen({ onNavigate, openDay }: { onNavigate?: (t: a
   const importJobs = useStore((s) => s.importJobs);
   const retention = useStore((s) => s.retention);
   const notifPrefs = useStore((s) => s.notifPrefs);
+  const calendarSync = useStore((s) => s.calendarSync);
   const setNotifPrefs = useStore((s) => s.setNotifPrefs);
   const reminderPromptDismissed = useStore((s) => !!s.featurePrompts?.["smart-reminders-after-value"]);
   const dismissFeaturePrompt = useStore((s) => s.dismissFeaturePrompt);
@@ -200,9 +202,9 @@ export default function HomeScreen({ onNavigate, openDay }: { onNavigate?: (t: a
       "diagnosis",
       events,
       language,
-      `${weekAnchor.format("YYYY-MM-DD")}:${goals.sleepTarget}:${goals.studyTarget}:${goals.maxWorkHours}:${goals.commuteBuffer}:${goals.wage}`,
+      `${weekAnchor.format("YYYY-MM-DD")}:${goals.sleepTarget}:${goals.studyTarget}:${goals.maxWorkHours}:${goals.commuteBuffer}:${goals.wage}:${calendarSync.enabled}:${calendarSync.auto}:${calendarSync.lastSync ?? ""}`,
     ),
-    [events, goals.commuteBuffer, goals.maxWorkHours, goals.sleepTarget, goals.studyTarget, goals.wage, language, weekAnchor]
+    [calendarSync.auto, calendarSync.enabled, calendarSync.lastSync, events, goals.commuteBuffer, goals.maxWorkHours, goals.sleepTarget, goals.studyTarget, goals.wage, language, weekAnchor]
   );
 
   // Guards that keep the weekly review from flickering or looping the (paid) analysis:
@@ -228,7 +230,7 @@ export default function HomeScreen({ onNavigate, openDay }: { onNavigate?: (t: a
     setLoading(true);
     haptics.impact("medium");
     try {
-      const d = await diagnoseWeek(metrics, events, goals, language);
+      const d = await diagnoseWeek(metrics, events, goals, language, calendarSync);
       setDiag(d);
       writeAiCache(diagCacheKey, d);
       haptics.success();
@@ -418,6 +420,7 @@ export default function HomeScreen({ onNavigate, openDay }: { onNavigate?: (t: a
         <div className="min-w-0">
           <p className="text-sm" style={{ color: "var(--text-dim)" }}>{t(greetingKey())}</p>
           <h1 className="text-[26px] font-bold tracking-tight leading-tight break-words">{dayjs().format("dddd, MMM D")}</h1>
+          <StreakPill retention={retention} />
         </div>
         <Tap haptic="light" onClick={() => runDiagnosis(true)} className="glass w-10 h-10 rounded-full flex items-center justify-center shrink-0">
           <motion.div animate={loading ? { rotate: 360 } : {}} transition={{ repeat: loading ? Infinity : 0, duration: 0.8, ease: "linear" }}>
@@ -1006,7 +1009,20 @@ function MoneyView({
                 const verdict = !inc && cadence ? canAfford(e.amount, cadence, aff) : null;
                 const vColor = verdict === "yes" ? "#4ade80" : verdict === "tight" ? "#ffb454" : "#ff6b6b";
                 return (
-                <div key={e.id} onClick={() => openExpense(inc ? "income" : "expense", e)} role="button" className="flex items-center gap-3 rounded-2xl p-3 cursor-pointer" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                <div
+                  key={e.id}
+                  onClick={() => openExpense(inc ? "income" : "expense", e)}
+                  onKeyDown={(ev) => {
+                    if (ev.target !== ev.currentTarget) return;
+                    if (ev.key !== "Enter" && ev.key !== " ") return;
+                    ev.preventDefault();
+                    openExpense(inc ? "income" : "expense", e);
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  className="flex items-center gap-3 rounded-2xl p-3 cursor-pointer"
+                  style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}
+                >
                   {inc ? <Coins size={15} color="#4ade80" /> : <Wallet size={15} color="var(--accent-soft)" />}
                   <div className="flex-1 min-w-0">
                     <div className="text-[13px] font-semibold truncate">{e.title}{insight && <span className="ml-1.5 text-[10px] font-semibold" style={{ color: "var(--accent-soft)" }}>· {insight.type}</span>}</div>
@@ -1108,6 +1124,7 @@ function RollingCard({ onAdd }: { onAdd: (e: Omit<SchedEvent, "id">) => void }) 
   const goals = useStore((s) => s.goals);
   const investmentProfile = useStore((s) => s.investmentProfile);
   const language = useStore((s) => s.language);
+  const calendarSync = useStore((s) => s.calendarSync);
   const addEvent = useStore((s) => s.addEvent);
   const addLink = useStore((s) => s.addLink);
   const metrics = useMemo(() => computeWeek(events, goals, investmentProfile), [events, goals, investmentProfile]);
@@ -1116,9 +1133,9 @@ function RollingCard({ onAdd }: { onAdd: (e: Omit<SchedEvent, "id">) => void }) 
       "recommendations",
       events,
       language,
-      `${goals.sleepTarget}:${goals.studyTarget}:${goals.maxWorkHours}:${goals.commuteBuffer}:${goals.wage}:${investmentProfile.updatedAt || 0}`,
+      `${goals.sleepTarget}:${goals.studyTarget}:${goals.maxWorkHours}:${goals.commuteBuffer}:${goals.wage}:${investmentProfile.updatedAt || 0}:${calendarSync.enabled}:${calendarSync.auto}:${calendarSync.lastSync ?? ""}`,
     ),
-    [events, goals.commuteBuffer, goals.maxWorkHours, goals.sleepTarget, goals.studyTarget, goals.wage, investmentProfile.updatedAt, language]
+    [calendarSync.auto, calendarSync.enabled, calendarSync.lastSync, events, goals.commuteBuffer, goals.maxWorkHours, goals.sleepTarget, goals.studyTarget, goals.wage, investmentProfile.updatedAt, language]
   );
 
   const [recs, setRecs] = useState<Recommendation[]>([]);
@@ -1147,7 +1164,7 @@ function RollingCard({ onAdd }: { onAdd: (e: Omit<SchedEvent, "id">) => void }) 
     if (lastRecKey.current === recCacheKey) return () => { cancelled = true; };
     const id = window.setTimeout(() => {
       lastRecKey.current = recCacheKey;
-      getRecommendations(metrics, events, goals, language).then((r) => {
+      getRecommendations(metrics, events, goals, language, calendarSync).then((r) => {
         if (!cancelled) {
           setRecs(r);
           writeAiCache(recCacheKey, r);
@@ -1280,6 +1297,7 @@ function CommentsSection() {
   const goals = useStore((s) => s.goals);
   const investmentProfile = useStore((s) => s.investmentProfile);
   const language = useStore((s) => s.language);
+  const calendarSync = useStore((s) => s.calendarSync);
   const metrics = useMemo(() => computeWeek(events, goals, investmentProfile), [events, goals, investmentProfile]);
   const aiLimit = TIERS[tier].limits.aiAsksPerMonth;
   const [text, setText] = useState("");
@@ -1293,7 +1311,12 @@ function CommentsSection() {
     setBusy(true); haptics.impact("medium");
     try {
       const recent = comments.slice(0, 3).map((c) => `${c.author}: ${c.text}`).join("\n");
-      const res = await askAssistant(`My recent notes:\n${recent || "(none)"}\nGive ONE short, warm, specific comment about my week. 1-2 sentences.`, { today: todayISO(), goals, metrics, events: events.slice(0, 60) }, [], language);
+      const res = await askAssistant(
+        `My recent notes:\n${recent || "(none)"}\nGive ONE short, warm, specific comment about my week. 1-2 sentences.`,
+        { today: todayISO(), goals, metrics, events: events.slice(0, 60).map(plannerEventSummary), ...plannerSyncContext(events, calendarSync) },
+        [],
+        language,
+      );
       bumpAiAsks();
       addComment(res.reply, "ai"); haptics.success();
     } catch (err) {
@@ -1404,7 +1427,14 @@ function NextEventCard({ ev, onEdit }: { ev: SchedEvent; onEdit?: (e: SchedEvent
     <motion.div
       whileTap={onEdit ? { scale: 0.98 } : undefined}
       onClick={onEdit ? () => { haptics.impact("light"); onEdit(ev); } : undefined}
+      onKeyDown={onEdit ? (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        haptics.impact("light");
+        onEdit(ev);
+      } : undefined}
       role={onEdit ? "button" : undefined}
+      tabIndex={onEdit ? 0 : undefined}
       className="rounded-3xl p-5 relative overflow-hidden"
       style={{
         background: `linear-gradient(145deg, color-mix(in srgb, ${eventColor} 18%, var(--bg-soft)), color-mix(in srgb, ${eventColor} 7%, var(--bg)))`,
@@ -1643,6 +1673,19 @@ function AllDayReminderBar({ items, onOpen }: { items: SchedEvent[]; onOpen: (e:
           );
         })}
       </div>
+    </div>
+  );
+}
+
+/** Daily-use streak pill (🔥 N-day streak). Hidden below 2 days — nothing to celebrate/protect
+ *  yet. Loss-aversion habit loop: pairs with the evening "keep your streak" notification. */
+function StreakPill({ retention }: { retention: { streakDates?: string[] } }) {
+  const info = streakInfo(retention.streakDates || []);
+  if (info.count < 2) return null;
+  return (
+    <div className="inline-flex items-center gap-1.5 mt-1.5 px-2.5 py-1 rounded-full text-[12px] font-bold"
+      style={{ background: "color-mix(in srgb, #ffb454 16%, transparent)", color: "#ffb454", border: "1px solid color-mix(in srgb, #ffb454 40%, transparent)" }}>
+      <span>🔥</span>{info.count}-day streak{!info.includesToday ? " · keep it going" : ""}
     </div>
   );
 }

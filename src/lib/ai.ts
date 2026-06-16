@@ -106,7 +106,10 @@ export function plannerEventSummary(e: SchedEvent) {
 }
 
 export function plannerSyncContext(events: SchedEvent[], calendarSync?: CalendarSyncPrefs) {
-  const linked = events.filter((e) => !!e.extId || Object.keys(e.deviceSyncIds || {}).length > 0).length;
+  const linked = events.filter((event) => {
+    const e = event as SchedEvent & { calendarLinked?: boolean };
+    return !!e.calendarLinked || !!e.extId || Object.keys(e.deviceSyncIds || {}).length > 0;
+  }).length;
   const deviceMirrors = events.filter((e) => e.origin === "device").length;
   return {
     deviceCalendarSync: {
@@ -118,6 +121,14 @@ export function plannerSyncContext(events: SchedEvent[], calendarSync?: Calendar
       policy: "Device-origin events are mirrors from the OS calendar. Prefer scheduling around them; edit/delete them only when the user explicitly asks to change the calendar copy.",
     },
   };
+}
+
+function eventArray(value: unknown): SchedEvent[] {
+  return Array.isArray(value) ? value as SchedEvent[] : [];
+}
+
+function plannerEventContext(value: unknown): unknown {
+  return Array.isArray(value) ? value.map((e) => plannerEventSummary(e as SchedEvent)) : value;
 }
 
 // On native (Capacitor) builds the dev origin won't exist, so allow an override.
@@ -418,11 +429,16 @@ export async function generateGamePlan(args: {
   priorSessions?: unknown;
   events: unknown;
   goals: unknown;
-  calendarSync?: unknown;
+  calendarSync?: CalendarSyncPrefs;
   today: string;
   lang: string;
 }): Promise<{ reply: string; courseName?: string; midtermDate?: string; changes: EventChange[] }> {
-  const data = await postJSON<{ reply: string; courseName?: string; midtermDate?: string; changes?: any[] }>("/api/gameplan", args);
+  const events = eventArray(args.events);
+  const data = await postJSON<{ reply: string; courseName?: string; midtermDate?: string; changes?: any[] }>("/api/gameplan", {
+    ...args,
+    events: plannerEventContext(args.events),
+    calendarSync: plannerSyncContext(events, args.calendarSync).deviceCalendarSync,
+  });
   return { reply: data.reply, courseName: data.courseName, midtermDate: data.midtermDate, changes: mapChanges(data.changes || []) };
 }
 
@@ -431,11 +447,17 @@ export async function checkinSuggest(args: {
   dayEvents: unknown;
   events: unknown;
   goals: unknown;
-  calendarSync?: unknown;
+  calendarSync?: CalendarSyncPrefs;
   today: string;
   lang: string;
 }): Promise<{ reply: string; changes: EventChange[] }> {
-  const data = await postJSON<{ reply: string; changes?: any[] }>("/api/checkin", args);
+  const events = eventArray(args.events);
+  const data = await postJSON<{ reply: string; changes?: any[] }>("/api/checkin", {
+    ...args,
+    dayEvents: plannerEventContext(args.dayEvents),
+    events: plannerEventContext(args.events),
+    calendarSync: plannerSyncContext(events, args.calendarSync).deviceCalendarSync,
+  });
   return { reply: data.reply, changes: mapChanges(data.changes || []) };
 }
 
@@ -447,7 +469,7 @@ export async function diagnoseWeek(
   calendarSync?: CalendarSyncPrefs
 ): Promise<Diagnosis> {
   const eventContext = Array.isArray(events) ? events.map((e) => plannerEventSummary(e as SchedEvent)) : events;
-  return postJSON("/api/diagnose", { metrics, events: eventContext, goals, lang, ...plannerSyncContext(Array.isArray(events) ? events as SchedEvent[] : [], calendarSync) });
+  return postJSON("/api/diagnose", { metrics, events: eventContext, goals, lang, ...plannerSyncContext(eventArray(events), calendarSync) });
 }
 
 export async function getRecommendations(
@@ -458,7 +480,7 @@ export async function getRecommendations(
   calendarSync?: CalendarSyncPrefs
 ): Promise<Recommendation[]> {
   const eventContext = Array.isArray(events) ? events.map((e) => plannerEventSummary(e as SchedEvent)) : events;
-  const data = await postJSON<{ recommendations: Recommendation[] }>("/api/recommend", { metrics, events: eventContext, goals, lang, ...plannerSyncContext(Array.isArray(events) ? events as SchedEvent[] : [], calendarSync) });
+  const data = await postJSON<{ recommendations: Recommendation[] }>("/api/recommend", { metrics, events: eventContext, goals, lang, ...plannerSyncContext(eventArray(events), calendarSync) });
   return data.recommendations || [];
 }
 

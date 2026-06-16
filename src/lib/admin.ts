@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { watchSyncStatus } from "./cloudSync";
+import { watchCloudUser } from "./cloudSync";
 import { useStore } from "./store";
 import { apiHeaders } from "./ai";
 
@@ -19,7 +19,7 @@ export const REVIEW_PROMO_CODE = "PleaseApproveMyapp2026";
  *  active review/promo grant is in effect. Drives the gating of admin-only UI. */
 export function useAdminAccess(): { isAdmin: boolean; email?: string; viaPromo: boolean } {
   const [email, setEmail] = useState<string | undefined>(undefined);
-  useEffect(() => watchSyncStatus((s) => setEmail(s.userEmail)), []);
+  useEffect(() => watchCloudUser((user) => setEmail(user?.email || undefined)), []);
   const promo = useStore((s) => s.promo);
   const viaPromo = !!promo && Date.now() < promo.until;
   return { isAdmin: isAdminEmail(email) || viaPromo, email, viaPromo };

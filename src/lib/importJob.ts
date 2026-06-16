@@ -3,6 +3,10 @@ import type { Category, ExtractedEvent, Recurrence } from "./types";
 export type ImportKind = "schedule" | "syllabus";
 export type ImportVariation = "a" | "b" | "c";
 
+export function defaultImportRecurrence(category: Category, kind: ImportKind): Recurrence {
+  return category === "school" && kind === "schedule" ? "weekly" : "none";
+}
+
 export interface BackgroundImportInput {
   label: string;
   category: Category;

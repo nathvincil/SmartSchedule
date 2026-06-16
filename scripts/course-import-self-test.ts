@@ -14,6 +14,7 @@ const storage = new Map<string, string>();
 const { useStore } = await import("../src/lib/store");
 const { courseItemToEvent, syllabusItemToCourseItem } = await import("../src/lib/course");
 const { filterDuplicateMeetings } = await import("../src/lib/courseSync");
+const { defaultImportRecurrence } = await import("../src/lib/importJob");
 
 function course(id: string, patch: Partial<Course> = {}): Course {
   return {
@@ -165,10 +166,17 @@ function testDuplicateMeetingFilter() {
   assert.equal(kept[0].title, "MATH 101 LAB");
 }
 
+function testImportRecurrenceDefaults() {
+  assert.equal(defaultImportRecurrence("school", "schedule"), "weekly", "class timetable imports should default to weekly");
+  assert.equal(defaultImportRecurrence("school", "syllabus"), "none", "syllabus imports should let extracted items carry recurrence");
+  assert.equal(defaultImportRecurrence("work", "schedule"), "none", "work schedules should stay one-off unless the user picks a cadence");
+}
+
 testCourseUnlinkSuppression();
 testStaleCourseMetadataRelinksToLiveCourse();
 testRotationPatchesWholeSet();
 testSyllabusRecurrenceAndSafety();
 testDuplicateMeetingFilter();
+testImportRecurrenceDefaults();
 
 console.log("course/import self-test passed");

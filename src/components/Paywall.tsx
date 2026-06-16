@@ -31,7 +31,9 @@ export default function Paywall({
   const storeActivationReady = useStore((s) => s.events.some((e) => !e.cancelled) || s.importJobs.some((j) => j.accepted));
   const activationReady = activationOverride || storeActivationReady;
   const subscribe = useStore((s) => s.subscribe);
+  const applyStoreEntitlement = useStore((s) => s.applyStoreEntitlement);
   const cancelSubscription = useStore((s) => s.cancelSubscription);
+  const changeInterval = useStore((s) => s.changeInterval);
   const [picked, setPicked] = useState<Tier>(highlight && highlight !== "free" ? highlight : "plus");
   // Default to yearly — the discounted per-month framing lifts annual take-rate,
   // and annual lock-in is the single biggest fix for student-semester churn.
@@ -87,6 +89,11 @@ export default function Paywall({
     }
     if (buying) return;
     setBillMsg("");
+    if (trialBlocked) {
+      setBillMsg(t("billing.trialActivation"));
+      haptics.warning();
+      return;
+    }
     const mode = billingMode();
     if (mode === "simulated") {
       subscribe(picked, interval);
@@ -98,7 +105,8 @@ export default function Paywall({
     try {
       const res = await purchaseTier(picked as "plus" | "pro", interval);
       if (res.tier && res.tier !== "free") {
-        subscribe(res.tier as "plus" | "pro", interval); // reflect the store entitlement locally
+        if (res.entitlement) applyStoreEntitlement(res.entitlement);
+        else subscribe(res.tier as "plus" | "pro", interval); // fallback for non-store purchase providers
         haptics.success();
         onClose();
       } else if (res.cancelled) {
@@ -117,8 +125,8 @@ export default function Paywall({
   const restore = async () => {
     setBillMsg("");
     const restored = await restorePurchases();
-    if (restored && restored !== "free") {
-      subscribe(restored as "plus" | "pro", interval);
+    if (restored && restored.tier !== "free") {
+      applyStoreEntitlement(restored);
       haptics.success();
       onClose();
     } else {
@@ -126,6 +134,7 @@ export default function Paywall({
     }
   };
 
+  const trialBlocked = tier === "free" && picked !== "free" && !activationReady;
   const storePriceFor = (key: Tier, iv: BillingInterval = interval) =>
     key === "free" ? null : storePrices?.[key as "plus" | "pro"]?.[iv];
   const fullPriceFor = (key: Tier, iv: BillingInterval = interval) =>
@@ -151,6 +160,20 @@ export default function Paywall({
         </div>
         <p className="text-[14px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("paywall.sub")}</p>
       </div>
+
+      {/* Proactive annual-upgrade nudge for active monthly subscribers — lifts LTV and cuts
+          churn (annual retains far better than monthly). One tap switches the plan. */}
+      {subscription?.status === "active" && subscription.interval === "monthly" && yearlySavingsPct(subscription.tier) > 0 && (
+        <Tap haptic="medium" onClick={() => { changeInterval("yearly"); haptics.success(); onClose(); }}
+          className="w-full flex items-center gap-3 rounded-2xl p-3.5 mb-4 text-left"
+          style={{ background: "var(--grad)", color: "#fff" }}>
+          <Star size={18} fill="white" className="shrink-0" />
+          <div className="flex-1 min-w-0">
+            <div className="text-[14px] font-bold">{t("billing.annualNudge", { pct: yearlySavingsPct(subscription.tier) })}</div>
+            <div className="text-[12px] opacity-90">{t("billing.annualNudgeCta")}</div>
+          </div>
+        </Tap>
+      )}
 
       {/* monthly / yearly toggle */}
       <div className="flex gap-2 p-1 rounded-2xl mb-4" style={{ background: "var(--fill)" }}>
@@ -240,14 +263,14 @@ export default function Paywall({
             <span className="inline-flex items-center gap-2 min-w-0">
               <Check size={16} />
               <span className="truncate">
-                {`${t("billing.startTrial")} · ${t("billing.afterTrial", { price: subscribePrice })}`}
+                {trialBlocked ? t("billing.trialBlockedCta") : `${t("billing.startTrial")} · ${t("billing.afterTrial", { price: subscribePrice })}`}
               </span>
             </span>
           </PrimaryButton>
         )}
         {billMsg && <p className="text-center text-[11.5px] mt-2" style={{ color: "var(--accent-soft)" }}>{billMsg}</p>}
         <p className="text-center text-[11.5px] mt-2" style={{ color: "var(--text-dim)" }}>
-          {t("billing.trialDisclosure", { date: trialRenews, price: subscribePrice })}
+          {trialBlocked ? t("billing.trialActivation") : t("billing.trialDisclosure", { date: trialRenews, price: subscribePrice })}
         </p>
         {tier === "free" && (
           <Tap haptic="light" onClick={onClose} className="w-full text-center text-[13px] font-semibold mt-3" style={{ color: "var(--text-dim)" }}>
@@ -268,6 +291,21 @@ export default function Paywall({
     </Sheet>
     <Sheet open={cancelOpen} onClose={() => setCancelOpen(false)} title={t("billing.cancelConfirmTitle")}>
         <div className="space-y-4 pb-2">
+          {/* Save offer: a monthly subscriber about to cancel is offered the cheaper yearly
+              plan instead — recovers voluntary churn using existing billing capability. */}
+          {subscription?.interval === "monthly" && yearlySavingsPct(subscription.tier) > 0 && (
+            <div className="rounded-2xl p-3.5" style={{ background: "color-mix(in srgb, var(--accent) 12%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 35%, transparent)" }}>
+              <div className="text-[14px] font-bold">{t("billing.saveOfferTitle")}</div>
+              <div className="text-[12.5px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>
+                {t("billing.saveOfferBody", { pct: yearlySavingsPct(subscription.tier) })}
+              </div>
+              <div className="mt-3">
+                <PrimaryButton onClick={() => { changeInterval("yearly"); setCancelOpen(false); haptics.success(); onClose(); }}>
+                  {t("billing.saveOfferCta", { pct: yearlySavingsPct(subscription.tier) })}
+                </PrimaryButton>
+              </div>
+            </div>
+          )}
           <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("billing.cancelConfirmBody")}</p>
           <label className="block">
             <div className="text-xs font-semibold mb-2 uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("billing.cancelReason")}</div>

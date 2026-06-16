@@ -32,6 +32,7 @@ const resetGradleTargets = [
 ];
 
 const scanRoots = [
+  { rel: "ios/App", recursive: false },
   { rel: "ios/App/App", recursive: false },
   { rel: "ios/App/App/public", recursive: true },
   { rel: "android/app/src/main/assets/public", recursive: true },

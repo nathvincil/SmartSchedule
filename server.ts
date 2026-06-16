@@ -95,7 +95,7 @@ function aiClient(): PlanningProviderClient {
 
 const app = express();
 app.disable("x-powered-by");
-app.set("trust proxy", true); // Cloud Run terminates TLS; real client IP is in X-Forwarded-For
+app.set("trust proxy", 1); // Cloud Run terminates TLS behind one trusted proxy hop.
 
 // ── CORS: allow the native app shells + local dev origins only (browsers).
 // Native fetches send no Origin (or a capacitor:// scheme) — those are allowed.
@@ -147,7 +147,7 @@ const FEEDBACK_ADMIN_KEY = process.env.FEEDBACK_ADMIN_KEY || process.env.ADMIN_V
 const ALLOW_UNAUTHENTICATED_API = process.env.ALLOW_UNAUTHENTICATED_API === "1";
 const TRUST_CLIENT_INSTALL_ID = process.env.TRUST_CLIENT_INSTALL_ID === "1";
 const SERVER_TIER_OVERRIDE_KEY = process.env.SERVER_TIER_OVERRIDE_KEY || "";
-const PUBLIC_API_PATHS = new Set(["/api/health", "/api/billing/checkout"]);
+const PUBLIC_API_PATHS = new Set(["/api/health"]);
 if (!APP_KEY && !ALLOW_UNAUTHENTICATED_API) console.error("[security] APP_API_KEY not set — protected API routes will fail closed");
 if (!APP_KEY && ALLOW_UNAUTHENTICATED_API) console.warn("[security] ALLOW_UNAUTHENTICATED_API=1 — protected API routes are open for local/dev only");
 if (!FEEDBACK_ADMIN_KEY) console.warn("[feedback] FEEDBACK_ADMIN_KEY not set — admin feedback inbox disabled");
@@ -176,7 +176,7 @@ function rateLimit(opts: { windowMs: number; max: number }) {
     }
   }, opts.windowMs).unref();
   return (req: any, res: any, next: any) => {
-    const id = req.ip || req.get("x-forwarded-for") || "unknown";
+    const id = requestIp(req);
     const now = Date.now();
     const arr = (hits.get(id) || []).filter((t) => now - t < opts.windowMs);
     if (arr.length >= opts.max) {

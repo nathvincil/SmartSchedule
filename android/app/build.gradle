@@ -40,46 +40,34 @@ android {
     }
 }
 
+def numberedConflictPatternsFor(List<String> extensions) {
+    def patterns = []
+    (2..9).each { n ->
+        extensions.each { ext ->
+            patterns << "**/* ${n}.${ext}"
+        }
+    }
+    return patterns
+}
+
+def invalidResourcePatterns = numberedConflictPatternsFor(["xml", "png", "webp", "jpg", "jpeg"])
+def invalidAssetPatterns = numberedConflictPatternsFor(["json", "html", "js", "css", "svg", "png"])
+
 // iCloud can create "config 2.xml" / "index 2.html" conflict files while
 // Capacitor syncs. Android treats those as real resources/assets, so remove
-// them before Gradle packages the app.
+// them before Gradle packages the app, including stale copies inside build
+// intermediates from earlier failed runs.
 tasks.register("cleanInvalidResources") {
     doLast {
         delete fileTree("src/main/res").matching {
-            include "**/* 2.xml"
-            include "**/* 3.xml"
-            include "**/* 4.xml"
-            include "**/* 5.xml"
-            include "**/* 2.png"
-            include "**/* 3.png"
-            include "**/* 4.png"
-            include "**/* 5.png"
+            include invalidResourcePatterns
         }
         delete fileTree("src/main/assets").matching {
-            include "**/* 2.json"
-            include "**/* 3.json"
-            include "**/* 4.json"
-            include "**/* 5.json"
-            include "**/* 2.html"
-            include "**/* 3.html"
-            include "**/* 4.html"
-            include "**/* 5.html"
-            include "**/* 2.js"
-            include "**/* 3.js"
-            include "**/* 4.js"
-            include "**/* 5.js"
-            include "**/* 2.css"
-            include "**/* 3.css"
-            include "**/* 4.css"
-            include "**/* 5.css"
-            include "**/* 2.svg"
-            include "**/* 3.svg"
-            include "**/* 4.svg"
-            include "**/* 5.svg"
-            include "**/* 2.png"
-            include "**/* 3.png"
-            include "**/* 4.png"
-            include "**/* 5.png"
+            include invalidAssetPatterns
+        }
+        delete fileTree(buildDir).matching {
+            include invalidResourcePatterns
+            include invalidAssetPatterns
         }
     }
 }
