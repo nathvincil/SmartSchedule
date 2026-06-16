@@ -10,6 +10,7 @@ import { ALL_ACCENTS, ACCENT_META, TIERS, accentUnlocked, type Accent, type Tier
 import { PrimaryButton, Sheet, Tap, spring } from "../components/ui";
 import Paywall from "../components/Paywall";
 import NotificationSettings from "../components/NotificationSettings";
+import ReferralCard from "../components/ReferralCard";
 import PermissionsSettings from "../components/PermissionsSettings";
 import CalendarSyncSettings from "../components/CalendarSyncSettings";
 import AccountSyncSettings from "../components/AccountSyncSettings";
@@ -130,8 +131,10 @@ export default function SettingsScreen() {
                   {t(subscription.interval === "yearly" ? "billing.billedYearly" : "billing.billedMonthly")}
                 </div>
                 <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>
-                  {subscription.status === "cancelled"
-                    ? t("billing.cancelled")
+                  {subscription.status === "cancelled" && subscription.source === "store"
+                    ? t("billing.cancelsOn", { date: dayjs(subscription.renewsAt).format("MMM D, YYYY") })
+                    : subscription.status === "cancelled"
+                      ? t("billing.cancelled")
                     : t("billing.renews", { date: dayjs(subscription.renewsAt).format("MMM D, YYYY") })}
                 </div>
               </div>
@@ -200,6 +203,9 @@ export default function SettingsScreen() {
           </div>
         </Section>
       )}
+
+      {/* Invite & earn (referral) */}
+      <ReferralCard />
 
       {/* Access / permissions */}
       <PermissionsSettings />
@@ -556,7 +562,14 @@ function DockToggleRow({
   onClick: () => void;
 }) {
   return (
-    <Tap haptic="selection" onClick={onClick} className="w-full flex items-center gap-3 px-3.5 py-3.5 text-left">
+    <Tap
+      haptic="selection"
+      onClick={onClick}
+      role="switch"
+      ariaLabel={label}
+      aria-checked={active}
+      className="w-full flex items-center gap-3 px-3.5 py-3.5 text-left"
+    >
       <span className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0" style={{ background: `color-mix(in srgb, ${color} 22%, transparent)` }}>
         <Icon size={16} color={color} />
       </span>

@@ -447,8 +447,11 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
     }
   }
 
+  // Requests reaching this point already passed the shared app-key gate. Firebase
+  // claims remain the trusted source when present; otherwise use the app's local
+  // tier for quota sizing so store/local subscribers are not throttled as Free.
   const fallback = quotaSubjectForRequest(req);
-  return { tier: "free", subject: fallback.subject, source: fallback.source };
+  return { tier: normalizeServerTier(req.get("x-ss-tier")), subject: fallback.subject, source: fallback.source };
 }
 
 function cleanPortalText(value: unknown, max = 240): string {
@@ -1681,6 +1684,110 @@ app.post("/api/promo", express.json(), async (req, res) => {
   }
 });
 
+// ───────────────────────────────────────── Referral program
+// Each install has a stable shareable code. A friend who redeems it gets REFERRAL_REDEEMER_DAYS
+// of Pro; the referrer earns REFERRAL_REFERRER_DAYS (claimed on their next /status read).
+// Firestore-backed when available, with an in-memory fallback so dev/single-instance works.
+const REFERRAL_REDEEMER_DAYS = 14;
+const REFERRAL_REFERRER_DAYS = 14;
+const REFERRAL_CODE_MAX_USES = 50; // anti-abuse cap per code
+// In-memory fallback stores (per-instance; Firestore is authoritative when configured).
+const memReferralCodes = new Map<string, string>();        // code → ownerHash
+const memReferralRedeemed = new Map<string, string>();     // redeemerHash → code
+const memReferralPending = new Map<string, number>();      // ownerHash → pending days
+const memReferralCount = new Map<string, number>();        // code → uses
+
+function referralInstallHash(req: Request): string {
+  return hashId((req.get("x-ss-install") || req.ip || req.get("x-forwarded-for") || "unknown").slice(0, 160));
+}
+function cleanReferralCode(raw: unknown): string {
+  return String(raw || "").trim().toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 24);
+}
+
+app.post("/api/referral/register", express.json(), async (req, res) => {
+  const code = cleanReferralCode(req.body?.code);
+  if (!code) return res.status(400).json({ ok: false });
+  const owner = referralInstallHash(req);
+  const fs = quotaStore();
+  if (!fs) {
+    if (!memReferralCodes.has(code)) memReferralCodes.set(code, owner); // first writer wins (no hijack)
+    return res.json({ ok: true });
+  }
+  try {
+    const ref = fs.collection("referral_codes").doc(code);
+    await fs.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) tx.set(ref, { owner, createdAt: FieldValue.serverTimestamp() });
+    });
+    return res.json({ ok: true });
+  } catch {
+    return res.json({ ok: true }); // registration is best-effort
+  }
+});
+
+app.post("/api/referral/redeem", express.json(), async (req, res) => {
+  const code = cleanReferralCode(req.body?.code);
+  const redeemer = referralInstallHash(req);
+  if (!code) return res.status(400).json({ ok: false, message: "Enter a code." });
+  const fs = quotaStore();
+  if (!fs) {
+    const owner = memReferralCodes.get(code);
+    if (!owner) return res.status(400).json({ ok: false, message: "That code isn't valid." });
+    if (owner === redeemer) return res.status(400).json({ ok: false, message: "You can't redeem your own code." });
+    if (memReferralRedeemed.has(redeemer)) return res.status(400).json({ ok: false, message: "You've already used a referral code." });
+    if ((memReferralCount.get(code) || 0) >= REFERRAL_CODE_MAX_USES) return res.status(429).json({ ok: false, message: "This code has reached its limit." });
+    memReferralRedeemed.set(redeemer, code);
+    memReferralCount.set(code, (memReferralCount.get(code) || 0) + 1);
+    memReferralPending.set(owner, (memReferralPending.get(owner) || 0) + REFERRAL_REFERRER_DAYS);
+    return res.json({ ok: true, days: REFERRAL_REDEEMER_DAYS });
+  }
+  try {
+    const result = await fs.runTransaction(async (tx) => {
+      const codeSnap = await tx.get(fs.collection("referral_codes").doc(code));
+      if (!codeSnap.exists) return { ok: false as const, status: 400, message: "That code isn't valid." };
+      const owner = String((codeSnap.data() as any)?.owner || "");
+      if (!owner || owner === redeemer) return { ok: false as const, status: 400, message: "You can't redeem your own code." };
+      const redeemedRef = fs.collection("referral_redemptions").doc(redeemer);
+      if ((await tx.get(redeemedRef)).exists) return { ok: false as const, status: 400, message: "You've already used a referral code." };
+      const uses = Number((codeSnap.data() as any)?.uses) || 0;
+      if (uses >= REFERRAL_CODE_MAX_USES) return { ok: false as const, status: 429, message: "This code has reached its limit." };
+      tx.set(redeemedRef, { code, ts: FieldValue.serverTimestamp() });
+      tx.set(codeSnap.ref, { uses: uses + 1 }, { merge: true });
+      tx.set(fs.collection("referral_pending").doc(owner), { days: FieldValue.increment(REFERRAL_REFERRER_DAYS) }, { merge: true });
+      return { ok: true as const };
+    });
+    if (!result.ok) return res.status(result.status).json({ ok: false, message: result.message });
+    return res.json({ ok: true, days: REFERRAL_REDEEMER_DAYS });
+  } catch (e: any) {
+    console.error("[referral] redeem error:", e?.message || e);
+    return res.status(500).json({ ok: false, message: "Couldn't redeem right now." });
+  }
+});
+
+app.get("/api/referral/status", async (req, res) => {
+  const install = referralInstallHash(req);
+  const fs = quotaStore();
+  if (!fs) {
+    const pending = memReferralPending.get(install) || 0;
+    memReferralPending.set(install, 0); // deliver-once
+    let referredCount = 0;
+    for (const c of memReferralCodes) if (c[1] === install) referredCount += memReferralCount.get(c[0]) || 0;
+    return res.json({ code: "", referredCount, pendingDays: pending });
+  }
+  try {
+    const pending = await fs.runTransaction(async (tx) => {
+      const ref = fs.collection("referral_pending").doc(install);
+      const snap = await tx.get(ref);
+      const days = snap.exists ? Number((snap.data() as any)?.days) || 0 : 0;
+      if (days > 0) tx.set(ref, { days: 0 }, { merge: true }); // deliver-once
+      return days;
+    });
+    return res.json({ code: "", referredCount: 0, pendingDays: pending });
+  } catch {
+    return res.json({ code: "", referredCount: 0, pendingDays: 0 });
+  }
+});
+
 // ───────────────────────────────────────── Web subscriptions (Square)
 // Mobile uses RevenueCat (App Store / Play Billing). The WEB build can sell
 // subscriptions via Square. The public landing page routes people to the app
@@ -1778,7 +1885,7 @@ app.post("/api/syllabus", upload.single("file"), async (req, res) => {
     }
     const instruction = `You are a syllabus intelligence engine for a student planner. Today is ${todayISO}.${courseHint ? `\nThis syllabus is for the course: ${courseHint}.` : ""}
 Read the ${req.file ? "document/image" : "text"} and extract a structured, app-ready breakdown of the course:
-- items: every dated or scheduled thing a student must act on — assignment/project DEADLINES, EXAMS, QUIZZES, recurring LECTURE/LAB/TUTORIAL meeting times (set recurrence "weekly"), OFFICE HOURS, READINGS with due dates, weekly TOPICS, and GRADING weights.
+- items: every dated or scheduled thing a student must act on — assignment/project DEADLINES, EXAMS, QUIZZES, recurring LECTURE/LAB meeting times (class/tutorial/seminar meetings should be type "lecture" with recurrence "weekly"), OFFICE HOURS, READINGS with due dates, weekly TOPICS, and GRADING weights.
   • Classify each into "type". Resolve relative dates ("week 3", "next Friday") against today; if a year is missing pick the nearest sensible future date. Use 24h HH:mm for times. Put grade weights into "weight". Keep titles short and free of dates.
 - context: course code/name, instructor, default room, term, a recommended weekly self-study hours number, a one-line grading summary, and a 1-2 sentence summary of what matters most.
 Be thorough but do not invent dates you cannot infer. Return ONLY JSON matching the schema.${text ? `\n\nSYLLABUS TEXT:\n${text}` : ""}`;

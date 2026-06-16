@@ -40,7 +40,7 @@ import type { StoreEntitlement } from "./billing";
 import type { RetentionProgress } from "./retention";
 
 const MAX_IMPORT_JOBS = 12;
-const IMPORT_STALE_MS = 12 * 60 * 60 * 1000;
+const IMPORT_STALE_MS = 5 * 60 * 1000;
 const MAX_CHAT_MESSAGES = 60; // assistant thread cap (well beyond "last 5 exchanges")
 const EXPENSE_CATEGORIES = new Set(["food", "groceries", "coffee", "transport", "housing", "bills", "subscription", "shopping", "entertainment", "health", "school", "fun", "other"]);
 const INCOME_CATEGORIES = new Set(["wage", "tips", "bonus", "commission", "refund", "sale", "gift", "other"]);
@@ -234,10 +234,11 @@ interface State {
   deleteUserGoal: (id: string) => void;
   contributeToGoal: (id: string, amount: number) => void;
   setTier: (t: Tier) => void;
-  /** Review/promo access grant — unlocks all features (and admin powers) for a window.
-   *  Reverts to the prior tier on expiry. */
-  promo: { until: number; priorTier: Tier } | null;
-  applyPromoGrant: (days: number) => void;
+  /** Review/promo access grant — unlocks all features for a window, reverting on expiry.
+   *  `kind` distinguishes the review code (which also confers admin powers) from a referral
+   *  reward (Pro features only, NEVER admin). Absent kind = review, preserving old behavior. */
+  promo: { until: number; priorTier: Tier; kind?: "review" | "referral" } | null;
+  applyPromoGrant: (days: number, kind?: "review" | "referral") => void;
   applyStoreEntitlement: (entitlement: StoreEntitlement) => void;
   subscribe: (tier: "plus" | "pro", interval: BillingInterval) => void;
   changeInterval: (interval: BillingInterval) => void;
@@ -326,7 +327,7 @@ function tierFromPersistedAccess(p: Partial<State>, _fallback: Tier): Tier {
   const now = Date.now();
   if (p.promo && typeof p.promo.until === "number" && now < p.promo.until) return "pro";
   const sub = p.subscription;
-  if (sub?.status === "active" && sub.renewsAt > now) return normalizeTier(sub.tier);
+  if ((sub?.status === "active" || sub?.status === "cancelled") && sub.renewsAt > now) return normalizeTier(sub.tier);
   return "free";
 }
 
@@ -830,13 +831,13 @@ export const useStore = create<State>()(
             ...tierStatePatch(t, s),
           };
         }),
-      applyPromoGrant: (days) =>
+      applyPromoGrant: (days, kind = "review") =>
         set((s) => {
           const until = Date.now() + Math.max(1, days) * 86_400_000;
           // Remember the tier to fall back to, unless we're already on an active grant.
           const priorTier = s.promo ? s.promo.priorTier : s.tier;
           return {
-            promo: { until, priorTier },
+            promo: { until, priorTier, kind },
             tier: "pro",
             subscription: { tier: "pro", interval: s.subscription?.interval || "monthly", startedAt: Date.now(), renewsAt: until, status: "active", source: "promo" },
             ...tierStatePatch("pro", s),
@@ -870,9 +871,10 @@ export const useStore = create<State>()(
             ? entitlement.renewsAt
             : existingStoreSub?.renewsAt && existingStoreSub.renewsAt > now ? existingStoreSub.renewsAt : fallbackRenewsAt;
           const effectiveTier = promoActive ? "pro" : entitlement.tier;
+          const status = entitlement.willRenew === false ? "cancelled" : "active";
           return {
             tier: effectiveTier,
-            subscription: { tier: entitlement.tier, interval, startedAt, renewsAt, status: "active", source: "store" },
+            subscription: { tier: entitlement.tier, interval, startedAt, renewsAt, status, source: "store", cancelledAt: status === "cancelled" ? existingStoreSub?.cancelledAt || now : undefined },
             ...tierStatePatch(effectiveTier, s),
           };
         }),
@@ -905,7 +907,7 @@ export const useStore = create<State>()(
           // unless a real subscription has since taken over.
           if (s.promo && now > s.promo.until) {
             const promoSub = s.subscription?.source === "promo" ? null : s.subscription;
-            const promoSubActive = !!promoSub && promoSub.status === "active" && promoSub.renewsAt > now;
+            const promoSubActive = !!promoSub && (promoSub.status === "active" || promoSub.status === "cancelled") && promoSub.renewsAt > now;
             const fallback: Tier = promoSubActive ? promoSub.tier : s.promo.priorTier;
             return { promo: null, subscription: promoSubActive ? promoSub : null, tier: fallback, ...tierStatePatch(fallback, s) };
           }

@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useStore } from "../lib/store";
 import { computeWeek } from "../lib/diagnostics";
-import { diagnoseWeek, getRecommendations, askAssistant, isQuotaError, plannerEventSummary, plannerSyncContext } from "../lib/ai";
+import { diagnoseWeek, getRecommendations, askAssistant, compactPlannerEventContext, isQuotaError, plannerSyncContext } from "../lib/ai";
 import { suggestStops, type StopSuggestion } from "../lib/stops";
 import type { Diagnosis, DiagnosisInsight, SchedEvent, Recommendation, Expense, ExpenseCategory } from "../lib/types";
 import { CATEGORY_META, categoryMeta } from "../lib/theme";
@@ -102,7 +102,7 @@ function writeAiCache<T>(key: string, value: T) {
   }
 }
 
-export default function HomeScreen({ onNavigate, openDay }: { onNavigate?: (t: any) => void; insights?: boolean; openDay?: { date: string; n: number } | null }) {
+export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, openCheckin }: { onNavigate?: (t: any) => void; insights?: boolean; openDay?: { date: string; n: number } | null; openWeeklyReview?: number; openCheckin?: number }) {
   const t = useT();
   const events = useStore((s) => s.events);
   const expenses = useStore((s) => s.expenses);
@@ -117,6 +117,7 @@ export default function HomeScreen({ onNavigate, openDay }: { onNavigate?: (t: a
   const calendarSync = useStore((s) => s.calendarSync);
   const setNotifPrefs = useStore((s) => s.setNotifPrefs);
   const reminderPromptDismissed = useStore((s) => !!s.featurePrompts?.["smart-reminders-after-value"]);
+  const ahaPaywallSeen = useStore((s) => !!s.featurePrompts?.["aha-paywall"]);
   const dismissFeaturePrompt = useStore((s) => s.dismissFeaturePrompt);
   const markRetentionAction = useStore((s) => s.markRetentionAction);
   const dismissRetentionAction = useStore((s) => s.dismissRetentionAction);
@@ -156,6 +157,19 @@ export default function HomeScreen({ onNavigate, openDay }: { onNavigate?: (t: a
     if (openDay?.date) setDayDetail(openDay.date);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openDay?.n]);
+
+  // Aha-moment paywall: a free user just accepted their first import — peak perceived value, so
+  // surface the upgrade exactly once. Gated by a feature-prompt flag so it never re-fires.
+  useEffect(() => {
+    if (tier !== "free" || ahaPaywallSeen) return;
+    if (!importJobs.some((j) => j.accepted)) return;
+    const id = window.setTimeout(() => {
+      dismissFeaturePrompt("aha-paywall"); // mark shown first, so a re-render can't double-fire
+      setPaywall(true);
+      haptics.impact("light");
+    }, 1400); // let them see the imported week land first
+    return () => window.clearTimeout(id);
+  }, [tier, ahaPaywallSeen, importJobs, dismissFeaturePrompt]);
 
   const focusDay = useMemo(() => dayjs().add(view === "today" ? periodOffset : 0, "day"), [view, periodOffset]);
   const weekAnchor = useMemo(() => dayjs().add(view === "week" ? periodOffset : 0, "week").startOf("week"), [view, periodOffset]);
@@ -387,6 +401,29 @@ export default function HomeScreen({ onNavigate, openDay }: { onNavigate?: (t: a
     window.addEventListener("fasti-retention-action", handler);
     return () => window.removeEventListener("fasti-retention-action", handler);
   }, [setRetentionLaunchAction]);
+
+  useEffect(() => {
+    const handler = () => {
+      setView("week");
+      setPeriodOffset(0);
+    };
+    window.addEventListener("fasti-open-weekly-review", handler);
+    return () => window.removeEventListener("fasti-open-weekly-review", handler);
+  }, []);
+
+  useEffect(() => {
+    if (!openWeeklyReview) return;
+    setView("week");
+    setPeriodOffset(0);
+  }, [openWeeklyReview]);
+
+  useEffect(() => {
+    if (!openCheckin) return;
+    setView("today");
+    setPeriodOffset(0);
+    const id = window.setTimeout(() => window.dispatchEvent(new CustomEvent("fasti-open-checkin-sheet")), 60);
+    return () => window.clearTimeout(id);
+  }, [openCheckin]);
 
   const runRetentionActionRef = useRef(runRetentionAction) as MutableRefObject<typeof runRetentionAction>;
   runRetentionActionRef.current = runRetentionAction;
@@ -1290,6 +1327,7 @@ function CommentsSection() {
   const comments = useStore((s) => s.comments);
   const addComment = useStore((s) => s.addComment);
   const deleteComment = useStore((s) => s.deleteComment);
+  const importJobs = useStore((s) => s.importJobs);
   const bumpAiAsks = useStore((s) => s.bumpAiAsks);
   const freshUsage = useStore((s) => s.freshUsage);
   const tier = useStore((s) => s.tier);
@@ -1299,7 +1337,8 @@ function CommentsSection() {
   const language = useStore((s) => s.language);
   const calendarSync = useStore((s) => s.calendarSync);
   const metrics = useMemo(() => computeWeek(events, goals, investmentProfile), [events, goals, investmentProfile]);
-  const aiLimit = TIERS[tier].limits.aiAsksPerMonth;
+  const limits = TIERS[tier].limits;
+  const aiLimit = limits.aiAsksPerMonth;
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [paywall, setPaywall] = useState(false);
@@ -1313,7 +1352,21 @@ function CommentsSection() {
       const recent = comments.slice(0, 3).map((c) => `${c.author}: ${c.text}`).join("\n");
       const res = await askAssistant(
         `My recent notes:\n${recent || "(none)"}\nGive ONE short, warm, specific comment about my week. 1-2 sentences.`,
-        { today: todayISO(), goals, metrics, events: events.slice(0, 60).map(plannerEventSummary), ...plannerSyncContext(events, calendarSync) },
+        {
+          today: todayISO(),
+          goals,
+          metrics,
+          events: compactPlannerEventContext(events, { today: todayISO(), max: 80 }),
+          plannerState: {
+            activeImports: importJobs
+              .filter((job) => job.status === "uploading")
+              .slice(0, 4)
+              .map((job) => ({ id: job.id, label: job.label, category: job.category, createdAt: job.createdAt })),
+            capabilities: { tier, allowEdits: !!limits.aiEdits },
+            contextWindow: "nearest active schedule items around today, not oldest saved history",
+          },
+          ...plannerSyncContext(events, calendarSync),
+        },
         [],
         language,
       );
