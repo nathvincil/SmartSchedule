@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { AlertCircle, Bell, BellRing, Briefcase, CalendarDays, Check, Clipboard, Clock, Cloud, CloudSun, ExternalLink, FileCheck2, FileText, GraduationCap, ListChecks, MapPinned, Navigation, Route, ScanLine, ShieldCheck, Sparkles, Upload, WalletCards, Zap } from "lucide-react";
-import dayjs from "dayjs";
+import { Activity, AlertCircle, Bell, BellRing, Briefcase, CalendarDays, Check, CheckCircle2, Clipboard, Clock, Cloud, CloudSun, ExternalLink, FileCheck2, FileText, GraduationCap, ListChecks, MapPinned, Navigation, Route, ScanLine, ShieldCheck, Upload, WalletCards } from "lucide-react";
 import { useStore } from "../lib/store";
 import { LIFE_AREAS } from "../lib/theme";
 import type { Category, Persona, Recurrence, UserProfile } from "../lib/types";
@@ -11,9 +10,11 @@ import { sanitizeEventDraft } from "../lib/eventSanitize";
 import { haptics } from "../lib/haptics";
 import { notifPermission } from "../lib/notify";
 import { useT } from "../lib/useT";
-import { PrimaryButton, Spinner, Tap, spring } from "../components/ui";
+import { PrimaryButton, Sheet, Spinner, Tap, spring } from "../components/ui";
 import { TIERS } from "../lib/tiers";
 import Paywall from "../components/Paywall";
+import { firebaseReady } from "../lib/firebase";
+import { pullCloudState, signInWithApple, signInWithGoogle } from "../lib/cloudSync";
 
 // Named step indices — a calm Apple-style arc. The import is placed EARLY (right after
 // the first two value beats) on purpose: the read runs in the background while the user
@@ -27,10 +28,12 @@ const STEP = {
   import: 3,
   storyAhead: 4,
   role: 5,
-  permission: 6,
-  ready: 7,
+  areas: 6,
+  features: 7,
+  permission: 8,
+  ready: 9,
 } as const;
-const STEPS = 8;
+const STEPS = 10;
 
 const ROLES = [
   { key: "student", emoji: "🎓", labelKey: "onboard.role.student" },
@@ -169,7 +172,7 @@ function recommendedFeatures(role: Persona, challenge: Challenge, areas: Categor
       title: "Weekly pulse",
       sub: "Spot packed days, tight transitions, and missing prep before they hit.",
       slogan: "A cleaner week starts before the week gets loud.",
-      icon: Zap,
+      icon: Activity,
       demo: "pulse",
       score: 3 + (challenge === "balance" || challenge === "time" ? 4 : 0),
     },
@@ -232,7 +235,7 @@ export default function Onboarding({
   const [challenge, setChallenge] = useState<Challenge>("balance");
   const [sleep, setSleep] = useState(7.5);
   const [wage, setWage] = useState(17.5);
-  const [study, setStudy] = useState(20);
+  const [study, setStudy] = useState(5);
   const [importChoice, setImportChoice] = useState<ImportChoice | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
@@ -242,8 +245,39 @@ export default function Onboarding({
   const [birthday, setBirthday] = useState("");
   const [region, setRegion] = useState(defaultRegion);
   const [trialOpen, setTrialOpen] = useState(false);
-  const [trialActivationReady, setTrialActivationReady] = useState(false);
   const [notifChoice, setNotifChoice] = useState<"idle" | "asking" | "on" | "skipped">("idle");
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authBusy, setAuthBusy] = useState<null | "apple" | "google">(null);
+  const [authMsg, setAuthMsg] = useState("");
+
+  // Let returning users sign in up front and restore their account instead of
+  // re-doing onboarding. If the cloud copy was already onboarded, pulling it flips
+  // `onboarded` true and App swaps straight into the app — no further steps needed.
+  const signInExisting = async (provider: "apple" | "google") => {
+    if (authBusy) return;
+    setAuthBusy(provider);
+    setAuthMsg("");
+    haptics.impact("medium");
+    try {
+      const user = provider === "apple" ? await signInWithApple() : await signInWithGoogle();
+      const pulled = await pullCloudState(user);
+      haptics.success();
+      if (pulled && useStore.getState().onboarded) {
+        // Remote data restored and already onboarded — App unmounts onboarding for us.
+        setAuthOpen(false);
+        return;
+      }
+      // Signed in, but nothing to restore yet (new account). Keep going — their setup
+      // now syncs to this account automatically.
+      setAuthMsg(t("onboard.auth.noData"));
+      setAuthBusy(null);
+    } catch (err) {
+      console.error("[onboarding] sign-in failed", err);
+      haptics.error();
+      setAuthMsg(t("onboard.auth.failed"));
+      setAuthBusy(null);
+    }
+  };
 
   const enableNotifications = async () => {
     if (notifChoice === "asking") return;
@@ -269,7 +303,6 @@ export default function Onboarding({
   const activeEventLimit = TIERS[tier].limits.activeEvents;
   const activeEventRoom = activeEventLimit >= 0 ? Math.max(0, activeEventLimit - activeEventCount) : Infinity;
   const selectedOverCap = activeEventLimit >= 0 && selectedCount > activeEventRoom;
-  const firstImportCanActivate = firstImportJob?.status === "ready" && selectedCount > 0 && !selectedOverCap;
 
   const goals = useMemo(() => ({ sleepTarget: sleep, wage, studyTarget: study }), [sleep, wage, study]);
   const featurePicks = useMemo(() => recommendedFeatures(role, challenge, areas), [role, challenge, areas]);
@@ -388,16 +421,15 @@ export default function Onboarding({
 
   const finishOnboarding = () => {
     enterApp();
+    import("../lib/review").then((m) => m.noteOnboardingCompleteForReview()).catch(() => {});
     window.setTimeout(() => tryApplyFirstImport(), 0);
   };
 
   const startTrialOffer = () => {
-    // Apply any import the user just confirmed, but don't BLOCK the trial offer on
-    // having one — every user should be able to reach the Paywall and pick a plan,
-    // independent of whether they uploaded a schedule. The "Start free" link below
-    // is the explicit opt-out into the Free tier.
-    const activated = tryApplyFirstImport();
-    setTrialActivationReady(activated);
+    // Apply any import the user just confirmed, but never BLOCK the paywall on having
+    // one — every user can reach the Paywall and pick a plan whether or not they
+    // uploaded a schedule. The "Start free" link below is the explicit Free opt-out.
+    tryApplyFirstImport();
     setTrialOpen(true);
   };
 
@@ -463,7 +495,7 @@ export default function Onboarding({
       className="relative flex flex-col px-6 overflow-y-auto overflow-x-hidden no-scrollbar"
       style={{ height: "100dvh", paddingTop: "calc(var(--safe-top) + 36px)", paddingBottom: "calc(var(--safe-bottom) + 20px)" }}
     >
-      <MagicBackdrop step={step} active={!!firstImportJob} />
+      <ScheduleBackdrop step={step} active={!!firstImportJob} />
       <div
         className="relative z-10 flex gap-2 mb-10"
         role="progressbar"
@@ -485,7 +517,7 @@ export default function Onboarding({
 
       {/* Quiet reassurance that the background read is progressing while the user keeps
           moving through the post-import steps — never a blocking spinner. */}
-      {firstImportJob && (step === STEP.storyAhead || step === STEP.role) && (
+      {firstImportJob && (step === STEP.storyAhead || step === STEP.role || step === STEP.areas || step === STEP.features) && (
         <div className="relative z-10 -mt-7 mb-7">
           <ImportStatusMini jobStatus={firstImportJob.status} />
         </div>
@@ -565,6 +597,48 @@ export default function Onboarding({
             <div className="mt-6 space-y-3">
               {ROLES.map((r, i) => (
                 <ChoiceCard key={r.key} emoji={r.emoji} label={t(r.labelKey)} active={role === r.key} delay={i * 0.04} onClick={() => applyRole(r.key)} />
+              ))}
+            </div>
+          </Step>
+        )}
+
+        {step === STEP.areas && (
+          <Step key="areas">
+            <Headline title="What should Fasti keep an eye on?" sub="Pick the parts of life worth planning. These become your color-coded areas — add or drop any later." />
+            <div className="mt-6 grid grid-cols-2 gap-2.5">
+              {LIFE_AREAS.map((a, i) => {
+                const active = areas.includes(a.key);
+                return (
+                  <motion.div key={a.key} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: i * 0.03 }}>
+                    <Tap
+                      haptic="selection"
+                      onClick={() => toggleArea(a.key)}
+                      ariaPressed={active}
+                      className="w-full flex items-center gap-2.5 p-3.5 rounded-2xl text-left"
+                      style={{
+                        background: active ? "color-mix(in srgb, var(--accent) 13%, transparent)" : "var(--card)",
+                        border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}`,
+                      }}
+                    >
+                      <span className="text-[20px] leading-none shrink-0">{a.emoji}</span>
+                      <span className="flex-1 min-w-0 text-[13.5px] font-bold leading-tight">{a.label}</span>
+                      <span className="w-5 h-5 rounded-full flex items-center justify-center shrink-0" style={{ background: active ? "var(--grad)" : "var(--fill-2)" }}>
+                        {active && <Check size={12} color="#fff" strokeWidth={3} />}
+                      </span>
+                    </Tap>
+                  </motion.div>
+                );
+              })}
+            </div>
+          </Step>
+        )}
+
+        {step === STEP.features && (
+          <Step key="features">
+            <Headline title="Here's what Fasti will do for you." sub="Picked for how you answered — each one is already on, ready the moment your week lands." />
+            <div className="mt-6 space-y-3">
+              {featurePicks.map((feature, i) => (
+                <FeatureCard key={feature.key} feature={feature} delay={i * 0.06} />
               ))}
             </div>
           </Step>
@@ -658,8 +732,8 @@ export default function Onboarding({
           </Step>
         )}
 
-        {step === 7 && (
-          <Step key="7">
+        {step === STEP.ready && (
+          <Step key="ready">
             <Headline
               title={
                 firstImportJob?.status === "ready"
@@ -736,7 +810,7 @@ export default function Onboarding({
                 </div>
               )}
             </div>
-            <TrialOfferCard activated={!!firstImportCanActivate} />
+            <TrialOfferCard />
             <TransparencyCard />
           </Step>
         )}
@@ -763,6 +837,11 @@ export default function Onboarding({
             {step === STEP.welcome ? "Get started" : step === STEP.import ? (importChoice ? "Choose file" : "Pick one above") : t("common.continue")}
           </PrimaryButton>
         )}
+        {step === STEP.welcome && firebaseReady && (
+          <Tap haptic="light" onClick={() => { haptics.selection(); setAuthMsg(""); setAuthOpen(true); }} className="w-full text-center py-3 text-sm mt-1 font-semibold" style={{ color: "var(--text-dim)" }}>
+            {t("onboard.auth.haveAccount")}
+          </Tap>
+        )}
         {step === STEP.import && (
           <Tap haptic="light" onClick={() => setStep(STEP.storyAhead)} className="w-full text-center py-3 text-sm mt-1" style={{ color: "var(--text-dim)" }}>
             Skip for now
@@ -774,8 +853,61 @@ export default function Onboarding({
           </Tap>
         )}
       </div>
-      <Paywall open={trialOpen} onClose={finishAfterTrialOffer} highlight="plus" activationOverride={trialActivationReady} />
+      <AuthSheet
+        open={authOpen}
+        busy={authBusy}
+        msg={authMsg}
+        onApple={() => signInExisting("apple")}
+        onGoogle={() => signInExisting("google")}
+        onClose={() => { if (!authBusy) { setAuthOpen(false); setAuthMsg(""); } }}
+      />
+      <Paywall open={trialOpen} onClose={finishAfterTrialOffer} highlight="plus" />
     </div>
+  );
+}
+
+function AuthSheet({
+  open,
+  busy,
+  msg,
+  onApple,
+  onGoogle,
+  onClose,
+}: {
+  open: boolean;
+  busy: null | "apple" | "google";
+  msg: string;
+  onApple: () => void;
+  onGoogle: () => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  return (
+    <Sheet open={open} onClose={onClose} title={t("onboard.auth.title")}>
+      <p className="text-[13.5px] leading-relaxed mb-5" style={{ color: "var(--text-dim)" }}>{t("onboard.auth.sub")}</p>
+      <div className="space-y-2.5">
+        <Tap
+          haptic="medium"
+          disabled={!!busy}
+          onClick={onApple}
+          className="w-full min-h-[50px] rounded-2xl flex items-center justify-center gap-2 text-[15px] font-bold disabled:opacity-50"
+          style={{ background: "var(--text)", color: "var(--bg)" }}
+        >
+          {busy === "apple" ? <Spinner /> : t("sync.signInApple")}
+        </Tap>
+        <Tap
+          haptic="medium"
+          disabled={!!busy}
+          onClick={onGoogle}
+          className="w-full min-h-[50px] rounded-2xl flex items-center justify-center gap-2 text-[15px] font-bold disabled:opacity-50"
+          style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
+        >
+          {busy === "google" ? <Spinner /> : t("sync.signInGoogle")}
+        </Tap>
+      </div>
+      {msg && <p className="text-center text-[12.5px] mt-4 leading-snug" style={{ color: "var(--accent-soft)" }}>{msg}</p>}
+      <p className="text-center text-[11.5px] mt-4" style={{ color: "var(--text-dim)" }}>{t("onboard.auth.privacy")}</p>
+    </Sheet>
   );
 }
 
@@ -804,8 +936,7 @@ function RegionSelector({ value, onChange }: { value: string; onChange: (value: 
   );
 }
 
-function TrialOfferCard({ activated }: { activated: boolean }) {
-  const renewDate = dayjs().add(7, "day").format("MMM D");
+function TrialOfferCard() {
   return (
     <div className="mt-6 rounded-3xl p-5" style={{ background: "color-mix(in srgb, var(--accent) 10%, var(--card))", border: "1px solid color-mix(in srgb, var(--accent) 34%, transparent)" }}>
       <div className="flex items-start gap-3">
@@ -813,11 +944,9 @@ function TrialOfferCard({ activated }: { activated: boolean }) {
           <ShieldCheck size={20} color="#fff" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-[15px] font-bold">{activated ? "Try Plus free for 7 days" : "Your trial starts after activation"}</span>
+          <span className="block text-[15px] font-bold">Unlock Plus when you're ready</span>
           <span className="block text-[12.5px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>
-            {activated
-              ? `Start after adding your selected schedule. It renews ${renewDate} unless cancelled before then.`
-              : "Add or import one real schedule item first. Your saved data stays visible either way."}
+            Start your free trial any time to unlock more imports, planner help, sync, and money tools. Your saved data stays visible either way.
           </span>
         </span>
       </div>
@@ -904,7 +1033,7 @@ function ImportStatusMini({ jobStatus }: { jobStatus?: "uploading" | "ready" | "
   );
 }
 
-function MagicBackdrop({ step, active }: { step: number; active: boolean }) {
+function ScheduleBackdrop({ step, active }: { step: number; active: boolean }) {
   const chips = [
     { text: "9:00 class", x: "7%", y: "14%", delay: 0 },
     { text: "Pay forecast", x: "58%", y: "20%", delay: 0.4 },
@@ -924,7 +1053,7 @@ function MagicBackdrop({ step, active }: { step: number; active: boolean }) {
           key={chip.text}
           className="absolute rounded-2xl px-3 py-2 text-[11px] font-bold"
           initial={{ opacity: 0, y: 12, rotate: i % 2 ? 4 : -4 }}
-          animate={{ opacity: step >= 1 || i < 2 ? 0.18 : 0.1, y: [0, -8, 0], rotate: i % 2 ? [3, 5, 3] : [-3, -5, -3] }}
+          animate={{ opacity: step >= 1 || i < 2 ? 0.1 : 0.035, y: [0, -8, 0], rotate: i % 2 ? [3, 5, 3] : [-3, -5, -3] }}
           transition={{ opacity: { duration: 0.35 }, y: { repeat: Infinity, duration: 4 + i, delay: chip.delay, ease: "easeInOut" }, rotate: { repeat: Infinity, duration: 5 + i, delay: chip.delay, ease: "easeInOut" } }}
           style={{ left: chip.x, top: chip.y, background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }}
         >
@@ -972,7 +1101,7 @@ function SevenDayLoopPreview({ compact = false }: { compact?: boolean }) {
     { icon: Route, label: "Commute gap" },
     { icon: WalletCards, label: "Pay forecast" },
     { icon: Clock, label: "Evening reset" },
-    { icon: Zap, label: "One-tap fix" },
+    { icon: CheckCircle2, label: "One-tap fix" },
   ];
   return (
     <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.08 }} className={compact ? "mt-5" : "mt-5"}>
@@ -1214,7 +1343,7 @@ function StoryAheadVisual() {
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.39 }}
         className="col-span-2 rounded-2xl p-3 text-left" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
         <div className="flex items-center justify-between mb-2">
-          <span className="text-[10px] font-bold uppercase tracking-wide flex items-center gap-1" style={{ color: "var(--accent-soft)" }}><Zap size={12} /> Week pulse</span>
+          <span className="text-[10px] font-bold uppercase tracking-wide flex items-center gap-1" style={{ color: "var(--accent-soft)" }}><Activity size={12} /> Week pulse</span>
           <span className="text-[10px] font-semibold" style={{ color: "#ffb454" }}>Wed looks heavy</span>
         </div>
         <div className="flex items-end gap-1.5 h-9">
@@ -1235,7 +1364,7 @@ function PermissionStep({ choice, onEnable, onSkip, importing }: { choice: "idle
   const decided = choice === "on" || choice === "skipped";
   const items = [
     { icon: Clock, text: "A nudge before what's next, so nothing slips." },
-    { icon: Zap, text: "A heads-up when a day is filling up too fast." },
+    { icon: Activity, text: "A heads-up when a day is filling up too fast." },
     { icon: CheckCircle2Like, text: "A ping the moment an import is ready to review." },
   ];
   return (

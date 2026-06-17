@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Check, ShieldCheck, Star } from "lucide-react";
-import dayjs from "dayjs";
+import { BadgeCheck, BadgePercent, Check, ShieldCheck } from "lucide-react";
 import { Sheet, PrimaryButton, Tap, spring } from "./ui";
 import { TIERS, type Tier, yearlyPerMonth, yearlySavingsPct } from "../lib/tiers";
 import { useStore } from "../lib/store";
@@ -13,23 +12,21 @@ import type { BillingInterval } from "../lib/types";
 const ORDER: Tier[] = ["plus", "pro"];
 // Shuffling "it's cheaper than…" anchors — reframe the price against trivial daily spends.
 const COMPARISONS = ["paywall.cmpCoffee", "paywall.cmpSnack", "paywall.cmpDrink", "paywall.cmpRide", "paywall.cmpMovie"];
+const TERMS_URL = "https://getfasti.com/terms";
+const PRIVACY_URL = "https://getfasti.com/privacy";
 
 export default function Paywall({
   open,
   onClose,
   highlight,
-  activationOverride = false,
 }: {
   open: boolean;
   onClose: () => void;
   highlight?: Tier;
-  activationOverride?: boolean;
 }) {
   const t = useT();
   const tier = useStore((s) => s.tier);
   const subscription = useStore((s) => s.subscription);
-  const storeActivationReady = useStore((s) => s.events.some((e) => !e.cancelled) || s.importJobs.some((j) => j.accepted));
-  const activationReady = activationOverride || storeActivationReady;
   const subscribe = useStore((s) => s.subscribe);
   const applyStoreEntitlement = useStore((s) => s.applyStoreEntitlement);
   const cancelSubscription = useStore((s) => s.cancelSubscription);
@@ -46,6 +43,8 @@ export default function Paywall({
   const [billMsg, setBillMsg] = useState("");
   const [storePrices, setStorePrices] = useState<StorePlanPrices | null>(null);
   const [cmpIdx, setCmpIdx] = useState(0);
+  const mode = billingMode();
+  const storeManagedSubscription = subscription?.source === "store" || mode === "revenuecat";
 
   // shuffle the price-comparison line while the paywall is open
   useEffect(() => {
@@ -73,13 +72,35 @@ export default function Paywall({
   // On mobile, a store subscription can only be cancelled in the App Store / Play
   // (the app can't do it, and access continues until the period ends). On web /
   // simulated, cancel immediately in-app.
-  const beginCancel = async () => {
-    if (billingMode() === "revenuecat") {
-      await manageSubscription();
+  const openSubscriptionManagement = async () => {
+    setBillMsg("");
+    const opened = await manageSubscription();
+    if (opened) {
       onClose();
+      return true;
+    }
+    setBillMsg(t("billing.failed"));
+    haptics.warning();
+    return false;
+  };
+
+  const beginCancel = async () => {
+    if (storeManagedSubscription) {
+      await openSubscriptionManagement();
       return;
     }
     setCancelOpen(true);
+  };
+
+  const switchToYearly = async () => {
+    if (storeManagedSubscription) {
+      await openSubscriptionManagement();
+      return;
+    }
+    changeInterval("yearly");
+    setCancelOpen(false);
+    haptics.success();
+    onClose();
   };
 
   const activate = async () => {
@@ -89,12 +110,6 @@ export default function Paywall({
     }
     if (buying) return;
     setBillMsg("");
-    if (trialBlocked) {
-      setBillMsg(t("billing.trialActivation"));
-      haptics.warning();
-      return;
-    }
-    const mode = billingMode();
     if (mode === "simulated") {
       subscribe(picked, interval);
       haptics.success();
@@ -125,16 +140,19 @@ export default function Paywall({
   const restore = async () => {
     setBillMsg("");
     const restored = await restorePurchases();
-    if (restored && restored.tier !== "free") {
+    if (restored) {
       applyStoreEntitlement(restored);
-      haptics.success();
-      onClose();
+      if (restored.tier !== "free") {
+        haptics.success();
+        onClose();
+      } else {
+        setBillMsg(t("billing.nothingToRestore"));
+      }
     } else {
       setBillMsg(t("billing.nothingToRestore"));
     }
   };
 
-  const trialBlocked = tier === "free" && picked !== "free" && !activationReady;
   const storePriceFor = (key: Tier, iv: BillingInterval = interval) =>
     key === "free" ? null : storePrices?.[key as "plus" | "pro"]?.[iv];
   const fullPriceFor = (key: Tier, iv: BillingInterval = interval) =>
@@ -142,7 +160,6 @@ export default function Paywall({
   const cardPriceFor = (key: Tier) =>
     interval === "yearly" ? storePriceFor(key, "yearly")?.pricePerMonth || yearlyPerMonth(key) : fullPriceFor(key, "monthly");
   const subscribePrice = `${fullPriceFor(picked)}${interval === "yearly" ? t("paywall.perYear") : t("paywall.perMonth")}`;
-  const trialRenews = dayjs().add(7, "day").format("MMM D, YYYY");
   const confirmCancel = () => {
     cancelSubscription(cancelReason);
     setCancelReason("");
@@ -164,10 +181,10 @@ export default function Paywall({
       {/* Proactive annual-upgrade nudge for active monthly subscribers — lifts LTV and cuts
           churn (annual retains far better than monthly). One tap switches the plan. */}
       {subscription?.status === "active" && subscription.interval === "monthly" && yearlySavingsPct(subscription.tier) > 0 && (
-        <Tap haptic="medium" onClick={() => { changeInterval("yearly"); haptics.success(); onClose(); }}
+        <Tap haptic="medium" onClick={() => { void switchToYearly(); }}
           className="w-full flex items-center gap-3 rounded-2xl p-3.5 mb-4 text-left"
           style={{ background: "var(--grad)", color: "#fff" }}>
-          <Star size={18} fill="white" className="shrink-0" />
+          <BadgePercent size={18} className="shrink-0" />
           <div className="flex-1 min-w-0">
             <div className="text-[14px] font-bold">{t("billing.annualNudge", { pct: yearlySavingsPct(subscription.tier) })}</div>
             <div className="text-[12px] opacity-90">{t("billing.annualNudgeCta")}</div>
@@ -203,7 +220,7 @@ export default function Paywall({
             <motion.div key={key} whileTap={{ scale: 0.98 }}>
               <Tap haptic="selection" onClick={() => setPicked(key)} className="w-full text-left rounded-3xl p-4 relative overflow-hidden block"
                 style={{ background: active ? "color-mix(in srgb, var(--accent) 12%, transparent)" : "var(--fill)", border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}` }}>
-                {popular && <div className="absolute top-3 right-3 text-[10px] font-bold px-2 py-1 rounded-full inline-flex items-center gap-1" style={{ background: "var(--grad)", color: "#fff" }}><Star size={10} fill="white" /> {t("paywall.popular")}</div>}
+                {popular && <div className="absolute top-3 right-3 text-[10px] font-bold px-2 py-1 rounded-full inline-flex items-center gap-1" style={{ background: "var(--grad)", color: "#fff" }}><BadgeCheck size={10} /> {t("paywall.popular")}</div>}
                 <div className="flex items-baseline justify-between pr-24">
                   <div className="flex items-center gap-2">
                     <span className="text-[17px] font-bold">{info.name}</span>
@@ -263,21 +280,30 @@ export default function Paywall({
             <span className="inline-flex items-center gap-2 min-w-0">
               <Check size={16} />
               <span className="truncate">
-                {trialBlocked ? t("billing.trialBlockedCta") : `${t("billing.startTrial")} · ${t("billing.afterTrial", { price: subscribePrice })}`}
+                {t("billing.subscribe", { price: subscribePrice })}
               </span>
             </span>
           </PrimaryButton>
         )}
         {billMsg && <p className="text-center text-[11.5px] mt-2" style={{ color: "var(--accent-soft)" }}>{billMsg}</p>}
         <p className="text-center text-[11.5px] mt-2" style={{ color: "var(--text-dim)" }}>
-          {trialBlocked ? t("billing.trialActivation") : t("billing.trialDisclosure", { date: trialRenews, price: subscribePrice })}
+          {`${subscribePrice}. Auto-renews unless cancelled at least 24 hours before renewal in App Store / Google Play settings.`}
         </p>
+        <div className="mt-2 flex items-center justify-center gap-3 text-[11.5px] font-semibold">
+          <Tap haptic="light" onClick={() => openExternalUrl(TERMS_URL)} style={{ color: "var(--accent-soft)" }}>
+            {t("settings.terms")}
+          </Tap>
+          <span style={{ color: "var(--text-dim)" }}>·</span>
+          <Tap haptic="light" onClick={() => openExternalUrl(PRIVACY_URL)} style={{ color: "var(--accent-soft)" }}>
+            {t("settings.privacy")}
+          </Tap>
+        </div>
         {tier === "free" && (
           <Tap haptic="light" onClick={onClose} className="w-full text-center text-[13px] font-semibold mt-3" style={{ color: "var(--text-dim)" }}>
-            {t("billing.continueFree")}
+            {t("common.continue")}
           </Tap>
         )}
-        {billingMode() === "revenuecat" && (
+        {mode === "revenuecat" && (
           <Tap haptic="light" onClick={restore} className="w-full text-center text-[12px] mt-2" style={{ color: "var(--accent-soft)" }}>
             {t("billing.restore")}
           </Tap>
@@ -300,7 +326,7 @@ export default function Paywall({
                 {t("billing.saveOfferBody", { pct: yearlySavingsPct(subscription.tier) })}
               </div>
               <div className="mt-3">
-                <PrimaryButton onClick={() => { changeInterval("yearly"); setCancelOpen(false); haptics.success(); onClose(); }}>
+                <PrimaryButton onClick={() => { void switchToYearly(); }}>
                   {t("billing.saveOfferCta", { pct: yearlySavingsPct(subscription.tier) })}
                 </PrimaryButton>
               </div>
@@ -330,4 +356,13 @@ export default function Paywall({
     </Sheet>
     </>
   );
+}
+
+function openExternalUrl(url: string) {
+  try {
+    const opened = window.open(url, "_blank");
+    if (!opened) window.location.href = url;
+  } catch {
+    window.location.href = url;
+  }
 }
