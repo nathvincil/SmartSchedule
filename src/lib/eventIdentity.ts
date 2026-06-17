@@ -88,6 +88,11 @@ function sameDeviceIdentity(a: SchedEvent, b: SchedEvent): boolean {
   return false;
 }
 
+/** Does this event carry its own link to a native calendar entry? */
+function hasOwnDeviceIdentity(e: SchedEvent): boolean {
+  return !!e.extId || Object.keys(e.deviceSyncIds || {}).length > 0;
+}
+
 function isDeviceMirror(e: SchedEvent): boolean {
   return e.origin === "device" || e.importLabel === "Device calendar";
 }
@@ -109,6 +114,12 @@ function isLikelyAllDayTimedCalendarTwin(a: SchedEvent, b: SchedEvent, titleScor
 export function isDuplicateLikeEvent(a: SchedEvent, b: SchedEvent): boolean {
   if (!a || !b || a.id === b.id) return false;
   if (sameDeviceIdentity(a, b)) return true;
+  // Two events that EACH link to a (different) native calendar entry are distinct entries the
+  // device itself holds separately — never collapse them. Merging drops one native id, so the
+  // next pull re-adds it and the dedupe merges again: the merge↔split oscillation. (A true twin
+  // already returned above via sameDeviceIdentity.) This does NOT affect adopting a fresh device
+  // read against a local event — the freshly-read side carries no stored device id yet.
+  if (hasOwnDeviceIdentity(a) && hasOwnDeviceIdentity(b)) return false;
   if (a.date !== b.date) return false;
   if (hasDifferentCourseIdentity(a, b)) return false;
 

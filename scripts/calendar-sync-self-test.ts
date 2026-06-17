@@ -564,7 +564,26 @@ async function testCreateThenResyncNoDuplicate() {
   assert.equal(device.events.length, 1, "no duplicate device event after re-sync");
 }
 
+async function testDistinctDeviceEventsDoNotMergeOscillate() {
+  // Real report: a device event whose title CONTAINS another event's title (e.g. a combined
+  // "A + B due" entry) sits at the same time as the standalone "A". They are two separate native
+  // calendar entries — collapsing them drops one native id, so the next pull re-adds it and the
+  // dedupe merges again: a merge↔split flicker. Distinct device identities must never merge.
+  resetStore();
+  makeDevice([
+    { nativeId: "dev-combo", title: "DUE: COEN352 ASSIGNMENT 3 + Due: PHYS204 - Assignment #11 due", date: today, start: "21:00", end: "23:59", location: "Online (eConcordia)" },
+    { nativeId: "dev-single", title: "DUE: COEN352 ASSIGNMENT 3", date: today, start: "21:00", end: "23:59" },
+  ]);
+  await sync();
+  assert.equal(useStore.getState().events.length, 2, "two distinct device events at the same time must stay separate, not merge");
+  await sync();
+  assert.equal(useStore.getState().events.length, 2, "they must NOT oscillate (merge then re-pull) across syncs");
+  await sync();
+  assert.equal(useStore.getState().events.length, 2, "stable across repeated syncs");
+}
+
 try {
+  await testDistinctDeviceEventsDoNotMergeOscillate();
   await testEditSyncedEventModifiesNotDuplicates();
   await testEditTimeRelinksNoDuplicate();
   await testCreateThenResyncNoDuplicate();
