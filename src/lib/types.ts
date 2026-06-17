@@ -116,6 +116,7 @@ export interface Goals {
 }
 
 export interface UserProfile {
+  name?: string; // optional first name, used to personalize the greeting
   birthday?: string; // YYYY-MM-DD, optional; used only for celebratory launch copy
   region?: string; // country/region code such as US or CA for local holiday copy
 }

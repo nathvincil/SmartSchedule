@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import dayjs from "dayjs";
 import { Activity, AlertCircle, Bell, BellRing, Briefcase, CalendarDays, Check, CheckCircle2, Clipboard, Clock, Cloud, CloudSun, ExternalLink, FileCheck2, FileText, GraduationCap, ListChecks, MapPinned, Navigation, Route, ScanLine, ShieldCheck, Upload, WalletCards } from "lucide-react";
 import { useStore } from "../lib/store";
 import { LIFE_AREAS } from "../lib/theme";
@@ -8,13 +9,13 @@ import type { BackgroundImportInput, ImportKind, ImportVariation } from "../lib/
 import { filterDuplicateMeetings } from "../lib/courseSync";
 import { sanitizeEventDraft } from "../lib/eventSanitize";
 import { haptics } from "../lib/haptics";
-import { notifPermission } from "../lib/notify";
 import { useT } from "../lib/useT";
 import { PrimaryButton, Sheet, Spinner, Tap, spring } from "../components/ui";
 import { TIERS } from "../lib/tiers";
 import Paywall from "../components/Paywall";
 import { firebaseReady } from "../lib/firebase";
 import { pullCloudState, signInWithApple, signInWithGoogle } from "../lib/cloudSync";
+import { checkPermission, requestPermission, type PermKey, type PermState } from "../lib/permissions";
 
 // Named step indices — a calm Apple-style arc. The import is placed EARLY (right after
 // the first two value beats) on purpose: the read runs in the background while the user
@@ -30,10 +31,11 @@ const STEP = {
   role: 5,
   areas: 6,
   features: 7,
-  permission: 8,
-  ready: 9,
+  profile: 8,
+  permission: 9,
+  ready: 10,
 } as const;
-const STEPS = 10;
+const STEPS = 11;
 
 const ROLES = [
   { key: "student", emoji: "🎓", labelKey: "onboard.role.student" },
@@ -242,10 +244,10 @@ export default function Onboarding({
   const [firstImportId, setFirstImportId] = useState<string | null>(null);
   const [startingImport, setStartingImport] = useState(false);
   const [factIndex, setFactIndex] = useState(0);
+  const [name, setName] = useState("");
   const [birthday, setBirthday] = useState("");
   const [region, setRegion] = useState(defaultRegion);
   const [trialOpen, setTrialOpen] = useState(false);
-  const [notifChoice, setNotifChoice] = useState<"idle" | "asking" | "on" | "skipped">("idle");
   const [authOpen, setAuthOpen] = useState(false);
   const [authBusy, setAuthBusy] = useState<null | "apple" | "google">(null);
   const [authMsg, setAuthMsg] = useState("");
@@ -279,20 +281,6 @@ export default function Onboarding({
     }
   };
 
-  const enableNotifications = async () => {
-    if (notifChoice === "asking") return;
-    setNotifChoice("asking");
-    haptics.impact("medium");
-    try {
-      const ok = await notifPermission();
-      setNotifPrefs({ enabled: ok, eventReminders: true, dailyCheckin: true, morningSummary: true });
-      setNotifChoice(ok ? "on" : "skipped");
-      ok ? haptics.success() : haptics.warning();
-    } catch {
-      setNotifChoice("skipped");
-    }
-    window.setTimeout(() => setStep(STEP.ready), 520);
-  };
 
   const selectedImport = importChoice ? IMPORT_OPTIONS.find((o) => o.key === importChoice) || null : null;
   const firstImportJob = firstImportId ? importJobs.find((j) => j.id === firstImportId) || null : null;
@@ -366,6 +354,8 @@ export default function Onboarding({
   const enterApp = () => {
     const safeAreas: Category[] = areas.length ? areas : ["personal"];
     const profile: UserProfile = {};
+    const nm = (name || "").trim();
+    if (nm) profile.name = nm;
     const bday = (birthday || "").trim();
     if (bday) profile.birthday = bday;
     const reg = String(region ?? "").trim().toUpperCase();
@@ -517,7 +507,7 @@ export default function Onboarding({
 
       {/* Quiet reassurance that the background read is progressing while the user keeps
           moving through the post-import steps — never a blocking spinner. */}
-      {firstImportJob && (step === STEP.storyAhead || step === STEP.role || step === STEP.areas || step === STEP.features) && (
+      {firstImportJob && (step === STEP.storyAhead || step === STEP.role || step === STEP.areas || step === STEP.features || step === STEP.profile) && (
         <div className="relative z-10 -mt-7 mb-7">
           <ImportStatusMini jobStatus={firstImportJob.status} />
         </div>
@@ -644,6 +634,40 @@ export default function Onboarding({
           </Step>
         )}
 
+        {step === STEP.profile && (
+          <Step key="profile">
+            <Headline title="A few details about you." sub="All optional — they just help Fasti greet you and time things like holidays right." />
+            <div className="mt-6 space-y-5">
+              <div>
+                <label htmlFor="onboard-name" className="block text-[12px] font-bold mb-2" style={{ color: "var(--text-dim)" }}>Your name</label>
+                <input
+                  id="onboard-name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Alex"
+                  autoComplete="given-name"
+                  maxLength={40}
+                  className="w-full rounded-2xl px-4 py-3.5 text-[15px] outline-none"
+                  style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
+                />
+              </div>
+              <div>
+                <label htmlFor="onboard-birthday" className="block text-[12px] font-bold mb-2" style={{ color: "var(--text-dim)" }}>Birthday <span style={{ color: "var(--text-dim)", fontWeight: 400 }}>· optional</span></label>
+                <input
+                  id="onboard-birthday"
+                  type="date"
+                  value={birthday}
+                  onChange={(e) => setBirthday(e.target.value)}
+                  max={dayjs().format("YYYY-MM-DD")}
+                  className="w-full rounded-2xl px-4 py-3.5 text-[15px] outline-none"
+                  style={{ background: "var(--card)", border: "1px solid var(--card-border)", color: birthday ? "var(--text)" : "var(--text-dim)" }}
+                />
+              </div>
+              <RegionSelector value={region} onChange={setRegion} />
+            </div>
+          </Step>
+        )}
+
         {step === STEP.import && (
           <Step key="import">
             <Headline title="Bring in your schedule." sub="A screenshot, PDF, or pasted text — whatever you already have. Fasti reads it in the background while you finish up." />
@@ -728,7 +752,11 @@ export default function Onboarding({
 
         {step === STEP.permission && (
           <Step key="permission">
-            <PermissionStep choice={notifChoice} onEnable={enableNotifications} onSkip={() => { haptics.impact("light"); setNotifChoice("skipped"); setStep(STEP.ready); }} importing={firstImportJob?.status === "uploading"} />
+            <PermissionsStep
+              onNotificationsGranted={() => setNotifPrefs({ enabled: true, eventReminders: true, dailyCheckin: true, morningSummary: true })}
+              onDone={() => { haptics.impact("light"); setStep(STEP.ready); }}
+              importing={firstImportJob?.status === "uploading"}
+            />
           </Step>
         )}
 
@@ -820,7 +848,7 @@ export default function Onboarding({
       <div className="relative z-10 mt-auto pt-8">
         {step === STEP.ready ? (
           <>
-            {/* ONE primary CTA: always "Continue" — opens the trial offer (no upload required).
+            {/* ONE primary CTA: always "Continue" — opens the paid plan offer (no upload required).
                 "Start free" text below is the explicit opt-out that drops into the app on Free. */}
             <PrimaryButton onClick={startTrialOffer} loading={startingImport}>
               {t("common.continue")}
@@ -946,7 +974,7 @@ function TrialOfferCard() {
         <span className="min-w-0 flex-1">
           <span className="block text-[15px] font-bold">Unlock Plus when you're ready</span>
           <span className="block text-[12.5px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>
-            Start your free trial any time to unlock more imports, planner help, sync, and money tools. Your saved data stays visible either way.
+            Upgrade any time to unlock more imports, planner help, sync, and money tools. Your saved data stays visible either way.
           </span>
         </span>
       </div>
@@ -1360,70 +1388,125 @@ function StoryAheadVisual() {
 /** Notifications — the one access a base user actually benefits from up front. We ask
  *  for it in plain language and make declining a first-class, no-friction choice. The
  *  things we only need in context (calendar, location) are named, not requested here. */
-function PermissionStep({ choice, onEnable, onSkip, importing }: { choice: "idle" | "asking" | "on" | "skipped"; onEnable: () => void; onSkip: () => void; importing?: boolean }) {
-  const decided = choice === "on" || choice === "skipped";
-  const items = [
-    { icon: Clock, text: "A nudge before what's next, so nothing slips." },
-    { icon: Activity, text: "A heads-up when a day is filling up too fast." },
-    { icon: CheckCircle2Like, text: "A ping the moment an import is ready to review." },
-  ];
+const PERMISSION_ITEMS: { key: PermKey; icon: typeof Bell; title: string; sub: string }[] = [
+  { key: "notifications", icon: BellRing, title: "Notifications", sub: "A nudge before what's next, a ping when an import is ready — only when it's useful." },
+  { key: "calendar", icon: CalendarDays, title: "Calendar", sub: "Pull in events you already have and keep your phone calendar in sync." },
+  { key: "location", icon: MapPinned, title: "Location", sub: "Powers leave-by times, commute checks, and maps — used only in the moment." },
+];
+
+function PermissionsStep({
+  onNotificationsGranted,
+  onDone,
+  importing,
+}: {
+  onNotificationsGranted: () => void;
+  onDone: () => void;
+  importing?: boolean;
+}) {
+  const [states, setStates] = useState<Record<PermKey, PermState>>({ notifications: "prompt", calendar: "prompt", location: "prompt" });
+  const [busy, setBusy] = useState<PermKey | "all" | null>(null);
+
+  useEffect(() => {
+    for (const item of PERMISSION_ITEMS) {
+      checkPermission(item.key).then((s) => setStates((p) => ({ ...p, [item.key]: s }))).catch(() => {});
+    }
+  }, []);
+
+  const ask = async (key: PermKey) => {
+    if (busy) return;
+    setBusy(key);
+    haptics.impact("medium");
+    try {
+      const s = await requestPermission(key);
+      setStates((p) => ({ ...p, [key]: s }));
+      if (key === "notifications" && s === "granted") onNotificationsGranted();
+      s === "granted" ? haptics.success() : haptics.warning();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const askAll = async () => {
+    if (busy) return;
+    setBusy("all");
+    haptics.impact("medium");
+    try {
+      for (const item of PERMISSION_ITEMS) {
+        if (states[item.key] === "granted" || states[item.key] === "unavailable") continue;
+        const s = await requestPermission(item.key);
+        setStates((p) => ({ ...p, [item.key]: s }));
+        if (item.key === "notifications" && s === "granted") onNotificationsGranted();
+      }
+      haptics.success();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const allDecided = PERMISSION_ITEMS.every((i) => states[i.key] !== "prompt");
+
   return (
     <div className="flex flex-col items-center text-center pt-2">
       <motion.div initial={{ scale: 0.7, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ ...spring, delay: 0.05 }}
-        className="w-20 h-20 rounded-[24px] flex items-center justify-center mb-7" style={{ background: "var(--grad)", boxShadow: "0 18px 44px -18px color-mix(in srgb, var(--accent) 70%, transparent)" }}>
-        <motion.span animate={choice === "on" ? {} : { rotate: [0, -12, 12, -8, 8, 0] }} transition={{ repeat: choice === "on" ? 0 : Infinity, repeatDelay: 2.2, duration: 0.9 }}>
-          {choice === "on" ? <Check size={34} color="#fff" strokeWidth={3} /> : <BellRing size={32} color="#fff" />}
-        </motion.span>
+        className="w-20 h-20 rounded-[24px] flex items-center justify-center mb-6" style={{ background: "var(--grad)", boxShadow: "0 18px 44px -18px color-mix(in srgb, var(--accent) 70%, transparent)" }}>
+        <ShieldCheck size={32} color="#fff" />
       </motion.div>
-      <h1 className="text-[27px] font-bold leading-[1.1] tracking-tight max-w-[18rem] text-balance">Stay a step ahead.</h1>
+      <h1 className="text-[27px] font-bold leading-[1.1] tracking-tight max-w-[18rem] text-balance">Turn Fasti all the way on.</h1>
       <p className="mt-3 text-[15px] leading-relaxed max-w-[19.5rem]" style={{ color: "var(--text-dim)" }}>
-        Turn on notifications and Fasti speaks up only when it's actually useful.
+        Allow these so every feature works from day one. You can change any of them later in Settings.
       </p>
 
-      <div className="mt-6 w-full max-w-[20rem] space-y-2">
-        {items.map(({ icon: Icon, text }, i) => (
-          <motion.div key={i} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.1 + i * 0.06 }}
-            className="flex items-center gap-3 rounded-2xl p-3 text-left" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
-            <span className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 14%, transparent)" }}>
-              <Icon size={16} color="var(--accent-soft)" />
-            </span>
-            <span className="text-[12.5px] leading-snug">{text}</span>
-          </motion.div>
-        ))}
+      <div className="mt-6 w-full max-w-[21rem] space-y-2.5">
+        {PERMISSION_ITEMS.map(({ key, icon: Icon, title, sub }, i) => {
+          const state = states[key];
+          const granted = state === "granted";
+          const unavailable = state === "unavailable";
+          return (
+            <motion.div key={key} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.08 + i * 0.06 }}
+              className="flex items-center gap-3 rounded-2xl p-3.5 text-left" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+              <span className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: granted ? "color-mix(in srgb, #4ade80 18%, transparent)" : "color-mix(in srgb, var(--accent) 14%, transparent)" }}>
+                <Icon size={17} color={granted ? "#34d399" : "var(--accent-soft)"} />
+              </span>
+              <span className="flex-1 min-w-0">
+                <span className="block text-[13.5px] font-bold leading-tight">{title}</span>
+                <span className="block text-[11.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{sub}</span>
+              </span>
+              {granted ? (
+                <span className="shrink-0 w-8 h-8 rounded-full flex items-center justify-center" style={{ background: "color-mix(in srgb, #4ade80 16%, transparent)" }}>
+                  <Check size={15} color="#34d399" strokeWidth={3} />
+                </span>
+              ) : unavailable ? (
+                <span className="shrink-0 text-[11px] font-semibold px-2" style={{ color: "var(--text-dim)" }}>n/a</span>
+              ) : (
+                <Tap haptic="selection" disabled={!!busy} onClick={() => ask(key)} className="shrink-0 px-3 h-8 rounded-full text-[12.5px] font-bold flex items-center justify-center disabled:opacity-50" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
+                  {busy === key ? <Spinner size={12} /> : "Allow"}
+                </Tap>
+              )}
+            </motion.div>
+          );
+        })}
       </div>
 
-      <div className="mt-7 w-full max-w-[20rem]">
-        {choice === "on" ? (
-          <div className="rounded-2xl py-3 text-[14px] font-bold flex items-center justify-center gap-2" style={{ background: "color-mix(in srgb, #4ade80 14%, var(--card))", color: "#34d399", border: "1px solid color-mix(in srgb, #4ade80 36%, transparent)" }}>
-            <Check size={16} strokeWidth={3} /> Notifications on
-          </div>
+      <div className="mt-7 w-full max-w-[21rem]">
+        {allDecided ? (
+          <PrimaryButton onClick={onDone}>Continue</PrimaryButton>
         ) : (
-          <PrimaryButton onClick={onEnable} loading={choice === "asking"}>
-            <span className="inline-flex items-center gap-2"><BellRing size={16} /> Allow notifications</span>
+          <PrimaryButton onClick={askAll} loading={busy === "all"}>
+            <span className="inline-flex items-center gap-2"><ShieldCheck size={16} /> Allow all</span>
           </PrimaryButton>
         )}
-        {!decided && (
-          <Tap haptic="light" onClick={onSkip} className="w-full text-center py-3 text-sm mt-1 font-semibold" style={{ color: "var(--text-dim)" }}>
-            Not now
-          </Tap>
-        )}
+        <Tap haptic="light" onClick={onDone} className="w-full text-center py-3 text-sm mt-1 font-semibold" style={{ color: "var(--text-dim)" }}>
+          {allDecided ? "Done" : "Maybe later"}
+        </Tap>
       </div>
 
-      <p className="mt-4 text-[11.5px] leading-snug max-w-[20rem]" style={{ color: "var(--text-dim)" }}>
-        Calendar and location are only ever asked for later, the moment you use a feature that needs them.
-      </p>
       {importing && (
-        <div className="mt-3 flex items-center gap-2 text-[11.5px] font-semibold" style={{ color: "var(--accent-soft)" }}>
+        <div className="mt-2 flex items-center gap-2 text-[11.5px] font-semibold" style={{ color: "var(--accent-soft)" }}>
           <Spinner size={12} /> Still reading your schedule in the background
         </div>
       )}
     </div>
   );
-}
-
-// lucide's CheckCircle2 under a stable local alias (import list stays tidy above).
-function CheckCircle2Like({ size = 16, color }: { size?: number; color?: string }) {
-  return <Check size={size} color={color} strokeWidth={2.6} />;
 }
 
 function Slider({

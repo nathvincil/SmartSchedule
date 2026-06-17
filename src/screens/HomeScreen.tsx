@@ -126,6 +126,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const investmentProfile = useStore((s) => s.investmentProfile);
   const tier = useStore((s) => s.tier);
   const language = useStore((s) => s.language);
+  const userProfile = useStore((s) => s.userProfile);
   const todayCards = useStore((s) => s.todayCards);
   const setTodayCards = useStore((s) => s.setTodayCards);
   const addEvent = useStore((s) => s.addEvent);
@@ -494,7 +495,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       <div className="relative z-20 mb-4 space-y-3">
       <div className="flex items-start justify-between gap-3 min-w-0">
         <div className="min-w-0">
-          <p className="text-sm" style={{ color: "var(--text-dim)" }}>{t(greetingKey())}</p>
+          <p className="text-sm" style={{ color: "var(--text-dim)" }}>{userProfile?.name ? `${t(greetingKey())}, ${userProfile.name}` : t(greetingKey())}</p>
           <h1 className="text-[26px] font-bold tracking-tight leading-tight break-words">{dayjs().format("dddd, MMM D")}</h1>
           <StreakPill retention={retention} />
         </div>

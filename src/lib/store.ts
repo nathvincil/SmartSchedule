@@ -474,6 +474,8 @@ function normalizeAreas(areas?: Category[]): Category[] {
 function normalizeUserProfile(profile?: Partial<UserProfile> | null): UserProfile {
   if (!profile || typeof profile !== "object") return {};
   const out: UserProfile = {};
+  const name = typeof profile.name === "string" ? profile.name.trim().replace(/\s+/g, " ") : "";
+  if (name) out.name = name.slice(0, 40);
   const birthday = typeof profile.birthday === "string" ? profile.birthday.trim() : "";
   if (/^\d{4}-\d{2}-\d{2}$/.test(birthday) && dayjs(birthday).isValid()) out.birthday = birthday;
   const region = typeof profile.region === "string" ? profile.region.trim().toUpperCase().replace(/[^A-Z]/g, "") : "";
