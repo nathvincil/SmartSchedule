@@ -2,7 +2,7 @@
 
 Everything to copy-paste into App Store Connect and Google Play Console. Replace the
 few **[PLACEHOLDERS]** before submitting. App display name: **Fasti**. Bundle ID:
-`com.getfasti.app`. Studio/seller: **[YOUR LEGAL NAME]** (Quebec sole proprietor).
+`com.getfasti.app`. Studio/seller: **Nathanael Essousse** (Quebec sole proprietor).
 
 ---
 
@@ -19,7 +19,7 @@ few **[PLACEHOLDERS]** before submitting. App display name: **Fasti**. Bundle ID
 | Support URL | https://getfasti.com/support *(or a contact page / mailto)* |
 | Marketing URL | https://getfasti.com |
 | Privacy Policy URL | https://getfasti.com/privacy |
-| Copyright | © 2026 [YOUR LEGAL NAME] |
+| Copyright | © 2026 Nathanael Essousse |
 | Contact email | support@getfasti.com |
 
 **Subscriptions (product IDs must match the app code exactly — see `BILLING_SETUP.md`):**
@@ -87,9 +87,9 @@ Fasti turns a screenshot/photo of a class schedule or syllabus into calendar eve
    "Calculus II — Monday & Wednesday 10:30-11:45, room MB-2.210. Midterm Friday June 12, 18:00."
 2. Fasti will extract the events; confirm to save them.
 
-Permissions: Photos/Camera are used only to import a schedule image. Location is optional, used only for maps/commute estimates when the user taps a location. Calendar is optional two-way sync the user enables. None are required to use the core app.
+Permissions: Onboarding offers Notifications, Calendar, and Location together on one screen, but every one is optional ("Allow all" or "Maybe later") and the app is fully usable if all are declined. Photos/Camera are used only to import a schedule image. Location is used only for maps/commute estimates. Calendar is optional two-way sync. None are required to use the core app.
 
-Account: Sign-in (Google) is OPTIONAL and only used for cloud backup. Account deletion is available in-app: Settings → Account sync → Delete account. No login is required to use or test the app.
+Account: Sign-in with Apple and Google are OPTIONAL and only used for cloud backup (offered on the first onboarding screen and in Settings). Account deletion is available in-app at Settings → "Delete account & data" — it removes the account (when signed in) and wipes all data; it does not require a website. No login is required to use or test the app.
 
 Subscriptions are handled via StoreKit/RevenueCat. Please test with a Sandbox account.
 ```
@@ -161,7 +161,7 @@ Free to start. Upgrade to Plus or Pro for more imports, planner help, and study 
 ### Data safety form
 - **Does your app collect or share user data?** Yes (collect). **Share with third parties? No** (service providers processing on our behalf aren't "sharing").
 - **Is all data encrypted in transit?** Yes.
-- **Do you provide a way to request data deletion?** Yes (in-app: Settings → Account sync → Delete account; and via email).
+- **Do you provide a way to request data deletion?** Yes (in-app: Settings → "Delete account & data", which deletes the account and all data; and via email).
 - **Data types collected** (purpose = App functionality for all; none for ads):
 
 | Google data type | Collected | Notes |

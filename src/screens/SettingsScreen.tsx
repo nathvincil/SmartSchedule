@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import dayjs from "dayjs";
-import { Sun, Moon, Smartphone, Check, Lock, ChevronRight, RefreshCw, XCircle, Shield, FileText, Star, Info, LifeBuoy, UserX, GraduationCap, WalletCards, Cake, Globe2 } from "lucide-react";
+import { Sun, Moon, Smartphone, Check, Lock, ChevronRight, RefreshCw, XCircle, Shield, FileText, Info, LifeBuoy, UserX, GraduationCap, WalletCards, Cake, Globe2, ThumbsUp, AlertTriangle, Trash2, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
 import { resetUploadQuota } from "../lib/ai";
 import { useT } from "../lib/useT";
@@ -15,14 +15,16 @@ import PermissionsSettings from "../components/PermissionsSettings";
 import CalendarSyncSettings from "../components/CalendarSyncSettings";
 import AccountSyncSettings from "../components/AccountSyncSettings";
 import { haptics } from "../lib/haptics";
-import { billingMode, manageSubscription } from "../lib/billing";
-import { resetLocalAndCloudData } from "../lib/cloudSync";
+import { billingMode, getBillingDiagnostics, manageSubscription, type BillingDiagnostics } from "../lib/billing";
+import { deleteCloudAccount, resetLocalAndCloudData, watchCloudUser } from "../lib/cloudSync";
+import { firebaseReady } from "../lib/firebase";
 
 // Debug tier switcher visibility: on in dev, or when VITE_DEBUG_TIERS=true in .env.local.
 // Leave it unset for App Store / Play release builds.
 const META_ENV = (import.meta as unknown as { env?: Record<string, string | undefined> & { DEV?: boolean } }).env || {};
 const DEBUG_TIERS = !!META_ENV.DEV || META_ENV.VITE_DEBUG_TIERS === "true";
 const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.0.0";
+const SHOW_BILLING_DIAGNOSTICS = DEBUG_TIERS || META_ENV.VITE_DEBUG_BILLING === "true";
 const REGION_OPTIONS = [
   { value: "", label: "None" },
   { value: "US", label: "United States" },
@@ -42,6 +44,10 @@ export default function SettingsScreen() {
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [resetting, setResetting] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteMsg, setDeleteMsg] = useState("");
+  const [signedIn, setSignedIn] = useState(false);
 
   const fmtLimit = (n: number) => (n < 0 ? t("settings.unlimited") : String(n));
   const confirmCancel = () => {
@@ -82,6 +88,30 @@ export default function SettingsScreen() {
       haptics.error();
     } finally {
       setResetting(false);
+    }
+  };
+
+  useEffect(() => watchCloudUser((u) => setSignedIn(!!u)), []);
+
+  // Permanent, in-app account + data deletion (App Store / Play requirement: must be
+  // initiable in-app, not via a web link). Deletes the cloud account when signed in,
+  // then wipes everything on this device and drops back to onboarding.
+  const deleteEverything = async () => {
+    if (deleting) return;
+    setDeleting(true);
+    setDeleteMsg("");
+    try {
+      if (firebaseReady && signedIn) {
+        await deleteCloudAccount();
+      }
+      await resetLocalAndCloudData();
+      await resetUploadQuota();
+      haptics.success();
+      // store.reset() set onboarded=false → the app unmounts Settings into onboarding.
+    } catch (err) {
+      setDeleteMsg(err instanceof Error ? err.message : t("sync.error"));
+      haptics.error();
+      setDeleting(false);
     }
   };
 
@@ -349,9 +379,15 @@ export default function SettingsScreen() {
       </Section>
 
       {/* About */}
+      {SHOW_BILLING_DIAGNOSTICS && (
+        <Section title="Developer · Billing">
+          <BillingDiagnosticsCard />
+        </Section>
+      )}
+
       <Section title={t("settings.about")}>
         <Group>
-          <LinkRow icon={Star} color="#f5a623" label={t("settings.rate")} onClick={() => { haptics.impact("light"); import("../lib/review").then((m) => m.requestReviewNow()).catch(() => {}); }} />
+          <LinkRow icon={ThumbsUp} color="#f5a623" label={t("settings.rate")} onClick={() => { haptics.impact("light"); import("../lib/review").then((m) => m.requestReviewNow()).catch(() => {}); }} />
           <RowDivider />
           <LinkRow icon={LifeBuoy} color="#18e0c8" label={t("settings.support")} onClick={() => openUrl("https://getfasti.com/support")} />
           <RowDivider />
@@ -359,7 +395,7 @@ export default function SettingsScreen() {
           <RowDivider />
           <LinkRow icon={FileText} color="#5b8cff" label={t("settings.terms")} onClick={() => openUrl("https://getfasti.com/terms")} />
           <RowDivider />
-          <LinkRow icon={UserX} color="#ff6b6b" label={t("settings.deleteAccount")} onClick={() => openUrl("https://getfasti.com/delete-account")} />
+          <LinkRow icon={UserX} color="#ff6b6b" label={t("settings.deleteAccount")} onClick={() => { haptics.warning(); setDeleteMsg(""); setDeleteOpen(true); }} />
           <RowDivider />
           <div className="flex items-center gap-3 px-3.5 py-3.5">
             <span className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--text-dim) 18%, transparent)" }}>
@@ -407,6 +443,116 @@ export default function SettingsScreen() {
           </div>
         </div>
       </Sheet>
+
+      <Sheet open={deleteOpen} onClose={() => { if (!deleting) setDeleteOpen(false); }} title={t("settings.deleteData.title")}>
+        <div className="space-y-4 pb-2">
+          <div className="rounded-2xl p-3.5 flex items-start gap-3" style={{ background: "rgba(255,80,80,0.08)", border: "1px solid rgba(255,80,80,0.3)" }}>
+            <AlertTriangle size={18} color="#ff6b6b" className="shrink-0 mt-0.5" />
+            <p className="text-[13px] leading-relaxed" style={{ color: "var(--text)" }}>
+              {signedIn ? t("settings.deleteData.bodyAccount") : t("settings.deleteData.bodyLocal")}
+            </p>
+          </div>
+          <ul className="space-y-1.5 text-[12.5px]" style={{ color: "var(--text-dim)" }}>
+            {(signedIn ? ["settings.deleteData.itemAccount", "settings.deleteData.itemCloud", "settings.deleteData.itemDevice"] : ["settings.deleteData.itemDevice"]).map((k) => (
+              <li key={k} className="flex items-start gap-2"><Trash2 size={13} className="shrink-0 mt-0.5" color="#ff6b6b" />{t(k)}</li>
+            ))}
+          </ul>
+          {deleteMsg && <p className="text-[12px] text-center" style={{ color: "#ff9b9b" }}>{deleteMsg}</p>}
+          <div className="flex gap-3">
+            <Tap haptic="light" onClick={() => { if (!deleting) setDeleteOpen(false); }} className="flex-1 py-3.5 rounded-2xl text-[14px] font-semibold text-center glass" style={{ opacity: deleting ? 0.6 : 1 }}>
+              {t("common.cancel")}
+            </Tap>
+            <Tap haptic="heavy" disabled={deleting} onClick={deleteEverything}
+              className="flex-1 py-3.5 rounded-2xl text-[14px] font-bold text-center flex items-center justify-center gap-2" style={{ background: "#ff6b6b", color: "#fff", opacity: deleting ? 0.6 : 1 }}>
+              <Trash2 size={15} /> {deleting ? t("sync.syncing") : t("settings.deleteData.confirm")}
+            </Tap>
+          </div>
+        </div>
+      </Sheet>
+    </div>
+  );
+}
+
+function BillingDiagnosticsCard() {
+  const [info, setInfo] = useState<BillingDiagnostics | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const refresh = async () => {
+    setLoading(true);
+    try {
+      setInfo(await getBillingDiagnostics());
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    refresh().catch(() => {});
+  }, []);
+
+  const rows = info ? [
+    ["Mode", info.mode],
+    ["Platform", info.platform],
+    ["Key", info.keyStatus],
+    ["RC enabled", info.rcEnabled ? "yes" : "no"],
+    ["Storefront", info.storefront || "unknown"],
+    ["App user", info.appUserID || "anonymous / none"],
+    ["Anonymous", info.isAnonymous == null ? "unknown" : info.isAnonymous ? "yes" : "no"],
+    ["Entitlement", info.entitlement?.tier || "none"],
+    ["Offerings", info.offerings.length ? info.offerings.join(", ") : "none"],
+    ["Products", info.products.length ? `${info.products.length} found` : "none"],
+    ["Direct store products", info.directProducts.length ? `${info.directProducts.length} found` : "none"],
+  ] as const : [];
+
+  return (
+    <div className="glass rounded-3xl p-4 space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <div className="text-[14px] font-semibold">RevenueCat diagnostics</div>
+          <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>
+            Quick iOS sanity check for keys, offerings, and linked account state.
+          </div>
+        </div>
+        <Tap
+          haptic="selection"
+          onClick={() => { refresh().catch(() => {}); }}
+          className="px-3 py-2 rounded-xl text-[12px] font-semibold"
+          style={{ background: "var(--fill)", border: "1px solid var(--card-border)", opacity: loading ? 0.65 : 1 }}
+        >
+          {loading ? "Checking…" : "Refresh"}
+        </Tap>
+      </div>
+
+      {info && (
+        <>
+          <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-[12.5px]">
+            {rows.map(([label, value]) => (
+              <div key={label} className="contents">
+                <div style={{ color: "var(--text-dim)" }}>{label}</div>
+                <div className="break-words">{value}</div>
+              </div>
+            ))}
+          </div>
+
+          {!!info.error && (
+            <div className="rounded-2xl p-3 text-[12px]" style={{ background: "rgba(255,80,80,0.08)", border: "1px solid rgba(255,80,80,0.25)", color: "#ff9b9b" }}>
+              {info.error}
+            </div>
+          )}
+
+          {!!info.products.length && (
+            <div className="rounded-2xl p-3 text-[12px] leading-relaxed break-words" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
+              {info.products.join(" | ")}
+            </div>
+          )}
+
+          {!!info.directProducts.length && (
+            <div className="rounded-2xl p-3 text-[12px] leading-relaxed break-words" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
+              {info.directProducts.join(" | ")}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -456,7 +602,7 @@ function ProfileField({
   maxLength,
   onChange,
 }: {
-  icon: typeof Star;
+  icon: LucideIcon;
   color: string;
   label: string;
   value: string;
@@ -534,7 +680,7 @@ function RowDivider() {
 }
 
 /** A tappable settings row with a leading colored icon chip and a chevron. */
-function LinkRow({ icon: Icon, color, label, onClick }: { icon: typeof Star; color: string; label: string; onClick: () => void }) {
+function LinkRow({ icon: Icon, color, label, onClick }: { icon: LucideIcon; color: string; label: string; onClick: () => void }) {
   return (
     <Tap haptic="light" onClick={onClick} className="w-full flex items-center gap-3 px-3.5 py-3.5 text-left">
       <span className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0" style={{ background: `color-mix(in srgb, ${color} 22%, transparent)` }}>
@@ -554,7 +700,7 @@ function DockToggleRow({
   active,
   onClick,
 }: {
-  icon: typeof Star;
+  icon: LucideIcon;
   color: string;
   label: string;
   sub: string;
