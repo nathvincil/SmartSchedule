@@ -183,6 +183,7 @@ interface State {
   retention: RetentionProgress;
   lastOpenedAt: number | null; // last app-open (drives the lapsed win-back notification)
   widgetOrder: string[]; // enabled widget ids, in display order
+  todayCards: string[]; // which cards show on the Today tab, in order (customized via Widgets tab)
   bottomTabs: BottomDockTab[]; // user-customized main bottom dock tabs
   mapsSheetLocation: string | null; // transient (not persisted)
   retentionLaunchActionId: string | null; // transient notification/action deep link
@@ -253,6 +254,7 @@ interface State {
   touchRetentionDay: () => void;
   setRetentionLaunchAction: (id: string | null) => void;
   setWidgetOrder: (ids: string[]) => void;
+  setTodayCards: (ids: string[]) => void;
   setBottomTabs: (ids: BottomDockTab[]) => void;
   setLanguage: (l: Lang) => void;
   setThemeMode: (m: "light" | "dark" | "system") => void;
@@ -294,6 +296,14 @@ const DEFAULT_RETENTION: RetentionProgress = {
 const DEFAULT_NOTIF_PREFS: NotifPrefs = { enabled: false, eventReminders: true, leadMinutes: 30, dailyCheckin: true, checkinHour: 20, morningSummary: false, summaryHour: 7, predayReminders: true, predayHour: 20 };
 const DEFAULT_CALENDAR_SYNC: CalendarSyncPrefs = { enabled: false, auto: true, lastSync: null };
 const DEFAULT_WIDGET_ORDER = ["health", "today", "next", "ring", "study", "ask"];
+// Toggleable cards on the Today tab, in display order (structural bits like the header and the
+// event list are always shown and not listed here). Customized from the Widgets tab.
+export const ALL_TODAY_CARDS = ["ring", "upnext", "commute", "money", "weekhealth", "pay", "study", "tips", "goals", "review"] as const;
+const DEFAULT_TODAY_CARDS = ["ring", "upnext", "commute", "tips", "goals"];
+function sanitizeTodayCards(ids?: string[]): string[] {
+  if (!Array.isArray(ids)) return DEFAULT_TODAY_CARDS; // absent → default; an empty array is respected
+  return uniq(ids.filter((id) => (ALL_TODAY_CARDS as readonly string[]).includes(id)));
+}
 const VALID_TIERS = new Set<Tier>(["free", "plus", "pro"]);
 
 function asArray<T>(value: unknown): T[] {
@@ -516,6 +526,7 @@ export const useStore = create<State>()(
       retention: DEFAULT_RETENTION,
       lastOpenedAt: null,
       widgetOrder: DEFAULT_WIDGET_ORDER,
+      todayCards: DEFAULT_TODAY_CARDS,
       bottomTabs: DEFAULT_BOTTOM_TABS,
       mapsSheetLocation: null,
       retentionLaunchActionId: null,
@@ -977,6 +988,7 @@ export const useStore = create<State>()(
         }),
       setRetentionLaunchAction: (id) => set({ retentionLaunchActionId: id }),
       setWidgetOrder: (ids) => set({ widgetOrder: ids }),
+      setTodayCards: (ids) => set({ todayCards: sanitizeTodayCards(ids) }),
       setBottomTabs: (ids) => set({ bottomTabs: sanitizeBottomTabs(ids) }),
       setLanguage: (l) => set({ language: l }),
       setThemeMode: (m) => set({ themeMode: m }),
@@ -1108,6 +1120,7 @@ export const useStore = create<State>()(
           featurePrompts: {},
           retention: DEFAULT_RETENTION,
           widgetOrder: DEFAULT_WIDGET_ORDER,
+          todayCards: DEFAULT_TODAY_CARDS,
           mapsSheetLocation: null,
           retentionLaunchActionId: null,
           bottomTabs: DEFAULT_BOTTOM_TABS,
@@ -1195,6 +1208,7 @@ export const useStore = create<State>()(
           featurePrompts: normalizeFeaturePrompts(p.featurePrompts ?? current.featurePrompts),
           investmentProfile: normalizeInvestmentProfile({ ...DEFAULT_INVESTMENT_PROFILE, ...current.investmentProfile, ...(p.investmentProfile || {}) }),
           widgetOrder,
+          todayCards: sanitizeTodayCards(p.todayCards),
           bottomTabs: sanitizeBottomTabs(p.bottomTabs as BottomDockTab[] | undefined),
           calendarSync,
           retentionLaunchActionId: null,

@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { AnimatePresence, motion, useMotionValue, animate as animateValue } from "motion/react";
 import dayjs from "dayjs";
 import {
   Activity, AlertTriangle, Moon, BookOpen, DollarSign, Car, CloudRain, CheckCircle2, ClipboardCheck, RefreshCw, Plus, Lock,
-  Lightbulb, MapPinned, Send, Trash2, MessageCircle, Scale, Target, Backpack,
+  MapPinned, Send, Trash2, MessageCircle, Scale, Target, Backpack,
   TrendingUp, CalendarDays, Receipt, Wallet, Minus, Coins, ChevronLeft, ChevronRight,
   X, BellRing, ArrowLeftRight, Sun, Bell, Check,
 } from "lucide-react";
@@ -28,7 +28,7 @@ import { DailyHeader } from "../components/YearWrapped";
 import CommuteCheck from "../components/CommuteCheck";
 import GoalsSection from "../components/GoalsSection";
 import ExpenseSheet from "../components/ExpenseSheet";
-import WidgetsBoard from "../components/WidgetsBoard";
+import TodayCustomizer from "../components/TodayCustomizer";
 import FeatureInfoPrompt from "../components/FeatureInfoPrompt";
 import WeatherChip from "../components/WeatherChip";
 import { useT } from "../lib/useT";
@@ -38,7 +38,7 @@ import { haptics } from "../lib/haptics";
 import { projectWealth, summarizeMoney } from "../lib/finance";
 import { upcomingPaydays, debtSummary, affordability, moneyHealth, classifyRecurring, canAfford } from "../lib/pay";
 import { MoneyHealthCard, PaydaysCard, DebtsCard } from "../components/MoneyExtras";
-import { buildFirstWeekLoop, streakInfo, type FirstWeekAction, type FirstWeekLoop } from "../lib/retention";
+import { buildFirstWeekLoop, computeWeekHealth, streakInfo, type FirstWeekAction, type FirstWeekLoop } from "../lib/retention";
 import { notifPermission } from "../lib/notify";
 
 const ICON: Record<DiagnosisInsight["icon"], typeof AlertTriangle> = {
@@ -126,6 +126,8 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const investmentProfile = useStore((s) => s.investmentProfile);
   const tier = useStore((s) => s.tier);
   const language = useStore((s) => s.language);
+  const todayCards = useStore((s) => s.todayCards);
+  const setTodayCards = useStore((s) => s.setTodayCards);
   const addEvent = useStore((s) => s.addEvent);
   const updateEvent = useStore((s) => s.updateEvent);
   const deleteEvent = useStore((s) => s.deleteEvent);
@@ -184,6 +186,11 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     [metrics.estHourlyPay, metrics.estCommission, investmentProfile]
   );
   const moneySummary = useMemo(() => summarizeMoney(metrics.estPay, expenses, investmentProfile, events, goals.wage), [events, expenses, goals.wage, investmentProfile, metrics.estPay]);
+  const weekHealth = useMemo(() => {
+    const now = dayjs();
+    const expanded = expandEvents(events, now.startOf("day"), now.add(7, "day").endOf("day")).filter((e) => !e.cancelled);
+    return computeWeekHealth(metrics, goals, expanded, retention);
+  }, [events, goals, metrics, retention]);
   const firstWeekLoop = useMemo(() => {
     try {
       return buildFirstWeekLoop({ events, goals, persona, areas, metrics, checkIns, importJobs, onboardedAt, progress: retention });
@@ -449,6 +456,38 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     if (action) runRetentionActionRef.current(action);
   }, [retentionLaunchActionId, setRetentionLaunchAction]);
 
+  // The Today tab's reorderable / toggleable cards. Order + visibility come from
+  // `todayCards` (customized in the Widgets tab). Structural cards (header, reminder
+  // bar, the day's timeline list) are always shown and live outside this map.
+  const renderTodayCard = (id: string) => {
+    switch (id) {
+      case "ring":
+        return <TimeRing />;
+      case "upnext":
+        return upcoming.length > 0 ? (
+          <UpNextCarousel events={upcoming} activeIndex={upNextIndex} onActiveIndexChange={setUpNextIndex} onEdit={setDetailEvent} />
+        ) : null;
+      case "commute":
+        return <CommuteCheck upcoming={upcoming} activeIndex={upNextIndex} />;
+      case "money":
+        return <MoneyTodayCard summary={moneySummary} onOpen={() => setView("money")} />;
+      case "weekhealth":
+        return <WeekHealthCard health={weekHealth} onOpen={() => setView("week")} />;
+      case "pay":
+        return <PayTodayCard metrics={metrics} locked={!limits.payForecast} onUpgrade={() => { haptics.warning(); setPaywall(true); }} onOpen={() => setView("money")} />;
+      case "study":
+        return <StudyTodayCard required={metrics.requiredStudy} target={goals.studyTarget} />;
+      case "tips":
+        return <RollingCard onAdd={tryAdd} />;
+      case "goals":
+        return <GoalsSection filter="event" title={t("goal.journeys")} />;
+      case "review":
+        return <DiagnosisCard diag={diag} loading={loading} />;
+      default:
+        return null;
+    }
+  };
+
   return (
     <div className="px-5 min-w-0 overflow-x-hidden pb-4">
       {/* Header sits in its own stacking layer above the swipeable content. */}
@@ -531,7 +570,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
             transition={{ duration: 0.2 }}
           >
             {view === "widgets" ? (
-              <WidgetsBoard onNavigate={onNavigate} />
+              <TodayCustomizer onNavigate={onNavigate} />
             ) : view === "money" ? (
               <MoneyView
                 metrics={metrics}
@@ -559,11 +598,10 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                     />
                   )}
                   <AllDayReminderBar items={focusDayHeader} onOpen={setDetailEvent} />
-                  <TimeRing />
-                  {upcoming.length > 0 && <UpNextCarousel events={upcoming} activeIndex={upNextIndex} onActiveIndexChange={setUpNextIndex} onEdit={setDetailEvent} />}
-                  <CommuteCheck upcoming={upcoming} activeIndex={upNextIndex} />
-                  <RollingCard onAdd={tryAdd} />
-                  <GoalsSection filter="event" title={t("goal.journeys")} />
+                  {todayCards.map((id) => {
+                    const card = renderTodayCard(id);
+                    return card ? <Fragment key={id}>{card}</Fragment> : null;
+                  })}
                   <TodayList events={focusDayTimed} onEdit={setDetailEvent} onInsert={onInsert} onFix={(first, second) => setFixPair({ first, second })} />
                 </MotionStack>
               ) : (
@@ -902,6 +940,111 @@ function SmartReminderPrompt({ onEnable, onDismiss }: { onEnable: () => Promise<
         </Tap>
       </div>
     </motion.div>
+  );
+}
+
+// ── Today-tab money / dashboard cards (customizable via the Widgets tab) ──────
+
+function TodayCardFrame({ children, accent, onClick }: { children: React.ReactNode; accent?: string; onClick?: () => void }) {
+  return (
+    <Tap haptic={onClick ? "light" : "none"} onClick={onClick} className="w-full text-left rounded-3xl p-4 block glass" style={{ border: accent ? `1px solid ${accent}55` : undefined }}>
+      {children}
+    </Tap>
+  );
+}
+function TodayCardLabel({ icon: Icon, text, color }: { icon: typeof Activity; text: string; color?: string }) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <Icon size={13} color={color || "var(--text-dim)"} />
+      <span className="text-[11px] uppercase tracking-wide font-semibold" style={{ color: color || "var(--text-dim)" }}>{text}</span>
+    </div>
+  );
+}
+
+function MoneyTodayCard({ summary, onOpen }: { summary: ReturnType<typeof summarizeMoney>; onOpen: () => void }) {
+  const t = useT();
+  const net = Math.round(summary.netWeeklyCash);
+  return (
+    <TodayCardFrame onClick={onOpen}>
+      <TodayCardLabel icon={Wallet} text={t("money.title")} />
+      <div className="flex items-end gap-5 mt-2">
+        <div>
+          <div className="text-[11px]" style={{ color: "var(--text-dim)" }}>{t("money.takeHome")}</div>
+          <div className="text-[20px] font-bold tabular-nums" style={{ color: "#4ade80" }}>${Math.round(summary.estimatedTakeHomePay)}</div>
+        </div>
+        <div>
+          <div className="text-[11px]" style={{ color: "var(--text-dim)" }}>{t("money.expenses")}</div>
+          <div className="text-[20px] font-bold tabular-nums" style={{ color: "#ff6b6b" }}>${Math.round(summary.weeklyExpenses)}</div>
+        </div>
+        <div className="ml-auto text-right">
+          <div className="text-[11px]" style={{ color: "var(--text-dim)" }}>{t("money.net")}</div>
+          <div className="text-[20px] font-bold tabular-nums" style={{ color: net >= 0 ? "var(--accent-soft)" : "#ff6b6b" }}>{net >= 0 ? "+" : "−"}${Math.abs(net)}</div>
+        </div>
+      </div>
+    </TodayCardFrame>
+  );
+}
+
+function WeekHealthCard({ health, onOpen }: { health: ReturnType<typeof computeWeekHealth>; onOpen: () => void }) {
+  return (
+    <TodayCardFrame accent={health.color} onClick={onOpen}>
+      <div className="flex items-center gap-4">
+        <MiniRing pct={health.score} color={health.color} />
+        <div className="min-w-0">
+          <TodayCardLabel icon={Activity} text="Week health" color={health.color} />
+          <div className="text-[16px] font-bold mt-1">{health.label}</div>
+          <div className="text-[12.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{health.summary}</div>
+        </div>
+      </div>
+    </TodayCardFrame>
+  );
+}
+
+function PayTodayCard({ metrics, locked, onUpgrade, onOpen }: { metrics: ReturnType<typeof computeWeek>; locked: boolean; onUpgrade: () => void; onOpen: () => void }) {
+  const t = useT();
+  if (locked) {
+    return (
+      <TodayCardFrame onClick={onUpgrade}>
+        <TodayCardLabel icon={DollarSign} text={t("widget.pay")} />
+        <div className="flex items-center gap-1.5 mt-1 text-[14px] font-semibold" style={{ color: "var(--text-dim)" }}><Lock size={15} /> {t("settings.locked")}</div>
+      </TodayCardFrame>
+    );
+  }
+  return (
+    <TodayCardFrame onClick={onOpen}>
+      <TodayCardLabel icon={DollarSign} text={t("widget.pay")} />
+      <div className="flex items-end gap-2 mt-1">
+        <span className="text-3xl font-bold" style={{ color: "#4ade80" }}>${Math.round(metrics.estPay)}</span>
+        <span className="text-[13px] mb-1" style={{ color: "var(--text-dim)" }}>· {metrics.workHours}h</span>
+      </div>
+    </TodayCardFrame>
+  );
+}
+
+function StudyTodayCard({ required, target }: { required: number; target: number }) {
+  const t = useT();
+  return (
+    <TodayCardFrame>
+      <TodayCardLabel icon={BookOpen} text={t("widget.study")} />
+      <div className="flex items-end gap-2 mt-1">
+        <span className="text-3xl font-bold" style={{ color: "var(--accent-soft)" }}>{required}h</span>
+        <span className="text-[13px] mb-1" style={{ color: "var(--text-dim)" }}>/ {target}h {t("widget.target")}</span>
+      </div>
+    </TodayCardFrame>
+  );
+}
+
+function MiniRing({ pct, color }: { pct: number; color: string }) {
+  const size = 56, stroke = 6, r = (size - stroke) / 2, c = 2 * Math.PI * r;
+  return (
+    <div className="relative shrink-0" style={{ width: size, height: size }}>
+      <svg width={size} height={size} className="-rotate-90">
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--fill-2)" strokeWidth={stroke} />
+        <motion.circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color} strokeWidth={stroke} strokeLinecap="round"
+          strokeDasharray={c} initial={{ strokeDashoffset: c }} animate={{ strokeDashoffset: c - (c * Math.min(100, pct)) / 100 }} transition={spring} />
+      </svg>
+      <div className="absolute inset-0 flex items-center justify-center text-[13px] font-bold" style={{ color }}>{pct}%</div>
+    </div>
   );
 }
 
@@ -1246,7 +1389,7 @@ function RollingCard({ onAdd }: { onAdd: (e: Omit<SchedEvent, "id">) => void }) 
   return (
     <div>
       <div className="flex items-center gap-2 mb-2 px-1">
-        <Lightbulb size={15} color="var(--accent-soft)" />
+        <Target size={15} color="var(--accent-soft)" />
         <span className="text-[12px] uppercase tracking-wide font-semibold" style={{ color: "var(--text-dim)" }}>{t("coach.forYou")}</span>
       </div>
       <div className="relative" style={{ minHeight: 132 }}>
@@ -1314,9 +1457,9 @@ function TipCard({ tipKey }: { tipKey: string }) {
   const t = useT();
   return (
     <div className="rounded-3xl p-5 relative overflow-hidden" style={{ background: "var(--grad)" }}>
-      <div className="absolute -right-3 -top-3 opacity-20"><Lightbulb size={80} color="#fff" /></div>
+      <div className="absolute right-3 top-3 opacity-20"><ClipboardCheck size={54} color="#fff" /></div>
       <div className="text-[11px] uppercase tracking-wide font-bold mb-2" style={{ color: "rgba(255,255,255,0.85)" }}>{t("coach.tips")}</div>
-      <div className="text-[16px] font-semibold leading-snug text-white pr-8">{t(tipKey)}</div>
+      <div className="text-[16px] font-semibold leading-snug text-white pr-14">{t(tipKey)}</div>
     </div>
   );
 }
@@ -1743,10 +1886,10 @@ function StreakPill({ retention }: { retention: { streakDates?: string[] } }) {
   );
 }
 
-/** ⚡ / ⭐ marker for an event's user-set priority (null for normal). Plain emoji, no icons. */
+/** Compact marker for an event's user-set priority (null for normal). */
 function priorityMark(e: SchedEvent): string | null {
-  if (e.priority === "urgent") return "⚡";
-  if (e.priority === "important") return "⭐";
+  if (e.priority === "urgent") return "!!";
+  if (e.priority === "important") return "!";
   return null;
 }
 
