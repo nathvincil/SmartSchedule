@@ -1,0 +1,816 @@
+#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import sharp from "sharp";
+import puppeteer from "puppeteer";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+const OUT = path.join(__dirname, "out");
+const RAW = path.join(OUT, "screens");
+const HOST = "127.0.0.1";
+const PORT = Number(process.env.MARKETING_PORT || 4179);
+const APP_URL = `http://${HOST}:${PORT}`;
+const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const SCENES = [
+  {
+    id: "today",
+    tab: "Today",
+    eyebrow: "Day command center",
+    title: "Your day, already prioritized",
+    subtitle: "Classes, shifts, commutes, reminders, and goals stay in one calm view.",
+    accent: "#7c5cff",
+  },
+  {
+    id: "calendar",
+    tab: "Calendar",
+    after: [{ click: "Week" }],
+    eyebrow: "Real weekly planning",
+    title: "Plan around the whole week",
+    subtitle: "Swipe days, scan busy blocks, and keep every transition readable.",
+    accent: "#38bdf8",
+  },
+  {
+    id: "import",
+    openImport: true,
+    after: [{ click: "Review" }],
+    eyebrow: "Snap it, then confirm",
+    title: "Import schedules without retyping",
+    subtitle: "Review every extracted event before anything touches your calendar.",
+    accent: "#18e0c8",
+    importReady: true,
+  },
+  {
+    id: "courses",
+    tab: "Courses",
+    after: [{ click: "MATH 240" }],
+    eyebrow: "Course workspace",
+    title: "Turn syllabi into action",
+    subtitle: "Track meetings, sources, deadlines, and study plans in one workspace.",
+    accent: "#c084fc",
+  },
+  {
+    id: "money",
+    tab: "Money",
+    eyebrow: "Pay forecasting",
+    title: "Know what work is worth",
+    subtitle: "Forecast take-home pay, expenses, goals, and paydays from your schedule.",
+    accent: "#4ade80",
+  },
+  {
+    id: "planner",
+    tab: "Planner",
+    eyebrow: "AI planner",
+    title: "Ask for a smarter plan",
+    subtitle: "Chat through schedule cleanup, study plans, and changes with context.",
+    accent: "#ff6b9d",
+  },
+];
+
+const APP_DEVICES = {
+  iphone: { width: 430, height: 932, dpr: 3, safeTop: 54, safeBottom: 28 },
+  android: { width: 412, height: 915, dpr: 2.75, safeTop: 30, safeBottom: 22 },
+};
+
+const OUTPUTS = [
+  { name: "appstore-69", platform: "iphone", width: 1320, height: 2868 },
+  { name: "appstore-65", platform: "iphone", width: 1242, height: 2688 },
+  { name: "play-phone", platform: "android", width: 1080, height: 1920 },
+];
+
+function iso(offset = 0) {
+  const d = new Date(Date.now() + offset * DAY_MS);
+  const local = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  return [
+    local.getFullYear(),
+    String(local.getMonth() + 1).padStart(2, "0"),
+    String(local.getDate()).padStart(2, "0"),
+  ].join("-");
+}
+
+function monthKey() {
+  return iso(0).slice(0, 7);
+}
+
+function ts(offsetDays = 0) {
+  return Date.now() + offsetDays * DAY_MS;
+}
+
+function ev(id, title, category, offset, start, end, extra = {}) {
+  return {
+    id,
+    title,
+    category,
+    date: iso(offset),
+    start,
+    end,
+    recurrence: "none",
+    ...extra,
+  };
+}
+
+function demoEvents() {
+  const semesterEnd = iso(92);
+  return [
+    ev("evt-rent", "Rent due", "personal", 0, "08:00", "08:00", { allDay: true, reminder: true, priority: "important" }),
+    ev("evt-math-lec", "MATH 240 Lecture", "school", 0, "09:00", "10:15", {
+      location: "Hall Building B-142",
+      importLabel: "Fall timetable",
+      courseId: "course-math",
+      courseComponent: "lecture",
+      courseSection: "L01",
+      recurrence: "weekly",
+      recurrenceEnd: semesterEnd,
+      notes: "Linear algebra lecture.",
+    }),
+    ev("evt-chem-lab", "CHEM 101 Lab", "school", 0, "10:30", "12:00", {
+      location: "Science Lab 2",
+      importLabel: "Fall timetable",
+      courseId: "course-chem",
+      courseComponent: "lab",
+      courseSection: "B",
+      recurrence: "weekly",
+      recurrenceEnd: semesterEnd,
+      notes: "Bring lab notebook.",
+    }),
+    ev("evt-cafe", "Cafe shift", "work", 0, "13:00", "18:00", {
+      location: "Mile End Cafe",
+      importLabel: "Cafe schedule",
+      workProfileId: "job-cafe",
+      payRate: 18.5,
+      actualPayReceived: 73,
+      recurrence: "weekly",
+      recurrenceEnd: iso(56),
+    }),
+    ev("evt-gym", "Gym reset", "fitness", 0, "19:00", "20:00", { location: "Campus gym" }),
+    ev("evt-study", "Midterm review block", "school", 0, "20:30", "21:30", {
+      courseId: "course-chem",
+      courseItemId: "item-chem-midterm",
+      notes: "Practice problems and flashcards.",
+    }),
+    ev("evt-psych", "PSYC 210 Seminar", "school", 1, "11:00", "12:15", {
+      location: "Arts W-215",
+      importLabel: "Fall timetable",
+      courseId: "course-psych",
+      courseComponent: "seminar",
+      recurrence: "weekly",
+      recurrenceEnd: semesterEnd,
+    }),
+    ev("evt-tutor", "Tutoring client", "work", 1, "16:00", "18:00", {
+      location: "Library study room",
+      importLabel: "Tutoring",
+      workProfileId: "job-tutor",
+      payRate: 30,
+      commission: 15,
+    }),
+    ev("evt-project", "Group project check-in", "school", 2, "14:00", "15:00", {
+      courseId: "course-math",
+      courseItemId: "item-math-project",
+      location: "Zoom",
+    }),
+    ev("evt-cafe-fri", "Cafe shift", "work", 2, "17:00", "22:00", {
+      location: "Mile End Cafe",
+      importLabel: "Cafe schedule",
+      workProfileId: "job-cafe",
+      payRate: 18.5,
+      commission: 20,
+    }),
+    ev("evt-run", "Long run", "fitness", 3, "09:30", "10:30", { location: "Canal path" }),
+    ev("evt-reading", "PSYC reading sprint", "school", 4, "15:00", "16:30", {
+      courseId: "course-psych",
+      courseItemId: "item-psych-reading",
+    }),
+    ev("evt-family", "Family dinner", "family", 4, "18:30", "20:30", { location: "Home" }),
+    ev("evt-exam", "CHEM 101 Midterm", "school", 7, "10:00", "12:00", {
+      location: "Science Auditorium",
+      courseId: "course-chem",
+      courseItemId: "item-chem-midterm",
+      priority: "urgent",
+    }),
+    ev("evt-paper", "MATH project due", "school", 10, "17:00", "17:00", {
+      reminder: true,
+      courseId: "course-math",
+      courseItemId: "item-math-project",
+      priority: "important",
+    }),
+  ];
+}
+
+function demoCourses() {
+  return [
+    {
+      id: "course-math",
+      code: "MATH 240",
+      name: "Linear Algebra",
+      term: "Fall 2026",
+      color: "#7c5cff",
+      priority: "high",
+      weeklyStudyHours: 6,
+      instructor: "Dr. Nguyen",
+      location: "Hall Building B-142",
+      autoCreated: true,
+      createdAt: ts(-8),
+      updatedAt: ts(-1),
+    },
+    {
+      id: "course-chem",
+      code: "CHEM 101",
+      name: "General Chemistry",
+      term: "Fall 2026",
+      color: "#18e0c8",
+      priority: "high",
+      weeklyStudyHours: 5,
+      instructor: "Prof. Alvarez",
+      location: "Science Lab 2",
+      autoCreated: true,
+      createdAt: ts(-8),
+      updatedAt: ts(-1),
+    },
+    {
+      id: "course-psych",
+      code: "PSYC 210",
+      name: "Cognitive Psychology",
+      term: "Fall 2026",
+      color: "#ff6b9d",
+      priority: "normal",
+      weeklyStudyHours: 4,
+      instructor: "Dr. Patel",
+      autoCreated: true,
+      createdAt: ts(-7),
+      updatedAt: ts(-1),
+    },
+  ];
+}
+
+function demoCourseSources() {
+  return [
+    { id: "src-math-syllabus", courseId: "course-math", type: "syllabus", title: "MATH 240 syllabus", fileName: "math240-syllabus.pdf", createdAt: ts(-5) },
+    { id: "src-chem-syllabus", courseId: "course-chem", type: "syllabus", title: "CHEM 101 syllabus", fileName: "chem101-outline.pdf", createdAt: ts(-5) },
+    { id: "src-psych-reading", courseId: "course-psych", type: "readingList", title: "Reading list", fileName: "psyc210-readings.txt", createdAt: ts(-4) },
+  ];
+}
+
+function demoCourseItems() {
+  return [
+    { id: "item-chem-midterm", courseId: "course-chem", sourceId: "src-chem-syllabus", type: "exam", title: "Midterm 1", date: iso(7), start: "10:00", end: "12:00", confidence: 0.94, status: "approved", createdEventIds: ["evt-exam"], createdAt: ts(-4) },
+    { id: "item-math-project", courseId: "course-math", sourceId: "src-math-syllabus", type: "deadline", title: "Vector spaces project", date: iso(10), start: "17:00", end: "17:00", confidence: 0.89, status: "needsReview", createdEventIds: ["evt-paper"], createdAt: ts(-4) },
+    { id: "item-psych-reading", courseId: "course-psych", sourceId: "src-psych-reading", type: "reading", title: "Chapter 6 reading", date: iso(4), start: "15:00", end: "16:30", confidence: 0.82, status: "approved", createdEventIds: ["evt-reading"], createdAt: ts(-3) },
+    { id: "item-math-quiz", courseId: "course-math", sourceId: "src-math-syllabus", type: "quiz", title: "Eigenvalues quiz", date: iso(14), start: "09:00", end: "09:30", confidence: 0.78, status: "needsReview", createdAt: ts(-3) },
+    { id: "item-chem-lab-report", courseId: "course-chem", sourceId: "src-chem-syllabus", type: "deadline", title: "Lab report 2", date: iso(12), start: "23:00", end: "23:00", confidence: 0.91, status: "needsReview", createdAt: ts(-3) },
+  ];
+}
+
+function demoExpenses() {
+  return [
+    { id: "exp-rent", title: "Rent", amount: 820, category: "housing", date: iso(-2), recurring: "monthly", flow: "expense", essential: true },
+    { id: "exp-groceries", title: "Groceries", amount: 62, category: "groceries", date: iso(0), recurring: "weekly", flow: "expense", essential: true },
+    { id: "exp-transit", title: "Transit pass", amount: 58, category: "transport", date: iso(-1), recurring: "monthly", flow: "expense", essential: true },
+    { id: "exp-coffee", title: "Coffee with Sam", amount: 9, category: "coffee", date: iso(1), recurring: "none", flow: "expense" },
+    { id: "inc-scholarship", title: "Scholarship refund", amount: 180, category: "refund", date: iso(2), recurring: "none", flow: "income" },
+  ];
+}
+
+function readyImportJob() {
+  return {
+    id: "import-fall",
+    label: "Fall timetable photo",
+    category: "school",
+    recurrence: "weekly",
+    kind: "schedule",
+    variation: "a",
+    reminderLeadMinutes: 30,
+    createdAt: ts(-1),
+    status: "ready",
+    dismissed: true,
+    results: [
+      { title: "MATH 240 Lecture", category: "school", date: iso(0), start: "09:00", end: "10:15", location: "Hall B-142", recurrence: "weekly", confidence: 0.96, _selected: true },
+      { title: "CHEM 101 Lab", category: "school", date: iso(0), start: "10:30", end: "12:00", location: "Science Lab 2", recurrence: "weekly", confidence: 0.91, _selected: true },
+      { title: "PSYC 210 Seminar", category: "school", date: iso(1), start: "11:00", end: "12:15", location: "Arts W-215", recurrence: "weekly", confidence: 0.88, _selected: true },
+      { title: "Office hours", category: "school", date: iso(2), start: "15:30", end: "16:00", location: "Online", recurrence: "weekly", confidence: 0.79, _selected: true },
+      { title: "CHEM 101 Midterm", category: "school", date: iso(7), start: "10:00", end: "12:00", location: "Science Auditorium", recurrence: "none", confidence: 0.84, _selected: true },
+    ],
+  };
+}
+
+function baseState(scene) {
+  const subscription = { tier: "pro", interval: "monthly", startedAt: ts(-8), renewsAt: ts(24), status: "active", source: "debug" };
+  return {
+    onboarded: true,
+    onboardedAt: ts(-5),
+    areas: ["school", "work", "fitness", "personal"],
+    persona: "studentJob",
+    userProfile: { region: "CA" },
+    goals: { sleepTarget: 7.5, maxWorkHours: 24, studyTarget: 18, wage: 18.5, commuteBuffer: 25, commuteMethod: "transit" },
+    events: demoEvents(),
+    expenses: demoExpenses(),
+    debts: [
+      { id: "debt-card", kind: "credit_card", name: "Student Visa", balance: 640, apr: 19.9, minPayment: 35, monthlyBudget: 95, dueDay: 22, createdAt: ts(-40), updatedAt: ts(-2) },
+    ],
+    userGoals: [
+      { id: "goal-trip", kind: "money", title: "Montreal trip fund", emoji: "$", targetAmount: 900, savedAmount: 360, deadline: iso(45), destination: "Montreal", createdAt: ts(-12) },
+      { id: "goal-study", kind: "event", title: "Study 4 nights a week", emoji: "A+", startDate: iso(-10), cadence: "weekly", createdAt: ts(-10) },
+    ],
+    importJobs: scene.importReady ? [readyImportJob()] : [],
+    courses: demoCourses(),
+    courseSources: demoCourseSources(),
+    courseItems: demoCourseItems(),
+    courseImports: [],
+    pendingCalMatches: [],
+    dismissedMatchKeys: [],
+    tier: "pro",
+    promo: null,
+    language: "en",
+    themeMode: "dark",
+    accent: "default",
+    mapsProvider: "auto",
+    usage: { month: monthKey(), uploads: 2, aiAsks: 4 },
+    comments: [
+      { id: "comment-1", text: "Move one study block earlier if lab runs long.", author: "ai", ts: ts(-1) },
+    ],
+    links: [],
+    history: [],
+    syllabi: {
+      "chem 101": "Midterm 1, lab report 2, and weekly readings.",
+      "math 240": "Linear systems, vector spaces, eigenvalues, and project milestones.",
+    },
+    checkIns: [
+      { date: iso(-1), ts: ts(-1), answers: { energy: 4, stress: 2, focus: 4, note: "Good rhythm." } },
+    ],
+    chatMessages: scene.id === "planner"
+      ? [
+          { id: "chat-1", role: "user", text: "Can you make room to study before the CHEM midterm?" },
+          { id: "chat-2", role: "assistant", text: "I found two useful openings without touching your cafe shift. Use tonight after gym for formulas, then Thursday morning for practice problems." },
+          { id: "chat-3", role: "user", text: "Keep Friday night free if possible." },
+          { id: "chat-4", role: "assistant", text: "Done. Friday stays protected, and the heavier review moves to Thursday while your commute buffer stays intact." },
+        ]
+      : [],
+    subscription,
+    notifPrefs: { enabled: true, eventReminders: true, leadMinutes: 30, dailyCheckin: true, checkinHour: 20, morningSummary: true, summaryHour: 7, predayReminders: true, predayHour: 20 },
+    calendarSync: { enabled: true, auto: true, lastSync: ts(-1) },
+    investmentProfile: {
+      currentWealth: 1200,
+      payRegion: "canada",
+      customPayCutPct: 21,
+      payImportLabels: ["Cafe schedule", "Tutoring"],
+      workProfiles: [
+        { id: "job-cafe", name: "Cafe", color: "#18e0c8", wage: 18.5, sourceLabels: ["Cafe schedule"], active: true },
+        { id: "job-tutor", name: "Tutoring", color: "#a78bfa", wage: 30, sourceLabels: ["Tutoring"], active: true },
+      ],
+      paySchedule: { enabled: true, frequency: "biweekly", anchorDate: iso(-5), semiDays: [15, 31], monthlyDay: 31, lagDays: 3 },
+      monthlyBudget: 1800,
+      investPayPct: 12,
+      investCommissionPct: 50,
+      annualReturnPct: 6,
+      years: 5,
+      updatedAt: ts(-1),
+    },
+    featurePrompts: { "smart-reminders-after-value": true, "aha-paywall": true },
+    retention: {
+      completedActionIds: ["ret:confirm-today", "ret:widgets"],
+      dismissedActionIds: [],
+      streakDates: [iso(0), iso(-1), iso(-2), iso(-3)],
+      lastActionAt: ts(-1),
+    },
+    lastOpenedAt: ts(0),
+    widgetOrder: ["health", "today", "next", "ring", "study", "pay", "ask"],
+    bottomTabs: ["home", "calendar", "courses", "money", "assistant"],
+    mapsSheetLocation: null,
+    retentionLaunchActionId: null,
+  };
+}
+
+async function canFetch(url) {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(600) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function startVite() {
+  if (await canFetch(APP_URL)) {
+    console.log(`Using existing app server at ${APP_URL}`);
+    return null;
+  }
+  console.log(`Starting Vite at ${APP_URL}`);
+  const child = spawn("npx", ["vite", "--host", HOST, "--port", String(PORT), "--strictPort"], {
+    cwd: ROOT,
+    env: { ...process.env, BROWSER: "none" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stdout.on("data", (chunk) => process.stdout.write(chunk));
+  child.stderr.on("data", (chunk) => process.stderr.write(chunk));
+
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    if (await canFetch(APP_URL)) return child;
+    await sleep(250);
+  }
+  child.kill("SIGTERM");
+  throw new Error(`Vite did not start at ${APP_URL}`);
+}
+
+async function launchBrowser() {
+  const opts = {
+    headless: "new",
+    args: [
+      "--disable-gpu",
+      "--hide-scrollbars",
+      "--no-first-run",
+      "--disable-dev-shm-usage",
+      "--font-render-hinting=none",
+    ],
+  };
+  try {
+    await fs.access(CHROME);
+    opts.executablePath = CHROME;
+  } catch {
+    // Let Puppeteer fall back to its bundled browser if Chrome is not at the macOS path.
+  }
+  return puppeteer.launch(opts);
+}
+
+async function captureScreen(browser, scene, platform) {
+  const device = APP_DEVICES[platform];
+  const page = await browser.newPage();
+  const state = baseState(scene);
+  await page.setViewport({
+    width: device.width,
+    height: device.height,
+    deviceScaleFactor: device.dpr,
+    isMobile: true,
+    hasTouch: true,
+  });
+  await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
+  await installRequestStubs(page);
+  await page.evaluateOnNewDocument((persisted) => {
+    window.localStorage.clear();
+    window.localStorage.setItem("smartschedule-v1", JSON.stringify({ state: persisted, version: 0 }));
+  }, state);
+  await page.goto(`${APP_URL}/?marketingScene=${scene.id}&platform=${platform}`, { waitUntil: "networkidle0" });
+  await page.addStyleTag({
+    content: `
+      :root {
+        --safe-top: ${device.safeTop}px !important;
+        --safe-bottom: ${device.safeBottom}px !important;
+        --app-shell-max: 100vw !important;
+      }
+      #root { max-width: none !important; width: 100vw !important; }
+      * {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+        caret-color: transparent !important;
+      }
+    `,
+  });
+  await page.evaluate(() => document.fonts?.ready);
+  await sleep(1800);
+
+  if (scene.tab) await clickControl(page, scene.tab);
+  if (scene.openImport) {
+    await clickControl(page, "Open actions");
+    await clickControl(page, "Import");
+  }
+  for (const step of scene.after || []) {
+    if (step.click) await clickControl(page, step.click);
+  }
+  await page.evaluate(() => {
+    document.querySelector(".app-main-scroll")?.scrollTo({ top: 0, left: 0, behavior: "instant" });
+  });
+  await sleep(600);
+
+  const file = path.join(RAW, `${platform}-${String(SCENES.indexOf(scene) + 1).padStart(2, "0")}-${scene.id}.png`);
+  await page.screenshot({ path: file, fullPage: false, omitBackground: false });
+  await page.close();
+  console.log(`Captured ${platform} app screen: ${path.basename(file)}`);
+  return file;
+}
+
+async function installRequestStubs(page) {
+  await page.setRequestInterception(true);
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith("/api/")) {
+      request.respond({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(apiStub(url)),
+      }).catch(() => {});
+      return;
+    }
+    if (url.hostname === "api.open-meteo.com") {
+      request.respond({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(weatherStub(url)),
+      }).catch(() => {});
+      return;
+    }
+    request.continue().catch(() => {});
+  });
+}
+
+function apiStub(url) {
+  const pathName = url.pathname;
+  if (pathName === "/api/geocode") {
+    return { result: { lat: 45.5017, lon: -73.5673, label: url.searchParams.get("q") || "Montreal" } };
+  }
+  if (pathName === "/api/reverse-geocode") {
+    return { result: { countryCode: "CA", country: "Canada", label: "Canada" } };
+  }
+  if (pathName === "/api/directions") {
+    return { result: { normalMin: 22, liveMin: 24, delayMin: 2, distanceKm: 6.4, mode: url.searchParams.get("mode") || "transit", summary: "Best route" } };
+  }
+  if (pathName === "/api/diagnose") {
+    return {
+      headline: "Healthy week",
+      summary: "Your classes, shifts, and study blocks fit with room to breathe.",
+      insights: [
+        { icon: "commute", text: "One tight transition needs a buffer.", severity: "medium" },
+        { icon: "study", text: "Two study blocks are already protected.", severity: "low" },
+        { icon: "pay", text: "Work hours stay under your weekly target.", severity: "low" },
+      ],
+    };
+  }
+  if (pathName === "/api/recommend") {
+    return {
+      recommendations: [
+        { icon: "commute", title: "Leave earlier", body: "Add a small transit buffer before the cafe shift." },
+        { icon: "study", title: "Protect review", body: "Keep tonight's chemistry review block untouched." },
+        { icon: "pay", title: "Pay looks steady", body: "Your shifts cover this week's essentials." },
+      ],
+    };
+  }
+  if (pathName === "/api/links") return { links: [] };
+  if (pathName === "/api/health") return { ok: true };
+  return {};
+}
+
+function weatherStub(url) {
+  const date = url.searchParams.get("start_date") || iso(0);
+  const hours = Array.from({ length: 24 }, (_, h) => `${date}T${String(h).padStart(2, "0")}:00`);
+  return {
+    daily: {
+      time: [date],
+      weather_code: [2],
+      temperature_2m_max: [23],
+      temperature_2m_min: [15],
+      precipitation_sum: [0],
+      precipitation_probability_max: [8],
+    },
+    hourly: {
+      time: hours,
+      temperature_2m: hours.map((_, i) => 16 + Math.round(Math.sin(i / 24 * Math.PI) * 7)),
+      precipitation: hours.map(() => 0),
+      precipitation_probability: hours.map(() => 8),
+      weather_code: hours.map(() => 2),
+    },
+  };
+}
+
+async function clickControl(page, label) {
+  const clicked = await page.evaluate((target) => {
+    const norm = (value) => String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const exact = norm(target);
+    const controls = Array.from(document.querySelectorAll("button,[role='button']"));
+    const match = controls.find((el) => norm(el.getAttribute("aria-label")) === exact)
+      || controls.find((el) => norm(el.textContent) === exact)
+      || controls.find((el) => norm(el.textContent).includes(exact));
+    if (!match) return false;
+    match.scrollIntoView({ block: "center", inline: "center" });
+    match.click();
+    return true;
+  }, label);
+  if (!clicked) throw new Error(`Could not click control: ${label}`);
+  await sleep(500);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function escapeXml(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function wrapText(text, maxChars, maxLines = 3) {
+  const words = text.split(/\s+/);
+  const lines = [];
+  let line = "";
+  for (const word of words) {
+    const next = line ? `${line} ${word}` : word;
+    if (next.length > maxChars && line) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = next;
+    }
+  }
+  if (line) lines.push(line);
+  if (lines.length <= maxLines) return lines;
+  return [...lines.slice(0, maxLines - 1), `${lines.slice(maxLines - 1).join(" ").slice(0, maxChars - 1).trim()}...`];
+}
+
+function layoutFor(output) {
+  const { platform, width, height } = output;
+  const top = platform === "iphone" ? Math.round(height * 0.215) : Math.round(height * 0.225);
+  const bottom = platform === "iphone" ? Math.round(height * 0.07) : Math.round(height * 0.065);
+  const aspect = platform === "iphone" ? 0.49 : 0.46;
+  let phoneH = platform === "iphone" ? Math.round(height * 0.715) : Math.round(height * 0.72);
+  let phoneW = Math.round(phoneH * aspect);
+  const maxW = Math.round(width * (platform === "iphone" ? 0.82 : 0.72));
+  if (phoneW > maxW) {
+    phoneW = maxW;
+    phoneH = Math.round(phoneW / aspect);
+  }
+  if (top + phoneH > height - bottom) phoneH = height - bottom - top;
+  phoneW = Math.round(phoneH * aspect);
+  return {
+    phoneW,
+    phoneH,
+    phoneX: Math.round((width - phoneW) / 2),
+    phoneY: top,
+    top,
+    bottom,
+  };
+}
+
+function stageSvg(scene, output, layout) {
+  const { width: w, height: h, platform } = output;
+  const titleSize = platform === "iphone" ? Math.round(w * 0.061) : Math.round(w * 0.052);
+  const subSize = platform === "iphone" ? Math.round(w * 0.028) : Math.round(w * 0.031);
+  const eyeSize = platform === "iphone" ? Math.round(w * 0.018) : Math.round(w * 0.017);
+  const titleLines = wrapText(scene.title, platform === "iphone" ? 27 : 25, 2);
+  const subtitleLines = wrapText(scene.subtitle, platform === "iphone" ? 48 : 38, 2);
+  const x = w / 2;
+  const titleY = platform === "iphone" ? Math.round(h * 0.101) : Math.round(h * 0.097);
+  const eyeY = titleY - Math.round(titleSize * 0.94);
+  const subStart = titleY + titleLines.length * Math.round(titleSize * 1.08) + Math.round(subSize * 0.82);
+  const brandY = h - Math.round(platform === "iphone" ? h * 0.035 : h * 0.033);
+  const shadowRx = platform === "iphone" ? Math.round(layout.phoneW * 0.12) : Math.round(layout.phoneW * 0.10);
+
+  return `
+    <svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#11131b"/>
+          <stop offset="0.45" stop-color="#090a0f"/>
+          <stop offset="1" stop-color="#15110f"/>
+        </linearGradient>
+        <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="${scene.accent}"/>
+          <stop offset="1" stop-color="#18e0c8"/>
+        </linearGradient>
+        <filter id="phoneShadow" x="-50%" y="-20%" width="200%" height="160%">
+          <feDropShadow dx="0" dy="${Math.round(h * 0.018)}" stdDeviation="${Math.round(w * 0.04)}" flood-color="#000000" flood-opacity="0.62"/>
+        </filter>
+      </defs>
+      <rect width="${w}" height="${h}" fill="url(#bg)"/>
+      <path d="M${-w * 0.05},${h * 0.19} C${w * 0.22},${h * 0.08} ${w * 0.44},${h * 0.13} ${w * 0.66},${h * 0.02} L${w * 1.08},0 L${w * 1.08},${h * 0.2} C${w * 0.74},${h * 0.28} ${w * 0.46},${h * 0.21} ${-w * 0.05},${h * 0.34} Z" fill="${scene.accent}" opacity="0.14"/>
+      <path d="M0,${h * 0.78} C${w * 0.26},${h * 0.70} ${w * 0.55},${h * 0.82} ${w},${h * 0.66} L${w},${h} L0,${h} Z" fill="#18e0c8" opacity="0.09"/>
+      <g opacity="0.055">
+        ${Array.from({ length: 15 }, (_, i) => `<path d="M0 ${Math.round((i + 1) * h / 16)} H${w}" stroke="#ffffff" stroke-width="1"/>`).join("")}
+        ${Array.from({ length: 8 }, (_, i) => `<path d="M${Math.round((i + 1) * w / 9)} 0 V${h}" stroke="#ffffff" stroke-width="1"/>`).join("")}
+      </g>
+      <rect x="${layout.phoneX}" y="${layout.phoneY}" width="${layout.phoneW}" height="${layout.phoneH}" rx="${shadowRx}" fill="#000" opacity="0.48" filter="url(#phoneShadow)"/>
+      <text x="${x}" y="${eyeY}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="${eyeSize}" font-weight="800" letter-spacing="${Math.round(eyeSize * 0.16)}" fill="${scene.accent}">${escapeXml(scene.eyebrow.toUpperCase())}</text>
+      ${titleLines.map((line, i) => `<text x="${x}" y="${titleY + i * Math.round(titleSize * 1.02)}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="${titleSize}" font-weight="850" fill="#ffffff">${escapeXml(line)}</text>`).join("")}
+      ${subtitleLines.map((line, i) => `<text x="${x}" y="${subStart + i * Math.round(subSize * 1.32)}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="${subSize}" font-weight="560" fill="#d3d6e8">${escapeXml(line)}</text>`).join("")}
+      <g transform="translate(${Math.round(x - 96)}, ${brandY - 30})">
+        <rect width="192" height="60" rx="30" fill="rgba(255,255,255,0.085)" stroke="rgba(255,255,255,0.14)"/>
+        <rect x="16" y="12" width="36" height="36" rx="10" fill="url(#accent)"/>
+        <text x="66" y="39" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="30" font-weight="800" fill="#ffffff">Fasti</text>
+      </g>
+    </svg>
+  `;
+}
+
+async function roundedImage(input, width, height, radius) {
+  const mask = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="${width}" height="${height}" rx="${radius}" fill="#fff"/></svg>`);
+  return sharp(input)
+    .resize(width, height, { fit: "cover", position: "top" })
+    .composite([{ input: mask, blend: "dest-in" }])
+    .png()
+    .toBuffer();
+}
+
+async function deviceImage(screenPath, platform, outerW, outerH) {
+  const inset = platform === "iphone" ? Math.round(outerW * 0.045) : Math.round(outerW * 0.038);
+  const screenW = outerW - inset * 2;
+  const screenH = outerH - inset * 2;
+  const screenRadius = platform === "iphone" ? Math.round(outerW * 0.095) : Math.round(outerW * 0.075);
+  const outerRadius = platform === "iphone" ? Math.round(outerW * 0.13) : Math.round(outerW * 0.10);
+  const screen = await roundedImage(screenPath, screenW, screenH, screenRadius);
+  const base = sharp({
+    create: {
+      width: outerW,
+      height: outerH,
+      channels: 4,
+      background: { r: 0, g: 0, b: 0, alpha: 0 },
+    },
+  });
+  const body = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="${outerW}" height="${outerH}" viewBox="0 0 ${outerW} ${outerH}">
+      <defs>
+        <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#2e3038"/>
+          <stop offset="0.36" stop-color="#07080c"/>
+          <stop offset="1" stop-color="#1d2029"/>
+        </linearGradient>
+      </defs>
+      <rect x="0" y="0" width="${outerW}" height="${outerH}" rx="${outerRadius}" fill="url(#metal)"/>
+      <rect x="${Math.round(outerW * 0.012)}" y="${Math.round(outerW * 0.012)}" width="${outerW - Math.round(outerW * 0.024)}" height="${outerH - Math.round(outerW * 0.024)}" rx="${outerRadius - Math.round(outerW * 0.012)}" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="${Math.max(1, Math.round(outerW * 0.006))}"/>
+    </svg>
+  `;
+  const overlay = platform === "iphone"
+    ? `
+      <svg xmlns="http://www.w3.org/2000/svg" width="${outerW}" height="${outerH}" viewBox="0 0 ${outerW} ${outerH}">
+        <rect x="${Math.round(outerW * 0.36)}" y="${Math.round(inset + outerW * 0.035)}" width="${Math.round(outerW * 0.28)}" height="${Math.round(outerW * 0.075)}" rx="${Math.round(outerW * 0.04)}" fill="#050507"/>
+        <circle cx="${Math.round(outerW * 0.605)}" cy="${Math.round(inset + outerW * 0.072)}" r="${Math.round(outerW * 0.011)}" fill="#121827"/>
+        <rect x="${inset}" y="${inset}" width="${screenW}" height="${screenH}" rx="${screenRadius}" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="${Math.max(1, Math.round(outerW * 0.005))}"/>
+      </svg>
+    `
+    : `
+      <svg xmlns="http://www.w3.org/2000/svg" width="${outerW}" height="${outerH}" viewBox="0 0 ${outerW} ${outerH}">
+        <circle cx="${Math.round(outerW * 0.5)}" cy="${Math.round(inset + outerW * 0.045)}" r="${Math.round(outerW * 0.018)}" fill="#050507"/>
+        <rect x="${inset}" y="${inset}" width="${screenW}" height="${screenH}" rx="${screenRadius}" fill="none" stroke="rgba(255,255,255,0.15)" stroke-width="${Math.max(1, Math.round(outerW * 0.005))}"/>
+      </svg>
+    `;
+  return base
+    .composite([
+      { input: Buffer.from(body), top: 0, left: 0 },
+      { input: screen, top: inset, left: inset },
+      { input: Buffer.from(overlay), top: 0, left: 0 },
+    ])
+    .png()
+    .toBuffer();
+}
+
+async function composeFramed(scene, screenPath, output, index) {
+  const layout = layoutFor(output);
+  const device = await deviceImage(screenPath, output.platform, layout.phoneW, layout.phoneH);
+  const canvas = sharp(Buffer.from(stageSvg(scene, output, layout)));
+  const file = path.join(OUT, `${output.name}-${index + 1}.png`);
+  await canvas
+    .composite([{ input: device, top: layout.phoneY, left: layout.phoneX }])
+    .png()
+    .toFile(file);
+  const meta = await sharp(file).metadata();
+  if (meta.width !== output.width || meta.height !== output.height) {
+    throw new Error(`${path.basename(file)} rendered at ${meta.width}x${meta.height}, expected ${output.width}x${output.height}`);
+  }
+  console.log(`Rendered ${path.basename(file)} (${output.width}x${output.height})`);
+}
+
+async function captureStatic(browser, width, height, fileName, url) {
+  const page = await browser.newPage();
+  await page.setViewport({ width, height, deviceScaleFactor: 1 });
+  await page.goto(url, { waitUntil: "networkidle0" });
+  await page.screenshot({ path: path.join(OUT, fileName), fullPage: false, omitBackground: false });
+  await page.close();
+  console.log(`Rendered ${fileName} (${width}x${height})`);
+}
+
+async function main() {
+  await fs.rm(OUT, { recursive: true, force: true });
+  await fs.mkdir(RAW, { recursive: true });
+  const server = await startVite();
+  const browser = await launchBrowser();
+  try {
+    const screens = {};
+    for (const platform of Object.keys(APP_DEVICES)) {
+      screens[platform] = [];
+      for (const scene of SCENES) {
+        screens[platform].push(await captureScreen(browser, scene, platform));
+      }
+    }
+    for (const [i, scene] of SCENES.entries()) {
+      for (const output of OUTPUTS) {
+        await composeFramed(scene, screens[output.platform][i], output, i);
+      }
+    }
+    const promo = `file://${path.join(__dirname, "promo.html")}`;
+    await captureStatic(browser, 1024, 500, "play-feature-1024x500.png", promo);
+    await captureStatic(browser, 1200, 630, "social-wide-1200x630.png", promo);
+    await captureStatic(browser, 1080, 1080, "social-square-1080x1080.png", promo);
+    console.log(`All images are in ${OUT}`);
+  } finally {
+    await browser.close();
+    if (server) server.kill("SIGTERM");
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

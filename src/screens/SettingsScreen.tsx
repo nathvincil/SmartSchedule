@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import dayjs from "dayjs";
-import { Sun, Moon, Smartphone, Check, Lock, ChevronRight, RefreshCw, XCircle, Shield, FileText, Info, LifeBuoy, UserX, GraduationCap, WalletCards, Cake, Globe2, ThumbsUp, AlertTriangle, Trash2, type LucideIcon } from "lucide-react";
+import { Sun, Moon, Smartphone, Check, Lock, ChevronRight, RefreshCw, XCircle, Shield, FileText, Info, LifeBuoy, UserX, GraduationCap, WalletCards, Cake, Globe2, ThumbsUp, AlertTriangle, Trash2, Volume2, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
 import { resetUploadQuota } from "../lib/ai";
 import { useT } from "../lib/useT";
@@ -14,7 +14,9 @@ import ReferralCard from "../components/ReferralCard";
 import PermissionsSettings from "../components/PermissionsSettings";
 import CalendarSyncSettings from "../components/CalendarSyncSettings";
 import AccountSyncSettings from "../components/AccountSyncSettings";
+import GuideCenter from "../components/tour/GuideCenter";
 import { haptics } from "../lib/haptics";
+import { soundFeedback } from "../lib/soundFeedback";
 import { billingMode, getBillingDiagnostics, manageSubscription, type BillingDiagnostics } from "../lib/billing";
 import { deleteCloudAccount, resetLocalAndCloudData, watchCloudUser } from "../lib/cloudSync";
 import { firebaseReady } from "../lib/firebase";
@@ -36,7 +38,8 @@ export default function SettingsScreen() {
   const {
     tier, language, themeMode, accent, events, mapsProvider, subscription,
     goals, bottomTabs, userProfile,
-    setLanguage, setThemeMode, setAccent, setMapsProvider, changeInterval, cancelSubscription, freshUsage, setGoals, setTier, setBottomTabs, setUserProfile,
+    soundEffectsEnabled,
+    setLanguage, setThemeMode, setAccent, setMapsProvider, setSoundEffectsEnabled, changeInterval, cancelSubscription, freshUsage, setGoals, setTier, setBottomTabs, setUserProfile,
   } = useStore();
   const usage = freshUsage();
   const limits = TIERS[tier].limits;
@@ -131,7 +134,7 @@ export default function SettingsScreen() {
 
       {/* Account / plan hero */}
       <Section title={t("settings.subscription")}>
-        <Tap haptic="light" onClick={() => setPaywall(true)} className="w-full">
+        <Tap haptic="light" data-tour="tour-settings-subscription-card" onClick={() => setPaywall(true)} className="w-full">
           <div className="relative overflow-hidden rounded-[28px] p-5" style={{ background: "var(--grad)" }}>
             <div className="absolute -right-8 -top-10 w-36 h-36 rounded-full" style={{ background: "rgba(255,255,255,0.14)" }} />
             <div className="relative flex items-center gap-3.5">
@@ -246,27 +249,36 @@ export default function SettingsScreen() {
       {/* Device calendar sync */}
       <CalendarSyncSettings />
 
+      {/* Guides — replay any interactive walkthrough */}
+      <Section title="Guide">
+        <div data-tour="tour-settings-guide">
+          <GuideCenter />
+        </div>
+      </Section>
+
       {/* Bottom bar */}
       <Section title="Bottom bar">
-        <Group>
-          <DockToggleRow
-            icon={GraduationCap}
-            color="#5b8cff"
-            label="Course Hub"
-            sub="Show it as a main tab instead of inside +."
-            active={bottomTabs.includes("courses")}
-            onClick={() => toggleDockTab("courses")}
-          />
-          <RowDivider />
-          <DockToggleRow
-            icon={WalletCards}
-            color="#34d399"
-            label={t("money.title")}
-            sub="Show money as a main tab instead of inside +."
-            active={bottomTabs.includes("money")}
-            onClick={() => toggleDockTab("money")}
-          />
-        </Group>
+        <div data-tour="tour-settings-bottom-bar-toggle">
+          <Group>
+            <DockToggleRow
+              icon={GraduationCap}
+              color="#5b8cff"
+              label="Course Hub"
+              sub="Show it as a main tab instead of inside +."
+              active={bottomTabs.includes("courses")}
+              onClick={() => toggleDockTab("courses")}
+            />
+            <RowDivider />
+            <DockToggleRow
+              icon={WalletCards}
+              color="#34d399"
+              label={t("money.title")}
+              sub="Show money as a main tab instead of inside +."
+              active={bottomTabs.includes("money")}
+              onClick={() => toggleDockTab("money")}
+            />
+          </Group>
+        </div>
       </Section>
 
       {/* Account sync */}
@@ -337,6 +349,24 @@ export default function SettingsScreen() {
             ))}
           </div>
         </div>
+      </Section>
+
+      <Section title={t("settings.feedback")}>
+        <Group>
+          <DockToggleRow
+            icon={Volume2}
+            color="#22c55e"
+            label={t("settings.soundEffects")}
+            sub={t("settings.soundEffectsSub")}
+            active={soundEffectsEnabled}
+            onClick={() => {
+              const next = !soundEffectsEnabled;
+              setSoundEffectsEnabled(next);
+              haptics.selection();
+              if (next) window.setTimeout(() => soundFeedback.selection(), 0);
+            }}
+          />
+        </Group>
       </Section>
 
       {/* Maps */}

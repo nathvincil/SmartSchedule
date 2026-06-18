@@ -47,7 +47,14 @@ export default function GlobalMapsSheet() {
     setLocating(true);
     setLocErr(false);
     try {
-      const pos = await getCurrentLocation();
+      const pos = await getCurrentLocation({
+        allowCached: true,
+        cacheMaxAgeMs: 5 * 60_000,
+        highAccuracy: true,
+        timeoutMs: 12000,
+        maximumAgeMs: 60_000,
+        requestPermission: true,
+      });
       if (!pos) { setLocErr(true); haptics.error(); return; }
       openExternal(directionsUrl(loc, preferred, `${pos.lat},${pos.lng}`));
       haptics.success();

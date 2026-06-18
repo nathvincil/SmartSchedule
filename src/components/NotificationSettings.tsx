@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
-import { Bell, BellRing, Moon, Sunrise, Send, Lightbulb } from "lucide-react";
+import { Bell, BellRing, CalendarClock, Moon, Sunrise, Send } from "lucide-react";
 import { useStore } from "../lib/store";
 import { notifPermission, sendTestNotification, buildPlan } from "../lib/notify";
 import { checkNotifications } from "../lib/permissions";
@@ -115,7 +115,7 @@ export default function NotificationSettings() {
             {prefs.morningSummary && <HourPicker value={prefs.summaryHour} options={[6, 7, 8, 9]} onChange={(h) => setNotifPrefs({ summaryHour: h })} />}
 
             <Divider />
-            <Row icon={Lightbulb} label={t("notif.preday")} sub={t("notif.predaySub")}>
+            <Row icon={CalendarClock} label={t("notif.preday")} sub={t("notif.predaySub")}>
               <Toggle on={prefs.predayReminders !== false} onClick={() => { setNotifPrefs({ predayReminders: prefs.predayReminders === false }); haptics.selection(); }} />
             </Row>
             {prefs.predayReminders !== false && <HourPicker value={prefs.predayHour ?? 20} options={[18, 19, 20, 21, 22]} onChange={(h) => setNotifPrefs({ predayHour: h })} />}

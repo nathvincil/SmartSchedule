@@ -39,7 +39,21 @@ if (!javaHome) {
 }
 
 const gradleArgs = ["--no-daemon", ...(args.length ? args : ["assembleDebug"])];
+const releaseTarget = gradleArgs.some((arg) => /(^|:)bundleRelease$|(^|:)assembleRelease$|(^|:)publishRelease/i.test(arg));
 console.log(`[android] Using JAVA_HOME=${javaHome}`);
+if (releaseTarget || process.env.FASTI_RELEASE_BUILD === "true") {
+  const preflight = spawnSync(process.execPath, [path.join(root, "scripts", "release-preflight.mjs")], {
+    cwd: root,
+    stdio: "inherit",
+  });
+  if ((preflight.status ?? 1) !== 0) process.exit(preflight.status ?? 1);
+}
+const cleanResult = spawnSync(process.execPath, [path.join(root, "scripts", "clean-capacitor-generated.mjs"), "--reset-plugin-builds"], {
+  cwd: root,
+  stdio: "inherit",
+});
+if ((cleanResult.status ?? 1) !== 0) process.exit(cleanResult.status ?? 1);
+
 const result = spawnSync("./gradlew", gradleArgs, {
   cwd: androidDir,
   env: { ...process.env, JAVA_HOME: javaHome },

@@ -92,7 +92,7 @@ export function Tap({
       aria-expanded={ariaExpanded ?? buttonProps["aria-expanded"]}
       aria-controls={ariaControls ?? buttonProps["aria-controls"]}
       whileHover={!disabled && !reduceMotion ? { y: -1 } : undefined}
-      whileTap={{ scale: disabled ? 1 : 0.94 }}
+      whileTap={disabled ? { scale: 1 } : { scale: 0.965, filter: "brightness(0.98)" }}
       transition={spring}
       disabled={disabled}
       style={style}

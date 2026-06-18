@@ -1,13 +1,14 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import dayjs from "dayjs";
 import { CalendarPlus, CheckCircle2, House, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { useStore } from "./lib/store";
 import { useT } from "./lib/useT";
 import { haptics } from "./lib/haptics";
-import { Spinner, Tap, spring } from "./components/ui";
+import { PrimaryButton, Sheet, Spinner, Tap, spring } from "./components/ui";
 import type { BottomDockTab, Recurrence, SchedEvent } from "./lib/types";
 import type { BackgroundImportInput } from "./lib/importJob";
+import { deleteImportPayload, loadImportPayload, saveImportPayload, type ResumableImportInput } from "./lib/importPayloadStore";
 import { TIERS } from "./lib/tiers";
 import { todayISO } from "./lib/date";
 import { normalizeTimeValue, sanitizeEventDraft } from "./lib/eventSanitize";
@@ -27,11 +28,15 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import EventEditor from "./components/EventEditor";
 import Paywall from "./components/Paywall";
 import GoalEditor from "./components/GoalEditor";
+import TourOverlay from "./components/tour/TourOverlay";
+import TourImportWatcher from "./components/tour/TourImportWatcher";
+import { useTour } from "./lib/tour/controller";
 import { notifPermission, sendImportDoneNotification } from "./lib/notify";
 import { runBackHandler } from "./lib/backButton";
 import { launchGreeting, launchSubtext } from "./lib/launchGreeting";
 
 export type Tab = "home" | "calendar" | "assistant" | "import" | "settings" | "courses" | "money";
+type ImportRunInput = ({ source: "file"; file: File } | { source: "text"; text: string }) & Omit<BackgroundImportInput, "source">;
 
 const Onboarding = lazy(() => import("./screens/Onboarding"));
 const HomeScreen = lazy(() => import("./screens/HomeScreen"));
@@ -138,6 +143,9 @@ export default function App() {
   const retentionLaunchActionId = useStore((s) => s.retentionLaunchActionId);
   const userProfile = useStore((s) => s.userProfile);
   const bottomTabs = useStore((s) => s.bottomTabs);
+  const tourSeen = useStore((s) => s.tourSeen);
+  const setTourSeen = useStore((s) => s.setTourSeen);
+  const [tourPromptOpen, setTourPromptOpen] = useState(false);
   const [launchOpen, setLaunchOpen] = useState(onboarded);
   const onboardedOnMount = useRef(onboarded);
   const [storeHydrated, setStoreHydrated] = useState(() => useStore.persist.hasHydrated());
@@ -146,11 +154,14 @@ export default function App() {
   // Set when a night-before notification is tapped → jump Home to that day. The nonce lets
   // repeated taps on the same date re-trigger the jump.
   const [dayJump, setDayJump] = useState<{ date: string; n: number } | null>(null);
+  const [weeklyReviewJump, setWeeklyReviewJump] = useState(0);
+  const [checkInJump, setCheckInJump] = useState(0);
   const [editorOpen, setEditorOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const runningImportIds = useRef<Set<string>>(new Set());
   useThemeController();
 
   useEffect(() => {
@@ -183,9 +194,19 @@ export default function App() {
     setTab("home");
   }, [onboarded, retentionLaunchActionId]);
 
+  // First run after onboarding: once the splash clears, offer a guided tour (once).
+  useEffect(() => {
+    if (onboarded && !launchOpen && !tourSeen) {
+      const timer = window.setTimeout(() => setTourPromptOpen(true), 450);
+      return () => window.clearTimeout(timer);
+    }
+  }, [onboarded, launchOpen, tourSeen]);
+
   // simulate recurring billing roll-over + request notification permission on launch
   useEffect(() => {
     let stopBillingListener: (() => void) | null = null;
+    let stopAuthListener: (() => void) | null = null;
+    let stopBillingResumeListener: (() => void) | null = null;
     let disposed = false;
     let reviewTimer: ReturnType<typeof setTimeout> | null = null;
     reconcileBilling();
@@ -201,19 +222,45 @@ export default function App() {
     // sync the real store entitlement (RevenueCat) → app tier; no-op in dev/web
     (async () => {
       try {
-        const { currentStoreEntitlement, listenForCustomerInfoUpdates } = await import("./lib/billing");
-        const ent = await currentStoreEntitlement();
-        if (ent && !disposed) useStore.getState().applyStoreEntitlement(ent);
+        const [{ currentStoreEntitlement, listenForCustomerInfoUpdates, syncRevenueCatIdentity }, { auth }] = await Promise.all([
+          import("./lib/billing"),
+          import("./lib/firebase"),
+        ]);
+        const refreshStoreEntitlement = async () => {
+          const ent = await currentStoreEntitlement();
+          if (ent && !disposed) useStore.getState().applyStoreEntitlement(ent);
+        };
+        await syncRevenueCatIdentity(auth?.currentUser?.uid || null);
+        await refreshStoreEntitlement();
         stopBillingListener = await listenForCustomerInfoUpdates((next) => {
           useStore.getState().applyStoreEntitlement(next);
         });
+        stopAuthListener = auth?.onAuthStateChanged((user) => {
+          syncRevenueCatIdentity(user?.uid || null).catch(() => {});
+        }) || null;
+        try {
+          const { App: CapApp } = await import("@capacitor/app");
+          const sub = await CapApp.addListener("appStateChange", ({ isActive }) => {
+            if (!isActive || disposed) return;
+            refreshStoreEntitlement().catch(() => {});
+          });
+          stopBillingResumeListener = () => {
+            sub.remove().catch(() => {});
+          };
+        } catch {
+          /* app-state listener unavailable */
+        }
         if (disposed && stopBillingListener) stopBillingListener();
+        if (disposed && stopAuthListener) stopAuthListener();
+        if (disposed && stopBillingResumeListener) stopBillingResumeListener();
       } catch { /* billing unavailable */ }
     })();
     return () => {
       disposed = true;
       if (reviewTimer) clearTimeout(reviewTimer);
       stopBillingListener?.();
+      stopAuthListener?.();
+      stopBillingResumeListener?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -304,8 +351,38 @@ export default function App() {
       setTab("home");
       setDayJump((prev) => ({ date, n: (prev?.n ?? 0) + 1 }));
     };
+    const onOpenWeeklyReview = () => {
+      setTab("home");
+      setWeeklyReviewJump((n) => n + 1);
+    };
+    const onOpenCheckin = () => {
+      setActionMenuOpen(false);
+      setTab("home");
+      setCheckInJump((n) => n + 1);
+    };
+    // The product tour drives navigation through these events (the tour engine lives
+    // outside React, so it can't call setTab directly).
+    const onTourNav = (event: Event) => {
+      const next = (event as CustomEvent<{ tab?: Tab }>).detail?.tab;
+      if (!next) return;
+      setActionMenuOpen(false);
+      setTab(next);
+    };
+    const onTourActionMenu = (event: Event) => {
+      setActionMenuOpen(!!(event as CustomEvent<{ open?: boolean }>).detail?.open);
+    };
     window.addEventListener("fasti-open-day", onOpenDay);
-    return () => window.removeEventListener("fasti-open-day", onOpenDay);
+    window.addEventListener("fasti-open-weekly-review", onOpenWeeklyReview);
+    window.addEventListener("fasti-open-checkin", onOpenCheckin);
+    window.addEventListener("fasti-tour-nav", onTourNav);
+    window.addEventListener("fasti-tour-action-menu", onTourActionMenu);
+    return () => {
+      window.removeEventListener("fasti-open-day", onOpenDay);
+      window.removeEventListener("fasti-open-weekly-review", onOpenWeeklyReview);
+      window.removeEventListener("fasti-open-checkin", onOpenCheckin);
+      window.removeEventListener("fasti-tour-nav", onTourNav);
+      window.removeEventListener("fasti-tour-action-menu", onTourActionMenu);
+    };
   }, []);
 
   const quickAddDate = tab === "calendar" ? calendarDate : todayISO();
@@ -320,21 +397,17 @@ export default function App() {
     setEditorOpen(false);
   };
 
-  const startBackgroundImport = async (
-    input: ({ source: "file"; file: File } | { source: "text"; text: string }) & Omit<BackgroundImportInput, "source">
-  ) => {
-    const id = addImportJob({
-      label: input.label,
-      category: input.category,
-      recurrence: input.recurrence,
-      kind: input.kind,
-      variation: input.variation,
-      reminderLeadMinutes: input.reminderLeadMinutes,
-      parentImportId: input.parentImportId,
-      rotationCount: input.rotationCount,
-      rotationWeeks: input.rotationWeeks,
+  const runBackgroundImport = useCallback((id: string, input: ImportRunInput) => {
+    if (runningImportIds.current.has(id)) return;
+    runningImportIds.current.add(id);
+    const existing = useStore.getState().importJobs.find((j) => j.id === id);
+    updateImportJob(id, {
+      status: "uploading",
+      source: input.source,
+      messageKey: undefined,
+      lastStartedAt: Date.now(),
+      attempts: (existing?.attempts || 0) + 1,
     });
-    haptics.impact("medium");
     const notifyDone = async (ok: boolean) => {
       if (!useStore.getState().notifPrefs.enabled) return;
       try {
@@ -345,11 +418,13 @@ export default function App() {
       }
     };
     void (async () => {
+      let terminal = false;
       try {
         const { events: evs, scheduleCount } = input.source === "file"
           ? await extractFromFile(input.file, todayISO(), { mode: input.kind })
           : await extractFromText(input.text, todayISO(), { mode: input.kind });
         if (!evs.length) {
+          terminal = true;
           updateImportJob(id, { status: "error", messageKey: "import.errNone" });
           void notifyDone(false);
           haptics.warning();
@@ -402,12 +477,14 @@ export default function App() {
           results = filterDuplicateMeetings(results, useStore.getState().events).kept;
         }
         if (!results.length) {
+          terminal = true;
           updateImportJob(id, { status: "error", messageKey: "import.errNone" });
           void notifyDone(false);
           haptics.warning();
           return;
         }
         bumpUploads(scheduleCount); // only successful schedules with usable results count
+        terminal = true;
         updateImportJob(id, {
           status: "ready",
           results,
@@ -415,6 +492,7 @@ export default function App() {
         void notifyDone(true);
         haptics.success();
       } catch (err) {
+        terminal = true;
         updateImportJob(id, {
           status: "error",
           messageKey: isQuotaError(err, "uploads") ? "limit.uploadsTitle" : input.source === "file" ? "import.errRead" : "import.errParse",
@@ -422,8 +500,97 @@ export default function App() {
         if (isQuotaError(err, "uploads")) setPaywallOpen(true);
         void notifyDone(false);
         haptics.error();
+      } finally {
+        runningImportIds.current.delete(id);
+        if (terminal) void deleteImportPayload(id).catch(() => {});
       }
     })();
+  }, [bumpUploads, updateImportJob]);
+
+  const resumeUploadingImports = useCallback(async () => {
+    const jobs = useStore.getState().importJobs.filter((j) => j.status === "uploading");
+    for (const job of jobs) {
+      if (runningImportIds.current.has(job.id)) continue;
+      const payload = await loadImportPayload(job.id).catch(() => null);
+      if (!payload) {
+        const age = Date.now() - (job.lastStartedAt || job.createdAt);
+        if (age > 15_000) updateImportJob(job.id, { status: "error", messageKey: "import.errInterrupted", resumable: false });
+        continue;
+      }
+      const base = {
+        label: job.label,
+        category: job.category,
+        recurrence: job.recurrence,
+        kind: job.kind,
+        variation: job.variation,
+        reminderLeadMinutes: job.reminderLeadMinutes,
+        parentImportId: job.parentImportId,
+        rotationCount: job.rotationCount,
+        rotationWeeks: job.rotationWeeks,
+      };
+      const input: ImportRunInput = payload.source === "file"
+        ? { ...base, source: "file", file: payload.file }
+        : { ...base, source: "text", text: payload.text };
+      updateImportJob(job.id, { resumable: true, source: payload.source });
+      runBackgroundImport(job.id, input);
+    }
+  }, [runBackgroundImport, updateImportJob]);
+
+  useEffect(() => {
+    if (!storeHydrated) return;
+    let disposed = false;
+    let removeNativeListener: (() => void) | null = null;
+    const resume = () => {
+      if (!disposed) void resumeUploadingImports();
+    };
+    resume();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") resume();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    (async () => {
+      try {
+        const { App: CapApp } = await import("@capacitor/app");
+        const sub = await CapApp.addListener("appStateChange", ({ isActive }) => {
+          if (isActive) resume();
+        });
+        removeNativeListener = () => {
+          sub.remove().catch(() => {});
+        };
+        if (disposed) removeNativeListener();
+      } catch {
+        /* native app state unavailable */
+      }
+    })();
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      removeNativeListener?.();
+    };
+  }, [resumeUploadingImports, storeHydrated]);
+
+  const startBackgroundImport = async (input: ResumableImportInput) => {
+    const id = addImportJob({
+      label: input.label,
+      category: input.category,
+      source: input.source,
+      recurrence: input.recurrence,
+      kind: input.kind,
+      variation: input.variation,
+      reminderLeadMinutes: input.reminderLeadMinutes,
+      parentImportId: input.parentImportId,
+      rotationCount: input.rotationCount,
+      rotationWeeks: input.rotationWeeks,
+    });
+    haptics.impact("medium");
+    try {
+      await saveImportPayload(id, input);
+      updateImportJob(id, { resumable: true });
+    } catch {
+      // The in-memory import can still finish; it just cannot be replayed after a cold kill.
+      updateImportJob(id, { resumable: false });
+    }
+    runBackgroundImport(id, input);
     return id;
   };
 
@@ -431,7 +598,7 @@ export default function App() {
     <div className="relative h-full" style={{ minHeight: "100dvh" }}>
       <div className="aurora" />
       <div className="app-texture" aria-hidden="true" />
-      <div className="relative z-10 h-full" style={{ minHeight: "100dvh" }}>
+      <main className="relative z-10 h-full" style={{ minHeight: "100dvh" }}>
         {!storeHydrated ? (
           <AppLoading />
         ) : !onboarded ? (
@@ -456,7 +623,7 @@ export default function App() {
                 <ErrorBoundary label="main">
                   <Suspense fallback={<AppLoading />}>
                     <div key={tab}>
-                      {tab === "home" && <HomeScreen onNavigate={setTab} openDay={dayJump} />}
+                      {tab === "home" && <HomeScreen onNavigate={setTab} openDay={dayJump} openWeeklyReview={weeklyReviewJump} openCheckin={checkInJump} />}
                       {tab === "calendar" && <CalendarScreen onSelectedDateChange={setCalendarDate} />}
                       {tab === "courses" && <CourseHubScreen />}
                       {tab === "money" && <MoneyScreen />}
@@ -481,6 +648,21 @@ export default function App() {
               <EventEditor open={editorOpen} onClose={() => setEditorOpen(false)} initial={{ date: quickAddDate }} onSave={onQuickSave} />
               <GoalEditor open={goalOpen} onClose={() => setGoalOpen(false)} />
               <Paywall open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" />
+              <TourOverlay />
+              <TourImportWatcher />
+              <Sheet open={tourPromptOpen} onClose={() => { setTourPromptOpen(false); setTourSeen(true); }} title="Want a quick tour?">
+                <div className="space-y-4 pb-1">
+                  <p className="text-[13.5px] leading-relaxed" style={{ color: "var(--text-dim)" }}>
+                    Take a 60-second walk through the daily loop and the key features — or skip and explore on your own. You can replay it any time from Settings.
+                  </p>
+                  <PrimaryButton onClick={() => { setTourPromptOpen(false); setTourSeen(true); useTour.getState().start("welcome-tour"); }}>
+                    Show me around
+                  </PrimaryButton>
+                  <Tap haptic="light" onClick={() => { setTourPromptOpen(false); setTourSeen(true); }} className="w-full text-center py-2.5 text-[13px] font-semibold" style={{ color: "var(--text-dim)" }}>
+                    Maybe later
+                  </Tap>
+                </div>
+              </Sheet>
               <BottomDock
                 tab={tab}
                 setTab={(next) => {
@@ -541,7 +723,7 @@ export default function App() {
         )}
         <GlobalMapsSheet />
         <CalendarMatchPrompt />
-      </div>
+      </main>
     </div>
   );
 }
@@ -587,17 +769,18 @@ function BackgroundImportIndicator({ onOpen }: { onOpen: () => void }) {
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 6, scale: 0.94 }}
       transition={spring}
-      className="fixed z-20 left-1/2 -translate-x-1/2"
-      style={{ bottom: "calc(var(--safe-bottom) + 92px)" }}
+      className="fixed z-40 left-0 right-0 px-4 pointer-events-none"
+      style={{ bottom: "calc(var(--safe-bottom) + 118px)" }}
     >
       <div
-        className="glass rounded-full pl-2.5 pr-1.5 py-1.5 flex items-center justify-center gap-2 mx-auto"
-        style={{ boxShadow: "0 12px 30px -18px rgba(0,0,0,0.7)", maxWidth: "min(86vw, 360px)", width: "fit-content" }}
+        data-tour="tour-import-banner"
+        className="glass rounded-full pl-2.5 pr-1.5 py-1.5 flex items-center gap-2 mx-auto min-w-0 pointer-events-auto"
+        style={{ boxShadow: "0 12px 30px -18px rgba(0,0,0,0.7)", width: "min(100%, 420px)" }}
       >
         <button
           type="button"
           onClick={onOpen}
-          className="flex items-center justify-center gap-2 min-w-0 max-w-full"
+          className="flex flex-1 items-center gap-2 min-w-0 text-left"
           aria-label={t("import.bgOpen")}
         >
           <span className="w-6 h-6 rounded-full flex items-center justify-center shrink-0" style={{ background: error ? "rgba(255,80,80,0.16)" : "var(--fill-2)" }}>
@@ -605,8 +788,12 @@ function BackgroundImportIndicator({ onOpen }: { onOpen: () => void }) {
             {ready && <CheckCircle2 size={14} color="#4ade80" />}
             {error && <AlertCircle size={14} color="#ff9b9b" />}
           </span>
-          <span className="text-[12.5px] font-semibold truncate min-w-0 text-center">{label}</span>
-          <span className="text-[12px] truncate max-w-[38vw] text-center" style={{ color: "var(--text-dim)" }}>· {uploading ? t("import.bgUploadingSub") : job.label}</span>
+          <span className="min-w-0 flex-1 flex items-baseline gap-1.5">
+            <span className="text-[12.5px] font-semibold truncate min-w-0">{label}</span>
+            <span className="text-[12px] truncate min-w-[42px]" style={{ color: "var(--text-dim)" }}>
+              · {uploading ? t("import.bgUploadingSub") : job.label}
+            </span>
+          </span>
           {extra > 0 && (
             <span className="text-[10.5px] font-bold px-1.5 py-0.5 rounded-full shrink-0" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>+{extra}</span>
           )}
@@ -665,6 +852,10 @@ function BottomDock({
   ];
 
   useEffect(() => {
+    if (hidden && menuOpen) setMenuOpen(false);
+  }, [hidden, menuOpen, setMenuOpen]);
+
+  useEffect(() => {
     if (!menuOpen || typeof document === "undefined") return;
     const menu = document.getElementById(actionMenuId);
     const items = () => Array.from(menu?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
@@ -682,13 +873,14 @@ function BottomDock({
         window.requestAnimationFrame(() => menuButtonRef.current?.focus({ preventScroll: true }));
         return;
       }
-      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+      if (!["ArrowDown", "ArrowUp", "Home", "End", "Tab"].includes(event.key)) return;
       const menuItems = items();
       if (!menuItems.length) return;
       const current = menuItems.findIndex((item) => item === document.activeElement);
       event.preventDefault();
       if (event.key === "Home") focusItem(0);
       else if (event.key === "End") focusItem(menuItems.length - 1);
+      else if (event.key === "Tab") focusItem(current + (event.shiftKey ? -1 : 1));
       else focusItem(current + (event.key === "ArrowDown" ? 1 : -1));
     };
     document.addEventListener("keydown", onKeyDown);
@@ -709,6 +901,7 @@ function BottomDock({
         pointerEvents: hidden ? "none" : "auto",
         transition: "transform 0.22s ease, opacity 0.22s ease",
       }}
+      aria-hidden={hidden}
     >
       <AnimatePresence>
         {menuOpen && (
@@ -719,7 +912,10 @@ function BottomDock({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              onClick={() => setMenuOpen(false)}
+              onClick={() => {
+                setMenuOpen(false);
+                window.requestAnimationFrame(() => menuButtonRef.current?.focus({ preventScroll: true }));
+              }}
             />
             <motion.div
               id={actionMenuId}
@@ -743,10 +939,13 @@ function BottomDock({
                   key={key}
                   haptic="light"
                   role="menuitem"
+                  data-tour={`tour-global-action-${key}`}
+                  disabled={hidden}
                   onClick={() => {
                     haptics.impact("light");
                     onClick();
                     setMenuOpen(false);
+                    window.requestAnimationFrame(() => menuButtonRef.current?.focus({ preventScroll: true }));
                   }}
                   className="w-full flex items-center gap-3 px-3 py-3 rounded-[16px] text-left"
                   style={{ color: "var(--text)" }}
@@ -762,7 +961,7 @@ function BottomDock({
         )}
       </AnimatePresence>
 
-      <div className="flex items-end gap-2" role="navigation" aria-label="Primary">
+      <div className="flex items-end gap-2" role="navigation" aria-label="Primary" data-tour="tour-global-bottom-dock">
         <div
           className="glass-chrome rounded-[24px] flex flex-1 min-w-0 items-center gap-1 p-1.5"
           style={{
@@ -779,6 +978,8 @@ function BottomDock({
                 haptic="selection"
                 ariaLabel={displayLabel}
                 aria-current={active ? "page" : undefined}
+                data-tour={`tour-global-bottom-tab-${key}`}
+                disabled={hidden}
                 onClick={() => {
                   if (key !== tab) haptics.impact("light");
                   setTab(key);
@@ -830,6 +1031,8 @@ function BottomDock({
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           aria-controls={actionMenuId}
+          data-tour="tour-global-add-button"
+          disabled={hidden}
           onClick={() => {
             haptics.impact("medium");
             setMenuOpen(!menuOpen);

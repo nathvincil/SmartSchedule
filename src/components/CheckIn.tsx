@@ -33,7 +33,11 @@ export function CheckInCard({ events, forceShow = false }: { events: SchedEvent[
   useEffect(() => {
     const onOpen = () => setOpen(true);
     window.addEventListener("fasti-open-checkin", onOpen);
-    return () => window.removeEventListener("fasti-open-checkin", onOpen);
+    window.addEventListener("fasti-open-checkin-sheet", onOpen);
+    return () => {
+      window.removeEventListener("fasti-open-checkin", onOpen);
+      window.removeEventListener("fasti-open-checkin-sheet", onOpen);
+    };
   }, []);
 
   const due = useMemo(() => {

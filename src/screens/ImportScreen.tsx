@@ -13,6 +13,7 @@ import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
 import { filterDuplicateMeetings } from "../lib/courseSync";
 import { defaultImportRecurrence, type ImportJob, type ImportKind, type ImportVariation } from "../lib/importJob";
+import { deleteImportPayload } from "../lib/importPayloadStore";
 import type { Category, Recurrence, SchedEvent } from "../lib/types";
 
 const IMPORT_CATS = Object.keys(CATEGORY_META) as Category[];
@@ -299,11 +300,13 @@ export default function ImportScreen({
       return;
     }
     haptics.warning();
+    void deleteImportPayload(job.id).catch(() => {});
     removeImportJob(job.id);
   };
 
   const deleteImportOnly = () => {
     if (!deletePromptJob) return;
+    void deleteImportPayload(deletePromptJob.id).catch(() => {});
     removeImportJob(deletePromptJob.id);
     if (reviewId === deletePromptJob.id) setReviewId(null);
     setDeletePromptJobId(null);
@@ -313,6 +316,7 @@ export default function ImportScreen({
   const deleteImportAndEvents = () => {
     if (!deletePromptJob) return;
     deleteEventsByImportJob(deletePromptJob.id, deletePromptJob.label);
+    void deleteImportPayload(deletePromptJob.id).catch(() => {});
     removeImportJob(deletePromptJob.id);
     if (reviewId === deletePromptJob.id) setReviewId(null);
     setDeletePromptJobId(null);

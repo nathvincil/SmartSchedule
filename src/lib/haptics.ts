@@ -4,6 +4,7 @@
  * fire-and-forget and never throws.
  */
 import { Capacitor } from "@capacitor/core";
+import { soundFeedback } from "./soundFeedback";
 
 let _haptics: typeof import("@capacitor/haptics") | null = null;
 let _loading: Promise<void> | null = null;
@@ -48,6 +49,7 @@ type Style = "light" | "medium" | "heavy";
 
 export const haptics = {
   async impact(style: Style = "light") {
+    soundFeedback.impact(style);
     if (!canBuzz()) return;
     if (native) {
       await load();
@@ -59,6 +61,7 @@ export const haptics = {
     }
   },
   async selection() {
+    soundFeedback.selection();
     if (!canBuzz()) return;
     if (native) {
       await load();
@@ -70,6 +73,7 @@ export const haptics = {
     }
   },
   async success() {
+    soundFeedback.success();
     if (!canBuzz()) return;
     if (native) {
       await load();
@@ -80,6 +84,7 @@ export const haptics = {
     }
   },
   async warning() {
+    soundFeedback.warning();
     if (!canBuzz()) return;
     if (native) {
       await load();
@@ -90,6 +95,7 @@ export const haptics = {
     }
   },
   async error() {
+    soundFeedback.error();
     if (!canBuzz()) return;
     if (native) {
       await load();

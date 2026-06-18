@@ -81,12 +81,19 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
             <div className="rounded-2xl p-3 flex items-start gap-3" style={{ background: "rgba(255,180,84,0.12)", border: "1px solid rgba(255,180,84,0.35)" }}>
               <AlertTriangle size={18} color="#ffb454" className="shrink-0 mt-0.5" />
               <div>
-                <div className="text-[14px] font-semibold" style={{ color: "#ffb454" }}>Two devices changed your schedule</div>
+                <div className="text-[14px] font-semibold" style={{ color: "#ffb454" }}>Two devices changed your account data</div>
                 <div className="text-[12.5px] mt-1 leading-relaxed" style={{ color: "var(--text-dim)" }}>
-                  Choose one version to keep, or merge both together.
+                  Choose one version to keep, or merge both together. This can include schedules, courses, money data, notes, and history.
                 </div>
               </div>
             </div>
+
+            {(conflict.remoteUpdatedAt || conflict.remoteDeviceId) && (
+              <div className="rounded-2xl p-3 text-[12.5px] leading-relaxed" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
+                Cloud version: {conflict.remoteUpdatedAt ? dayjs(conflict.remoteUpdatedAt).format("MMM D, h:mm A") : "time unknown"}
+                {conflict.remoteDeviceId ? ` · device ${conflict.remoteDeviceId.slice(0, 8)}` : ""}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2">
               <ChoiceCard icon={Smartphone} title="This device" sub="Keep what's here." onClick={() => resolve("local")} loading={busy === "local"} />

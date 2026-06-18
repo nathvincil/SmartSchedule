@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef } from "react";
-import dayjs from "dayjs";
 import { useStore, normalizeRetention } from "../lib/store";
 import { buildRetentionNotificationPlan, syncNotifications } from "../lib/notify";
 import { checkLocation, getCurrentLocation } from "../lib/permissions";
@@ -19,6 +18,7 @@ export default function NotificationController() {
   const setRetentionLaunchAction = useStore((s) => s.setRetentionLaunchAction);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncInFlight = useRef<Promise<void> | null>(null);
+  const syncPending = useRef(false);
 
   useEffect(() => {
     let removed = false;
@@ -33,6 +33,16 @@ export default function NotificationController() {
           if (extra?.kind === "preday" && typeof extra.date === "string") {
             useStore.getState().touchRetentionDay();
             window.dispatchEvent(new CustomEvent("fasti-open-day", { detail: { date: extra.date } }));
+            return;
+          }
+          if (extra?.kind === "weeklyRitual") {
+            useStore.getState().touchRetentionDay();
+            window.dispatchEvent(new CustomEvent("fasti-open-weekly-review"));
+            return;
+          }
+          if (extra?.kind === "checkin") {
+            useStore.getState().touchRetentionDay();
+            window.dispatchEvent(new CustomEvent("fasti-open-checkin"));
             return;
           }
           if (extra?.kind !== "retention") return;
@@ -54,7 +64,7 @@ export default function NotificationController() {
                 body: notification.body || "Your next action is ready.",
                 schedule: { at: new Date(Date.now() + 90 * 60 * 1000) },
                 actionTypeId,
-                extra,
+                extra: { ...extra, fastiSnoozed: true },
               }],
             }).catch(() => {});
             return;
@@ -86,43 +96,47 @@ export default function NotificationController() {
   }, [markRetentionAction, setRetentionLaunchAction]);
 
   const syncNow = useCallback(async () => {
-    if (syncInFlight.current) return syncInFlight.current;
+    if (syncInFlight.current) {
+      syncPending.current = true;
+      return syncInFlight.current;
+    }
     const run = (async () => {
-      const enableCommuteAlerts = TIERS[tier].limits.travelWarnings;
-      let currentOrigin: string | null = null;
-      if (enableCommuteAlerts && prefs.enabled && prefs.eventReminders && (await checkLocation()) === "granted") {
-        const pos = await getCurrentLocation();
-        if (pos) currentOrigin = `${pos.lat},${pos.lng}`;
-      }
-      const st = useStore.getState();
-      const metrics = computeWeek(st.events, st.goals, st.investmentProfile);
-      const loop = buildFirstWeekLoop({
-        events: st.events,
-        goals: st.goals,
-        persona: st.persona,
-        areas: st.areas,
-        metrics,
-        checkIns: st.checkIns,
-        importJobs: st.importJobs,
-        onboardedAt: st.onboardedAt,
-        progress: normalizeRetention(st.retention),
-      });
-      // 7-day trial window → drive the trial-ending conversion nudge. Most new subs come via
-      // the "Start 7-day trial" paywall, so a sub still inside its first 7 days is treated as a trial.
-      const sub = st.subscription;
-      const trialEnd = sub && sub.status === "active" ? dayjs(sub.startedAt).add(7, "day").valueOf() : 0;
-      const trial = trialEnd > Date.now() ? { endsAt: trialEnd } : null;
-      await syncNotifications(events, goals, prefs, language, {
-        enableCommuteAlerts,
-        enableWeatherAlerts: TIERS[tier].limits.weatherAlerts,
-        currentOrigin,
-        userProfile,
-        extraPlan: buildRetentionNotificationPlan(loop.actions),
-        streakDates: normalizeRetention(st.retention).streakDates,
-        trial,
-        lastOpenedAt: st.lastOpenedAt,
-        weeklyRitual: prefs.enabled,
-      });
+      do {
+        syncPending.current = false;
+        const st = useStore.getState();
+        const enableCommuteAlerts = TIERS[st.tier].limits.travelWarnings;
+        let currentOrigin: string | null = null;
+        if (enableCommuteAlerts && st.notifPrefs.enabled && st.notifPrefs.eventReminders && (await checkLocation()) === "granted") {
+          const pos = await getCurrentLocation();
+          if (pos) currentOrigin = `${pos.lat},${pos.lng}`;
+        }
+        const metrics = computeWeek(st.events, st.goals, st.investmentProfile);
+        const loop = buildFirstWeekLoop({
+          events: st.events,
+          goals: st.goals,
+          persona: st.persona,
+          areas: st.areas,
+          metrics,
+          checkIns: st.checkIns,
+          importJobs: st.importJobs,
+          onboardedAt: st.onboardedAt,
+          progress: normalizeRetention(st.retention),
+        });
+        const retentionPlan = buildRetentionNotificationPlan(loop.actions).filter((item) =>
+          !(st.notifPrefs.dailyCheckin && item.extra?.intent === "checkIn")
+        );
+        await syncNotifications(st.events, st.goals, st.notifPrefs, st.language, {
+          enableCommuteAlerts,
+          enableWeatherAlerts: TIERS[st.tier].limits.weatherAlerts,
+          currentOrigin,
+          userProfile: st.userProfile,
+          extraPlan: retentionPlan,
+          streakDates: normalizeRetention(st.retention).streakDates,
+          trial: null,
+          lastOpenedAt: st.lastOpenedAt,
+          weeklyRitual: st.notifPrefs.enabled,
+        });
+      } while (syncPending.current);
     })().catch(() => {});
     syncInFlight.current = run;
     try {
@@ -130,7 +144,7 @@ export default function NotificationController() {
     } finally {
       if (syncInFlight.current === run) syncInFlight.current = null;
     }
-  }, [events, goals, prefs, language, tier, userProfile]);
+  }, []);
 
   // Keep a stable handle to the latest syncNow so the lifecycle listeners below can be
   // subscribed ONCE — otherwise they tore down and re-subscribed (and re-ran scheduling +
@@ -142,7 +156,7 @@ export default function NotificationController() {
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => { void syncNow(); }, 800);
     return () => { if (timer.current) clearTimeout(timer.current); };
-  }, [syncNow]);
+  }, [events, goals, prefs, language, tier, userProfile, syncNow]);
 
   useEffect(() => {
     const run = () => { void syncNowRef.current(); };

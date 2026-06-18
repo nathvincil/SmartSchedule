@@ -11,20 +11,21 @@ SRC="${1:-$DIR/icon-source.png}"
 
 W=$(magick identify -format "%w" "$SRC")
 FULL="/tmp/fasti-fullbleed.png"
+PNG_OPTS=(-strip -define png:exclude-chunk=date,time -depth 8)
 # Square off the rounded black corners: zoom 13% + center-crop so the gradient
 # fills the whole frame, then flatten (no alpha — App Store requires it).
-magick "$SRC" -resize 113% -gravity center -extent "${W}x${W}" -background black -alpha remove -alpha off "$FULL"
+magick "$SRC" -resize 113% -gravity center -extent "${W}x${W}" -background black -alpha remove -alpha off "${PNG_OPTS[@]}" "$FULL"
 
-sq()  { magick "$FULL" -resize "$1x$1" "$2"; }                 # square
+sq()  { magick "$FULL" -resize "$1x$1" "${PNG_OPTS[@]}" "$2"; }                 # square
 circ(){ # circle-masked PNG
   sq "$1" "/tmp/_sq.png"; local s="$1"
   magick "/tmp/_sq.png" \( -size "${s}x${s}" xc:none -fill white -draw "circle $((s/2)),$((s/2)) $((s/2)),0" \) \
-    -alpha off -compose CopyOpacity -composite "$2"
+    -alpha off -compose CopyOpacity -composite "${PNG_OPTS[@]}" "$2"
 }
 
 echo "▸ iOS app icon (1024, no alpha)"
 IOS="$ROOT/ios/App/App/Assets.xcassets/AppIcon.appiconset"
-magick "$FULL" -resize 1024x1024 -background black -alpha remove -alpha off "$IOS/AppIcon-512@2x.png"
+magick "$FULL" -resize 1024x1024 -background black -alpha remove -alpha off "${PNG_OPTS[@]}" "$IOS/AppIcon-512@2x.png"
 
 echo "▸ Android adaptive foreground + legacy launcher (full-bleed → OS masks it)"
 for row in "mdpi 108 48" "hdpi 162 72" "xhdpi 216 96" "xxhdpi 324 144" "xxxhdpi 432 192"; do
@@ -45,6 +46,7 @@ sq 512 "$WEB/icon-512.png"
 B64=$(base64 < "$WEB/icon-512.png" | tr -d '\n')
 printf '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><image href="data:image/png;base64,%s" width="512" height="512"/></svg>\n' "$B64" > "$WEB/favicon.svg"
 cp "$WEB/favicon.svg" "$ROOT/public/favicon.svg"
-magick -size 1200x630 xc:'#0c0c11' \( "$FULL" -resize 520x520 \) -gravity center -composite -strip -depth 8 PNG24:"$WEB/og-image.png"
+magick -size 1200x630 xc:'#0c0c11' \( "$FULL" -resize 520x520 \) -gravity center -composite "${PNG_OPTS[@]}" PNG24:"$WEB/og-image.png"
+cp "$WEB/og-image.png" "$ROOT/public/og-image.png"
 
 echo "✓ icons rendered from $SRC"

@@ -131,6 +131,32 @@ function plannerEventContext(value: unknown): unknown {
   return Array.isArray(value) ? value.map((e) => plannerEventSummary(e as SchedEvent)) : value;
 }
 
+function isoDistance(a: string, b: string): number {
+  const av = Date.parse(`${a || ""}T12:00:00Z`);
+  const bv = Date.parse(`${b || ""}T12:00:00Z`);
+  if (!Number.isFinite(av) || !Number.isFinite(bv)) return Number.MAX_SAFE_INTEGER;
+  return Math.abs(Math.round((av - bv) / 86_400_000));
+}
+
+export function compactPlannerEventContext(value: unknown, opts: { today?: string; max?: number; anchorDates?: string[] } = {}): unknown {
+  if (!Array.isArray(value)) return value;
+  const today = opts.today || new Date().toISOString().slice(0, 10);
+  const max = Math.max(1, opts.max ?? 160);
+  const anchors = new Set((opts.anchorDates || []).filter(Boolean));
+  return value
+    .map((e) => plannerEventSummary(e as SchedEvent))
+    .sort((a, b) => {
+      const aAnchor = anchors.has(a.date) ? 0 : 1;
+      const bAnchor = anchors.has(b.date) ? 0 : 1;
+      if (aAnchor !== bAnchor) return aAnchor - bAnchor;
+      if (a.cancelled !== b.cancelled) return a.cancelled ? 1 : -1;
+      const dist = isoDistance(a.date, today) - isoDistance(b.date, today);
+      if (dist !== 0) return dist;
+      return `${a.date}${a.start}${a.title}`.localeCompare(`${b.date}${b.start}${b.title}`);
+    })
+    .slice(0, max);
+}
+
 // On native (Capacitor) builds the dev origin won't exist, so allow an override.
 const API_BASE =
   (import.meta as any).env?.VITE_API_BASE?.replace(/\/$/, "") || "";
@@ -436,7 +462,7 @@ export async function generateGamePlan(args: {
   const events = eventArray(args.events);
   const data = await postJSON<{ reply: string; courseName?: string; midtermDate?: string; changes?: any[] }>("/api/gameplan", {
     ...args,
-    events: plannerEventContext(args.events),
+    events: compactPlannerEventContext(args.events, { today: args.today, max: 140 }),
     calendarSync: plannerSyncContext(events, args.calendarSync).deviceCalendarSync,
   });
   return { reply: data.reply, courseName: data.courseName, midtermDate: data.midtermDate, changes: mapChanges(data.changes || []) };
@@ -454,8 +480,8 @@ export async function checkinSuggest(args: {
   const events = eventArray(args.events);
   const data = await postJSON<{ reply: string; changes?: any[] }>("/api/checkin", {
     ...args,
-    dayEvents: plannerEventContext(args.dayEvents),
-    events: plannerEventContext(args.events),
+    dayEvents: compactPlannerEventContext(args.dayEvents, { today: args.today, max: 50 }),
+    events: compactPlannerEventContext(args.events, { today: args.today, max: 120 }),
     calendarSync: plannerSyncContext(events, args.calendarSync).deviceCalendarSync,
   });
   return { reply: data.reply, changes: mapChanges(data.changes || []) };
@@ -468,7 +494,7 @@ export async function diagnoseWeek(
   lang = "en",
   calendarSync?: CalendarSyncPrefs
 ): Promise<Diagnosis> {
-  const eventContext = Array.isArray(events) ? events.map((e) => plannerEventSummary(e as SchedEvent)) : events;
+  const eventContext = compactPlannerEventContext(events, { max: 180 });
   return postJSON("/api/diagnose", { metrics, events: eventContext, goals, lang, ...plannerSyncContext(eventArray(events), calendarSync) });
 }
 
@@ -479,7 +505,7 @@ export async function getRecommendations(
   lang = "en",
   calendarSync?: CalendarSyncPrefs
 ): Promise<Recommendation[]> {
-  const eventContext = Array.isArray(events) ? events.map((e) => plannerEventSummary(e as SchedEvent)) : events;
+  const eventContext = compactPlannerEventContext(events, { max: 180 });
   const data = await postJSON<{ recommendations: Recommendation[] }>("/api/recommend", { metrics, events: eventContext, goals, lang, ...plannerSyncContext(eventArray(events), calendarSync) });
   return data.recommendations || [];
 }
@@ -489,8 +515,8 @@ export async function detectLinks(
   events: SchedEvent[]
 ): Promise<LinkSuggestion[]> {
   const data = await postJSON<{ links: Omit<LinkSuggestion, "by">[] }>("/api/links", {
-    newEvents: newEvents.map(plannerEventSummary),
-    events: events.map(plannerEventSummary),
+    newEvents: compactPlannerEventContext(newEvents, { max: 40 }),
+    events: compactPlannerEventContext(events, { max: 200, anchorDates: newEvents.map((e) => e.date) }),
   });
   return (data.links || []).map((l) => ({ ...l, by: "ai" as const }));
 }

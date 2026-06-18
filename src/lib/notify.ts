@@ -42,7 +42,7 @@ export interface NotificationSyncOptions {
   userProfile?: UserProfile;
   // Growth/retention context (all optional; builders no-op when absent).
   streakDates?: string[];               // active-day set → streak-save nudge
-  trial?: { endsAt: number } | null;    // 7-day trial end → "trial ending" nudge
+  trial?: { endsAt: number } | null;    // Intro-offer end → "subscription renews soon" nudge
   lastOpenedAt?: number | null;         // → lapsed win-back nudge
   weeklyRitual?: boolean;               // Sunday "plan your week" push
 }
@@ -82,7 +82,13 @@ export function buildPlan(events: SchedEvent[], goals: Goals, prefs: NotifPrefs,
     for (let d = 0; d < 7; d++) {
       const at = now.add(d, "day").hour(prefs.checkinHour).minute(0).second(0);
       if (at.isBefore(now)) continue;
-      out.push({ id: hashId(`checkin:${at.format("YYYY-MM-DD")}`), title: strings(lang).checkinTitle, body: strings(lang).checkinBody, at: at.toDate() });
+      out.push({
+        id: hashId(`checkin:${at.format("YYYY-MM-DD")}`),
+        title: strings(lang).checkinTitle,
+        body: strings(lang).checkinBody,
+        at: at.toDate(),
+        extra: { kind: "checkin", date: at.format("YYYY-MM-DD") },
+      });
     }
   }
 
@@ -172,8 +178,8 @@ export function buildStreakPlan(prefs: NotifPrefs, lang = "en", streakDates?: st
   }];
 }
 
-/** Trial-ending nudge ~2 days before the 7-day trial converts — the highest-leverage moment for
- *  trial→paid conversion. Fires once, in the morning, if the trial end is still ahead. */
+/** Intro-offer ending nudge. Only pass `trial` when the App Store / Play product
+ *  actually has a matching introductory offer configured. */
 export function buildTrialPlan(prefs: NotifPrefs, lang = "en", trial?: { endsAt: number } | null): PlannedNotification[] {
   if (!prefs.enabled || !trial?.endsAt) return [];
   const now = dayjs();
@@ -635,7 +641,7 @@ function commuteNotificationCopy(
 // tiny localized notification copy (kept here so it works in background/native)
 function strings(lang: string) {
   const dict: Record<string, any> = {
-    en: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "How did today go?", checkinBody: "Take 20 seconds to tune tomorrow.", summaryTitle: "Today's plan", summaryBody: (n: number) => `${n} event${n !== 1 ? "s" : ""} today. Here's your day.`, test: "Notifications are on", predayTitle: "Don't forget tomorrow", predayPrefix: "Easy to miss:", streakTitle: (n: number) => `🔥 Keep your ${n}-day streak`, streakBody: "Open Fasti today so you don't lose it.", trialTitle: "Your trial ends soon", trialBody: "Keep AI edits, calendar sync, and your weekly review — your 7-day trial ends in 2 days.", lapseTitle: "Your week is waiting", lapseBody: "A lot can shift in a few days. Open Fasti to see what's next.", ritualTitle: "Plan your week", ritualBody: "2 minutes now saves a scramble later — review the week ahead.", leaveTitle: (event: string) => `Leave now for ${event}`, bookTitle: (_event: string, method: string) => `Book ${method} now`, leaveBody: (_event: string, method: string, min: number) => `Go via ${method} to arrive on time. Estimated ${fmtMins(min)} with traffic buffer.`, bookBody: (_event: string, method: string, min: number) => `${method} pickup time is included. Estimated ${fmtMins(min)} to arrive on time.`, fasterBody: (method: string, time: string) => `Or take ${method} and leave at ${time}.`, weatherTitle: (event: string) => `Weather for ${event}` },
+    en: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "How did today go?", checkinBody: "Take 20 seconds to tune tomorrow.", summaryTitle: "Today's plan", summaryBody: (n: number) => `${n} event${n !== 1 ? "s" : ""} today. Here's your day.`, test: "Notifications are on", predayTitle: "Don't forget tomorrow", predayPrefix: "Easy to miss:", streakTitle: (n: number) => `🔥 Keep your ${n}-day streak`, streakBody: "Open Fasti today so you don't lose it.", trialTitle: "Subscription renews soon", trialBody: "Keep AI edits, calendar sync, and your weekly review. Manage your plan in App Store / Google Play settings.", lapseTitle: "Your week is waiting", lapseBody: "A lot can shift in a few days. Open Fasti to see what's next.", ritualTitle: "Plan your week", ritualBody: "2 minutes now saves a scramble later — review the week ahead.", leaveTitle: (event: string) => `Leave now for ${event}`, bookTitle: (_event: string, method: string) => `Book ${method} now`, leaveBody: (_event: string, method: string, min: number) => `Go via ${method} to arrive on time. Estimated ${fmtMins(min)} with traffic buffer.`, bookBody: (_event: string, method: string, min: number) => `${method} pickup time is included. Estimated ${fmtMins(min)} to arrive on time.`, fasterBody: (method: string, time: string) => `Or take ${method} and leave at ${time}.`, weatherTitle: (event: string) => `Weather for ${event}` },
     es: { in: (m: number) => `en ${fmtMins(m)}`, checkinTitle: "¿Cómo fue tu día?", checkinBody: "20 segundos para afinar mañana.", summaryTitle: "Plan de hoy", summaryBody: (n: number) => `${n} evento(s) hoy.`, test: "Notificaciones activadas", predayTitle: "No olvides mañana", predayPrefix: "Fácil de olvidar:" },
     fr: { in: (m: number) => `dans ${fmtMins(m)}`, checkinTitle: "Comment s'est passée ta journée ?", checkinBody: "20 secondes pour ajuster demain.", summaryTitle: "Programme du jour", summaryBody: (n: number) => `${n} évènement(s) aujourd'hui.`, test: "Notifications activées", predayTitle: "N'oublie pas demain", predayPrefix: "Facile à oublier :" },
     de: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "Wie war dein Tag?", checkinBody: "20 Sekunden für ein besseres Morgen.", summaryTitle: "Heutiger Plan", summaryBody: (n: number) => `${n} Termin(e) heute.`, test: "Benachrichtigungen aktiv", predayTitle: "Nicht vergessen: morgen", predayPrefix: "Leicht zu vergessen:" },

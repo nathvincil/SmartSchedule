@@ -148,7 +148,7 @@ export interface TimeBudget {
 const SPECIAL = {
   sleep: { label: "Sleep", emoji: "😴", color: "#5b6ee1" },
   study: { label: "Study", emoji: "📚", color: "#7c3aed" },
-  free: { label: "Free", emoji: "✨", color: "rgba(255,255,255,0.16)" },
+  free: { label: "Free", emoji: "🕓", color: "rgba(255,255,255,0.16)" },
 };
 
 function categoryHoursWithoutDoubleCounting(events: SchedEvent[]): Record<string, number> {

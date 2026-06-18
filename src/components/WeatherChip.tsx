@@ -31,9 +31,12 @@ export default function WeatherChip({
   const [day, setDay] = useState<WeatherDay | null>(null);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
+    const ttlMs = dayjs(dateISO).isSame(dayjs(), "day") ? 45 * 60_000 : 6 * 60 * 60_000;
+    const timer = window.setTimeout(() => setRefreshTick((n) => n + 1), ttlMs + 1000);
     setLoading(true);
     setDay(null);
     getWeatherDay(dateISO, {
@@ -44,8 +47,11 @@ export default function WeatherChip({
     }).finally(() => {
       if (!cancelled) setLoading(false);
     });
-    return () => { cancelled = true; };
-  }, [allowCurrentLocationWeather, dateISO, exactEventWeather, location]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [allowCurrentLocationWeather, dateISO, exactEventWeather, location, refreshTick]);
 
   const hour = useMemo(() => day ? weatherHour(day, time) : null, [day, time]);
   const Icon = iconFor(day?.icon);

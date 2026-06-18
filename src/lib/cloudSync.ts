@@ -1,6 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { GoogleAuthProvider, OAuthProvider, onAuthStateChanged, reauthenticateWithCredential, reauthenticateWithPopup, signInWithCredential, signInWithPopup, signOut, type AuthCredential, type User } from "firebase/auth";
-import { deleteDoc, doc, getDoc, onSnapshot, serverTimestamp, setDoc, type Unsubscribe } from "firebase/firestore";
+import { deleteDoc, doc, getDoc, onSnapshot, runTransaction, serverTimestamp, setDoc, type Unsubscribe } from "firebase/firestore";
 import dayjs from "dayjs";
 import { auth, db, firebaseReady } from "./firebase";
 import { useStore } from "./store";
@@ -10,6 +10,7 @@ import { isDuplicateLikeEvent } from "./eventIdentity";
 import type { EventLink, SchedEvent } from "./types";
 import { syncLog } from "./syncDebug";
 import { runSyncTransaction } from "./syncCoordinator";
+import { clearImportPayloads } from "./importPayloadStore";
 
 const STORAGE_KEY = "smartschedule-v1";
 const META_KEY = "smartschedule-sync-meta-v1";
@@ -188,11 +189,12 @@ export async function deleteCloudAccount(): Promise<void> {
   if (!user) throw new Error("Not signed in");
   const targetUid = user.uid;
   const deletingUids = new Set<string>([targetUid]);
+  let appleAuthorizationCode: string | undefined;
   accountDeletesInFlight.add(targetUid);
   muted = true;
 
   const wipeData = async (u: User) => {
-    if (db) { try { await deleteDoc(syncRef(u)); } catch { /* best effort */ } }
+    if (db) await deleteDoc(syncRef(u));
   };
   const currentTargetUser = () => {
     const next = cloudAuth.currentUser;
@@ -201,16 +203,18 @@ export async function deleteCloudAccount(): Promise<void> {
   };
 
   try {
-    await reauthenticateCloudUser(user);
+    ({ user, appleAuthorizationCode } = await reauthenticateCloudUser(user));
     user = currentTargetUser();
     await wipeData(user);
     try {
+      await revokeNativeAppleAccessIfNeeded(user, appleAuthorizationCode);
       await user.delete();
     } catch (e: any) {
       if (e?.code === "auth/requires-recent-login") {
-        await reauthenticateCloudUser(currentTargetUser());
+        ({ user, appleAuthorizationCode } = await reauthenticateCloudUser(currentTargetUser()));
         user = currentTargetUser();
         await wipeData(user);
+        await revokeNativeAppleAccessIfNeeded(user, appleAuthorizationCode);
         await user.delete();
       } else {
         throw e;
@@ -261,6 +265,10 @@ async function nativeGoogleCredential(): Promise<AuthCredential> {
 }
 
 async function nativeAppleCredential(provider = appleProvider()): Promise<AuthCredential> {
+  return (await nativeAppleSignIn(provider)).credential;
+}
+
+async function nativeAppleSignIn(provider = appleProvider()): Promise<{ credential: AuthCredential; authorizationCode?: string }> {
   const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
   const signInResult = await Promise.race([
     FirebaseAuthentication.signInWithApple(),
@@ -268,23 +276,34 @@ async function nativeAppleCredential(provider = appleProvider()): Promise<AuthCr
   ]);
   const idToken = signInResult.credential?.idToken;
   if (!idToken) throw new Error("Apple sign-in completed without an ID token");
-  return provider.credential({
-    idToken,
-    rawNonce: signInResult.credential?.nonce,
-  });
+  return {
+    credential: provider.credential({
+      idToken,
+      rawNonce: signInResult.credential?.nonce,
+    }),
+    authorizationCode: signInResult.credential?.authorizationCode,
+  };
 }
 
-async function reauthenticateCloudUser(user: User): Promise<User> {
+async function revokeNativeAppleAccessIfNeeded(user: User, authorizationCode?: string) {
+  const usesApple = user.providerData.some((p) => p.providerId === "apple.com");
+  if (!usesApple || !authorizationCode || !Capacitor.isNativePlatform()) return;
+  const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
+  await FirebaseAuthentication.revokeAccessToken({ token: authorizationCode });
+}
+
+async function reauthenticateCloudUser(user: User): Promise<{ user: User; appleAuthorizationCode?: string }> {
   const providerId = user.providerData.find((p) => p.providerId === "apple.com" || p.providerId === "google.com")?.providerId;
   if (Capacitor.isNativePlatform()) {
-    const credential = providerId === "apple.com" ? await nativeAppleCredential() : await nativeGoogleCredential();
+    const appleSignIn = providerId === "apple.com" ? await nativeAppleSignIn() : null;
+    const credential = appleSignIn ? appleSignIn.credential : await nativeGoogleCredential();
     const result = await reauthenticateWithCredential(user, credential);
-    return result.user;
+    return { user: result.user, appleAuthorizationCode: appleSignIn?.authorizationCode };
   }
 
   const provider = providerId === "apple.com" ? appleProvider() : googleProvider();
   const result = await reauthenticateWithPopup(user, provider);
-  return result.user;
+  return { user: result.user };
 }
 
 export function startRealtimeSync(
@@ -404,20 +423,43 @@ export async function pushLocalState(user: User) {
   return runSyncTransaction("cloud:push", () => pushLocalStateUnsafe(user));
 }
 
-async function pushLocalStateUnsafe(user: User) {
+async function pushLocalStateUnsafe(user: User, expectedRemoteRevision = getSyncMeta().lastAppliedRevision) {
   if (!db) throw new Error("Cloud sync is not configured");
   if (accountDeletesInFlight.has(user.uid)) return;
   if (cloudResetsInFlight.has(user.uid)) return;
   const payload = currentSyncPayload();
   const hash = hashPayload(payload);
   const revision = makeRevision();
-  await setDoc(syncRef(user), {
-    payload,
-    revision,
-    deviceId: getDeviceId(),
-    clientUpdatedAt: Date.now(),
-    updatedAt: serverTimestamp(),
-  });
+  try {
+    await runTransaction(db, async (tx) => {
+      const ref = syncRef(user);
+      const snap = await tx.get(ref);
+      const data = snap.data() as CloudDoc | undefined;
+      if (snap.exists() && data?.payload && data.revision) {
+        const remoteHash = hashPayload(data.payload);
+        const matchesExpected = !!expectedRemoteRevision && data.revision === expectedRemoteRevision;
+        const alreadySamePayload = remoteHash === hash;
+        if (!matchesExpected && !alreadySamePayload) {
+          throw new Error("Cloud changed on another device. Review the sync conflict.");
+        }
+      } else if (expectedRemoteRevision) {
+        throw new Error("Cloud changed on another device. Review the sync conflict.");
+      }
+      tx.set(ref, {
+        payload,
+        revision,
+        deviceId: getDeviceId(),
+        clientUpdatedAt: Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("Cloud changed on another device")) {
+      pausedForConflict = true;
+      emitStatus({ active: true, syncing: false, paused: true, message: "Sync conflict" });
+    }
+    throw err;
+  }
   pausedForConflict = false;
   setSyncMetaFromPayload(payload, revision, hash);
   emitStatus({ active: true, syncing: false, paused: false, lastSyncedAt: Date.now(), message: "Synced", error: undefined });
@@ -437,17 +479,13 @@ async function pushIfChangedUnsafe(user: User) {
   syncLog("cloud.push", { events: payloadEvents(payload).length });
 
   emitStatus({ active: true, syncing: true, paused: false, error: undefined });
-  const snap = await getDoc(syncRef(user));
-  const data = snap.data() as CloudDoc | undefined;
-  if (snap.exists() && data?.payload && data.revision && data.revision !== meta.lastAppliedRevision) {
-    const remoteHash = hashPayload(data.payload);
-    if (remoteHash !== hash) {
-      pausedForConflict = true;
-      emitStatus({ active: true, syncing: false, paused: true, message: "Sync conflict" });
-      throw new Error("Cloud changed on another device. Review the sync conflict.");
-    }
+  try {
+    await pushLocalStateUnsafe(user, meta.lastAppliedRevision);
+  } catch (err) {
+    pausedForConflict = true;
+    emitStatus({ active: true, syncing: false, paused: true, message: "Sync conflict" });
+    throw err;
   }
-  await pushLocalStateUnsafe(user);
 }
 
 export async function pullCloudState(user: User): Promise<boolean> {
@@ -472,12 +510,12 @@ export async function resolveSyncConflict(user: User, conflict: SyncConflict, re
     if (resolution === "merge") {
       const payload = mergePayloads(currentSyncPayload(), conflict.remotePayload);
       applyPayloadUnsafe(payload, conflict.remoteRevision, hashPayload(payload));
-      await pushLocalStateUnsafe(user);
+      await pushLocalStateUnsafe(user, conflict.remoteRevision);
       pausedForConflict = false;
       return findScheduleConflicts(payloadEvents(payload));
     }
 
-    await pushLocalStateUnsafe(user);
+    await pushLocalStateUnsafe(user, conflict.remoteRevision);
     pausedForConflict = false;
     return findScheduleConflicts(useStore.getState().events || []);
   });
@@ -487,45 +525,53 @@ export async function resolveSyncConflict(user: User, conflict: SyncConflict, re
  * This does not rely on AccountSyncController staying mounted/entitled after the
  * reset downgrades the local tier to free. */
 export async function resetLocalAndCloudData(): Promise<void> {
-  const user = auth?.currentUser || null;
-  const uid = user?.uid;
-  if (uid) cloudResetsInFlight.add(uid);
-  muted = true;
-  pausedForConflict = false;
-  try {
-    if (user && db) {
-      await deleteDoc(syncRef(user)).catch(() => {
-        /* setDoc below is the authoritative reset if delete fails */
-      });
-    }
-    clearSyncMeta();
+  return runSyncTransaction("cloud:reset", async () => {
+    const user = auth?.currentUser || null;
+    const uid = user?.uid;
+    const previousState = useStore.getState();
+    const previousPersisted = readPersistedStoreSnapshot();
+    const previousMeta = getSyncMeta();
+    if (uid) cloudResetsInFlight.add(uid);
+    muted = true;
+    pausedForConflict = false;
     try {
-      useStore.getState().reset();
-    } catch (err) {
-      // Zustand persist writes after mutating memory. A full/private localStorage
-      // should not block the reset or the authoritative cloud reset payload.
-      syncLog("cloud.reset.persistFailed", { message: err instanceof Error ? err.message : String(err) });
+      clearSyncMeta();
+      await clearImportPayloads().catch(() => {});
+      try {
+        useStore.getState().reset();
+      } catch (err) {
+        // Zustand persist writes after mutating memory. A full/private localStorage
+        // should not block building the authoritative reset payload.
+        syncLog("cloud.reset.persistFailed", { message: err instanceof Error ? err.message : String(err) });
+      }
+      if (user && db) {
+        const payload = currentSyncPayload();
+        const hash = hashPayload(payload);
+        const revision = makeRevision();
+        try {
+          await setDoc(syncRef(user), {
+            payload,
+            revision,
+            deviceId: getDeviceId(),
+            clientUpdatedAt: Date.now(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          restoreLocalStoreSnapshot(previousState, previousPersisted);
+          setSyncMeta(previousMeta);
+          emitStatus({ active: true, syncing: false, paused: false, userEmail: user.email || user.displayName || undefined, error: err instanceof Error ? err.message : "Cloud reset failed" });
+          throw err;
+        }
+        setSyncMetaFromPayload(payload, revision, hash);
+        emitStatus({ active: true, syncing: false, paused: false, userEmail: user.email || user.displayName || undefined, lastSyncedAt: Date.now(), message: "Reset synced", error: undefined });
+      } else {
+        emitStatus({ active: false, syncing: false, paused: false, message: "Reset", error: undefined });
+      }
+    } finally {
+      if (uid) cloudResetsInFlight.delete(uid);
+      muted = false;
     }
-    if (user && db) {
-      const payload = currentSyncPayload();
-      const hash = hashPayload(payload);
-      const revision = makeRevision();
-      await setDoc(syncRef(user), {
-        payload,
-        revision,
-        deviceId: getDeviceId(),
-        clientUpdatedAt: Date.now(),
-        updatedAt: serverTimestamp(),
-      });
-      setSyncMetaFromPayload(payload, revision, hash);
-      emitStatus({ active: true, syncing: false, paused: false, userEmail: user.email || user.displayName || undefined, lastSyncedAt: Date.now(), message: "Reset synced", error: undefined });
-    } else {
-      emitStatus({ active: false, syncing: false, paused: false, message: "Reset", error: undefined });
-    }
-  } finally {
-    if (uid) cloudResetsInFlight.delete(uid);
-    muted = false;
-  }
+  });
 }
 
 export function findScheduleConflicts(events: SchedEvent[], horizonDays = 120): ScheduleConflict[] {
@@ -616,6 +662,29 @@ function writeMergedPersistedStore(syncState: SyncState, version = 0) {
     } catch {
       /* storage can be unavailable/full; Zustand still holds the applied state */
     }
+  }
+}
+
+function readPersistedStoreSnapshot(): string | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage.getItem(STORAGE_KEY) : null;
+  } catch {
+    return null;
+  }
+}
+
+function restoreLocalStoreSnapshot(previousState: ReturnType<typeof useStore.getState>, previousPersisted: string | null) {
+  try {
+    useStore.setState(previousState, true);
+  } catch (err) {
+    syncLog("cloud.reset.rollbackMemoryFailed", { message: err instanceof Error ? err.message : String(err) });
+  }
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (previousPersisted == null) localStorage.removeItem(STORAGE_KEY);
+    else localStorage.setItem(STORAGE_KEY, previousPersisted);
+  } catch (err) {
+    syncLog("cloud.reset.rollbackPersistFailed", { message: err instanceof Error ? err.message : String(err) });
   }
 }
 

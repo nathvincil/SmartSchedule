@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+
+import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ipaPath = path.join(root, "ios", "build", "export", "App.ipa");
+const apiKey = process.env.APP_STORE_CONNECT_API_KEY || "L6DVJ52H7T";
+const apiIssuer = process.env.APP_STORE_CONNECT_ISSUER_ID || "";
+const p8Path = process.env.APP_STORE_CONNECT_P8_PATH || path.join(root, ".secrets", "app-store-connect", `AuthKey_${apiKey}.p8`);
+
+if (!existsSync(ipaPath)) {
+  console.error(`[upload:testflight] IPA not found: ${ipaPath}`);
+  console.error("[upload:testflight] Run the iOS archive/export flow first.");
+  process.exit(1);
+}
+
+if (!existsSync(p8Path)) {
+  console.error(`[upload:testflight] API key file not found: ${p8Path}`);
+  process.exit(1);
+}
+
+if (!apiIssuer.trim()) {
+  console.error("[upload:testflight] Missing APP_STORE_CONNECT_ISSUER_ID.");
+  console.error("[upload:testflight] Export succeeded; upload still needs the App Store Connect issuer ID for this API key.");
+  process.exit(1);
+}
+
+const result = spawnSync(
+  "xcrun",
+  [
+    "altool",
+    "--upload-app",
+    "-f",
+    ipaPath,
+    "--type",
+    "ios",
+    "--apiKey",
+    apiKey,
+    "--apiIssuer",
+    apiIssuer,
+    "--p8-file-path",
+    p8Path,
+    "--show-progress",
+  ],
+  { stdio: "inherit" }
+);
+
+process.exit(result.status ?? 1);

@@ -36,6 +36,7 @@ export type ImportJobStatus = "uploading" | "ready" | "error";
 export type ImportJobMeta = {
   label: string;
   category: Category;
+  source?: "file" | "text";
   recurrence: Recurrence;
   startDate?: string;
   endDate?: string;
@@ -46,6 +47,9 @@ export type ImportJobMeta = {
   parentImportId?: string;
   rotationWeeks?: 1 | 2;
   rotationCount?: 2 | 3;
+  resumable?: boolean;
+  attempts?: number;
+  lastStartedAt?: number;
 };
 
 /**

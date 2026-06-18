@@ -13,7 +13,7 @@ import {
   type CommuteEstimate,
 } from "../lib/commute";
 import { liveDirections, type LiveCommute } from "../lib/maps";
-import { getCurrentLocation, getLastKnownLocation } from "../lib/permissions";
+import { checkLocation, getCurrentLocation, getLastKnownLocation } from "../lib/permissions";
 import { TIERS } from "../lib/tiers";
 import type { SchedEvent, CommuteMethod } from "../lib/types";
 import { Tap, spring } from "./ui";
@@ -109,7 +109,7 @@ export default function CommuteCheck({ upcoming, activeIndex = 0 }: CommuteCheck
     let timer: ReturnType<typeof window.setInterval> | null = null;
     const cached = getLastKnownLocation(LOCATION_CACHE_MAX_AGE_MS);
     if (cached) setCurrentLocation(cached);
-    setLocationReady(true);
+    setLocationReady(false);
     const refresh = async () => {
       // Race against a hard timeout so a hanging native fix can never spin the card forever.
       const loc = await Promise.race([
@@ -123,8 +123,14 @@ export default function CommuteCheck({ upcoming, activeIndex = 0 }: CommuteCheck
         new Promise<null>((res) => window.setTimeout(() => res(null), LOCATION_HARD_TIMEOUT_MS)),
       ]);
       if (cancelled) return;
-      // Keep the last good fix if a single refresh times out, rather than dropping to null.
-      setCurrentLocation((prev) => loc ?? prev);
+      // Keep the last good fix on transient timeouts, but drop it if permission was
+      // denied/revoked and the location helper cleared the trusted cache.
+      const fallback = loc ? null : await Promise.race([
+        checkLocation(),
+        new Promise<"prompt">((res) => window.setTimeout(() => res("prompt"), 2500)),
+      ]);
+      if (cancelled) return;
+      setCurrentLocation(loc ?? (fallback === "denied" ? null : getLastKnownLocation(LOCATION_CACHE_MAX_AGE_MS)));
       setLocationReady(true);
     };
     const startInterval = () => {

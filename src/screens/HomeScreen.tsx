@@ -102,6 +102,14 @@ function writeAiCache<T>(key: string, value: T) {
   }
 }
 
+// Product-tour spotlight anchors for the toggleable Today cards (see lib/tour/flows).
+const TODAY_CARD_TOUR_ANCHOR: Record<string, string> = {
+  ring: "tour-home-time-ring",
+  upnext: "tour-home-upnext-carousel",
+  money: "tour-home-money-card",
+  weekhealth: "tour-home-weekhealth-card",
+};
+
 export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, openCheckin }: { onNavigate?: (t: any) => void; insights?: boolean; openDay?: { date: string; n: number } | null; openWeeklyReview?: number; openCheckin?: number }) {
   const t = useT();
   const events = useStore((s) => s.events);
@@ -507,7 +515,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       </div>
 
       <div className="flex items-center gap-2 min-w-0">
-        <div className="grid grid-cols-[repeat(3,minmax(0,1fr))] flex-1 gap-1.5 p-1 rounded-2xl min-w-0" style={{ background: "var(--fill)" }}>
+        <div data-tour="tour-home-view-tabs" className="grid grid-cols-[repeat(3,minmax(0,1fr))] flex-1 gap-1.5 p-1 rounded-2xl min-w-0" style={{ background: "var(--fill)" }}>
           {(["today", "week", "widgets"] as const).map((v) => {
             const active = view === v;
             return (
@@ -587,7 +595,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
               isToday ? (
                 <MotionStack className="space-y-4">
                   <DailyHeader events={events} />
-                  <FirstWeekLoopCard loop={firstWeekLoop} onAction={runRetentionAction} onDismiss={dismissRetentionAction} onLocate={locateRetentionAction} />
+                  <div data-tour="tour-home-retention-card"><FirstWeekLoopCard loop={firstWeekLoop} onAction={runRetentionAction} onDismiss={dismissRetentionAction} onLocate={locateRetentionAction} /></div>
                   {!notifPrefs.enabled && !reminderPromptDismissed && events.length > 0 && (
                     <SmartReminderPrompt
                       onEnable={async () => {
@@ -601,7 +609,9 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                   <AllDayReminderBar items={focusDayHeader} onOpen={setDetailEvent} />
                   {todayCards.map((id) => {
                     const card = renderTodayCard(id);
-                    return card ? <Fragment key={id}>{card}</Fragment> : null;
+                    if (!card) return null;
+                    const anchor = TODAY_CARD_TOUR_ANCHOR[id];
+                    return anchor ? <div key={id} data-tour={anchor}>{card}</div> : <Fragment key={id}>{card}</Fragment>;
                   })}
                   <TodayList events={focusDayTimed} onEdit={setDetailEvent} onInsert={onInsert} onFix={(first, second) => setFixPair({ first, second })} />
                 </MotionStack>

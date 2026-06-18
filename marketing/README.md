@@ -1,7 +1,9 @@
-# Fasti — Store & ad images
+# Fasti - Store & ad images
 
-Screenshot-ready templates in the Fasti dark-glass aesthetic. They're built in **viewport
-units**, so one template renders crisply at any store size — `capture.sh` drives the exact pixels.
+Screenshot-ready App Store and Play Store assets generated from the real local app.
+The capture script starts Vite when needed, seeds realistic demo data in localStorage,
+captures actual React screens in iPhone and Android mobile viewports, then places those
+screens inside platform-specific device containers.
 
 ## Generate every image
 ```bash
@@ -11,20 +13,28 @@ Output lands in `marketing/out/`:
 
 | File | Size | Where it goes |
 |------|------|----------------|
-| `appstore-69-1..5.png` | 1320×2868 | App Store Connect — iPhone 6.9" (primary, required) |
-| `appstore-65-1..5.png` | 1242×2688 | App Store Connect — iPhone 6.5" (fallback) |
-| `play-phone-1..5.png` | 1080×1920 | Play Console — phone screenshots (min 2, up to 8) |
+| `appstore-69-1..6.png` | 1320x2868 | App Store Connect - iPhone 6.9" (primary, required) |
+| `appstore-65-1..6.png` | 1242x2688 | App Store Connect - iPhone 6.5" (fallback) |
+| `play-phone-1..6.png` | 1080x1920 | Play Console - phone screenshots (min 2, up to 8) |
 | `play-feature-1024x500.png` | 1024×500 | Play Console — **Feature graphic (required)** |
 | `social-wide-1200x630.png` | 1200×630 | Open Graph / Twitter / ads |
 | `social-square-1080x1080.png` | 1080×1080 | Instagram / square ads |
+| `screens/iphone-*.png` | raw app captures | Intermediate real iPhone app screenshots |
+| `screens/android-*.png` | raw app captures | Intermediate real Android app screenshots |
 
-The 5 scenes (caption + phone): **1** the calm day · **2** snap-to-import · **3** leave-by alerts ·
-**4** money forecast · **5** tailored personas.
+The 6 scenes are:
+
+1. Today command center
+2. Calendar weekly planning
+3. Import review
+4. Course workspace
+5. Money forecast
+6. AI planner chat
 
 ## Edit
-- Captions + phone screens: `frame.html` (the `SCENES` array).
-- Brand lockup (feature graphic / social): `promo.html`.
-- Shared styles: `marketing.css`.
+- App screenshot scenes, demo data, captions, and device containers: `capture.mjs`.
+- Brand lockup for feature graphic / social images: `promo.html`.
+- Legacy static frame prototype: `frame.html`.
 Then re-run `capture.sh`.
 
 ## Store rules baked in

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { motion } from "motion/react";
-import { Lightbulb, Plus } from "lucide-react";
+import { Plus, Target } from "lucide-react";
 import { useStore } from "../lib/store";
 import { goalProgress } from "../lib/goals";
 import { todayISO } from "../lib/date";
@@ -45,7 +45,7 @@ export default function GoalCard({ goal, onEdit }: { goal: Goal; onEdit: () => v
 
       {p.suggestion && (
         <div className="flex items-start gap-2 mt-3 rounded-2xl p-2.5" style={{ background: "color-mix(in srgb, var(--accent) 9%, transparent)" }}>
-          <Lightbulb size={13} color="var(--accent-soft)" className="shrink-0 mt-0.5" />
+          <Target size={13} color="var(--accent-soft)" className="shrink-0 mt-0.5" />
           <span className="text-[12px] leading-snug" style={{ color: "var(--text)" }}>{t(p.suggestion.key, p.suggestion.vars)}</span>
         </div>
       )}

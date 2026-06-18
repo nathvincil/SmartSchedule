@@ -160,6 +160,16 @@ export default function Paywall({
   const cardPriceFor = (key: Tier) =>
     interval === "yearly" ? storePriceFor(key, "yearly")?.pricePerMonth || yearlyPerMonth(key) : fullPriceFor(key, "monthly");
   const subscribePrice = `${fullPriceFor(picked)}${interval === "yearly" ? t("paywall.perYear") : t("paywall.perMonth")}`;
+  const selectedPlan = storePriceFor(picked);
+  const freeTrialDays = selectedPlan?.introPrice?.freeTrialDays || null;
+  const freeTrialLabel = freeTrialDays ? t("billing.freeTrialDays", { days: freeTrialDays }) : "";
+  const hasFreeTrial = picked !== "free" && !!freeTrialDays;
+  const subscribeLabel = hasFreeTrial
+    ? t("billing.startTrial", { trial: freeTrialLabel, price: subscribePrice })
+    : t("billing.subscribe", { price: subscribePrice });
+  const billingDisclosure = hasFreeTrial
+    ? t("billing.trialDisclosure", { trial: freeTrialLabel, price: subscribePrice })
+    : `${subscribePrice}. Auto-renews unless cancelled at least 24 hours before renewal in App Store / Google Play settings.`;
   const confirmCancel = () => {
     cancelSubscription(cancelReason);
     setCancelReason("");
@@ -280,14 +290,14 @@ export default function Paywall({
             <span className="inline-flex items-center gap-2 min-w-0">
               <Check size={16} />
               <span className="truncate">
-                {t("billing.subscribe", { price: subscribePrice })}
+                {subscribeLabel}
               </span>
             </span>
           </PrimaryButton>
         )}
         {billMsg && <p className="text-center text-[11.5px] mt-2" style={{ color: "var(--accent-soft)" }}>{billMsg}</p>}
         <p className="text-center text-[11.5px] mt-2" style={{ color: "var(--text-dim)" }}>
-          {`${subscribePrice}. Auto-renews unless cancelled at least 24 hours before renewal in App Store / Google Play settings.`}
+          {billingDisclosure}
         </p>
         <div className="mt-2 flex items-center justify-center gap-3 text-[11.5px] font-semibold">
           <Tap haptic="light" onClick={() => openExternalUrl(TERMS_URL)} style={{ color: "var(--accent-soft)" }}>

@@ -9,6 +9,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const EXPECTED_APP_ID = "com.getfasti.app";
 const EXPECTED_APP_GROUP = "group.com.getfasti.app";
 const EXPECTED_URL_SCHEME = "fasti";
+const VALID_PLATFORMS = new Set(["all", "ios", "android"]);
 
 async function exists(target) {
   try {
@@ -62,6 +63,11 @@ async function loadEnv(mode = "production") {
   return env;
 }
 
+function targetPlatform() {
+  const arg = process.argv.find((value) => value.startsWith("--platform="));
+  return cleanEnvValue(arg?.split("=")[1] || process.env.RELEASE_PLATFORM || "all").toLowerCase();
+}
+
 function extractPlistValue(plist, key) {
   const match = plist.match(new RegExp(`<key>${key}<\\/key>\\s*<string>([^<]+)<\\/string>`));
   return match?.[1]?.trim() || "";
@@ -71,10 +77,20 @@ async function main() {
   const env = await loadEnv("production");
   const errors = [];
   const warnings = [];
+  const platform = targetPlatform();
+  if (!VALID_PLATFORMS.has(platform)) {
+    errors.push("`--platform` must be one of `all`, `ios`, or `android`.");
+  }
+  const checkIos = platform !== "android";
+  const checkAndroid = platform !== "ios";
 
   const debugTiers = envValue(env, "VITE_DEBUG_TIERS");
   if (isEnabled(debugTiers)) {
     errors.push("`VITE_DEBUG_TIERS=true` is still enabled in production env.");
+  }
+  const debugBilling = envValue(env, "VITE_DEBUG_BILLING");
+  if (isEnabled(debugBilling)) {
+    errors.push("`VITE_DEBUG_BILLING=true` would expose RevenueCat diagnostics in production.");
   }
 
   const allowTestStore = envValue(env, "VITE_REVENUECAT_ALLOW_TEST_STORE");
@@ -83,12 +99,12 @@ async function main() {
   }
 
   const iosKey = envValue(env, "VITE_REVENUECAT_IOS_KEY");
-  if (!/^appl_[A-Za-z0-9]+$/.test(iosKey)) {
+  if (checkIos && !/^appl_[A-Za-z0-9]+$/.test(iosKey)) {
     errors.push("`VITE_REVENUECAT_IOS_KEY` must be a real iOS public SDK key (`appl_...`).");
   }
 
   const androidKey = envValue(env, "VITE_REVENUECAT_ANDROID_KEY");
-  if (!/^goog_[A-Za-z0-9]+$/.test(androidKey)) {
+  if (checkAndroid && !/^goog_[A-Za-z0-9]+$/.test(androidKey)) {
     errors.push("`VITE_REVENUECAT_ANDROID_KEY` must be a real Android public SDK key (`goog_...`).");
   }
 
@@ -107,6 +123,10 @@ async function main() {
   }
   if (isEnabled(envValue(env, "TRUST_CLIENT_INSTALL_ID"))) {
     errors.push("`TRUST_CLIENT_INSTALL_ID` is enabled; production quota enforcement must not trust client-controlled install ids.");
+  }
+  const nativeApiBase = envValue(env, "VITE_API_BASE");
+  if ((checkIos || checkAndroid) && (!nativeApiBase || !nativeApiBase.startsWith("https://"))) {
+    errors.push("`VITE_API_BASE` must be set to the deployed HTTPS API URL before building a native release.");
   }
   const overrideKey = envValue(env, "SERVER_TIER_OVERRIDE_KEY");
   if (overrideKey && isWeakSecret(overrideKey, 32)) {
@@ -133,6 +153,7 @@ async function main() {
     errors.push("`WEB_BILLING` / `VITE_WEB_BILLING` must be blank or `square`.");
   }
   if (webBilling === "square") {
+    errors.push("Square web billing cannot be enabled for release until an entitlement webhook/app unlock path is implemented.");
     const requiredSquare = [
       "SQUARE_ACCESS_TOKEN",
       "SQUARE_PLAN_PLUS_MONTHLY",
@@ -175,7 +196,7 @@ async function main() {
 
   const iosFirebasePath = path.join(root, "ios", "App", "App", "GoogleService-Info.plist");
   let iosFirebaseProject = "";
-  if (await exists(iosFirebasePath)) {
+  if (checkIos && await exists(iosFirebasePath)) {
     const plist = await readFile(iosFirebasePath, "utf8");
     const bundleId = extractPlistValue(plist, "BUNDLE_ID");
     if (bundleId !== EXPECTED_APP_ID) {
@@ -184,20 +205,20 @@ async function main() {
     const reversedClientId = extractPlistValue(plist, "REVERSED_CLIENT_ID");
     if (!reversedClientId) warnings.push("iOS Firebase plist is missing `REVERSED_CLIENT_ID`.");
     iosFirebaseProject = extractPlistValue(plist, "PROJECT_ID");
-  } else {
+  } else if (checkIos) {
     errors.push("Missing `ios/App/App/GoogleService-Info.plist`.");
   }
 
   const androidFirebasePath = path.join(root, "android", "app", "google-services.json");
   let androidFirebaseProject = "";
-  if (await exists(androidFirebasePath)) {
+  if (checkAndroid && await exists(androidFirebasePath)) {
     const json = JSON.parse(await readFile(androidFirebasePath, "utf8"));
     const hasClient = Array.isArray(json.client) && json.client.some((client) => client?.client_info?.android_client_info?.package_name === EXPECTED_APP_ID);
     if (!hasClient) {
       errors.push(`Android Firebase config does not include package \`${EXPECTED_APP_ID}\`.`);
     }
     androidFirebaseProject = cleanEnvValue(json?.project_info?.project_id);
-  } else {
+  } else if (checkAndroid) {
     errors.push("Missing `android/app/google-services.json`.");
   }
 
@@ -213,7 +234,7 @@ async function main() {
   }
 
   const entitlementsPath = path.join(root, "ios", "App", "App", "App.entitlements");
-  if (await exists(entitlementsPath)) {
+  if (checkIos && await exists(entitlementsPath)) {
     const entitlements = await readFile(entitlementsPath, "utf8");
     if (!entitlements.includes("com.apple.developer.applesignin")) {
       errors.push("iOS entitlements are missing `com.apple.developer.applesignin`.");
@@ -221,27 +242,27 @@ async function main() {
     if (!entitlements.includes(EXPECTED_APP_GROUP)) {
       errors.push(`iOS entitlements are missing app group \`${EXPECTED_APP_GROUP}\`.`);
     }
-  } else {
+  } else if (checkIos) {
     errors.push("Missing `ios/App/App/App.entitlements`.");
   }
 
   const iosInfoPath = path.join(root, "ios", "App", "App", "Info.plist");
-  if (await exists(iosInfoPath)) {
+  if (checkIos && await exists(iosInfoPath)) {
     const infoPlist = await readFile(iosInfoPath, "utf8");
     if (!infoPlist.includes(`<string>${EXPECTED_URL_SCHEME}</string>`)) {
       errors.push(`iOS Info.plist is missing the \`${EXPECTED_URL_SCHEME}://\` URL scheme for app deep links.`);
     }
-  } else {
+  } else if (checkIos) {
     errors.push("Missing `ios/App/App/Info.plist`.");
   }
 
   const androidManifestPath = path.join(root, "android", "app", "src", "main", "AndroidManifest.xml");
-  if (await exists(androidManifestPath)) {
+  if (checkAndroid && await exists(androidManifestPath)) {
     const manifest = await readFile(androidManifestPath, "utf8");
     if (!manifest.includes(`android:scheme="${EXPECTED_URL_SCHEME}"`) || !manifest.includes("android.intent.action.VIEW")) {
       errors.push(`AndroidManifest.xml is missing the \`${EXPECTED_URL_SCHEME}://\` VIEW intent filter for app deep links.`);
     }
-  } else {
+  } else if (checkAndroid) {
     errors.push("Missing `android/app/src/main/AndroidManifest.xml`.");
   }
 

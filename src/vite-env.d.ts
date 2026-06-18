@@ -16,6 +16,8 @@ interface ImportMetaEnv {
   readonly VITE_REVENUECAT_ALLOW_TEST_STORE?: string;
   readonly VITE_RC_ENTITLEMENT_PLUS?: string;
   readonly VITE_RC_ENTITLEMENT_PRO?: string;
+  readonly VITE_DEBUG_TIERS?: string;
+  readonly VITE_DEBUG_BILLING?: string;
   readonly VITE_WEB_BILLING?: string;
   readonly VITE_ENABLE_APPLE_SIGN_IN?: string;
 }

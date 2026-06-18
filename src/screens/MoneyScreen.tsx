@@ -74,15 +74,17 @@ export default function MoneyScreen() {
         </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-2">
+      <div data-tour="tour-money-metrics" className="grid grid-cols-3 gap-2">
         <MoneyMetric label={t("money.income")} value={headline.takeHome} color="#4ade80" />
         <MoneyMetric label={t("money.expenses")} value={headline.expenses} color="#ff6b6b" />
         <MoneyMetric label={t("money.net")} value={headline.net} color={headline.net >= 0 ? "var(--accent-soft)" : "#ff6b6b"} />
       </div>
 
-      <Section title={t("pay.setupTitle")} icon={CalendarClock}>
-        <PaydaysCard paydays={paydays} schedule={investmentProfile.paySchedule} />
-      </Section>
+      <div data-tour="tour-money-paydays">
+        <Section title={t("pay.setupTitle")} icon={CalendarClock}>
+          <PaydaysCard paydays={paydays} schedule={investmentProfile.paySchedule} />
+        </Section>
+      </div>
 
       <MoneyCalendar
         locked={locked}
@@ -167,7 +169,7 @@ export default function MoneyScreen() {
         </div>
       </Section>
 
-      <div className="grid gap-3 pb-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
+      <div data-tour="tour-money-quick-actions" className="grid gap-3 pb-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
         <QuickAction icon={Banknote} label={t("money.income")} onClick={() => { setExpenseEditing(null); setExpenseFlow("income"); setExpenseOpen(true); }} />
         <QuickAction icon={ReceiptText} label={t("money.expense")} onClick={() => { setExpenseEditing(null); setExpenseFlow("expense"); setExpenseOpen(true); }} />
         <QuickAction icon={Target} label={t("goal.add")} onClick={() => { setGoalEditing(null); setGoalOpen(true); }} />
@@ -256,7 +258,7 @@ function PayImportSources() {
 
   return (
     <div className="space-y-4">
-      <div>
+      <div data-tour="tour-money-jobs">
         <div className="flex items-center justify-between gap-3 mb-2">
           <div className="min-w-0">
             <div className="text-[13px] font-medium">Jobs & work schedules</div>

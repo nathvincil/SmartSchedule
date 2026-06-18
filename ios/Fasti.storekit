@@ -24,7 +24,11 @@
           "familyShareable" : false,
           "groupNumber" : 4,
           "internalID" : "30000001",
-          "introductoryOffer" : null,
+          "introductoryOffer" : {
+            "internalID" : "40000001",
+            "paymentMode" : "free",
+            "subscriptionPeriod" : "P1W"
+          },
           "localizations" : [
             { "description" : "More imports, planner help, money tools, calendar & cloud sync.", "displayName" : "Fasti Plus (Monthly)", "locale" : "en_CA" }
           ],
@@ -41,7 +45,11 @@
           "familyShareable" : false,
           "groupNumber" : 3,
           "internalID" : "30000002",
-          "introductoryOffer" : null,
+          "introductoryOffer" : {
+            "internalID" : "40000002",
+            "paymentMode" : "free",
+            "subscriptionPeriod" : "P1W"
+          },
           "localizations" : [
             { "description" : "Everything in Plus, billed yearly — best value.", "displayName" : "Fasti Plus (Annual)", "locale" : "en_CA" }
           ],
@@ -58,7 +66,11 @@
           "familyShareable" : false,
           "groupNumber" : 2,
           "internalID" : "30000003",
-          "introductoryOffer" : null,
+          "introductoryOffer" : {
+            "internalID" : "40000003",
+            "paymentMode" : "free",
+            "subscriptionPeriod" : "P1W"
+          },
           "localizations" : [
             { "description" : "Everything in Plus, plus study game plans, more planner help, and all themes.", "displayName" : "Fasti Pro (Monthly)", "locale" : "en_CA" }
           ],
@@ -75,7 +87,11 @@
           "familyShareable" : false,
           "groupNumber" : 1,
           "internalID" : "30000004",
-          "introductoryOffer" : null,
+          "introductoryOffer" : {
+            "internalID" : "40000004",
+            "paymentMode" : "free",
+            "subscriptionPeriod" : "P1W"
+          },
           "localizations" : [
             { "description" : "Everything in Pro, billed yearly — best value.", "displayName" : "Fasti Pro (Annual)", "locale" : "en_CA" }
           ],

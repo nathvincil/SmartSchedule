@@ -418,7 +418,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
             <Tap haptic="light" onClick={() => move(1)} className="glass w-9 h-9 rounded-full flex items-center justify-center"><ChevronRight size={18} /></Tap>
           </>}
           {/* Calendar ↔ Money toggle */}
-          <Tap haptic="selection" onClick={() => { setMode(mode === "money" ? "calendar" : "money"); haptics.impact("light"); }}
+          <Tap haptic="selection" data-tour="tour-calendar-money-view" onClick={() => { setMode(mode === "money" ? "calendar" : "money"); haptics.impact("light"); }}
             className="relative w-10 h-10 rounded-full flex items-center justify-center shrink-0 overflow-hidden"
             style={{ background: mode === "money" ? "var(--grad)" : "var(--fill)", border: "1px solid var(--card-border)" }}>
             <AnimatePresence mode="wait">
@@ -452,7 +452,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
         // fill the visible area so a horizontal swipe in the empty space below the day registers too
         style={{ position: "relative", zIndex: 0, touchAction: "pan-y", minHeight: "calc(100dvh - 220px)" }}
       >
-      <div className="flex gap-2 p-1 rounded-2xl mb-5" style={{ background: "var(--fill)" }}>
+      <div data-tour="tour-calendar-view-toggle" className="flex gap-2 p-1 rounded-2xl mb-5" style={{ background: "var(--fill)" }}>
         {(["day", "week", "month"] as CalendarView[]).map((v) => {
           const active = view === v;
           return (

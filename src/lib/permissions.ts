@@ -147,6 +147,15 @@ export function getLastKnownLocation(maxAgeMs = DEFAULT_LOCATION_CACHE_MAX_AGE_M
   return cached && Date.now() - cached.ts <= maxAgeMs ? cached.point : null;
 }
 
+function forgetLastKnownLocation() {
+  lastKnownLocation = null;
+  try {
+    if (typeof localStorage !== "undefined") localStorage.removeItem(LOCATION_CACHE_KEY);
+  } catch {
+    /* private browsing or storage denial */
+  }
+}
+
 export async function getCurrentLocation(opts: {
   allowCached?: boolean;
   cacheMaxAgeMs?: number;
@@ -163,7 +172,10 @@ export async function getCurrentLocation(opts: {
     if (!g) return cached;
     try {
       const permission = await nativeLocationPermission(g, allowPrompt);
-      if (permission.state === "denied") return null;
+      if (permission.state === "denied") {
+        forgetLastKnownLocation();
+        return null;
+      }
       if (permission.state !== "granted") return cached;
       const primary = locationOptions(opts, hasPreciseLocation(permission.raw));
       const fallback = fallbackLocationOptions(primary);
@@ -175,7 +187,10 @@ export async function getCurrentLocation(opts: {
   }
 
   const permission = await checkBrowserLocationPermission();
-  if (permission === "denied") return null;
+  if (permission === "denied") {
+    forgetLastKnownLocation();
+    return null;
+  }
   if (permission !== "granted" && !allowPrompt) return cached;
 
   const primary = locationOptions(opts, opts.highAccuracy ?? true);
@@ -184,7 +199,14 @@ export async function getCurrentLocation(opts: {
   if (browserPoint) return rememberLocation(browserPoint);
 
   const pluginPoint = g && (permission === "granted" || allowPrompt) ? await readPluginPosition(g, primary) || await readPluginPosition(g, fallback) : null;
-  return pluginPoint ? rememberLocation(pluginPoint) : cached;
+  if (pluginPoint) return rememberLocation(pluginPoint);
+
+  const nextPermission = await checkBrowserLocationPermission();
+  if (nextPermission === "denied") {
+    forgetLastKnownLocation();
+    return null;
+  }
+  return allowPrompt && permission !== "granted" ? null : cached;
 }
 
 async function nativeLocationPermission(g: any, allowPrompt: boolean): Promise<{ state: PermState; raw: LocationPermissionStatus | null }> {

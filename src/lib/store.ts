@@ -40,7 +40,7 @@ import type { StoreEntitlement } from "./billing";
 import type { RetentionProgress } from "./retention";
 
 const MAX_IMPORT_JOBS = 12;
-const IMPORT_STALE_MS = 5 * 60 * 1000;
+const IMPORT_STALE_MS = 10 * 60 * 1000;
 const MAX_CHAT_MESSAGES = 60; // assistant thread cap (well beyond "last 5 exchanges")
 const EXPENSE_CATEGORIES = new Set(["food", "groceries", "coffee", "transport", "housing", "bills", "subscription", "shopping", "entertainment", "health", "school", "fun", "other"]);
 const INCOME_CATEGORIES = new Set(["wage", "tips", "bonus", "commission", "refund", "sale", "gift", "other"]);
@@ -168,6 +168,7 @@ interface State {
   themeMode: "light" | "dark" | "system";
   accent: Accent;
   mapsProvider: MapsProvider;
+  soundEffectsEnabled: boolean;
   usage: Usage;
   comments: Comment[];
   links: EventLink[];
@@ -184,6 +185,9 @@ interface State {
   lastOpenedAt: number | null; // last app-open (drives the lapsed win-back notification)
   widgetOrder: string[]; // enabled widget ids, in display order
   todayCards: string[]; // which cards show on the Today tab, in order (customized via Widgets tab)
+  tourSeen: boolean; // first-run product-tour prompt has been shown/answered once
+  seenFlows: Record<string, boolean>; // guided-tour flow ids the user has completed (for Guide badges)
+  pendingImportDemo: boolean; // tour deferred the import walkthrough; run it when the import is ready
   bottomTabs: BottomDockTab[]; // user-customized main bottom dock tabs
   mapsSheetLocation: string | null; // transient (not persisted)
   retentionLaunchActionId: string | null; // transient notification/action deep link
@@ -200,7 +204,7 @@ interface State {
    *  attaches a B (or C). Updates the parent's metadata AND patches every event it
    *  produced with the new cycle step + offset so A's existing events skip B/C weeks. */
   applyImportRotation: (parentId: string, opts: { rotationCount: 2 | 3; rotationWeeks: 1 | 2 }) => void;
-  failStaleImports: () => void; // mark interrupted "uploading" jobs as errored on launch
+  failStaleImports: () => void; // mark old non-resumable "uploading" jobs as errored on launch
   addCourse: (course: Omit<Course, "id" | "createdAt" | "updatedAt">) => string;
   updateCourse: (id: string, patch: Partial<Course>) => void;
   deleteCourse: (id: string) => void;
@@ -255,11 +259,15 @@ interface State {
   setRetentionLaunchAction: (id: string | null) => void;
   setWidgetOrder: (ids: string[]) => void;
   setTodayCards: (ids: string[]) => void;
+  setTourSeen: (v: boolean) => void;
+  markFlowSeen: (id: string) => void;
+  setPendingImportDemo: (v: boolean) => void;
   setBottomTabs: (ids: BottomDockTab[]) => void;
   setLanguage: (l: Lang) => void;
   setThemeMode: (m: "light" | "dark" | "system") => void;
   setAccent: (a: Accent) => void;
   setMapsProvider: (m: MapsProvider) => void;
+  setSoundEffectsEnabled: (enabled: boolean) => void;
   bumpUploads: (n?: number) => void;
   bumpAiAsks: () => void;
   freshUsage: () => Usage; // month-aware (returns zeroed usage if month rolled over)
@@ -513,6 +521,7 @@ export const useStore = create<State>()(
       themeMode: "dark",
       accent: "default",
       mapsProvider: "auto",
+      soundEffectsEnabled: true,
       usage: { month: monthKey(), uploads: 0, aiAsks: 0 },
       comments: [],
       links: [],
@@ -529,6 +538,9 @@ export const useStore = create<State>()(
       lastOpenedAt: null,
       widgetOrder: DEFAULT_WIDGET_ORDER,
       todayCards: DEFAULT_TODAY_CARDS,
+      tourSeen: false,
+      seenFlows: {},
+      pendingImportDemo: false,
       bottomTabs: DEFAULT_BOTTOM_TABS,
       mapsSheetLocation: null,
       retentionLaunchActionId: null,
@@ -594,8 +606,14 @@ export const useStore = create<State>()(
       failStaleImports: () =>
         set((s) => {
           const now = Date.now();
-          if (!s.importJobs.some((j) => j.status === "uploading" && now - j.createdAt > IMPORT_STALE_MS)) return s;
-          return { importJobs: s.importJobs.map((j) => (j.status === "uploading" && now - j.createdAt > IMPORT_STALE_MS ? { ...j, status: "error" as const, messageKey: "import.errInterrupted" } : j)) };
+          if (!s.importJobs.some((j) => j.status === "uploading" && !j.resumable && !j.source && now - j.createdAt > IMPORT_STALE_MS)) return s;
+          return {
+            importJobs: s.importJobs.map((j) => (
+              j.status === "uploading" && !j.resumable && !j.source && now - j.createdAt > IMPORT_STALE_MS
+                ? { ...j, status: "error" as const, messageKey: "import.errInterrupted" }
+                : j
+            )),
+          };
         }),
       addCourse: (course) => {
         const id = uid();
@@ -991,11 +1009,15 @@ export const useStore = create<State>()(
       setRetentionLaunchAction: (id) => set({ retentionLaunchActionId: id }),
       setWidgetOrder: (ids) => set({ widgetOrder: ids }),
       setTodayCards: (ids) => set({ todayCards: sanitizeTodayCards(ids) }),
+      setTourSeen: (v) => set({ tourSeen: !!v }),
+      markFlowSeen: (id) => set((s) => ({ seenFlows: { ...s.seenFlows, [id]: true } })),
+      setPendingImportDemo: (v) => set({ pendingImportDemo: !!v }),
       setBottomTabs: (ids) => set({ bottomTabs: sanitizeBottomTabs(ids) }),
       setLanguage: (l) => set({ language: l }),
       setThemeMode: (m) => set({ themeMode: m }),
       setAccent: (a) => set({ accent: a }),
       setMapsProvider: (m) => set({ mapsProvider: m }),
+      setSoundEffectsEnabled: (enabled) => set({ soundEffectsEnabled: !!enabled }),
       bumpUploads: (n = 1) => set((s) => { const u = rolled(s.usage); return { usage: { ...u, uploads: u.uploads + Math.max(1, n) } }; }),
       bumpAiAsks: () => set((s) => { const u = rolled(s.usage); return { usage: { ...u, aiAsks: u.aiAsks + 1 } }; }),
       freshUsage: () => rolled(get().usage),
@@ -1108,6 +1130,7 @@ export const useStore = create<State>()(
           accent: "default",
           themeMode: "dark",
           mapsProvider: "auto",
+          soundEffectsEnabled: true,
           usage: { month: monthKey(), uploads: 0, aiAsks: 0 },
           comments: [],
           links: [],
@@ -1123,6 +1146,9 @@ export const useStore = create<State>()(
           retention: DEFAULT_RETENTION,
           widgetOrder: DEFAULT_WIDGET_ORDER,
           todayCards: DEFAULT_TODAY_CARDS,
+          tourSeen: false,
+          seenFlows: {},
+          pendingImportDemo: false,
           mapsSheetLocation: null,
           retentionLaunchActionId: null,
           bottomTabs: DEFAULT_BOTTOM_TABS,
@@ -1209,8 +1235,12 @@ export const useStore = create<State>()(
           userProfile: normalizeUserProfile(preferLiveOnboarding ? current.userProfile : p.userProfile ?? current.userProfile),
           featurePrompts: normalizeFeaturePrompts(p.featurePrompts ?? current.featurePrompts),
           investmentProfile: normalizeInvestmentProfile({ ...DEFAULT_INVESTMENT_PROFILE, ...current.investmentProfile, ...(p.investmentProfile || {}) }),
+          soundEffectsEnabled: typeof p.soundEffectsEnabled === "boolean" ? p.soundEffectsEnabled : current.soundEffectsEnabled,
           widgetOrder,
           todayCards: sanitizeTodayCards(p.todayCards),
+          tourSeen: !!p.tourSeen,
+          seenFlows: p.seenFlows && typeof p.seenFlows === "object" ? (p.seenFlows as Record<string, boolean>) : {},
+          pendingImportDemo: !!p.pendingImportDemo,
           bottomTabs: sanitizeBottomTabs(p.bottomTabs as BottomDockTab[] | undefined),
           calendarSync,
           retentionLaunchActionId: null,

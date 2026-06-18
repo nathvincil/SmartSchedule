@@ -12,6 +12,7 @@ const APPROVE_TYPES = new Set<CourseItemType>(["deadline", "exam", "quiz", "lect
 const MEETING_TYPES = new Set<CourseItemType>(["lecture", "lab", "officeHours"]);
 const isBlank = (v?: string) => !v || /^(null|undefined|n\/?a|none|-)$/i.test(v.trim());
 const SYLLABUS_RECURRENCES = new Set<Recurrence>(["none", "daily", "weekly", "biweekly", "monthly", "yearly"]);
+const COURSE_ITEM_TYPES = new Set<CourseItemType>(["deadline", "exam", "quiz", "lecture", "lab", "officeHours", "reading", "topic", "grading"]);
 
 function cleanDateValue(value?: string): string | undefined {
   if (isBlank(value)) return undefined;
@@ -35,7 +36,14 @@ function cleanRecurrenceValue(value?: string): Recurrence | undefined {
   return raw && SYLLABUS_RECURRENCES.has(raw as Recurrence) ? raw as Recurrence : undefined;
 }
 
+function cleanCourseItemType(value: unknown): CourseItemType {
+  const raw = String(value || "").trim();
+  if (raw === "tutorial" || raw === "seminar" || raw === "class") return "lecture";
+  return COURSE_ITEM_TYPES.has(raw as CourseItemType) ? raw as CourseItemType : "topic";
+}
+
 export function syllabusItemToCourseItem(courseId: string, sourceId: string, it: SyllabusItem): Omit<CourseItem, "id" | "createdAt"> {
+  const type = cleanCourseItemType(it.type);
   const date = cleanDateValue(it.date);
   const start = cleanTimeValue(it.start);
   const rawEnd = cleanTimeValue(it.end);
@@ -44,12 +52,12 @@ export function syllabusItemToCourseItem(courseId: string, sourceId: string, it:
   const notes = [isBlank(it.notes) ? "" : it.notes!.trim(), weight ? `Weight: ${weight}` : ""].filter(Boolean).join("\n") || undefined;
   // a meeting with a time but no explicit cadence is almost always weekly
   const parsedRecurrence = cleanRecurrenceValue(it.recurrence);
-  const recurrence = parsedRecurrence && parsedRecurrence !== "none" ? parsedRecurrence : MEETING_TYPES.has(it.type) && start ? "weekly" : parsedRecurrence;
-  const approved = it.confidence >= 0.75 && !!date && APPROVE_TYPES.has(it.type);
+  const recurrence = parsedRecurrence && parsedRecurrence !== "none" ? parsedRecurrence : MEETING_TYPES.has(type) && start ? "weekly" : parsedRecurrence;
+  const approved = it.confidence >= 0.75 && !!date && APPROVE_TYPES.has(type);
   return {
     courseId,
     sourceId,
-    type: it.type,
+    type,
     title: it.title,
     date,
     start,

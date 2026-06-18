@@ -29,6 +29,7 @@ const allowTestStore = isDevBuild || env.VITE_REVENUECAT_ALLOW_TEST_STORE === "t
 const isRevenueCatNativeKey = (k?: string): boolean =>
   !!k && (/^(appl_|goog_)/.test(k) || (allowTestStore && /^test_/.test(k)));
 const rcEnabled = native && isRevenueCatNativeKey(RC_KEY);
+const debugBilling = env.VITE_DEBUG_BILLING === "true";
 
 export type BillingMode = "revenuecat" | "square" | "simulated";
 
@@ -57,9 +58,36 @@ export interface StorePlanPrice {
   price: string;
   pricePerMonth?: string | null;
   productIdentifier?: string | null;
+  introPrice?: StoreIntroPrice | null;
+}
+
+export interface StoreIntroPrice {
+  price: string;
+  priceAmount?: number | null;
+  period?: string | null;
+  periodUnit?: string | null;
+  periodNumberOfUnits?: number | null;
+  cycles?: number | null;
+  freeTrialDays?: number | null;
 }
 
 export type StorePlanPrices = Partial<Record<"plus" | "pro", Partial<Record<BillingInterval, StorePlanPrice>>>>;
+
+export interface BillingDiagnostics {
+  mode: BillingMode;
+  platform: "ios" | "android" | "web";
+  native: boolean;
+  rcEnabled: boolean;
+  keyStatus: "missing" | "invalid" | "test" | "ios_public" | "android_public";
+  appUserID: string | null;
+  isAnonymous: boolean | null;
+  storefront?: string | null;
+  offerings: string[];
+  products: string[];
+  directProducts: string[];
+  entitlement: StoreEntitlement | null;
+  error?: string;
+}
 
 // Entitlement identifiers as named in the RevenueCat dashboard. Defaults match
 // RevenueCat's own casing ("Plus"/"Pro"); override via env if you named them
@@ -69,6 +97,58 @@ const ENT_PLUS = env.VITE_RC_ENTITLEMENT_PLUS || "Plus";
 
 const productId = (tier: "plus" | "pro", interval: BillingInterval) =>
   `fasti_${tier}_${interval === "yearly" ? "yearly" : "monthly"}`;
+
+function keyStatus(key?: string): BillingDiagnostics["keyStatus"] {
+  if (!key) return "missing";
+  if (/^appl_/.test(key)) return "ios_public";
+  if (/^goog_/.test(key)) return "android_public";
+  if (/^test_/.test(key)) return "test";
+  return "invalid";
+}
+
+function introTrialDays(intro: any): number | null {
+  const units = Number(intro?.periodNumberOfUnits);
+  const cycles = Math.max(1, Number(intro?.cycles) || 1);
+  const unit = String(intro?.periodUnit || "").toUpperCase();
+  if (Number.isFinite(units) && units > 0) {
+    const days =
+      unit === "DAY" ? units :
+      unit === "WEEK" ? units * 7 :
+      unit === "MONTH" ? units * 30 :
+      unit === "YEAR" ? units * 365 :
+      null;
+    return days ? days * cycles : null;
+  }
+
+  const period = String(intro?.period || "");
+  const match = period.match(/^P(\d+)([DWMY])$/i);
+  if (!match) return null;
+  const amount = Number(match[1]);
+  const periodUnit = match[2].toUpperCase();
+  const days =
+    periodUnit === "D" ? amount :
+    periodUnit === "W" ? amount * 7 :
+    periodUnit === "M" ? amount * 30 :
+    periodUnit === "Y" ? amount * 365 :
+    null;
+  return days ? days * cycles : null;
+}
+
+function introPriceFromProduct(product: any): StoreIntroPrice | null {
+  const intro = product?.introPrice;
+  if (!intro) return null;
+  const priceAmount = Number(intro.price);
+  const isFree = Number.isFinite(priceAmount) && priceAmount === 0;
+  return {
+    price: intro.priceString || (isFree ? "Free" : ""),
+    priceAmount: Number.isFinite(priceAmount) ? priceAmount : null,
+    period: intro.period || null,
+    periodUnit: intro.periodUnit || null,
+    periodNumberOfUnits: typeof intro.periodNumberOfUnits === "number" ? intro.periodNumberOfUnits : null,
+    cycles: typeof intro.cycles === "number" ? intro.cycles : null,
+    freeTrialDays: isFree ? introTrialDays(intro) : null,
+  };
+}
 
 function allOfferings(offerings: any): any[] {
   const all = offerings?.all || {};
@@ -181,6 +261,42 @@ async function rc(): Promise<{ Purchases: any } | null> {
   }
 }
 
+function isAnonymousAppUserID(appUserID?: string | null): boolean {
+  return !!appUserID && /^\$RCAnonymousID:/.test(appUserID);
+}
+
+function revenueCatConfigErrorMessage(): string {
+  const checklist = [
+    "RevenueCat iOS app uses the exact fasti_* product IDs",
+    "those products are in the Current offering",
+    "Xcode Run scheme points to Fasti.storekit for local testing",
+    "or the App Store Connect subscriptions are fully configured and available to your sandbox tester",
+  ];
+  return `RevenueCat couldn't load any iOS products. Check that ${checklist.join(", ")}.`;
+}
+
+/** Keep RevenueCat's customer identity aligned with the signed-in Firebase user
+ * so restore / cross-device subscription state is predictable. */
+export async function syncRevenueCatIdentity(appUserID?: string | null): Promise<void> {
+  const Purchases = (await rc())?.Purchases;
+  if (!Purchases) return;
+  const nextId = appUserID?.trim() || null;
+  try {
+    const currentId = (await withTimeout<{ appUserID: string }>(Purchases.getAppUserID(), 8000, "getAppUserID"))?.appUserID || null;
+    if (nextId) {
+      if (currentId !== nextId) {
+        await withTimeout(Purchases.logIn({ appUserID: nextId }), 12000, "logIn");
+      }
+      return;
+    }
+    if (currentId && !isAnonymousAppUserID(currentId)) {
+      await withTimeout(Purchases.logOut(), 12000, "logOut");
+    }
+  } catch (e: any) {
+    console.warn("[billing] identity sync failed:", e?.message || e);
+  }
+}
+
 /** Read the user's current entitlement from the store (for launch sync / restore). */
 export async function currentEntitlement(): Promise<Tier | null> {
   const Purchases = (await rc())?.Purchases;
@@ -258,10 +374,11 @@ export async function getStorePlanPrices(): Promise<StorePlanPrices | null> {
   if (!Purchases) return null;
   try {
     const offerings: any = await withTimeout(Purchases.getOfferings(), 12000, "getOfferings");
-    // Diagnostic: see exactly what the configured key is returning (visible in Xcode/Safari console).
-    const dbgOfferings = Object.keys(offerings?.all || {});
-    const dbgProducts = allOfferings(offerings).flatMap((o: any) => (o?.availablePackages || []).map((p: any) => `${p?.product?.identifier}=${p?.product?.priceString || "no-price"}`)).filter(Boolean);
-    console.info(`[billing] offerings: ${JSON.stringify(dbgOfferings)} · products: ${JSON.stringify(dbgProducts)}`);
+    if (debugBilling) {
+      const dbgOfferings = Object.keys(offerings?.all || {});
+      const dbgProducts = allOfferings(offerings).flatMap((o: any) => (o?.availablePackages || []).map((p: any) => `${p?.product?.identifier}=${p?.product?.priceString || "no-price"}`)).filter(Boolean);
+      console.info(`[billing] offerings: ${JSON.stringify(dbgOfferings)} · products: ${JSON.stringify(dbgProducts)}`);
+    }
     const prices: StorePlanPrices = {};
     for (const tier of ["plus", "pro"] as const) {
       for (const interval of ["monthly", "yearly"] as const) {
@@ -274,6 +391,7 @@ export async function getStorePlanPrices(): Promise<StorePlanPrices | null> {
             price,
             pricePerMonth: pkg.product.pricePerMonthString || null,
             productIdentifier: pkg.product.identifier || null,
+            introPrice: introPriceFromProduct(pkg.product),
           },
         };
       }
@@ -282,6 +400,62 @@ export async function getStorePlanPrices(): Promise<StorePlanPrices | null> {
   } catch (e: any) {
     console.warn("[billing] getStorePlanPrices failed:", e?.message || e);
     return null;
+  }
+}
+
+export async function getBillingDiagnostics(): Promise<BillingDiagnostics> {
+  const platform = native ? (Capacitor.getPlatform() as "ios" | "android") : "web";
+  const base: BillingDiagnostics = {
+    mode: billingMode(),
+    platform,
+    native,
+    rcEnabled,
+    keyStatus: keyStatus(RC_KEY),
+    appUserID: null,
+    isAnonymous: null,
+    storefront: null,
+    offerings: [],
+    products: [],
+    directProducts: [],
+    entitlement: null,
+  };
+  const Purchases = (await rc())?.Purchases;
+  if (!Purchases) return base;
+  try {
+    const [{ appUserID }, offerings, { customerInfo }, storefront, directProducts] = await Promise.all([
+      withTimeout<{ appUserID: string }>(Purchases.getAppUserID(), 8000, "getAppUserID"),
+      withTimeout<any>(Purchases.getOfferings(), 12000, "getOfferings"),
+      withTimeout<{ customerInfo: any }>(Purchases.getCustomerInfo(), 10000, "getCustomerInfo"),
+      withTimeout<any>(Purchases.getStorefront(), 8000, "getStorefront").catch(() => null),
+      withTimeout<{ products: any[] }>(
+        Purchases.getProducts({
+          productIdentifiers: [
+            "fasti_plus_monthly",
+            "fasti_plus_yearly",
+            "fasti_pro_monthly",
+            "fasti_pro_yearly",
+          ],
+        }),
+        12000,
+        "getProducts"
+      ).catch(() => ({ products: [] })),
+    ]);
+    return {
+      ...base,
+      appUserID: appUserID || null,
+      isAnonymous: isAnonymousAppUserID(appUserID),
+      storefront: storefront?.identifier || storefront?.countryCode || null,
+      offerings: Object.keys(offerings?.all || {}),
+      products: allOfferings(offerings)
+        .flatMap((o: any) => (o?.availablePackages || []).map((p: any) => `${p?.product?.identifier || "unknown"}=${p?.product?.priceString || "no-price"}`))
+        .filter(Boolean),
+      directProducts: (directProducts?.products || [])
+        .map((p: any) => `${p?.identifier || "unknown"}=${p?.priceString || "no-price"}`)
+        .filter(Boolean),
+      entitlement: storeEntitlementFromCustomerInfo(customerInfo),
+    };
+  } catch (e: any) {
+    return { ...base, error: e?.message || String(e) };
   }
 }
 
@@ -316,6 +490,9 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
     } catch (e: any) {
       if (e?.userCancelled || e?.code === "PURCHASE_CANCELLED" || e?.code === 1) return { tier: null, cancelled: true };
       console.warn("[billing] purchase failed:", e?.code, e?.message, e);
+      if (String(e?.code || "") === "23") {
+        return { tier: null, error: revenueCatConfigErrorMessage() };
+      }
       if (/timed out/.test(e?.message || "")) {
         return { tier: null, error: "The store didn't respond. Make sure the products are live in App Store Connect / Play and you're signed into a sandbox account, then try again." };
       }

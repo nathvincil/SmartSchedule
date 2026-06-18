@@ -80,6 +80,11 @@ export async function requestReviewNow(): Promise<void> {
   await requestNativeReview();
 }
 
+/** Start the automatic-review clock when onboarding is actually complete. */
+export function noteOnboardingCompleteForReview(): void {
+  ensureInstall(read());
+}
+
 /** Call right after a check-in (tune-in) is recorded. */
 export async function maybeRequestReviewAfterCheckin(): Promise<void> {
   const s = ensureInstall(read());
