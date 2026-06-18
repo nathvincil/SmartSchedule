@@ -7,6 +7,7 @@ import { useStore } from "../lib/store";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
 import { billingMode, getStorePlanPrices, purchaseTier, restorePurchases, manageSubscription, type StorePlanPrices } from "../lib/billing";
+import { storeSettingsLabel } from "../lib/platformStore";
 import type { BillingInterval } from "../lib/types";
 
 const ORDER: Tier[] = ["plus", "pro"];
@@ -164,12 +165,13 @@ export default function Paywall({
   const freeTrialDays = selectedPlan?.introPrice?.freeTrialDays || null;
   const freeTrialLabel = freeTrialDays ? t("billing.freeTrialDays", { days: freeTrialDays }) : "";
   const hasFreeTrial = picked !== "free" && !!freeTrialDays;
+  const storeSettings = storeSettingsLabel();
   const subscribeLabel = hasFreeTrial
     ? t("billing.startTrial", { trial: freeTrialLabel, price: subscribePrice })
     : t("billing.subscribe", { price: subscribePrice });
   const billingDisclosure = hasFreeTrial
-    ? t("billing.trialDisclosure", { trial: freeTrialLabel, price: subscribePrice })
-    : `${subscribePrice}. Auto-renews unless cancelled at least 24 hours before renewal in App Store / Google Play settings.`;
+    ? t("billing.trialDisclosure", { trial: freeTrialLabel, price: subscribePrice, store: storeSettings })
+    : `${subscribePrice}. Auto-renews unless cancelled at least 24 hours before renewal in ${storeSettings}.`;
   const confirmCancel = () => {
     cancelSubscription(cancelReason);
     setCancelReason("");
