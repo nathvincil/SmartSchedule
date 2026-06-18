@@ -930,13 +930,17 @@ export const useStore = create<State>()(
           return { subscription: { ...s.subscription, interval, renewsAt, status: "active" } };
         }),
       cancelSubscription: (reason) =>
-        set((s) => ({
-          tier: "free",
-          subscription: s.subscription
-            ? { ...s.subscription, status: "cancelled", cancelledAt: Date.now(), cancelReason: reason?.trim() || undefined }
-            : null,
-          ...tierStatePatch("free", s),
-        })),
+        set((s) => {
+          if (!s.subscription) return s;
+          // Cancelling stops auto-renewal but KEEPS paid access until the period ends
+          // (industry standard, and consistent with store cancellations where RC reports
+          // willRenew=false). reconcileBilling drops to free once renewsAt passes. Only
+          // downgrade immediately if the paid period has somehow already elapsed.
+          const now = Date.now();
+          const subscription = { ...s.subscription, status: "cancelled" as const, cancelledAt: now, cancelReason: reason?.trim() || undefined };
+          if (s.subscription.renewsAt > now) return { subscription };
+          return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
+        }),
       reconcileBilling: () =>
         set((s) => {
           const now = Date.now();

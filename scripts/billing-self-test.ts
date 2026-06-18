@@ -92,4 +92,18 @@ useStore.getState().applyStoreEntitlement({
 useStore.getState().applyStoreEntitlement({ tier: "free" });
 assert.equal(useStore.getState().tier, "free", "free read clears a cancelled (lapsing) subscription");
 
+// Lifecycle: upgrade → cancel keeps access until period end → re-subscribe reactivates.
+useStore.getState().subscribe("plus", "monthly");
+assert.equal(useStore.getState().tier, "plus", "subscribe activates the plan");
+useStore.getState().subscribe("pro", "yearly");
+assert.equal(useStore.getState().tier, "pro", "upgrading plus→pro is immediate");
+useStore.getState().cancelSubscription("too pricey");
+assert.equal(useStore.getState().tier, "pro", "cancelling keeps paid access until the period ends");
+assert.equal(useStore.getState().subscription?.status, "cancelled", "cancel turns auto-renew off");
+assert.equal(useStore.getState().subscription?.cancelReason, "too pricey");
+useStore.getState().reconcileBilling();
+assert.equal(useStore.getState().tier, "pro", "reconcile does not downgrade a cancelled sub before renewsAt");
+useStore.getState().subscribe("pro", "yearly");
+assert.equal(useStore.getState().subscription?.status, "active", "re-subscribing reactivates auto-renew");
+
 console.log("billing self-test passed");

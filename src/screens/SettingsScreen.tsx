@@ -164,7 +164,10 @@ export default function SettingsScreen() {
                   {t(subscription.interval === "yearly" ? "billing.billedYearly" : "billing.billedMonthly")}
                 </div>
                 <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>
-                  {subscription.status === "cancelled" && subscription.source === "store"
+                  {/* A cancelled sub keeps access until the period ends (any source), so show
+                      the keep-until date. Only show the hard "cancelled/locked" copy once the
+                      period has actually elapsed (rare — reconcile usually clears it by then). */}
+                  {subscription.status === "cancelled" && subscription.renewsAt > Date.now()
                     ? t("billing.cancelsOn", { date: dayjs(subscription.renewsAt).format("MMM D, YYYY") })
                     : subscription.status === "cancelled"
                       ? t("billing.cancelled")
