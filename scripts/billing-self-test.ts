@@ -67,4 +67,29 @@ assert.equal(useStore.getState().tier, "plus", "downgrade should move the curren
 assert.equal(useStore.getState().subscription?.tier, "plus", "store subscription should track the downgraded tier");
 assert.equal(useStore.getState().subscription?.interval, "yearly", "downgrade should preserve the active billing interval reported by the store");
 
+// Regression: a stray/empty "free" entitlement read (customerInfo lag after purchase,
+// or an RC entitlement not yet attached in the dashboard) must NOT revoke an ACTIVE,
+// unexpired subscription — that was the "subscribed but limits don't update" bug.
+useStore.getState().applyStoreEntitlement({
+  tier: "pro",
+  productIdentifier: "fasti_pro_monthly",
+  renewsAt: future,
+  willRenew: true,
+});
+assert.equal(useStore.getState().tier, "pro", "active store purchase grants the tier");
+useStore.getState().applyStoreEntitlement({ tier: "free" });
+assert.equal(useStore.getState().tier, "pro", "an empty 'free' read must not downgrade an active, unexpired subscription");
+assert.equal(useStore.getState().subscription?.tier, "pro", "the active subscription is preserved through a transient free read");
+
+// But once that subscription is cancelled, an explicit free read clears the stale access.
+useStore.getState().cancelSubscription();
+useStore.getState().applyStoreEntitlement({
+  tier: "pro",
+  productIdentifier: "fasti_pro_monthly",
+  renewsAt: future,
+  willRenew: false,
+});
+useStore.getState().applyStoreEntitlement({ tier: "free" });
+assert.equal(useStore.getState().tier, "free", "free read clears a cancelled (lapsing) subscription");
+
 console.log("billing self-test passed");

@@ -879,17 +879,23 @@ export const useStore = create<State>()(
           const now = Date.now();
           const promoActive = !!s.promo && now < s.promo.until;
           if (entitlement.tier === "free") {
-            const localOverrideActive =
-              !!s.subscription &&
-              s.subscription.status === "active" &&
-              s.subscription.renewsAt > now &&
-              (s.subscription.source === "debug" || s.subscription.source === "promo");
             if (promoActive) {
               const subscription =
                 s.subscription?.source === "debug" || s.subscription?.source === "promo" ? s.subscription : null;
               return { tier: "pro", subscription, ...tierStatePatch("pro", s) };
             }
-            if (localOverrideActive) return s;
+            // An empty "free" reading must NOT revoke an ACTIVE subscription. Store reads
+            // come back empty transiently (customerInfo lag right after purchase) or when
+            // the RC entitlement isn't perfectly attached in the dashboard — downgrading
+            // on that yanks access from a paying user (the reported bug). Keep an active,
+            // unexpired sub; real expiry is driven by renewsAt in reconcileBilling. A
+            // *cancelled* sub, by contrast, is cleared by an explicit free read (the user
+            // let it lapse / a restore found nothing).
+            const localActive =
+              !!s.subscription &&
+              s.subscription.status === "active" &&
+              s.subscription.renewsAt > now;
+            if (localActive) return s;
             return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
           }
           const product = entitlement.productIdentifier?.toLowerCase() || "";

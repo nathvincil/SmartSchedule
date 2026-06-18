@@ -485,7 +485,16 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
         return { tier: null, error: "This plan isn't available from the store yet. Check the product is Approved/active in App Store Connect (or Play) and added to your sandbox / RevenueCat offering." };
       }
       const { customerInfo } = await withTimeout<{ customerInfo: any }>(Purchases.purchasePackage({ aPackage: pkg }), 45000, "purchasePackage");
-      const entitlement = storeEntitlementFromCustomerInfo(customerInfo);
+      let entitlement = storeEntitlementFromCustomerInfo(customerInfo);
+      if (entitlement.tier === "free") {
+        // The purchase completed but the RC entitlement didn't resolve to a tier — most
+        // often because the entitlement isn't attached to the product in the dashboard
+        // yet, or customerInfo lags by a beat. A paid-for purchase must grant access, so
+        // trust the tier the user actually bought; the real entitlement reconciles on the
+        // next customerInfo update (handled by applyStoreEntitlement).
+        console.warn(`[billing] purchase of '${tier}' completed but no active entitlement resolved — granting '${tier}' from the purchased package.`);
+        entitlement = { tier, productIdentifier: pkg.product?.identifier || productId(tier, interval), renewsAt: entitlement.renewsAt, willRenew: true };
+      }
       return { tier: entitlement.tier, entitlement };
     } catch (e: any) {
       if (e?.userCancelled || e?.code === "PURCHASE_CANCELLED" || e?.code === 1) return { tier: null, cancelled: true };
