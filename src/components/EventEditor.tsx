@@ -103,10 +103,17 @@ export default function EventEditor({
   const wasRecurringEvent = !!(seriesBase?.recurrence && seriesBase.recurrence !== "none") || !!(initial?.recurrence && initial.recurrence !== "none");
   const isRecurringEvent = wasRecurringEvent || (!!e.recurrence && e.recurrence !== "none");
   const savePayload = (draft: Omit<SchedEvent, "id">): Omit<SchedEvent, "id"> => {
+    const {
+      deviceDirty: _deviceDirty,
+      deviceDeletePending: _deviceDeletePending,
+      deviceLocalEditAt: _deviceLocalEditAt,
+      deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
+      ...editableDraft
+    } = draft;
     if (wasRecurringEvent && seriesBase && initial?.date && initial.date !== seriesBase.date) {
-      return { ...draft, date: seriesBase.date };
+      return { ...editableDraft, date: seriesBase.date };
     }
-    return draft;
+    return editableDraft;
   };
   const occurrenceDate = initial?.date || e.date;
 
@@ -342,6 +349,8 @@ export default function EventEditor({
         extId: _extId,
         deviceDirty: _deviceDirty,
         deviceDeletePending: _deviceDeletePending,
+        deviceLocalEditAt: _deviceLocalEditAt,
+        deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
         origin: _origin,
         ...rest
       } = e as Omit<SchedEvent, "id"> & { exDates?: string[] };

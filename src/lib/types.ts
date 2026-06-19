@@ -98,6 +98,8 @@ export interface SchedEvent {
   deviceSyncIds?: Record<string, string>; // recurring sync keys by occurrence date (YYYY-MM-DD)
   deviceDirty?: boolean; // edited in Fasti after linking to the OS calendar; push this change back out
   deviceDeletePending?: boolean; // hidden tombstone: delete linked native calendar item, then remove locally
+  deviceLocalEditAt?: number; // epoch ms of the latest unsynced Fasti edit/delete
+  deviceRemoteModifiedAt?: number; // latest OS-calendar modification timestamp observed/confirmed
 }
 
 export interface CalendarSyncPrefs {

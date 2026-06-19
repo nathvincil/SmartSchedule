@@ -47,7 +47,12 @@ function makeDevice(events: MutableDeviceEvent[]) {
     calendarPlatformSupported: () => true,
     hasCalendarAccess: async () => true,
     requestCalendarAccess: async () => true,
-    listDeviceEvents: async () => events.map((event) => ({ ...event })),
+    listDeviceEvents: async (fromMs, toMs) => events
+      .filter((event) => {
+        const startMs = dayjs(`${event.date}T${event.start}`).valueOf();
+        return startMs >= fromMs && startMs <= toMs;
+      })
+      .map((event) => ({ ...event })),
     createDeviceEvent: async (input) => {
       const nativeId = `created-${seq++}`;
       calls.created.push({ nativeId, ...input });
@@ -62,6 +67,7 @@ function makeDevice(events: MutableDeviceEvent[]) {
         location: input.location,
         notes: input.notes,
         allDay: input.allDay,
+        modifiedAt: Date.now(),
       });
       return nativeId;
     },
@@ -79,6 +85,7 @@ function makeDevice(events: MutableDeviceEvent[]) {
         location: input.location,
         notes: input.notes,
         allDay: input.allDay,
+        modifiedAt: Date.now(),
       });
       return true;
     },
@@ -170,6 +177,85 @@ async function testLocalCreateUpdateDeleteRoundTrip() {
   await sync();
   assert.equal(device.calls.deleted.length, 1, "delete tombstone should delete the native event");
   assert.equal(useStore.getState().events.some((item) => item.id === id), false, "delete tombstone should be removed after native delete");
+}
+
+async function testNewestFastiEditWinsOlderDeviceEdit() {
+  resetStore();
+  const device = makeDevice([{ nativeId: "writer-fasti", title: "Original", date: today, start: "10:00", end: "11:00", modifiedAt: Date.now() - 10_000 }]);
+  await sync();
+  const id = useStore.getState().events[0].id;
+
+  useStore.getState().updateEvent(id, { title: "Fasti newest" });
+  const localEditAt = useStore.getState().events[0].deviceLocalEditAt!;
+  Object.assign(device.events[0], { title: "Calendar older", modifiedAt: localEditAt - 1 });
+  await sync();
+
+  assert.equal(useStore.getState().events[0].title, "Fasti newest", "newer Fasti edit should stay authoritative");
+  assert.equal(device.events[0].title, "Fasti newest", "newer Fasti edit should overwrite the older native edit");
+  assert.equal(useStore.getState().events[0].deviceDirty, false);
+  assert.equal(useStore.getState().events[0].deviceLocalEditAt, undefined);
+}
+
+async function testNewestDeviceEditWinsPendingFastiEdit() {
+  resetStore();
+  const device = makeDevice([{ nativeId: "writer-device", title: "Original", date: today, start: "10:00", end: "11:00", modifiedAt: Date.now() - 10_000 }]);
+  await sync();
+  const id = useStore.getState().events[0].id;
+
+  useStore.getState().updateEvent(id, { title: "Fasti older" });
+  const localEditAt = useStore.getState().events[0].deviceLocalEditAt!;
+  Object.assign(device.events[0], { title: "Calendar newest", modifiedAt: localEditAt + 1_000 });
+  await sync();
+
+  assert.equal(useStore.getState().events[0].title, "Calendar newest", "newer native edit should replace the pending Fasti edit");
+  assert.equal(device.events[0].title, "Calendar newest");
+  assert.equal(device.calls.modified.length, 0, "a newer device edit must not be overwritten by a push");
+  assert.equal(useStore.getState().events[0].deviceDirty, false);
+}
+
+async function testDeviceDeleteBeatsPendingFastiEdit() {
+  resetStore();
+  const device = makeDevice([{ nativeId: "device-delete-wins", title: "Delete me", date: today, start: "10:00", end: "11:00", modifiedAt: Date.now() }]);
+  await sync();
+  const id = useStore.getState().events[0].id;
+  useStore.getState().updateEvent(id, { title: "Pending Fasti rename" });
+  device.events.splice(0);
+
+  await sync();
+
+  assert.equal(useStore.getState().events.some((item) => item.id === id), false, "native deletion should be terminal even against a pending Fasti edit");
+  assert.equal(device.calls.created.length, 0, "a deleted native event must never be resurrected");
+}
+
+async function testDeviceMoveBeyondNormalWindowIsNotDeletion() {
+  resetStore();
+  const device = makeDevice([{ nativeId: "far-move", title: "Conference", date: today, start: "10:00", end: "11:00", modifiedAt: Date.now() }]);
+  await sync();
+  const id = useStore.getState().events[0].id;
+  const farDate = dayjs(today).add(120, "day").format("YYYY-MM-DD");
+  Object.assign(device.events[0], { date: farDate, modifiedAt: Date.now() + 1_000 });
+
+  await sync();
+
+  const local = useStore.getState().events.find((item) => item.id === id);
+  assert.ok(local, "moving a native event outside the normal pull window must not look like deletion");
+  assert.equal(local?.date, farDate, "targeted missing-id lookup should follow the native move");
+  assert.equal(useStore.getState().events.length, 1);
+}
+
+async function testFastiDeleteBeatsNewerDeviceEdit() {
+  resetStore();
+  const device = makeDevice([{ nativeId: "fasti-delete-wins", title: "Delete me", date: today, start: "10:00", end: "11:00", modifiedAt: Date.now() }]);
+  await sync();
+  const id = useStore.getState().events[0].id;
+  useStore.getState().deleteEvent(id);
+  const deleteAt = useStore.getState().events[0].deviceLocalEditAt!;
+  Object.assign(device.events[0], { title: "Calendar edited", modifiedAt: deleteAt + 1_000 });
+
+  await sync();
+
+  assert.equal(device.events.length, 0, "explicit Fasti deletion should beat a concurrent native edit");
+  assert.equal(useStore.getState().events.some((item) => item.id === id), false, "Fasti delete tombstone should clear after native confirmation");
 }
 
 async function testDeviceDeleteRemovesLinkedLocalEvent() {
@@ -529,6 +615,26 @@ async function testRecurringDeviceEditNotReverted() {
   assert.equal(useStore.getState().events.find((e) => e.id === id)?.title, "Chem Lecture (moved)", "stays put on subsequent syncs");
 }
 
+async function testNewestDeviceSeriesEditWinsPendingFastiEdit() {
+  resetStore();
+  const device = makeDevice([
+    { nativeId: "rec-writer", title: "Chem Lecture", date: today, start: "10:00", end: "11:00", modifiedAt: Date.now() - 10_000 },
+    { nativeId: "rec-writer", title: "Chem Lecture", date: nextWeek, start: "10:00", end: "11:00", modifiedAt: Date.now() - 10_000 },
+  ]);
+  await sync();
+  const series = useStore.getState().events.find((event) => event.recurrence && event.recurrence !== "none")!;
+  useStore.getState().updateEvent(series.id, { title: "Fasti older" });
+  const localEditAt = useStore.getState().events.find((event) => event.id === series.id)!.deviceLocalEditAt!;
+  for (const occurrence of device.events) Object.assign(occurrence, { title: "Calendar newest", modifiedAt: localEditAt + 1_000 });
+
+  await sync();
+
+  const reconciled = useStore.getState().events.find((event) => event.id === series.id)!;
+  assert.equal(reconciled.title, "Calendar newest", "newer native series edit should win as one coherent series");
+  assert.equal(reconciled.deviceDirty, false);
+  assert.equal(device.calls.modified.length, 0, "newer native series must not be overwritten occurrence-by-occurrence");
+}
+
 // ── Reproductions of the user's real-world reports: editing/deleting a synced event must
 // update the device copy in place, never spawn a second one; a pushed event must not re-pull
 // as a duplicate. These model the editor save path exactly (full object, deviceDirty undefined).
@@ -601,6 +707,11 @@ try {
   await testPullIsIdempotent();
   await testDeviceEditsMirrorIntoLinkedEvent();
   await testLocalCreateUpdateDeleteRoundTrip();
+  await testNewestFastiEditWinsOlderDeviceEdit();
+  await testNewestDeviceEditWinsPendingFastiEdit();
+  await testDeviceDeleteBeatsPendingFastiEdit();
+  await testDeviceMoveBeyondNormalWindowIsNotDeletion();
+  await testFastiDeleteBeatsNewerDeviceEdit();
   await testDeviceDeleteRemovesLinkedLocalEvent();
   await testAllDayCoercionAndAdoption();
   await testAllDayPushUsesExclusiveNativeEnd();
@@ -621,6 +732,7 @@ try {
   await testExplicitDeviceDirtyFalseStaysClean();
   await testPriorityTagsCarryToDeviceWithoutFooterLeak();
   await testRecurringDeviceEditNotReverted();
+  await testNewestDeviceSeriesEditWinsPendingFastiEdit();
   __setCalendarSyncDeviceForTests();
   console.log("calendar sync self-test passed");
 } catch (err) {

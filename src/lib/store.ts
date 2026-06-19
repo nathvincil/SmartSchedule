@@ -368,8 +368,15 @@ function eventPatchMarksDeviceDirty(event: SchedEvent, patch: Partial<SchedEvent
 }
 
 function applyEventPatch(event: SchedEvent, patch: Partial<SchedEvent>): SchedEvent {
-  const deviceDirty = patch.deviceDirty ?? (eventPatchMarksDeviceDirty(event, patch) ? true : event.deviceDirty);
-  return { ...event, ...patch, deviceDirty };
+  const marksDirty = eventPatchMarksDeviceDirty(event, patch);
+  const deviceDirty = patch.deviceDirty ?? (marksDirty ? true : event.deviceDirty);
+  const hasExplicitEditTime = Object.prototype.hasOwnProperty.call(patch, "deviceLocalEditAt");
+  const deviceLocalEditAt = hasExplicitEditTime
+    ? patch.deviceLocalEditAt
+    : deviceDirty
+      ? marksDirty ? Date.now() : event.deviceLocalEditAt
+      : undefined;
+  return { ...event, ...patch, deviceDirty, deviceLocalEditAt };
 }
 
 function entitlementPatch(tier: Tier, accent: Accent): Partial<State> {
@@ -403,6 +410,7 @@ function deviceDeleteTombstone(event: SchedEvent): SchedEvent {
     done: false,
     deviceDirty: true,
     deviceDeletePending: true,
+    deviceLocalEditAt: Date.now(),
   };
 }
 
@@ -411,7 +419,16 @@ function isPureDeviceCalendarMirror(e: SchedEvent): boolean {
 }
 
 function detachCalendarEvent(e: SchedEvent): SchedEvent {
-  const { extId: _extId, deviceSyncIds: _deviceSyncIds, deviceDirty: _deviceDirty, deviceDeletePending: _deviceDeletePending, origin: _origin, ...rest } = e;
+  const {
+    extId: _extId,
+    deviceSyncIds: _deviceSyncIds,
+    deviceDirty: _deviceDirty,
+    deviceDeletePending: _deviceDeletePending,
+    deviceLocalEditAt: _deviceLocalEditAt,
+    deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
+    origin: _origin,
+    ...rest
+  } = e;
   if (rest.importLabel === "Device calendar") rest.importLabel = undefined;
   return rest as SchedEvent;
 }
@@ -699,9 +716,9 @@ export const useStore = create<State>()(
                 if (e.id !== match.localId) return e;
                 if (e.recurrence && e.recurrence !== "none") {
                   const date = match.deviceKey.match(/:(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}$/)?.[1] || e.date;
-                  return { ...e, deviceSyncIds: { ...(e.deviceSyncIds || {}), [date]: match.deviceKey }, origin: undefined, deviceDirty: true };
+                  return { ...e, deviceSyncIds: { ...(e.deviceSyncIds || {}), [date]: match.deviceKey }, origin: undefined, deviceDirty: true, deviceLocalEditAt: Date.now() };
                 }
-                return { ...e, extId: match.deviceKey, origin: undefined, deviceDirty: true };
+                return { ...e, extId: match.deviceKey, origin: undefined, deviceDirty: true, deviceLocalEditAt: Date.now() };
               });
           } else if (keep === "theirs") {
             // keep the calendar version, remove the user's near-duplicate.
@@ -1103,7 +1120,7 @@ export const useStore = create<State>()(
             const i = events.findIndex((e) => e.id === snap.id);
             if (i >= 0) {
               const linked = hasCalendarLink(events[i]) || hasCalendarLink(snap);
-              events[i] = linked ? { ...snap, deviceDirty: true } : { ...snap };
+              events[i] = linked ? { ...snap, deviceDirty: true, deviceLocalEditAt: Date.now() } : { ...snap };
             } else {
               events.push({ ...snap });
             }

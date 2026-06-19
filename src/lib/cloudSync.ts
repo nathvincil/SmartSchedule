@@ -615,8 +615,16 @@ function isDeviceMirror(e: unknown): boolean {
  *  mean anything on the device that created them, and the flag toggling true→false every
  *  calendar sync would churn the cloud hash and trigger a needless push each run. */
 function stripDeviceLinkage(e: SchedEvent): SchedEvent {
-  if (e.extId === undefined && e.deviceSyncIds === undefined && !e.deviceDirty && !e.deviceDeletePending) return e;
-  const { extId: _x, deviceSyncIds: _d, deviceDirty: _dd, deviceDeletePending: _dp, ...rest } = e;
+  if (e.extId === undefined && e.deviceSyncIds === undefined && !e.deviceDirty && !e.deviceDeletePending && e.deviceLocalEditAt === undefined && e.deviceRemoteModifiedAt === undefined) return e;
+  const {
+    extId: _x,
+    deviceSyncIds: _d,
+    deviceDirty: _dd,
+    deviceDeletePending: _dp,
+    deviceLocalEditAt: _localEditAt,
+    deviceRemoteModifiedAt: _remoteModifiedAt,
+    ...rest
+  } = e;
   return rest as SchedEvent;
 }
 
@@ -641,6 +649,7 @@ function deviceDeleteTombstone(event: SchedEvent): SchedEvent {
     done: false,
     deviceDirty: true,
     deviceDeletePending: true,
+    deviceLocalEditAt: Date.now(),
   };
 }
 
@@ -742,7 +751,15 @@ function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
         .map((e) => {
           const local = localById.get(e.id);
           return local
-            ? { ...e, extId: local.extId, deviceSyncIds: local.deviceSyncIds, deviceDirty: local.deviceDirty, deviceDeletePending: local.deviceDeletePending }
+            ? {
+                ...e,
+                extId: local.extId,
+                deviceSyncIds: local.deviceSyncIds,
+                deviceDirty: local.deviceDirty,
+                deviceDeletePending: local.deviceDeletePending,
+                deviceLocalEditAt: local.deviceLocalEditAt,
+                deviceRemoteModifiedAt: local.deviceRemoteModifiedAt,
+              }
             : e;
         });
       const repaired = repairEventCollection([...incoming, ...localDevice, ...localTombstones, ...remoteDeletedLinked]);

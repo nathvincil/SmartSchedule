@@ -48,6 +48,8 @@ function detachOccurrenceDraft(ev: SchedEvent, patch: Partial<SchedEvent> = {}):
     extId: _extId,
     deviceDirty: _deviceDirty,
     deviceDeletePending: _deviceDeletePending,
+    deviceLocalEditAt: _deviceLocalEditAt,
+    deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
     origin: _origin,
     ...rest
   } = ev;

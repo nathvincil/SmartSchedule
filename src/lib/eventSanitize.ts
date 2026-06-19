@@ -180,6 +180,8 @@ function mergeSameIdEventPair(primary: SchedEvent, secondary: SchedEvent): Sched
     deviceSyncIds: Object.keys(deviceSyncIds).length ? deviceSyncIds : undefined,
     deviceDirty: !!(primary.deviceDirty || secondary.deviceDirty) || undefined,
     deviceDeletePending: !!(primary.deviceDeletePending || secondary.deviceDeletePending) || undefined,
+    deviceLocalEditAt: Math.max(primary.deviceLocalEditAt || 0, secondary.deviceLocalEditAt || 0) || undefined,
+    deviceRemoteModifiedAt: Math.max(primary.deviceRemoteModifiedAt || 0, secondary.deviceRemoteModifiedAt || 0) || undefined,
     doneDates: uniqueStrings(primary.doneDates, secondary.doneDates),
     exDates: uniqueStrings(primary.exDates, secondary.exDates),
     tasks: primary.tasks?.length ? primary.tasks : secondary.tasks,

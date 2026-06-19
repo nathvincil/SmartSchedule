@@ -122,6 +122,7 @@ export interface DeviceEvent {
   notes?: string;
   allDay?: boolean;
   isDetached?: boolean;
+  modifiedAt?: number;
 }
 
 /**
@@ -148,6 +149,8 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
       const s = dayjs(e.startDate);
       const en = dayjs(e.endDate);
       const allDay = !!(e.isAllDay ?? e.allDay);
+      const modifiedAt = Number(e.lastModifiedDate);
+      const normalizedModifiedAt = Number.isFinite(modifiedAt) && modifiedAt > 0 ? modifiedAt : undefined;
       if (allDay) {
         // A multi-day all-day span becomes one per-day occurrence so each day mirrors cleanly.
         const dayCount = Math.max(1, en.startOf("day").diff(s.startOf("day"), "day"));
@@ -162,6 +165,7 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
             notes: e.description || undefined,
             allDay: true,
             isDetached: !!e.isDetached,
+            modifiedAt: normalizedModifiedAt,
           });
         }
       } else {
@@ -175,6 +179,7 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
           notes: e.description || undefined,
           allDay: false,
           isDetached: !!e.isDetached,
+          modifiedAt: normalizedModifiedAt,
         });
       }
     }

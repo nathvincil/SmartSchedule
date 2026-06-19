@@ -70,6 +70,8 @@ export function __setCalendarSyncDeviceForTests(adapter?: Partial<CalendarDevice
 
 const PULL_BACK_DAYS = 7;
 const PULL_FWD_DAYS = 45;
+const MISSING_LINK_LOOKUP_BACK_DAYS = 730;
+const MISSING_LINK_LOOKUP_FWD_DAYS = 1825;
 const MAX_PUSH_PER_RUN = 40;
 // Hard wall-clock budget for a single run, so the UI spinner can never hang for minutes.
 const RUN_BUDGET_MS = 20000;
@@ -127,6 +129,12 @@ function nativeIdFromSyncKey(key?: string): string | null {
   if (legacy) return legacy[1];
   const idx = key.indexOf(":");
   return idx > 0 ? key.slice(0, idx) : null;
+}
+
+function dateFromSyncKey(key?: string): string | null {
+  if (!key) return null;
+  const match = key.match(/:(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}$/);
+  return match?.[1] || null;
 }
 
 function nativeIdsOf(event: Pick<SchedEvent, "extId" | "deviceSyncIds">): string[] {
@@ -276,6 +284,21 @@ export function calendarSyncWorkSignature(events: SchedEvent[]): string {
         Object.values(event.deviceSyncIds || {}).join(","),
       ].join(":"))
     .join("|");
+}
+
+function newestDeviceModifiedAt(events: Array<Pick<DeviceEvent, "modifiedAt">>): number | undefined {
+  const newest = Math.max(0, ...events.map((event) => event.modifiedAt || 0));
+  return newest || undefined;
+}
+
+/** Last-user-action policy for edit-vs-edit races. Explicit deletion is handled separately and
+ * always wins over an edit. When the platform exposes no reliable modified timestamp (Android),
+ * a pending Fasti edit wins this pass; once confirmed, later device edits win while clean. */
+function deviceEditWins(event: SchedEvent, remoteModifiedAt?: number): boolean {
+  if (!event.deviceDirty) return true;
+  if (event.deviceDeletePending || event.cancelled) return false;
+  if (!remoteModifiedAt || !event.deviceLocalEditAt) return false;
+  return remoteModifiedAt > event.deviceLocalEditAt;
 }
 
 function findReusableDeviceNativeId(
@@ -535,10 +558,39 @@ async function runCalendarSyncUnsafe(
     if (healed > 0) syncLog("cal.heal", { removed: healed });
 
     // ── PULL: reconcile device occurrences → local mirrors, purely by identity.
-    const listedDeviceEvents = await calendarDevice.listDeviceEvents(fromMs, toMs);
+    let listedDeviceEvents = await calendarDevice.listDeviceEvents(fromMs, toMs);
     if (!listedDeviceEvents) {
       syncLog("cal.abort.readFailed");
       return null;
+    }
+    let deletionReadReliable = true;
+    const initiallySeenNativeIds = new Set(listedDeviceEvents.map((event) => event.nativeId));
+    const missingLinkedNativeIds = new Set<string>();
+    for (const event of useStore.getState().events) {
+      for (const key of [event.extId, ...Object.values(event.deviceSyncIds || {})]) {
+        const nativeId = nativeIdFromSyncKey(key);
+        const linkedDate = dateFromSyncKey(key);
+        if (!nativeId || !linkedDate || !dateInSyncWindow(linkedDate, fromMs, toMs) || initiallySeenNativeIds.has(nativeId)) continue;
+        missingLinkedNativeIds.add(nativeId);
+      }
+    }
+    if (missingLinkedNativeIds.size) {
+      const broadEvents = await calendarDevice.listDeviceEvents(
+        now.subtract(MISSING_LINK_LOOKUP_BACK_DAYS, "day").startOf("day").valueOf(),
+        now.add(MISSING_LINK_LOOKUP_FWD_DAYS, "day").endOf("day").valueOf(),
+      );
+      if (!broadEvents) {
+        // A failed confirmation read must never be interpreted as user deletion.
+        deletionReadReliable = false;
+        syncLog("cal.missing.confirmFailed", { count: missingLinkedNativeIds.size });
+      } else {
+        const existingKeys = new Set(listedDeviceEvents.map((event) => syncKey(event.nativeId, event)));
+        const recovered = broadEvents.filter((event) => missingLinkedNativeIds.has(event.nativeId) && !existingKeys.has(syncKey(event.nativeId, event)));
+        if (recovered.length) {
+          listedDeviceEvents = [...listedDeviceEvents, ...recovered];
+          syncLog("cal.missing.recovered", { count: recovered.length });
+        }
+      }
     }
     const nowMs = Date.now();
     const deletedNativeIds = new Set(
@@ -609,9 +661,10 @@ async function runCalendarSyncUnsafe(
         // series. Previously device-origin events were ALWAYS mirrored, so editing a recurring
         // device event (e.g. to all-day) was reverted on the next pull. When dirty, we skip
         // mirroring the device fields AND keep the dirty flag so the edit still pushes out.
-        const safeToMirrorFields = !target.deviceDirty;
+        const remoteModifiedAt = newestDeviceModifiedAt(group.events);
+        const safeToMirrorFields = deviceEditWins(target, remoteModifiedAt);
         const deviceSyncIds = withoutExcludedDeviceSyncIds(target, { ...(target.deviceSyncIds || {}), ...group.deviceSyncIds });
-        const preserveLocalCadence = isRecurringEvent(target) && hasLinkedOccurrenceMissingFromGroup(target, group.deviceSyncIds, fromMs, toMs);
+        const preserveLocalCadence = !safeToMirrorFields || (isRecurringEvent(target) && hasLinkedOccurrenceMissingFromGroup(target, group.deviceSyncIds, fromMs, toMs));
         return {
           ...(safeToMirrorFields ? {
             title: first.title,
@@ -620,8 +673,13 @@ async function runCalendarSyncUnsafe(
             start: first.start,
             end: first.end,
             allDay: group.allDay,
+            reminder: false,
+            cancelled: false,
             location: first.location || "",
             notes: stripDeviceFooter(first.notes),
+            deviceDirty: false,
+            deviceLocalEditAt: undefined,
+            deviceRemoteModifiedAt: remoteModifiedAt ?? target.deviceRemoteModifiedAt,
           } : {}),
           recurrence: preserveLocalCadence ? target.recurrence : group.recurrence,
           recurrenceStepDays: preserveLocalCadence ? target.recurrenceStepDays : group.recurrenceStepDays,
@@ -629,7 +687,7 @@ async function runCalendarSyncUnsafe(
           extId: undefined,
           deviceSyncIds,
           ...(target.origin === "device" ? { origin: "device" as const, importLabel: "Device calendar" } : {}),
-          deviceDirty: !!target.deviceDirty, // keep a pending edit pending; don't clear it on pull
+          ...(!safeToMirrorFields ? { deviceDirty: !!target.deviceDirty } : {}),
         };
       };
 
@@ -696,6 +754,7 @@ async function runCalendarSyncUnsafe(
         recurrenceStepDays: group.recurrenceStepDays,
         recurrenceEnd: group.recurrenceEnd,
         deviceSyncIds: group.deviceSyncIds,
+        deviceRemoteModifiedAt: newestDeviceModifiedAt(group.events),
         origin: "device",
         importLabel: "Device calendar",
       });
@@ -733,15 +792,18 @@ async function runCalendarSyncUnsafe(
           patch.extId = K;
         }
 
-        // Mirror device-side field edits onto linked one-off events when there is no local pending
-        // edit. That makes calendar-app changes truly two-way instead of appearing as duplicates.
-        if (!hit.deviceDirty && (!hit.recurrence || hit.recurrence === "none")) {
+        // Mirror device-side edits when the device is the latest writer. A newer pending Fasti
+        // edit stays dirty and pushes below; a newer native edit clears that pending write.
+        const applyDeviceEdit = deviceEditWins(hit, d.modifiedAt);
+        if (applyDeviceEdit && (!hit.recurrence || hit.recurrence === "none")) {
           const changed =
             hit.title !== d.title ||
             hit.date !== d.date ||
             hit.start !== d.start ||
             hit.end !== d.end ||
             !!hit.allDay !== dAllDay ||
+            !!hit.reminder ||
+            !!hit.cancelled ||
             (hit.location || "") !== (d.location || "") ||
             (hit.notes || "") !== stripDeviceFooter(d.notes);
           if (changed) {
@@ -752,9 +814,19 @@ async function runCalendarSyncUnsafe(
               start: d.start,
               end: d.end,
               allDay: dAllDay,
+              reminder: false,
+              cancelled: false,
               location: d.location || "",
               notes: stripDeviceFooter(d.notes),
               deviceDirty: false,
+              deviceLocalEditAt: undefined,
+              deviceRemoteModifiedAt: d.modifiedAt ?? hit.deviceRemoteModifiedAt,
+            } satisfies Partial<SchedEvent>);
+          } else if (d.modifiedAt && d.modifiedAt !== hit.deviceRemoteModifiedAt) {
+            Object.assign(patch, {
+              deviceDirty: false,
+              deviceLocalEditAt: undefined,
+              deviceRemoteModifiedAt: d.modifiedAt,
             } satisfies Partial<SchedEvent>);
           }
         }
@@ -784,11 +856,13 @@ async function runCalendarSyncUnsafe(
         if (roundTripTwin.recurrence && roundTripTwin.recurrence !== "none") {
           useStore.getState().updateEvent(roundTripTwin.id, {
             deviceSyncIds: { ...(roundTripTwin.deviceSyncIds || {}), [d.date]: K },
+            deviceRemoteModifiedAt: d.modifiedAt ?? roundTripTwin.deviceRemoteModifiedAt,
             ...(roundTripTwin.deviceDirty ? {} : { deviceDirty: false }),
           });
         } else {
           useStore.getState().updateEvent(roundTripTwin.id, {
             extId: K,
+            deviceRemoteModifiedAt: d.modifiedAt ?? roundTripTwin.deviceRemoteModifiedAt,
             ...(roundTripTwin.deviceDirty ? {} : { deviceDirty: false }),
           });
         }
@@ -813,10 +887,15 @@ async function runCalendarSyncUnsafe(
         if (twin.recurrence && twin.recurrence !== "none") {
           useStore.getState().updateEvent(twin.id, {
             deviceSyncIds: { ...(twin.deviceSyncIds || {}), [d.date]: K },
+            deviceRemoteModifiedAt: d.modifiedAt ?? twin.deviceRemoteModifiedAt,
             ...(twin.deviceDirty ? {} : { deviceDirty: false }),
           });
         } else {
-          useStore.getState().updateEvent(twin.id, { extId: K, ...(twin.deviceDirty ? {} : { deviceDirty: false }) });
+          useStore.getState().updateEvent(twin.id, {
+            extId: K,
+            deviceRemoteModifiedAt: d.modifiedAt ?? twin.deviceRemoteModifiedAt,
+            ...(twin.deviceDirty ? {} : { deviceDirty: false }),
+          });
         }
         rememberRoundTrip({ date: d.date, title: d.title, start: d.start, allDay: dAllDay }, { nativeId: d.nativeId, eventId: twin.id, action: "adopted" });
         byKey.set(K, twin);
@@ -844,6 +923,7 @@ async function runCalendarSyncUnsafe(
         notes: stripDeviceFooter(d.notes),
         recurrence: "none",
         extId: K,
+        deviceRemoteModifiedAt: d.modifiedAt,
         origin: "device",
         importLabel: "Device calendar",
       });
@@ -861,16 +941,20 @@ async function runCalendarSyncUnsafe(
     // longer on the device means that occurrence was deleted/edited away on the device. Pure
     // identity — we never delete based on content, so this can't fight the add step above.
     for (const e of useStore.getState().events) {
-      if (e.deviceDirty || !e.extId) continue;
+      if (!deletionReadReliable) break;
+      if (!e.extId) continue;
       const inWindow = dateInSyncWindow(e.date, fromMs, toMs);
       const nativeId = nativeIdFromSyncKey(e.extId);
       if (inWindow && !deviceKeys.has(e.extId) && (!nativeId || !seenNativeIds.has(nativeId))) {
-        syncLog("cal.delete.remoteSingle", { eventId: e.id, nativeId, date: e.date, origin: e.origin });
+        // Native deletion is terminal, including against an unsent local edit. Recreating a
+        // deleted device event is much more surprising than discarding that pending edit.
+        syncLog("cal.delete.remoteSingle", { eventId: e.id, nativeId, date: e.date, origin: e.origin, localDirty: !!e.deviceDirty });
         useStore.getState().deleteEvent(e.id, { localOnly: true });
       }
     }
     for (const e of useStore.getState().events) {
-      if (e.deviceDirty || !isRecurringEvent(e) || !e.deviceSyncIds || e.extId) continue;
+      if (!deletionReadReliable) break;
+      if (!isRecurringEvent(e) || !e.deviceSyncIds || e.extId) continue;
       const inWindowKeys = Object.entries(e.deviceSyncIds).filter(([date]) => {
         return dateInSyncWindow(date, fromMs, toMs);
       });
@@ -885,7 +969,7 @@ async function runCalendarSyncUnsafe(
       const missingEveryKnownOccurrence = missingKeys.length === inWindowKeys.length;
       const nativeSeriesGone = nativeIds.length === 0 || nativeIds.every((id) => !seenNativeIds.has(id));
       if (missingEveryKnownOccurrence && nativeSeriesGone) {
-        syncLog("cal.delete.remoteSeries", { eventId: e.id, nativeIds, dates: inWindowKeys.map(([date]) => date), origin: e.origin });
+        syncLog("cal.delete.remoteSeries", { eventId: e.id, nativeIds, dates: inWindowKeys.map(([date]) => date), origin: e.origin, localDirty: !!e.deviceDirty });
         useStore.getState().deleteEvent(e.id, { localOnly: true });
         continue;
       }
@@ -899,7 +983,8 @@ async function runCalendarSyncUnsafe(
       useStore.getState().updateEvent(e.id, {
         deviceSyncIds: nextIds,
         exDates: [...exDates].sort(),
-        deviceDirty: false,
+        deviceDirty: e.deviceDirty,
+        deviceLocalEditAt: e.deviceLocalEditAt,
       });
     }
 
@@ -965,7 +1050,13 @@ async function runCalendarSyncUnsafe(
         if (e.deviceDeletePending) {
           useStore.getState().deleteEvent(e.id, { localOnly: true });
         } else {
-          useStore.getState().updateEvent(e.id, { extId: undefined, deviceSyncIds: {}, deviceDirty: false });
+          useStore.getState().updateEvent(e.id, {
+            extId: undefined,
+            deviceSyncIds: {},
+            deviceDirty: false,
+            deviceLocalEditAt: undefined,
+            deviceRemoteModifiedAt: undefined,
+          });
         }
       }
     }
@@ -1014,6 +1105,7 @@ async function runCalendarSyncUnsafe(
       if (changedLinks) {
         useStore.getState().updateEvent(e.id, {
           deviceSyncIds: nextIds,
+          deviceRemoteModifiedAt: Date.now(),
           ...(Object.keys(nextIds).length ? {} : { deviceDirty: false }),
         });
         e.deviceSyncIds = nextIds;
@@ -1044,6 +1136,8 @@ async function runCalendarSyncUnsafe(
             extId: undefined,
             deviceSyncIds: {},
             deviceDirty: false,
+            deviceLocalEditAt: undefined,
+            deviceRemoteModifiedAt: undefined,
             ...(e.origin === "device" ? { origin: undefined } : {}),
             ...(e.importLabel === "Device calendar" ? { importLabel: undefined } : {}),
           });
@@ -1059,14 +1153,14 @@ async function runCalendarSyncUnsafe(
           const { startMs, endMs } = timeBounds(occurrence);
           if (await calendarDevice.modifyDeviceEvent(nativeId, { title: occurrence.title, startMs, endMs, allDay: occurrence.allDay, location: occurrence.location, notes: deviceNotes(occurrence) })) {
             const nextIds = { ...(e.deviceSyncIds || {}), [occurrence.date]: syncKey(nativeId, occurrence) };
-            useStore.getState().updateEvent(e.id, { deviceSyncIds: nextIds, deviceDirty: false });
+            useStore.getState().updateEvent(e.id, { deviceSyncIds: nextIds, deviceDirty: false, deviceRemoteModifiedAt: Date.now() });
             e.deviceSyncIds = nextIds;
             rememberRoundTrip(occurrence, { nativeId, eventId: e.id, action: "pushed" });
             modified = true;
             pushed++;
           }
         }
-        if (modified) useStore.getState().updateEvent(e.id, { deviceDirty: false });
+        if (modified) useStore.getState().updateEvent(e.id, { deviceDirty: false, deviceRemoteModifiedAt: Date.now() });
         continue;
       }
       const nativeId = nativeIdFromSyncKey(e.extId);
@@ -1074,7 +1168,7 @@ async function runCalendarSyncUnsafe(
       const { startMs, endMs } = timeBounds(e);
       if (await calendarDevice.modifyDeviceEvent(nativeId, { title: e.title, startMs, endMs, allDay: e.allDay, location: e.location, notes: deviceNotes(e) })) {
         rememberRoundTrip(e, { nativeId, eventId: e.id, action: "pushed" });
-        useStore.getState().updateEvent(e.id, { extId: syncKey(nativeId, e), deviceDirty: false });
+        useStore.getState().updateEvent(e.id, { extId: syncKey(nativeId, e), deviceDirty: false, deviceRemoteModifiedAt: Date.now() });
         pushed++;
       }
     }
@@ -1108,10 +1202,10 @@ async function runCalendarSyncUnsafe(
         const key = syncKey(nativeId, occurrence);
         if (base.recurrence && base.recurrence !== "none") {
           const nextIds = { ...(base.deviceSyncIds || {}), [occurrence.date]: key };
-          useStore.getState().updateEvent(base.id, { deviceSyncIds: nextIds, deviceDirty: false });
+          useStore.getState().updateEvent(base.id, { deviceSyncIds: nextIds, deviceDirty: false, deviceRemoteModifiedAt: Date.now() });
           base.deviceSyncIds = nextIds;
         } else {
-          useStore.getState().updateEvent(base.id, { extId: key, deviceDirty: false });
+          useStore.getState().updateEvent(base.id, { extId: key, deviceDirty: false, deviceRemoteModifiedAt: Date.now() });
         }
         rememberRoundTrip(occurrence, { nativeId, eventId: base.id, action: "pushed" });
         pushed++;
