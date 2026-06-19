@@ -1,5 +1,6 @@
 import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers, CalendarSyncPrefs } from "./types";
 import { API_BASE, fetchWithTimeout } from "./apiBase";
+import { getNativeBackgroundUpload, NATIVE_UPLOAD_PREFIX, startNativeBackgroundUpload } from "./backgroundUpload";
 
 const VALID_CATS = new Set<Category>(["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"]);
 
@@ -403,7 +404,16 @@ async function startExtractJob(clientJobKey: string, build: () => FormData): Pro
 }
 
 export async function startExtractJobFromFile(file: File, today: string, opts?: { mode?: "schedule" | "syllabus"; clientJobKey?: string }): Promise<ExtractJob> {
-  return startExtractJob(opts?.clientJobKey || crypto.randomUUID(), () => {
+  const clientJobKey = opts?.clientJobKey || crypto.randomUUID();
+  const nativeStarted = await startNativeBackgroundUpload({
+    key: clientJobKey,
+    file,
+    today,
+    mode: opts?.mode,
+    headers: await apiHeadersAsync(),
+  });
+  if (nativeStarted) return { id: `${NATIVE_UPLOAD_PREFIX}${clientJobKey}`, status: "processing", createdAt: Date.now(), updatedAt: Date.now() };
+  return startExtractJob(clientJobKey, () => {
     const fd = new FormData();
     fd.append("file", file);
     fd.append("today", today);
@@ -423,6 +433,19 @@ export async function startExtractJobFromText(text: string, today: string, opts?
 }
 
 export async function getExtractJob(id: string): Promise<ExtractJob> {
+  if (id.startsWith(NATIVE_UPLOAD_PREFIX)) {
+    const upload = await getNativeBackgroundUpload(id);
+    if (upload.status === "processing" || upload.status === "missing") return { id, status: "processing", updatedAt: upload.updatedAt };
+    if (upload.status === "error") return { id, status: "error", error: upload.error || "upload failed", updatedAt: upload.updatedAt };
+    let accepted: any;
+    try {
+      accepted = JSON.parse(upload.response || "{}");
+    } catch {
+      return { id, status: "error", error: "upload response was invalid", updatedAt: upload.updatedAt };
+    }
+    if (!accepted?.id) return { id, status: "error", error: accepted?.error || "upload was not accepted", updatedAt: upload.updatedAt };
+    return getExtractJob(String(accepted.id));
+  }
   const res = await fetchWithTimeout(`${API_BASE}/api/extract/jobs/${encodeURIComponent(id)}`, {
     headers: await apiHeadersAsync(),
   }, 12_000);

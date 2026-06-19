@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 import type { HTMLMotionProps } from "motion/react";
 import { Children, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
+import { Capacitor } from "@capacitor/core";
 import { haptics } from "../lib/haptics";
 import { useBackHandler } from "../lib/backButton";
 
@@ -13,6 +14,7 @@ export const fadeUp = {
   hidden: { opacity: 0, y: 14, scale: 0.985 },
   show: { opacity: 1, y: 0, scale: 1 },
 };
+const androidNative = Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
@@ -39,7 +41,7 @@ export function MotionStack({
   if (reduceMotion) return <div className={className}>{children}</div>;
   return (
     <motion.div
-      initial={false}
+      initial={androidNative ? "hidden" : false}
       animate="show"
       variants={{
         hidden: {},
@@ -48,7 +50,7 @@ export function MotionStack({
       className={className}
     >
       {Children.toArray(children).map((child, i) => (
-        <motion.div key={i} variants={{ hidden: { opacity: 1, y: 0, scale: 1 }, show: { opacity: 1, y: 0, scale: 1 } }} transition={spring}>
+        <motion.div key={i} variants={{ hidden: { opacity: 0, y: 14, scale: 0.985 }, show: { opacity: 1, y: 0, scale: 1 } }} transition={playfulSpring}>
           {child}
         </motion.div>
       ))}
@@ -165,15 +167,19 @@ export function Sheet({
   onClose,
   children,
   title,
+  presentation = "default",
 }: {
   open: boolean;
   onClose: () => void;
   children: ReactNode;
   title?: string;
+  presentation?: "default" | "deliberate";
 }) {
   useEffect(() => {
-    if (open) haptics.impact("light");
-  }, [open]);
+    if (!open) return;
+    const timer = window.setTimeout(() => haptics.impact("light"), presentation === "deliberate" ? 360 : 0);
+    return () => window.clearTimeout(timer);
+  }, [open, presentation]);
   // Android back button / edge-swipe dismisses the sheet instead of the app.
   useBackHandler(open, onClose);
   const titleId = useId();
@@ -251,7 +257,7 @@ export function Sheet({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.38, ease: [0.22, 1, 0.36, 1] }}
+            transition={{ duration: presentation === "deliberate" ? 0.58 : 0.38, ease: [0.22, 1, 0.36, 1] }}
             onClick={onClose}
           />
           <motion.div
@@ -271,10 +277,12 @@ export function Sheet({
               touchAction: "pan-y",
               overscrollBehavior: "contain",
             }}
-            initial={{ y: "104%", scale: 0.985 }}
-            animate={{ y: 0 }}
+            initial={{ y: "104%", scale: presentation === "deliberate" ? 0.96 : 0.985 }}
+            animate={{ y: 0, scale: 1 }}
             exit={{ y: "104%", scale: 0.985 }}
-            transition={{ type: "spring", stiffness: 250, damping: 30, mass: 1.05 }}
+            transition={presentation === "deliberate"
+              ? { type: "spring", stiffness: 145, damping: 24, mass: 1.15 }
+              : { type: "spring", stiffness: 250, damping: 30, mass: 1.05 }}
             drag="y"
             dragConstraints={{ top: 0, bottom: 0 }}
             dragElastic={{ top: 0, bottom: 0.4 }}

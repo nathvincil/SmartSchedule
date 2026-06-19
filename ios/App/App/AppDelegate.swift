@@ -7,7 +7,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        BackgroundUploadCoordinator.shared.prepare()
         return true
     }
 
@@ -46,4 +46,163 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         return ApplicationDelegateProxy.shared.application(application, continue: userActivity, restorationHandler: restorationHandler)
     }
 
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
+        BackgroundUploadCoordinator.shared.handleEvents(identifier: identifier, completionHandler: completionHandler)
+    }
+
+}
+
+@objc(FastiBridgeViewController)
+class FastiBridgeViewController: CAPBridgeViewController {
+    override func capacitorDidLoad() {
+        bridge?.registerPluginInstance(BackgroundUploadPlugin())
+    }
+}
+
+@objc(BackgroundUploadPlugin)
+class BackgroundUploadPlugin: CAPPlugin, CAPBridgedPlugin {
+    let identifier = "BackgroundUploadPlugin"
+    let jsName = "BackgroundUpload"
+    let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "startUpload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getUpload", returnType: CAPPluginReturnPromise)
+    ]
+
+    @objc func startUpload(_ call: CAPPluginCall) {
+        guard let key = call.getString("key"), !key.isEmpty,
+              let url = call.getString("url"), !url.isEmpty,
+              let base64 = call.getString("base64"), !base64.isEmpty else {
+            call.reject("Missing upload data")
+            return
+        }
+        do {
+            let state = try BackgroundUploadCoordinator.shared.start(
+                key: key,
+                endpoint: url,
+                base64: base64,
+                fileName: call.getString("fileName") ?? "upload",
+                mimeType: call.getString("mimeType") ?? "application/octet-stream",
+                fields: call.getObject("fields") ?? [:],
+                headers: call.getObject("headers") ?? [:]
+            )
+            call.resolve(state)
+        } catch {
+            call.reject("Could not queue background upload", nil, error)
+        }
+    }
+
+    @objc func getUpload(_ call: CAPPluginCall) {
+        guard let key = call.getString("key") else {
+            call.resolve(["status": "missing"])
+            return
+        }
+        call.resolve(BackgroundUploadCoordinator.shared.state(for: key))
+    }
+}
+
+final class BackgroundUploadCoordinator: NSObject, URLSessionDataDelegate {
+    static let shared = BackgroundUploadCoordinator()
+    private let sessionIdentifier = "com.getfasti.app.background-uploads"
+    private let defaultsPrefix = "fasti.background-upload."
+    private var responseData: [Int: Data] = [:]
+    private var backgroundCompletion: (() -> Void)?
+    private lazy var session: URLSession = {
+        let config = URLSessionConfiguration.background(withIdentifier: sessionIdentifier)
+        config.sessionSendsLaunchEvents = true
+        config.isDiscretionary = false
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForRequest = 120
+        config.timeoutIntervalForResource = 60 * 60
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        return URLSession(configuration: config, delegate: self, delegateQueue: queue)
+    }()
+
+    func prepare() { _ = session }
+
+    func handleEvents(identifier: String, completionHandler: @escaping () -> Void) {
+        guard identifier == sessionIdentifier else {
+            completionHandler()
+            return
+        }
+        backgroundCompletion = completionHandler
+        prepare()
+    }
+
+    func start(key: String, endpoint: String, base64: String, fileName: String, mimeType: String, fields: JSObject, headers: JSObject) throws -> JSObject {
+        let existing = state(for: key)
+        if existing["status"] as? String == "processing" { return existing }
+        guard let fileData = Data(base64Encoded: base64) else { throw UploadError.invalidData }
+        let boundary = "FastiBoundary" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appendingPathComponent("BackgroundUploads", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let safeKey = key.replacingOccurrences(of: "[^a-zA-Z0-9._-]", with: "_", options: .regularExpression)
+        let bodyURL = directory.appendingPathComponent(safeKey + ".multipart")
+        FileManager.default.createFile(atPath: bodyURL.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: bodyURL)
+        defer { try? handle.close() }
+        for (name, value) in fields {
+            try handle.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        let cleanName = fileName.replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+        try handle.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(cleanName)\"\r\nContent-Type: \(mimeType)\r\n\r\n".utf8))
+        try handle.write(contentsOf: fileData)
+        try handle.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+
+        guard let requestURL = URL(string: endpoint) else { throw UploadError.invalidURL }
+        var request = URLRequest(url: requestURL)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        for (name, value) in headers { request.setValue(String(describing: value), forHTTPHeaderField: name) }
+        let task = session.uploadTask(with: request, fromFile: bodyURL)
+        task.taskDescription = key
+        let next: JSObject = ["status": "processing", "updatedAt": Date().timeIntervalSince1970 * 1000]
+        save(next, for: key)
+        task.resume()
+        return next
+    }
+
+    func state(for key: String) -> JSObject {
+        guard let data = UserDefaults.standard.data(forKey: defaultsPrefix + key),
+              let object = try? JSONSerialization.jsonObject(with: data) as? JSObject else { return ["status": "missing"] }
+        return object
+    }
+
+    private func save(_ state: JSObject, for key: String) {
+        if let data = try? JSONSerialization.data(withJSONObject: state) {
+            UserDefaults.standard.set(data, forKey: defaultsPrefix + key)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        responseData[dataTask.taskIdentifier, default: Data()].append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let key = task.taskDescription else { return }
+        let body = responseData.removeValue(forKey: task.taskIdentifier) ?? Data()
+        let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
+        if error == nil, (200..<300).contains(status), let response = String(data: body, encoding: .utf8) {
+            save(["status": "done", "response": response, "updatedAt": Date().timeIntervalSince1970 * 1000], for: key)
+        } else {
+            save(["status": "error", "error": error?.localizedDescription ?? "Upload failed (\(status))", "updatedAt": Date().timeIntervalSince1970 * 1000], for: key)
+        }
+        if let uploadTask = task as? URLSessionUploadTask, let original = uploadTask.originalRequest?.httpBodyStream {
+            original.close()
+        }
+        let directory = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+            .appendingPathComponent("BackgroundUploads", isDirectory: true)
+        let safeKey = key.replacingOccurrences(of: "[^a-zA-Z0-9._-]", with: "_", options: .regularExpression)
+        if let bodyURL = directory?.appendingPathComponent(safeKey + ".multipart") { try? FileManager.default.removeItem(at: bodyURL) }
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        DispatchQueue.main.async {
+            self.backgroundCompletion?()
+            self.backgroundCompletion = nil
+        }
+    }
+
+    enum UploadError: Error { case invalidData, invalidURL }
 }

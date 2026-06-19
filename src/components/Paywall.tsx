@@ -17,10 +17,10 @@ const TERMS_URL = "https://getfasti.com/terms";
 const PRIVACY_URL = "https://getfasti.com/privacy";
 const paywallStagger = {
   hidden: {},
-  show: { transition: { delayChildren: 0.12, staggerChildren: 0.075 } },
+  show: { transition: { delayChildren: 0.38, staggerChildren: 0.11 } },
 };
 const paywallItem = {
-  hidden: { opacity: 0, y: 18, scale: 0.985 },
+  hidden: { opacity: 0, y: 24, scale: 0.975 },
   show: { opacity: 1, y: 0, scale: 1 },
 };
 
@@ -59,7 +59,7 @@ export default function Paywall({
   useEffect(() => {
     if (!open) return;
     setCmpIdx(Math.floor(Math.random() * COMPARISONS.length));
-    const id = window.setInterval(() => setCmpIdx((i) => (i + 1) % COMPARISONS.length), 3500);
+    const id = window.setInterval(() => setCmpIdx((i) => (i + 1) % COMPARISONS.length), 5500);
     return () => window.clearInterval(id);
   }, [open]);
 
@@ -190,7 +190,7 @@ export default function Paywall({
 
   return (
     <>
-    <Sheet open={open} onClose={onClose} title={t("paywall.title")}>
+    <Sheet open={open} onClose={onClose} title={t("paywall.title")} presentation="deliberate">
       <motion.div
         variants={paywallStagger}
         initial="hidden"
@@ -297,7 +297,7 @@ export default function Paywall({
         })}
       </div>
 
-      <motion.div variants={paywallItem} transition={{ ...playfulSpring, delay: 0.08 }} className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1" style={{ background: "linear-gradient(180deg, transparent, color-mix(in srgb, var(--bg) 78%, transparent) 18%, var(--bg) 100%)" }}>
+      <motion.div variants={paywallItem} transition={{ ...playfulSpring, delay: 0.24 }} className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1" style={{ background: "linear-gradient(180deg, transparent, color-mix(in srgb, var(--bg) 78%, transparent) 18%, var(--bg) 100%)" }}>
         {picked !== "free" && picked !== tier && (
           <div className="h-4 mb-1.5 flex items-center justify-center overflow-hidden">
             <AnimatePresence mode="wait">

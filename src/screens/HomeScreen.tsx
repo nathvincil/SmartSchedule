@@ -169,8 +169,8 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openDay?.n]);
 
-  // Aha-moment paywall: a free user just accepted their first import — peak perceived value, so
-  // surface the upgrade exactly once. Gated by a feature-prompt flag so it never re-fires.
+  // One gentle post-value offer, ever. Give the user time to inspect the imported
+  // week first; locked-feature taps remain the user-controlled route back to plans.
   useEffect(() => {
     if (tier !== "free" || ahaPaywallSeen) return;
     if (!importJobs.some((j) => j.accepted)) return;
@@ -178,7 +178,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       dismissFeaturePrompt("aha-paywall"); // mark shown first, so a re-render can't double-fire
       setPaywall(true);
       haptics.impact("light");
-    }, 1400); // let them see the imported week land first
+    }, 8000);
     return () => window.clearTimeout(id);
   }, [tier, ahaPaywallSeen, importJobs, dismissFeaturePrompt]);
 
