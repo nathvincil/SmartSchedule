@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,11 +9,23 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const androidDir = path.join(root, "android");
 const args = process.argv.slice(2);
 
+function javaHomesIn(dir) {
+  try {
+    return readdirSync(dir)
+      .map((name) => path.join(dir, name, "Contents", "Home"))
+      .filter((candidate) => existsSync(path.join(candidate, "bin", "java")));
+  } catch {
+    return [];
+  }
+}
+
 const candidates = [
   process.env.JAVA_HOME,
   "/Applications/Android Studio.app/Contents/jbr/Contents/Home",
   "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home",
   "/Users/nathvincil/.vscode/extensions/redhat.java-1.54.0-darwin-arm64/jre/21.0.10-macosx-aarch64",
+  ...javaHomesIn(path.join(process.env.HOME || "", "Library/Java/JavaVirtualMachines")),
+  ...javaHomesIn("/Library/Java/JavaVirtualMachines"),
 ].filter(Boolean);
 
 function javaMajor(javaHome) {
@@ -42,7 +54,7 @@ const gradleArgs = ["--no-daemon", ...(args.length ? args : ["assembleDebug"])];
 const releaseTarget = gradleArgs.some((arg) => /(^|:)bundleRelease$|(^|:)assembleRelease$|(^|:)publishRelease/i.test(arg));
 console.log(`[android] Using JAVA_HOME=${javaHome}`);
 if (releaseTarget || process.env.FASTI_RELEASE_BUILD === "true") {
-  const preflight = spawnSync(process.execPath, [path.join(root, "scripts", "release-preflight.mjs")], {
+  const preflight = spawnSync(process.execPath, [path.join(root, "scripts", "release-preflight.mjs"), "--platform=android"], {
     cwd: root,
     stdio: "inherit",
   });

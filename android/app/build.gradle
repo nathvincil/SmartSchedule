@@ -77,6 +77,20 @@ def numberedConflictPatternsFor(List<String> extensions) {
 
 def invalidResourcePatterns = numberedConflictPatternsFor(["xml", "png", "webp", "jpg", "jpeg"])
 def invalidAssetPatterns = numberedConflictPatternsFor(["json", "html", "js", "css", "svg", "png"])
+def invalidPluginResourcePatterns = []
+(2..9).each { n ->
+    ["xml", "png", "webp", "jpg", "jpeg"].each { ext ->
+        invalidPluginResourcePatterns << "**/src/main/res/**/* ${n}.${ext}"
+    }
+    invalidPluginResourcePatterns << "**/src/main/res/**/* ${n}"
+}
+def invalidPluginSourcePatterns = []
+(2..9).each { n ->
+    ["java", "kt"].each { ext ->
+        invalidPluginSourcePatterns << "**/src/main/java/**/* ${n}.${ext}"
+        invalidPluginSourcePatterns << "**/src/main/kotlin/**/* ${n}.${ext}"
+    }
+}
 
 // iCloud can create "config 2.xml" / "index 2.html" conflict files while
 // Capacitor syncs. Android treats those as real resources/assets, so remove
@@ -93,6 +107,10 @@ tasks.register("cleanInvalidResources") {
         delete fileTree(buildDir).matching {
             include invalidResourcePatterns
             include invalidAssetPatterns
+        }
+        delete fileTree(rootProject.file("../node_modules")).matching {
+            include invalidPluginResourcePatterns
+            include invalidPluginSourcePatterns
         }
     }
 }

@@ -13,7 +13,7 @@ import { TIERS } from "./lib/tiers";
 import { todayISO } from "./lib/date";
 import { normalizeTimeValue, sanitizeEventDraft } from "./lib/eventSanitize";
 import { filterDuplicateMeetings } from "./lib/courseSync";
-import { extractFromFile, extractFromText, isQuotaError } from "./lib/ai";
+import { extractFromFile, extractFromText, isQuotaError, resetUploadQuota } from "./lib/ai";
 import LinkDetector from "./components/LinkDetector";
 import GlobalMapsSheet from "./components/GlobalMapsSheet";
 import CalendarMatchPrompt from "./components/CalendarMatchPrompt";
@@ -424,9 +424,25 @@ export default function App() {
     void (async () => {
       let terminal = false;
       try {
-        const { events: evs, scheduleCount } = input.source === "file"
-          ? await extractFromFile(input.file, todayISO(), { mode: input.kind })
-          : await extractFromText(input.text, todayISO(), { mode: input.kind });
+        const extract = () => input.source === "file"
+          ? extractFromFile(input.file, todayISO(), { mode: input.kind })
+          : extractFromText(input.text, todayISO(), { mode: input.kind });
+        let extracted;
+        try {
+          extracted = await extract();
+        } catch (err) {
+          const state = useStore.getState();
+          const currentTier = state.tier;
+          const uploadLimit = TIERS[currentTier].limits.uploadsPerMonth;
+          const localUploads = state.freshUsage().uploads;
+          const paidQuotaMismatch = currentTier !== "free" && uploadLimit >= 0 && localUploads < uploadLimit;
+          if (!isQuotaError(err, "uploads") || !paidQuotaMismatch) throw err;
+
+          const reset = await resetUploadQuota();
+          if (!reset.ok) throw err;
+          extracted = await extract();
+        }
+        const { events: evs, scheduleCount } = extracted;
         if (!evs.length) {
           terminal = true;
           updateImportJob(id, { status: "error", messageKey: "import.errNone" });
