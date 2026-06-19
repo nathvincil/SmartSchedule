@@ -28,24 +28,45 @@ Entitlements: `Plus`, `Pro`. Single Current offering `default` with all 4 packag
 
 ---
 
+## 0b. ASO strategy (read first)
+
+**Category:** Primary **Productivity**, Secondary **Education** (both stores). Productivity is where "planner/schedule/calendar" searches convert; Education adds student reach.
+
+**What ranks where:**
+- **Apple** ranks on the *name + subtitle + keyword field only* (NOT the description). Treat all three as one 30+30+100-char keyword pool with zero repeats. The description is for conversion, not ranking.
+- **Google** ranks on the *title + short description + full description*. So keywords must appear naturally in the long description too (the copy below already repeats schedule / planner / timetable / study / shift / syllabus a few times — keep that on edits).
+
+**Conversion (matters as much as ranking):** the first 2 screenshots + their captions drive most installs — lead with the "snap a photo → full week" hero and a benefit caption, not raw UI. See §3.
+
+**Iterate:** keywords/subtitle/promo text can be changed any time without a new build (Apple) or quickly (Google). Ship, watch the App Store Connect / Play "search terms" impressions after ~2 weeks, and swap the weakest keyword for a higher-impression one. Localize the keyword field per language for a free ranking boost later.
+
+---
+
 # 1. APPLE — App Store Connect
 
 ### App name (30 max)
 ```
-Fasti: Schedule & Money
+Fasti: Schedule Planner
 ```
+> ASO: the name is the single most-weighted ranking field — leads with the two highest-volume terms ("schedule", "planner"). Brand-only names waste this; "Money" moves to the keyword pool below.
+
 ### Subtitle (30 max)
 ```
-Snap your timetable, sorted
+Class timetable, study & pay
 ```
+> ASO: the subtitle is weighted nearly as much as the name. Packs four more high-intent terms (class, timetable, study, pay).
+
 ### Promotional text (170 max, editable anytime)
 ```
 Snap a photo of your class schedule and your whole week fills itself in — study time, shifts, pay, and commute, all in one calm place.
 ```
+> Not indexed for search; pure conversion copy. Update it for seasonal pushes (e.g. "New semester? Snap your timetable") without resubmitting.
+
 ### Keywords (100 max, no spaces after commas)
 ```
-class,timetable,student,study,syllabus,homework,calendar,shift,commute,semester,uni,college,agenda
+student,college,uni,homework,syllabus,exam,deadline,calendar,agenda,shift,commute,semester,reminder
 ```
+> ASO rules applied: 99/100 chars used; NO word repeated from the name/subtitle (Apple pools name+subtitle+keywords, so repeats are wasted); singular only (Apple auto-matches plurals); no spaces, no "app", no competitor names, no category words Apple adds for you.
 ### Description (4000 max)
 ```
 Your schedule, finally sorted.
@@ -124,12 +145,15 @@ Answer **None / No** to everything: Cartoon/Fantasy/Realistic Violence = None; S
 
 ### Title (30 max)
 ```
-Fasti: Schedule & Money
+Fasti: Class Schedule Planner
 ```
+> ASO: Google indexes the title heavily — "class", "schedule", "planner" are all high-volume. (29/30 chars.)
+
 ### Short description (80 max)
 ```
-Snap your class schedule — your week, study, shifts, pay & commute, all sorted.
+Snap your class schedule — study, shifts, pay & commute, planned & in sync.
 ```
+> ASO: Google indexes the short description too; keep the top keywords (schedule, study, shifts, pay) in it.
 ### Full description (4000 max)
 ```
 Your schedule, finally sorted.

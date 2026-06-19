@@ -16,6 +16,7 @@ type ReviewState = {
   firstDayDone?: boolean;
   firstCheckinDone?: boolean;
   lastPromptAt?: number;
+  prompts?: number[]; // timestamps of recent automatic prompts (for the yearly ceiling)
 };
 
 function read(): ReviewState {
@@ -49,6 +50,15 @@ const WEEK_MS = 7 * DAY_MS;
 // No two prompts closer than this — keeps tune-in + general triggers from ever
 // landing the same day, and keeps the whole thing from feeling pushy.
 const MIN_GAP_MS = 3 * DAY_MS;
+const YEAR_MS = 365 * DAY_MS;
+// Hard ceiling on AUTOMATIC prompts, so we never lean on the OS throttle alone and
+// the app never feels naggy. Matches Apple's own 3-per-365-days cap; the manual
+// "Rate the app" button in Settings is exempt.
+const MAX_AUTO_PROMPTS_PER_YEAR = 3;
+
+function underYearlyCap(s: ReviewState, now: number): boolean {
+  return (s.prompts || []).filter((t) => now - t < YEAR_MS).length < MAX_AUTO_PROMPTS_PER_YEAR;
+}
 
 /** Stamp install time the first time we ever run. */
 function ensureInstall(s: ReviewState): ReviewState {
@@ -65,7 +75,9 @@ function spaced(s: ReviewState, now: number): boolean {
 }
 
 async function fire(s: ReviewState, now: number): Promise<void> {
+  if (!underYearlyCap(s, now)) return; // never exceed the yearly ceiling for auto-prompts
   s.lastPromptAt = now;
+  s.prompts = [...(s.prompts || []).filter((t) => now - t < YEAR_MS), now];
   write(s);
   await requestNativeReview();
 }
