@@ -19,6 +19,7 @@ service-account*.json
 *.p8
 *.jks
 *.keystore
+android/keystore.properties
 dev.log
 test-*.js
 find_setState_loop*.cjs

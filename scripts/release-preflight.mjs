@@ -10,6 +10,10 @@ const EXPECTED_APP_ID = "com.getfasti.app";
 const EXPECTED_APP_GROUP = "group.com.getfasti.app";
 const EXPECTED_URL_SCHEME = "fasti";
 const VALID_PLATFORMS = new Set(["all", "ios", "android"]);
+const REQUIRED_IOS_PRIVACY_STRINGS = {
+  NSLocationWhenInUseUsageDescription: "current-location commute estimates",
+  NSLocationAlwaysAndWhenInUseUsageDescription: "location APIs referenced by the iOS geolocation framework",
+};
 
 async function exists(target) {
   try {
@@ -251,6 +255,11 @@ async function main() {
     const infoPlist = await readFile(iosInfoPath, "utf8");
     if (!infoPlist.includes(`<string>${EXPECTED_URL_SCHEME}</string>`)) {
       errors.push(`iOS Info.plist is missing the \`${EXPECTED_URL_SCHEME}://\` URL scheme for app deep links.`);
+    }
+    for (const [key, reason] of Object.entries(REQUIRED_IOS_PRIVACY_STRINGS)) {
+      if (!extractPlistValue(infoPlist, key)) {
+        errors.push(`iOS Info.plist is missing \`${key}\` for ${reason}.`);
+      }
     }
   } else if (checkIos) {
     errors.push("Missing `ios/App/App/Info.plist`.");
