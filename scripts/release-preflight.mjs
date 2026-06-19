@@ -198,6 +198,24 @@ async function main() {
     errors.push(`Move root-level secrets and scratch files out of the repo root: ${sensitiveRoots.join(", ")}`);
   }
 
+  const userFacingCopyFiles = [
+    path.join(root, "src", "lib", "i18n.ts"),
+    path.join(root, "src", "lib", "billing.ts"),
+  ];
+  const userFacingCopy = (await Promise.all(userFacingCopyFiles.map((file) => readFile(file, "utf8")))).join("\n");
+  const nativeUnsafeCopy = [
+    /local testing/i,
+    /npm run dev/i,
+    /the import server is offline/i,
+    /api server/i,
+    /server tourne/i,
+    /servidor est[áa] activo/i,
+    /servidor est[áa] ativo/i,
+  ].filter((pattern) => pattern.test(userFacingCopy));
+  if ((checkIos || checkAndroid) && nativeUnsafeCopy.length) {
+    errors.push("User-facing i18n still contains local/dev-server import copy; native release messages must be production-safe.");
+  }
+
   const iosFirebasePath = path.join(root, "ios", "App", "App", "GoogleService-Info.plist");
   let iosFirebaseProject = "";
   if (checkIos && await exists(iosFirebasePath)) {

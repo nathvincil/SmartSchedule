@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { BadgeCheck, BadgePercent, Check, ShieldCheck } from "lucide-react";
-import { Sheet, PrimaryButton, Tap, spring } from "./ui";
+import { Sheet, PrimaryButton, Tap, playfulSpring, spring } from "./ui";
 import { TIERS, type Tier, yearlyPerMonth, yearlySavingsPct } from "../lib/tiers";
 import { useStore } from "../lib/store";
 import { useT } from "../lib/useT";
@@ -15,6 +15,14 @@ const ORDER: Tier[] = ["plus", "pro"];
 const COMPARISONS = ["paywall.cmpCoffee", "paywall.cmpSnack", "paywall.cmpDrink", "paywall.cmpRide", "paywall.cmpMovie"];
 const TERMS_URL = "https://getfasti.com/terms";
 const PRIVACY_URL = "https://getfasti.com/privacy";
+const paywallStagger = {
+  hidden: {},
+  show: { transition: { delayChildren: 0.12, staggerChildren: 0.075 } },
+};
+const paywallItem = {
+  hidden: { opacity: 0, y: 18, scale: 0.985 },
+  show: { opacity: 1, y: 0, scale: 1 },
+};
 
 export default function Paywall({
   open,
@@ -183,16 +191,30 @@ export default function Paywall({
   return (
     <>
     <Sheet open={open} onClose={onClose} title={t("paywall.title")}>
-      <div className="flex items-start gap-3 mb-4">
+      <motion.div
+        variants={paywallStagger}
+        initial="hidden"
+        animate={open ? "show" : "hidden"}
+        className="pb-1"
+      >
+      <motion.div variants={paywallItem} transition={playfulSpring} className="flex items-start gap-3 mb-4">
         <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)" }}>
-          <ShieldCheck size={22} color="var(--accent-soft)" />
+          <motion.span
+            initial={{ rotate: -10, scale: 0.86 }}
+            animate={{ rotate: 0, scale: 1 }}
+            transition={{ ...playfulSpring, delay: 0.2 }}
+            className="inline-flex"
+          >
+            <ShieldCheck size={22} color="var(--accent-soft)" />
+          </motion.span>
         </div>
         <p className="text-[14px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("paywall.sub")}</p>
-      </div>
+      </motion.div>
 
       {/* Proactive annual-upgrade nudge for active monthly subscribers — lifts LTV and cuts
           churn (annual retains far better than monthly). One tap switches the plan. */}
       {subscription?.status === "active" && subscription.interval === "monthly" && yearlySavingsPct(subscription.tier) > 0 && (
+        <motion.div variants={paywallItem} transition={playfulSpring}>
         <Tap haptic="medium" onClick={() => { void switchToYearly(); }}
           className="w-full flex items-center gap-3 rounded-2xl p-3.5 mb-4 text-left"
           style={{ background: "var(--grad)", color: "#fff" }}>
@@ -202,10 +224,11 @@ export default function Paywall({
             <div className="text-[12px] opacity-90">{t("billing.annualNudgeCta")}</div>
           </div>
         </Tap>
+        </motion.div>
       )}
 
       {/* monthly / yearly toggle */}
-      <div className="flex gap-2 p-1 rounded-2xl mb-4" style={{ background: "var(--fill)" }}>
+      <motion.div variants={paywallItem} transition={playfulSpring} className="flex gap-2 p-1 rounded-2xl mb-4" style={{ background: "var(--fill)" }}>
         {(["monthly", "yearly"] as const).map((iv) => {
           const active = interval === iv;
           return (
@@ -220,7 +243,7 @@ export default function Paywall({
             </Tap>
           );
         })}
-      </div>
+      </motion.div>
 
       <div className="space-y-3 pb-2">
         {ORDER.map((key) => {
@@ -229,7 +252,7 @@ export default function Paywall({
           const isCurrent = tier === key;
           const popular = key === "plus";
           return (
-            <motion.div key={key} whileTap={{ scale: 0.98 }}>
+            <motion.div key={key} variants={paywallItem} transition={playfulSpring} whileTap={{ scale: 0.975 }}>
               <Tap haptic="selection" onClick={() => setPicked(key)} className="w-full text-left rounded-3xl p-4 relative overflow-hidden block"
                 style={{ background: active ? "color-mix(in srgb, var(--accent) 12%, transparent)" : "var(--fill)", border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}` }}>
                 {popular && <div className="absolute top-3 right-3 text-[10px] font-bold px-2 py-1 rounded-full inline-flex items-center gap-1" style={{ background: "var(--grad)", color: "#fff" }}><BadgeCheck size={10} /> {t("paywall.popular")}</div>}
@@ -274,7 +297,7 @@ export default function Paywall({
         })}
       </div>
 
-      <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1" style={{ background: "linear-gradient(180deg, transparent, color-mix(in srgb, var(--bg) 78%, transparent) 18%, var(--bg) 100%)" }}>
+      <motion.div variants={paywallItem} transition={{ ...playfulSpring, delay: 0.08 }} className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1" style={{ background: "linear-gradient(180deg, transparent, color-mix(in srgb, var(--bg) 78%, transparent) 18%, var(--bg) 100%)" }}>
         {picked !== "free" && picked !== tier && (
           <div className="h-4 mb-1.5 flex items-center justify-center overflow-hidden">
             <AnimatePresence mode="wait">
@@ -325,7 +348,8 @@ export default function Paywall({
             {t("billing.cancel")}
           </Tap>
         )}
-      </div>
+      </motion.div>
+      </motion.div>
     </Sheet>
     <Sheet open={cancelOpen} onClose={() => setCancelOpen(false)} title={t("billing.cancelConfirmTitle")}>
         <div className="space-y-4 pb-2">

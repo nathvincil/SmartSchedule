@@ -306,9 +306,27 @@ export async function resetUploadQuota(): Promise<{ ok: boolean; remaining?: num
 }
 
 export interface ExtractResult { events: ExtractedEvent[]; scheduleCount: number }
+export type ExtractJobStatus = "processing" | "done" | "error";
+export interface ExtractJob {
+  id: string;
+  status: ExtractJobStatus;
+  createdAt?: number;
+  updatedAt?: number;
+  result?: ExtractResult;
+  error?: string;
+}
 const toExtractResult = (data: any): ExtractResult => ({
   events: (data?.events || []) as ExtractedEvent[],
   scheduleCount: Math.max(1, Math.round(Number(data?.scheduleCount) || 1)),
+});
+
+const toExtractJob = (data: any): ExtractJob => ({
+  id: String(data?.id || ""),
+  status: data?.status === "done" ? "done" : data?.status === "error" ? "error" : "processing",
+  createdAt: typeof data?.createdAt === "number" ? data.createdAt : undefined,
+  updatedAt: typeof data?.updatedAt === "number" ? data.updatedAt : undefined,
+  result: data?.result ? toExtractResult(data.result) : undefined,
+  error: typeof data?.error === "string" ? data.error : undefined,
 });
 
 // Extraction is the heaviest call in the app — an image runs a multi-pass model
@@ -370,6 +388,46 @@ export async function extractFromText(text: string, today: string, opts?: { mode
     if (opts?.mode) fd.append("mode", opts.mode);
     return fd;
   });
+}
+
+async function startExtractJob(clientJobKey: string, build: () => FormData): Promise<ExtractJob> {
+  const res = await fetchWithTimeout(`${API_BASE}/api/extract/jobs`, {
+    method: "POST",
+    headers: await apiHeadersAsync({ "X-SS-Job-Key": clientJobKey }),
+    body: build(),
+  }, 45_000);
+  if (!res.ok) throw await responseError(res, "extract job");
+  const job = toExtractJob(await res.json());
+  if (!job.id) throw new Error("extract job missing id");
+  return job;
+}
+
+export async function startExtractJobFromFile(file: File, today: string, opts?: { mode?: "schedule" | "syllabus"; clientJobKey?: string }): Promise<ExtractJob> {
+  return startExtractJob(opts?.clientJobKey || crypto.randomUUID(), () => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("today", today);
+    if (opts?.mode) fd.append("mode", opts.mode);
+    return fd;
+  });
+}
+
+export async function startExtractJobFromText(text: string, today: string, opts?: { mode?: "schedule" | "syllabus"; clientJobKey?: string }): Promise<ExtractJob> {
+  return startExtractJob(opts?.clientJobKey || crypto.randomUUID(), () => {
+    const fd = new FormData();
+    fd.append("text", text);
+    fd.append("today", today);
+    if (opts?.mode) fd.append("mode", opts.mode);
+    return fd;
+  });
+}
+
+export async function getExtractJob(id: string): Promise<ExtractJob> {
+  const res = await fetchWithTimeout(`${API_BASE}/api/extract/jobs/${encodeURIComponent(id)}`, {
+    headers: await apiHeadersAsync(),
+  }, 12_000);
+  if (!res.ok) throw await responseError(res, "extract job status");
+  return toExtractJob(await res.json());
 }
 
 const AUDIO_TRANSCRIBE_TIMEOUT_MS = 90_000;

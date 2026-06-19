@@ -293,8 +293,8 @@ function revenueCatConfigErrorMessage(): string {
     const checklist = [
       "RevenueCat iOS app uses the exact fasti_* product IDs",
       "those App Store products are in the Current offering",
-      "Xcode Run scheme points to Fasti.storekit for local testing",
-      "or the App Store Connect subscriptions are fully configured and available to your sandbox tester",
+      "the App Store Connect subscriptions are fully configured",
+      "and the products are available to your sandbox tester",
     ];
     return `RevenueCat couldn't load any App Store products. Check that ${checklist.join(", ")}.`;
   }

@@ -48,6 +48,7 @@ export type ImportJobMeta = {
   rotationWeeks?: 1 | 2;
   rotationCount?: 2 | 3;
   resumable?: boolean;
+  serverJobId?: string;
   attempts?: number;
   lastStartedAt?: number;
 };

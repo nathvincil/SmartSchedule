@@ -13,7 +13,7 @@ import { TIERS } from "./lib/tiers";
 import { todayISO } from "./lib/date";
 import { normalizeTimeValue, sanitizeEventDraft } from "./lib/eventSanitize";
 import { filterDuplicateMeetings } from "./lib/courseSync";
-import { extractFromFile, extractFromText, isQuotaError, resetUploadQuota } from "./lib/ai";
+import { getExtractJob, isQuotaError, resetUploadQuota, startExtractJobFromFile, startExtractJobFromText, type ExtractJob } from "./lib/ai";
 import LinkDetector from "./components/LinkDetector";
 import GlobalMapsSheet from "./components/GlobalMapsSheet";
 import CalendarMatchPrompt from "./components/CalendarMatchPrompt";
@@ -36,7 +36,7 @@ import { runBackHandler } from "./lib/backButton";
 import { launchGreeting, launchSubtext } from "./lib/launchGreeting";
 
 export type Tab = "home" | "calendar" | "assistant" | "import" | "settings" | "courses" | "money";
-type ImportRunInput = ({ source: "file"; file: File } | { source: "text"; text: string }) & Omit<BackgroundImportInput, "source">;
+type ImportRunInput = ({ source: "file"; file: File } | { source: "text"; text: string } | { source: "server"; serverJobId: string }) & Omit<BackgroundImportInput, "source">;
 
 const Onboarding = lazy(() => import("./screens/Onboarding"));
 const HomeScreen = lazy(() => import("./screens/HomeScreen"));
@@ -56,6 +56,30 @@ const TABS: { key: Tab; icon: LucideIcon; labelKey?: string; label?: string }[] 
 ];
 
 const VALID_IMPORT_RECURRENCES = new Set<Recurrence>(["none", "daily", "weekly", "biweekly", "monthly", "yearly"]);
+const EXTRACT_JOB_POLL_MS = 2500;
+const EXTRACT_JOB_MAX_WAIT_MS = 45 * 60 * 1000;
+
+const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+async function waitForExtractJob(serverJobId: string): Promise<ExtractJob> {
+  const startedAt = Date.now();
+  let lastError: unknown = null;
+  while (Date.now() - startedAt < EXTRACT_JOB_MAX_WAIT_MS) {
+    try {
+      const job = await getExtractJob(serverJobId);
+      if (job.status !== "processing") return job;
+      lastError = null;
+      await sleep(EXTRACT_JOB_POLL_MS);
+    } catch (error) {
+      // The durable server job keeps running through network changes and app
+      // backgrounding. Keep reconnecting instead of turning a brief outage into
+      // a failed import while the worker still owns the job.
+      lastError = error;
+      await sleep(5000);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("extract job timed out");
+}
 
 function semesterEndForImport(dateISO: string, category: string, recurrence?: string, _kind?: string): string | undefined {
   if (category !== "school" || !recurrence || recurrence === "none") return undefined;
@@ -407,7 +431,7 @@ export default function App() {
     const existing = useStore.getState().importJobs.find((j) => j.id === id);
     updateImportJob(id, {
       status: "uploading",
-      source: input.source,
+      ...(input.source === "server" ? {} : { source: input.source }),
       messageKey: undefined,
       lastStartedAt: Date.now(),
       attempts: (existing?.attempts || 0) + 1,
@@ -424,12 +448,17 @@ export default function App() {
     void (async () => {
       let terminal = false;
       try {
-        const extract = () => input.source === "file"
-          ? extractFromFile(input.file, todayISO(), { mode: input.kind })
-          : extractFromText(input.text, todayISO(), { mode: input.kind });
-        let extracted;
+        const startOrResumeJob = async (): Promise<ExtractJob> => {
+          if (input.source === "server") return getExtractJob(input.serverJobId);
+          const started = input.source === "file"
+            ? await startExtractJobFromFile(input.file, todayISO(), { mode: input.kind, clientJobKey: id })
+            : await startExtractJobFromText(input.text, todayISO(), { mode: input.kind, clientJobKey: id });
+          updateImportJob(id, { serverJobId: started.id, resumable: true });
+          return started;
+        };
+        let serverJob: ExtractJob;
         try {
-          extracted = await extract();
+          serverJob = await startOrResumeJob();
         } catch (err) {
           const state = useStore.getState();
           const currentTier = state.tier;
@@ -440,8 +469,11 @@ export default function App() {
 
           const reset = await resetUploadQuota();
           if (!reset.ok) throw err;
-          extracted = await extract();
+          serverJob = await startOrResumeJob();
         }
+        const completedJob = serverJob.status === "processing" ? await waitForExtractJob(serverJob.id) : serverJob;
+        if (completedJob.status === "error" || !completedJob.result) throw new Error(completedJob.error || "extract job failed");
+        const extracted = completedJob.result;
         const { events: evs, scheduleCount } = extracted;
         if (!evs.length) {
           terminal = true;
@@ -540,12 +572,6 @@ export default function App() {
         if (!interruptedByBackground) continue;
         runningImportIds.current.delete(job.id);
       }
-      const payload = await loadImportPayload(job.id).catch(() => null);
-      if (!payload) {
-        const age = Date.now() - (job.lastStartedAt || job.createdAt);
-        if (age > 15_000) updateImportJob(job.id, { status: "error", messageKey: "import.errInterrupted", resumable: false });
-        continue;
-      }
       const base = {
         label: job.label,
         category: job.category,
@@ -557,6 +583,17 @@ export default function App() {
         rotationCount: job.rotationCount,
         rotationWeeks: job.rotationWeeks,
       };
+      if (job.serverJobId) {
+        updateImportJob(job.id, { resumable: true });
+        runBackgroundImport(job.id, { ...base, source: "server", serverJobId: job.serverJobId });
+        continue;
+      }
+      const payload = await loadImportPayload(job.id).catch(() => null);
+      if (!payload) {
+        const age = Date.now() - (job.lastStartedAt || job.createdAt);
+        if (age > 15_000) updateImportJob(job.id, { status: "error", messageKey: "import.errInterrupted", resumable: false });
+        continue;
+      }
       const input: ImportRunInput = payload.source === "file"
         ? { ...base, source: "file", file: payload.file }
         : { ...base, source: "text", text: payload.text };

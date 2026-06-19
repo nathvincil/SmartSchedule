@@ -8,6 +8,7 @@ import { useBackHandler } from "../lib/backButton";
 
 export const spring = { type: "spring" as const, stiffness: 380, damping: 30 };
 export const softSpring = { type: "spring" as const, stiffness: 200, damping: 26 };
+export const playfulSpring = { type: "spring" as const, stiffness: 420, damping: 22, mass: 0.9 };
 export const fadeUp = {
   hidden: { opacity: 0, y: 14, scale: 0.985 },
   show: { opacity: 1, y: 0, scale: 1 },
@@ -92,8 +93,8 @@ export function Tap({
       aria-expanded={ariaExpanded ?? buttonProps["aria-expanded"]}
       aria-controls={ariaControls ?? buttonProps["aria-controls"]}
       whileHover={!disabled && !reduceMotion ? { y: -1 } : undefined}
-      whileTap={disabled ? { scale: 1 } : { scale: 0.965, filter: "brightness(0.98)" }}
-      transition={spring}
+      whileTap={disabled ? { scale: 1 } : { scale: 0.94, y: 1, filter: "brightness(0.98)" }}
+      transition={playfulSpring}
       disabled={disabled}
       style={style}
       onClick={() => {
@@ -247,9 +248,10 @@ export function Sheet({
             className="fixed inset-0"
             style={{ zIndex: 70, background: "rgba(0,0,0,0.55)", backdropFilter: "blur(4px)" }}
             aria-hidden="true"
-            initial={false}
+            initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            transition={{ duration: 0.38, ease: [0.22, 1, 0.36, 1] }}
             onClick={onClose}
           />
           <motion.div
@@ -269,12 +271,10 @@ export function Sheet({
               touchAction: "pan-y",
               overscrollBehavior: "contain",
             }}
-            initial={false}
+            initial={{ y: "104%", scale: 0.985 }}
             animate={{ y: 0 }}
-            exit={{ y: "100%" }}
-            // No-overshoot ease (iOS-style). A bouncy spring overshot past flush,
-            // lifting the sheet's bottom off-screen (the gap) and stuttering.
-            transition={{ type: "tween", duration: 0.34, ease: [0.32, 0.72, 0, 1] }}
+            exit={{ y: "104%", scale: 0.985 }}
+            transition={{ type: "spring", stiffness: 250, damping: 30, mass: 1.05 }}
             drag="y"
             dragConstraints={{ top: 0, bottom: 0 }}
             dragElastic={{ top: 0, bottom: 0.4 }}

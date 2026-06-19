@@ -17,6 +17,8 @@ import multer from "multer";
 import sharp from "sharp";
 import { GoogleGenAI as PlanningProviderClient, Type } from "@google/genai";
 import { Firestore, FieldValue } from "@google-cloud/firestore";
+import { Storage } from "@google-cloud/storage";
+import { CloudTasksClient } from "@google-cloud/tasks";
 import { OAuth2Client } from "google-auth-library";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
@@ -24,6 +26,10 @@ const PORT = Number(process.env.PORT || 8787);
 const PROJECT = process.env.GOOGLE_CLOUD_PROJECT || "ai-studio-applet-webapp-b5618";
 const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || PROJECT;
 const LOCATION = process.env.GOOGLE_CLOUD_LOCATION || "us-central1";
+const EXTRACT_QUEUE = process.env.EXTRACT_QUEUE || "smartschedule-extract";
+const EXTRACT_BUCKET = process.env.EXTRACT_BUCKET || `${PROJECT}-extract-jobs`;
+const SERVICE_URL = (process.env.SERVICE_URL || "").replace(/\/$/, "");
+const EXTRACT_WORKER_KEY = (process.env.EXTRACT_WORKER_KEY || "").trim();
 const MODEL = process.env.PLANNING_MODEL || process.env.VERTEX_MODEL || "gemini-2.5-flash";
 // Upload extraction is the product moat — accuracy matters more than cost/latency.
 // It runs an ADAPTIVE two-tier pipeline that routes by how hard the input is:
@@ -131,6 +137,7 @@ app.use(
       "X-SS-Version",
       "X-SS-Entitlement-Key",
       "X-SS-Entitlement-Tier",
+      "X-SS-Job-Key",
     ],
   }),
 );
@@ -155,6 +162,7 @@ if (!process.env.GOOGLE_MAPS_API_KEY) console.warn("[maps] GOOGLE_MAPS_API_KEY n
 app.use((req, res, next) => {
   if (req.method === "OPTIONS" || PUBLIC_API_PATHS.has(req.path)) return next();
   if (req.path.startsWith("/api/portal/")) return next();
+  if (req.path.startsWith("/api/internal/")) return next();
   if (!APP_KEY) {
     if (ALLOW_UNAUTHENTICATED_API) return next();
     return res.status(503).json({ error: "api_key_not_configured" });
@@ -193,7 +201,7 @@ app.use(rateLimit({ windowMs: 60_000, max: 120 }));
 const aiLimit = rateLimit({ windowMs: 60_000, max: 15 });
 const billingLimit = rateLimit({ windowMs: 60_000, max: 20 });
 
-const AI_ROUTE_PATHS = ["/api/extract", "/api/syllabus", "/api/transcribe", "/api/assistant", "/api/gameplan", "/api/checkin", "/api/diagnose", "/api/recommend", "/api/links"];
+const AI_ROUTE_PATHS = ["/api/extract", "/api/extract/jobs", "/api/syllabus", "/api/transcribe", "/api/assistant", "/api/gameplan", "/api/checkin", "/api/diagnose", "/api/recommend", "/api/links"];
 type ServerTier = "free" | "plus" | "pro";
 type QuotaBucket = "uploads" | "planner" | "auto";
 type QuotaRecord = { month: string; uploads: number; planner: number; auto: number };
@@ -829,7 +837,7 @@ async function buildFeedbackFixPrompt(entries: FeedbackEntry[]): Promise<{ promp
 }
 
 function quotaBucket(path: string): QuotaBucket | null {
-  if (path === "/api/extract" || path === "/api/syllabus") return "uploads";
+  if (path === "/api/extract" || path === "/api/extract/jobs" || path === "/api/syllabus") return "uploads";
   if (path === "/api/transcribe" || path === "/api/assistant" || path === "/api/gameplan" || path === "/api/checkin") return "planner";
   if (path === "/api/diagnose" || path === "/api/recommend" || path === "/api/links") return "auto";
   return null;
@@ -1925,9 +1933,84 @@ app.post("/api/transcribe", upload.single("file"), async (req, res) => {
   }
 });
 
+type ExtractJobRecord = {
+  id: string;
+  status: "queued" | "processing" | "done" | "error";
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: Date;
+  attempts: number;
+  sourceObject: string;
+  sourceKind: "file" | "text";
+  sourceName: string;
+  sourceMime: string;
+  today: string;
+  mode: "schedule" | "syllabus";
+  quota: QuotaChargeMeta;
+  leaseUntil?: number;
+  quotaRefunded?: boolean;
+  result?: { events: any[]; scheduleCount: number };
+  error?: string;
+};
+
+const EXTRACT_JOB_TTL_MS = 24 * 60 * 60 * 1000;
+const EXTRACT_JOB_MAX_ATTEMPTS = 3;
+const EXTRACT_JOB_LEASE_MS = 16 * 60 * 1000;
+const storage = new Storage({ projectId: PROJECT });
+const tasks = new CloudTasksClient();
+
+function extractJobStore() {
+  const fs = quotaStore();
+  if (!fs) throw new Error("firestore unavailable");
+  return fs.collection("extract_jobs");
+}
+
+function extractJobId(req: Request): string {
+  const clientKey = String(req.get("x-ss-job-key") || "").trim().slice(0, 160);
+  if (!clientKey) return `xj_${Date.now().toString(36)}_${randomBytes(12).toString("hex")}`;
+  return `xj_${createHash("sha256").update(`${APP_KEY}:${clientKey}`).digest("hex").slice(0, 40)}`;
+}
+
+function publicExtractJob(job: ExtractJobRecord) {
+  return {
+    id: job.id,
+    status: job.status === "queued" ? "processing" : job.status,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+    result: job.status === "done" ? job.result : undefined,
+    error: job.status === "error" ? job.error || "extraction failed" : undefined,
+  };
+}
+
+async function enqueueExtractJob(id: string): Promise<void> {
+  if (!SERVICE_URL || !EXTRACT_WORKER_KEY) throw new Error("durable extract worker is not configured");
+  const parent = tasks.queuePath(PROJECT, LOCATION, EXTRACT_QUEUE);
+  await tasks.createTask({
+    parent,
+    task: {
+      httpRequest: {
+        httpMethod: "POST",
+        url: `${SERVICE_URL}/api/internal/extract/jobs/${encodeURIComponent(id)}/run`,
+        headers: {
+          "Content-Type": "application/json",
+          "X-SS-Worker": EXTRACT_WORKER_KEY,
+        },
+        body: Buffer.from("{}").toString("base64"),
+      },
+      dispatchDeadline: { seconds: 900 },
+    },
+  });
+}
+
+async function deleteExtractSource(objectName: string): Promise<void> {
+  if (!objectName) return;
+  await storage.bucket(EXTRACT_BUCKET).file(objectName).delete({ ignoreNotFound: true }).catch((err: any) => {
+    console.warn("[extract-job] source cleanup skipped:", err?.message || err);
+  });
+}
+
 // ───────────────────────────────────────── extract events from image / pdf / text
-app.post("/api/extract", upload.single("file"), async (req, res) => {
-  try {
+async function extractFromRequest(req: Request): Promise<{ events: any[]; scheduleCount: number }> {
     let text: string | undefined = req.body?.text;
     const todayISO: string = req.body?.today || new Date().toISOString().slice(0, 10);
     const mode: "schedule" | "syllabus" = req.body?.mode === "syllabus" ? "syllabus" : "schedule";
@@ -2106,11 +2189,175 @@ ${JSON.stringify(events)}${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`;
       // one; add the rest so the device's monthly count stays fair.
       await addUploadUsage(req, scheduleCount - 1);
     }
-    res.json({ events, scheduleCount });
+    return { events, scheduleCount };
+}
+
+app.post("/api/extract", upload.single("file"), async (req, res) => {
+  try {
+    res.json(await extractFromRequest(req));
   } catch (err: any) {
     await refundUploadUsage(req, 1);
     console.error("[extract] error:", err?.message || err);
     res.status(500).json({ error: "extraction failed", events: [] });
+  }
+});
+
+app.post("/api/extract/jobs", upload.single("file"), async (req, res) => {
+  const now = Date.now();
+  const id = extractJobId(req);
+  const sourceKind = req.file ? "file" : "text";
+  const sourceBuffer = req.file?.buffer || Buffer.from(String(req.body?.text || ""), "utf8");
+  if (!sourceBuffer.length) {
+    await refundUploadUsage(req, 1);
+    return res.status(400).json({ error: "source_required" });
+  }
+  const quota = (req as any).ssQuota as QuotaChargeMeta | undefined;
+  if (!quota) return res.status(500).json({ error: "quota_context_missing" });
+  const sourceObject = `extract-jobs/${id}/source`;
+  const job: ExtractJobRecord = {
+    id,
+    status: "queued",
+    createdAt: now,
+    updatedAt: now,
+    expiresAt: new Date(now + EXTRACT_JOB_TTL_MS),
+    attempts: 0,
+    sourceObject,
+    sourceKind,
+    sourceName: req.file?.originalname || "pasted-text.txt",
+    sourceMime: req.file?.mimetype || "text/plain",
+    today: String(req.body?.today || new Date().toISOString().slice(0, 10)),
+    mode: req.body?.mode === "syllabus" ? "syllabus" : "schedule",
+    quota,
+  };
+
+  let created = false;
+  try {
+    const ref = extractJobStore().doc(id);
+    await quotaStore()!.runTransaction(async (tx) => {
+      const existing = await tx.get(ref);
+      if (existing.exists) return;
+      tx.create(ref, job);
+      created = true;
+    });
+    if (!created) {
+      await refundUploadUsage(req, 1);
+      const existing = await ref.get();
+      return res.status(202).json(publicExtractJob(existing.data() as ExtractJobRecord));
+    }
+
+    await storage.bucket(EXTRACT_BUCKET).file(sourceObject).save(sourceBuffer, {
+      resumable: false,
+      contentType: job.sourceMime,
+      metadata: { cacheControl: "no-store" },
+    });
+    await enqueueExtractJob(id);
+    return res.status(202).json(publicExtractJob(job));
+  } catch (err: any) {
+    if (created) await extractJobStore().doc(id).delete().catch(() => {});
+    await deleteExtractSource(sourceObject);
+    await refundUploadUsage(req, 1);
+    console.error("[extract-job] enqueue failed:", err?.message || err);
+    return res.status(503).json({ error: "extract_queue_unavailable" });
+  }
+});
+
+app.get("/api/extract/jobs/:id", async (req, res) => {
+  try {
+    const snap = await extractJobStore().doc(req.params.id).get();
+    if (!snap.exists) return res.status(404).json({ error: "job_not_found" });
+    return res.json(publicExtractJob(snap.data() as ExtractJobRecord));
+  } catch (err: any) {
+    console.error("[extract-job] status failed:", err?.message || err);
+    return res.status(503).json({ error: "job_status_unavailable" });
+  }
+});
+
+app.post("/api/internal/extract/jobs/:id/run", async (req, res) => {
+  const suppliedWorkerKey = String(req.get("x-ss-worker") || "").trim();
+  if (!EXTRACT_WORKER_KEY || !safeSecretEqual(suppliedWorkerKey, EXTRACT_WORKER_KEY)) {
+    return res.status(401).json({ error: "unauthorized" });
+  }
+
+  const ref = extractJobStore().doc(req.params.id);
+  let job: ExtractJobRecord | null = null;
+  try {
+    await quotaStore()!.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) return;
+      const current = snap.data() as ExtractJobRecord;
+      if (current.status === "done" || current.status === "error") {
+        job = current;
+        return;
+      }
+      if (current.status === "processing" && Number(current.leaseUntil || 0) > Date.now()) {
+        throw new Error("job_lease_active");
+      }
+      const attempts = Number(current.attempts || 0) + 1;
+      const claimed = {
+        ...current,
+        status: "processing" as const,
+        attempts,
+        updatedAt: Date.now(),
+        leaseUntil: Date.now() + EXTRACT_JOB_LEASE_MS,
+      };
+      tx.set(ref, claimed, { merge: true });
+      job = claimed;
+    });
+  } catch (err: any) {
+    if (err?.message === "job_lease_active") return res.status(503).json({ error: "job_busy" });
+    console.error("[extract-worker] claim failed:", err?.message || err);
+    return res.status(503).json({ error: "claim_failed" });
+  }
+
+  if (!job) return res.status(404).json({ error: "job_not_found" });
+  const claimedJob = job as ExtractJobRecord;
+  if (claimedJob.status === "done" || claimedJob.status === "error") return res.json({ ok: true });
+
+  try {
+    const [buffer] = await storage.bucket(EXTRACT_BUCKET).file(claimedJob.sourceObject).download();
+    const workerReq = {
+      body: {
+        today: claimedJob.today,
+        mode: claimedJob.mode,
+        ...(claimedJob.sourceKind === "text" ? { text: buffer.toString("utf8") } : {}),
+      },
+      ...(claimedJob.sourceKind === "file" ? {
+        file: {
+          buffer,
+          mimetype: claimedJob.sourceMime,
+          originalname: claimedJob.sourceName,
+          size: buffer.length,
+        },
+      } : {}),
+      ssQuota: claimedJob.quota,
+    } as unknown as Request;
+    const result = await extractFromRequest(workerReq);
+    await ref.set({
+      status: "done",
+      result,
+      updatedAt: Date.now(),
+      leaseUntil: FieldValue.delete(),
+    }, { merge: true });
+    await deleteExtractSource(claimedJob.sourceObject);
+    return res.json({ ok: true });
+  } catch (err: any) {
+    const finalAttempt = claimedJob.attempts >= EXTRACT_JOB_MAX_ATTEMPTS;
+    console.error(`[extract-worker] attempt ${claimedJob.attempts} failed:`, err?.message || err);
+    if (!finalAttempt) {
+      await ref.set({ status: "queued", updatedAt: Date.now(), leaseUntil: FieldValue.delete() }, { merge: true });
+      return res.status(503).json({ error: "extract_retry" });
+    }
+    const refundReq = { ssQuota: claimedJob.quota } as unknown as Request;
+    await refundUploadUsage(refundReq, 1);
+    await ref.set({
+      status: "error",
+      error: "extraction failed",
+      quotaRefunded: true,
+      updatedAt: Date.now(),
+      leaseUntil: FieldValue.delete(),
+    }, { merge: true });
+    await deleteExtractSource(claimedJob.sourceObject);
+    return res.json({ ok: false });
   }
 });
 
