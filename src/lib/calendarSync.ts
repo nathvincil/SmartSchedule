@@ -79,13 +79,16 @@ const RUN_BUDGET_MS = 20000;
 const MIN_AUTO_GAP_MS = 8000;
 const ROUND_TRIP_LEDGER_KEY = "fasti-calendar-roundtrip-v1";
 const ROUND_TRIP_TTL_MS = 21 * 24 * 60 * 60 * 1000;
+// EventKit/iCloud can briefly return an event after a successful committed delete. Keep a
+// short native-id tombstone so that stale read cannot recreate the event in Fasti.
+const DELETED_NATIVE_TTL_MS = 10 * 60 * 1000;
 const ROUND_TRIP_MAX = 600;
 
 let _running = false;
 let _runStartedAt = 0;
 let _lastRunAt = 0;
 
-type RoundTripAction = "pulled" | "adopted" | "pushed" | "updated" | "skipped";
+type RoundTripAction = "pulled" | "adopted" | "pushed" | "updated" | "skipped" | "deleted";
 interface RoundTripClaim {
   sig: string;
   nativeId?: string;
@@ -229,7 +232,9 @@ function findRoundTripTwin(
   claimed: Set<string>,
 ): SchedEvent | null {
   const sig = contentSig(d);
-  const claims = readRoundTripLedger().filter((claim) => claim.nativeId === d.nativeId || claim.sig === sig);
+  const claims = readRoundTripLedger().filter(
+    (claim) => claim.action !== "deleted" && (claim.nativeId === d.nativeId || claim.sig === sig),
+  );
   if (!claims.length) return null;
   const deviceEvent = deviceAsSchedEvent(d);
   for (const claim of claims) {
@@ -239,6 +244,38 @@ function findRoundTripTwin(
   }
   const matches = events.filter((event) => !event.cancelled && !claimed.has(event.id) && isDuplicateLikeEvent(event, deviceEvent));
   return matches.length === 1 ? matches[0] : null;
+}
+
+/** Signature used by the auto-sync controller. Device-origin mirrors are normally ignored so
+ * sync's own pull writes cannot cause a loop, but a user edit/delete on one is real pending work
+ * and must schedule a push. */
+export function calendarSyncWorkSignature(events: SchedEvent[]): string {
+  return events
+    .filter((event) => event.origin !== "device" || event.deviceDirty || event.deviceDeletePending)
+    .map((event) => event.deviceDeletePending
+      ? `delete:${event.id}:${event.extId || ""}:${Object.values(event.deviceSyncIds || {}).join(",")}`
+      : [
+        event.id,
+        event.title,
+        event.date,
+        event.start,
+        event.end,
+        event.allDay ? 1 : 0,
+        event.reminder ? 1 : 0,
+        event.cancelled ? 1 : 0,
+        event.recurrence || "none",
+        event.recurrenceEnd || "",
+        event.recurrenceStepDays || "",
+        (event.exDates || []).join(","),
+        event.location || "",
+        event.notes || "",
+        event.priority || "",
+        (event.tags || []).join(","),
+        event.deviceDirty ? 1 : 0,
+        event.extId || "",
+        Object.values(event.deviceSyncIds || {}).join(","),
+      ].join(":"))
+    .join("|");
 }
 
 function findReusableDeviceNativeId(
@@ -498,10 +535,20 @@ async function runCalendarSyncUnsafe(
     if (healed > 0) syncLog("cal.heal", { removed: healed });
 
     // ── PULL: reconcile device occurrences → local mirrors, purely by identity.
-    const deviceEvents = await calendarDevice.listDeviceEvents(fromMs, toMs);
-    if (!deviceEvents) {
+    const listedDeviceEvents = await calendarDevice.listDeviceEvents(fromMs, toMs);
+    if (!listedDeviceEvents) {
       syncLog("cal.abort.readFailed");
       return null;
+    }
+    const nowMs = Date.now();
+    const deletedNativeIds = new Set(
+      readRoundTripLedger(nowMs)
+        .filter((claim) => claim.action === "deleted" && claim.nativeId && nowMs - claim.ts <= DELETED_NATIVE_TTL_MS)
+        .map((claim) => claim.nativeId as string),
+    );
+    const deviceEvents = listedDeviceEvents.filter((event) => !deletedNativeIds.has(event.nativeId));
+    if (deviceEvents.length !== listedDeviceEvents.length) {
+      syncLog("cal.skip.staleDeleted", { count: listedDeviceEvents.length - deviceEvents.length });
     }
     const deviceKeys = new Set(deviceEvents.map((d) => syncKey(d.nativeId, d)));
     const seenNativeIds = new Set(deviceEvents.map((d) => d.nativeId));
@@ -909,7 +956,7 @@ async function runCalendarSyncUnsafe(
       for (const nativeId of nativeIds) {
         if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) break;
         if (await calendarDevice.deleteDeviceEvent(nativeId, deleteSpan)) {
-          rememberRoundTrip(e, { nativeId, eventId: e.id, action: "pushed" });
+          rememberRoundTrip(e, { nativeId, eventId: e.id, action: "deleted" });
           deleted++;
           pushed++;
         }
@@ -960,7 +1007,7 @@ async function runCalendarSyncUnsafe(
           deletedNativeIds.add(link.nativeId);
           delete nextIds[link.date];
           changedLinks = true;
-          rememberRoundTrip({ ...e, date: link.date }, { nativeId: link.nativeId, eventId: e.id, action: "pushed" });
+          rememberRoundTrip({ ...e, date: link.date }, { nativeId: link.nativeId, eventId: e.id, action: "deleted" });
           pushed++;
         }
       }
@@ -985,14 +1032,21 @@ async function runCalendarSyncUnsafe(
         let deleted = 0;
         for (const nativeId of nativeIds) {
           if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) break;
-          if (await calendarDevice.deleteDeviceEvent(nativeId, "this")) {
-            rememberRoundTrip(e, { nativeId, eventId: e.id, action: "pushed" });
+          const deleteSpan = e.recurrence && e.recurrence !== "none" ? "future" : "this";
+          if (await calendarDevice.deleteDeviceEvent(nativeId, deleteSpan)) {
+            rememberRoundTrip(e, { nativeId, eventId: e.id, action: "deleted" });
             deleted++;
             pushed++;
           }
         }
         if (deleted === nativeIds.length) {
-          useStore.getState().updateEvent(e.id, { extId: undefined, deviceSyncIds: {}, deviceDirty: false });
+          useStore.getState().updateEvent(e.id, {
+            extId: undefined,
+            deviceSyncIds: {},
+            deviceDirty: false,
+            ...(e.origin === "device" ? { origin: undefined } : {}),
+            ...(e.importLabel === "Device calendar" ? { importLabel: undefined } : {}),
+          });
         }
         continue;
       }

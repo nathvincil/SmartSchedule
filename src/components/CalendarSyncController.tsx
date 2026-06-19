@@ -1,11 +1,11 @@
 import { useEffect, useRef } from "react";
 import { useStore } from "../lib/store";
 import { TIERS } from "../lib/tiers";
-import { runCalendarSync } from "../lib/calendarSync";
+import { calendarSyncWorkSignature, runCalendarSync } from "../lib/calendarSync";
 import { calendarPlatformSupported } from "../lib/deviceCalendar";
 import { syncLog } from "../lib/syncDebug";
 
-const USER_SYNC_QUIET_MS = 6500;
+const USER_SYNC_QUIET_MS = 900;
 const FOREGROUND_SYNC_QUIET_MS = 6500;
 
 /**
@@ -25,34 +25,7 @@ export default function CalendarSyncController() {
   // deviceDirty, dedupes). This signature ignores normal device-origin mirrors but keeps the
   // small native-link fields that prove there is pending calendar work. At worst, sync cleanup
   // causes one quiet no-op pass; it cannot loop on hidden device mirrors.
-  const userEventsSig = useStore((s) =>
-    s.events
-      .filter((e) => e.origin !== "device" || e.deviceDeletePending)
-      .map((e) => e.deviceDeletePending
-        ? `delete:${e.id}:${e.extId || ""}:${Object.values(e.deviceSyncIds || {}).join(",")}`
-        : [
-          e.id,
-          e.title,
-          e.date,
-          e.start,
-          e.end,
-          e.allDay ? 1 : 0,
-          e.reminder ? 1 : 0,
-          e.cancelled ? 1 : 0,
-          e.recurrence || "none",
-          e.recurrenceEnd || "",
-          e.recurrenceStepDays || "",
-          (e.exDates || []).join(","),
-          e.location || "",
-          e.notes || "",
-          e.priority || "",
-          (e.tags || []).join(","),
-          e.deviceDirty ? 1 : 0,
-          e.extId || "",
-          Object.values(e.deviceSyncIds || {}).join(","),
-        ].join(":"))
-      .join("|"),
-  );
+  const userEventsSig = useStore((s) => calendarSyncWorkSignature(s.events));
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
   const foregroundDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sigSeen = useRef<string | null>(null);
@@ -63,6 +36,12 @@ export default function CalendarSyncController() {
     if (!active) return;
     let removeAppListener: (() => void) | null = null;
     let disposed = false;
+    const flushPendingUserSync = () => {
+      if (!debounce.current) return;
+      clearTimeout(debounce.current);
+      debounce.current = null;
+      runCalendarSync({ force: true, reason: "user-edit" }).catch(() => {});
+    };
     const scheduleForegroundSync = () => {
       if (foregroundDebounce.current) clearTimeout(foregroundDebounce.current);
       foregroundDebounce.current = setTimeout(() => {
@@ -73,6 +52,7 @@ export default function CalendarSyncController() {
     scheduleForegroundSync();
     const onVis = () => {
       if (document.visibilityState === "visible") scheduleForegroundSync();
+      else flushPendingUserSync();
     };
     document.addEventListener("visibilitychange", onVis);
     if (calendarPlatformSupported()) {
@@ -80,6 +60,7 @@ export default function CalendarSyncController() {
         .then(async ({ App }) => {
           const sub = await App.addListener("appStateChange", ({ isActive }) => {
             if (isActive) scheduleForegroundSync();
+            else flushPendingUserSync();
           });
           if (disposed) sub.remove();
           else removeAppListener = () => sub.remove();

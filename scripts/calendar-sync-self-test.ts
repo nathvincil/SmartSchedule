@@ -13,7 +13,7 @@ const storage = new Map<string, string>();
 (globalThis as any).window = globalThis;
 
 const { useStore } = await import("../src/lib/store");
-const { runCalendarSync, __setCalendarSyncDeviceForTests } = await import("../src/lib/calendarSync");
+const { runCalendarSync, __setCalendarSyncDeviceForTests, calendarSyncWorkSignature } = await import("../src/lib/calendarSync");
 const { expandEvents } = await import("../src/lib/date");
 
 type MutableDeviceEvent = DeviceEvent & { startMs?: number; endMs?: number };
@@ -366,11 +366,13 @@ async function testReminderDoesNotCreateDeviceEvent() {
 }
 
 async function testReminderConversionDeletesNativeLink() {
-  resetStore([event("linked-reminder", { title: "Call pharmacy", extId: deviceKey("dev-8"), start: "12:00", end: "12:30" })]);
+  resetStore([event("linked-reminder", { title: "Call pharmacy", origin: "device", importLabel: "Device calendar", extId: deviceKey("dev-8"), start: "12:00", end: "12:30" })]);
   const device = makeDevice([{ nativeId: "dev-8", title: "Call pharmacy", date: today, start: "12:00", end: "12:30" }]);
 
+  const beforeSig = calendarSyncWorkSignature(useStore.getState().events);
   useStore.getState().updateEvent("linked-reminder", { reminder: true, end: "12:00" });
   assert.equal(useStore.getState().events[0].deviceDirty, true, "converting a synced block to a reminder should mark native cleanup dirty");
+  assert.notEqual(calendarSyncWorkSignature(useStore.getState().events), beforeSig, "editing a device-origin event must wake the auto-sync controller");
 
   await sync();
 
@@ -379,6 +381,15 @@ async function testReminderConversionDeletesNativeLink() {
   assert.equal(device.events.length, 0);
   assert.equal(local.extId, undefined);
   assert.equal(local.deviceDirty, false);
+  assert.equal(local.origin, undefined, "the surviving reminder should become a normal local item");
+  assert.equal(local.importLabel, undefined, "the surviving reminder should no longer be labelled as a device mirror");
+
+  // Simulate one stale EventKit/iCloud read after the committed deletion. The native-id
+  // tombstone must keep the old block from being pulled back and recreating the conflict.
+  device.events.push({ nativeId: "dev-8", title: "Call pharmacy", date: today, start: "12:00", end: "12:30" });
+  await sync();
+  assert.equal(useStore.getState().events.length, 1, "a stale native read must not resurrect the deleted calendar block");
+  assert.equal(useStore.getState().events[0].reminder, true);
 }
 
 async function testDeviceReadFailureDoesNotDeleteMirrors() {
