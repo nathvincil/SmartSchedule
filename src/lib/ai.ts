@@ -1,5 +1,5 @@
 import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers, CalendarSyncPrefs } from "./types";
-import { API_BASE } from "./apiBase";
+import { API_BASE, fetchWithTimeout } from "./apiBase";
 
 const VALID_CATS = new Set<Category>(["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"]);
 
@@ -285,11 +285,11 @@ async function responseError(res: Response, label: string): Promise<ApiError> {
 }
 
 async function postJSON<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetchWithTimeout(`${API_BASE}${path}`, {
     method: "POST",
     headers: await apiHeadersAsync({ "Content-Type": "application/json" }),
     body: JSON.stringify(body),
-  });
+  }, 60_000); // AI/planner calls can be slow, but must never hang forever
   if (!res.ok) throw await responseError(res, path);
   return res.json() as Promise<T>;
 }
@@ -297,7 +297,7 @@ async function postJSON<T>(path: string, body: unknown): Promise<T> {
 /** Reset this device's server-side upload quota (after "delete all data"). Server caps it to 2/month. */
 export async function resetUploadQuota(): Promise<{ ok: boolean; remaining?: number }> {
   try {
-    const res = await fetch(`${API_BASE}/api/quota/reset`, { method: "POST", headers: await apiHeadersAsync() });
+    const res = await fetchWithTimeout(`${API_BASE}/api/quota/reset`, { method: "POST", headers: await apiHeadersAsync() }, 10_000);
     if (!res.ok) return { ok: false };
     return (await res.json()) as { ok: boolean; remaining?: number };
   } catch {
@@ -521,7 +521,7 @@ export async function detectLinks(
 
 export async function checkHealth(): Promise<boolean> {
   try {
-    const res = await fetch(`${API_BASE}/api/health`, { headers: await apiHeadersAsync() });
+    const res = await fetchWithTimeout(`${API_BASE}/api/health`, { headers: await apiHeadersAsync() }, 8_000);
     return res.ok;
   } catch {
     return false;

@@ -331,7 +331,7 @@ export default function Paywall({
         <div className="space-y-4 pb-2">
           {/* Save offer: a monthly subscriber about to cancel is offered the cheaper yearly
               plan instead — recovers voluntary churn using existing billing capability. */}
-          {subscription?.interval === "monthly" && yearlySavingsPct(subscription.tier) > 0 && (
+          {subscription?.status === "active" && subscription.interval === "monthly" && yearlySavingsPct(subscription.tier) > 0 && (
             <div className="rounded-2xl p-3.5" style={{ background: "color-mix(in srgb, var(--accent) 12%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 35%, transparent)" }}>
               <div className="text-[14px] font-bold">{t("billing.saveOfferTitle")}</div>
               <div className="text-[12.5px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>

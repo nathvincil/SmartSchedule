@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { watchCloudUser } from "./cloudSync";
 import { useStore } from "./store";
 import { apiHeaders } from "./ai";
-import { API_BASE } from "./apiBase";
+import { API_BASE, fetchWithTimeout } from "./apiBase";
 
 /** The only accounts allowed to use in-app admin/debug powers (tier override, feedback
  *  inbox). Anyone else — including paying users — never sees them. */
@@ -40,11 +40,11 @@ export type PromoResult =
 /** Redeem a promo code against the server (which counts uses and enforces the cap). */
 export async function redeemPromoCode(code: string): Promise<PromoResult> {
   try {
-    const res = await fetch(`${API_BASE}/api/promo`, {
+    const res = await fetchWithTimeout(`${API_BASE}/api/promo`, {
       method: "POST",
       headers: apiHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ code: code.trim() }),
-    });
+    }, 15_000);
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.ok) return { ok: true, days: Number(data.days) || 30, remaining: Number(data.remaining) || 0 };
     return { ok: false, error: data?.message || (res.status === 429 ? "This code has reached its limit." : "That code isn't valid.") };

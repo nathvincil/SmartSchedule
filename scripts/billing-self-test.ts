@@ -106,4 +106,12 @@ assert.equal(useStore.getState().tier, "pro", "reconcile does not downgrade a ca
 useStore.getState().subscribe("pro", "yearly");
 assert.equal(useStore.getState().subscription?.status, "active", "re-subscribing reactivates auto-renew");
 
+// Regression: switching billing interval must never silently reactivate a cancelled
+// subscription (that would re-arm auto-renewal with no new purchase).
+useStore.getState().cancelSubscription();
+assert.equal(useStore.getState().subscription?.status, "cancelled", "sub is cancelled before interval switch");
+useStore.getState().changeInterval("monthly");
+assert.equal(useStore.getState().subscription?.status, "cancelled", "changeInterval must not reactivate a cancelled subscription");
+assert.equal(useStore.getState().subscription?.interval, "yearly", "changeInterval is a no-op on a cancelled sub (interval unchanged)");
+
 console.log("billing self-test passed");

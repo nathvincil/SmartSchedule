@@ -1,5 +1,5 @@
 import { ApiError, apiHeaders } from "./ai";
-import { API_BASE } from "./apiBase";
+import { API_BASE, fetchWithTimeout } from "./apiBase";
 
 const APP_VERSION = (import.meta as any).env?.VITE_APP_VERSION || "1.0.0";
 
@@ -34,7 +34,7 @@ export async function submitFeedback(input: {
   page?: string;
   platform?: string;
 }): Promise<{ ok: boolean; id: string }> {
-  const res = await fetch(`${API_BASE}/api/feedback`, {
+  const res = await fetchWithTimeout(`${API_BASE}/api/feedback`, {
     method: "POST",
     headers: apiHeaders({ "Content-Type": "application/json", "X-SS-Version": APP_VERSION }),
     body: JSON.stringify({
@@ -44,7 +44,7 @@ export async function submitFeedback(input: {
       platform: input.platform || (typeof navigator !== "undefined" ? navigator.userAgent : "unknown"),
       appVersion: APP_VERSION,
     }),
-  });
+  }, 20_000);
   if (!res.ok) throw await readError(res, "feedback");
   return res.json() as Promise<{ ok: boolean; id: string }>;
 }
@@ -58,9 +58,9 @@ function adminHeaders(adminKey: string, extra?: Record<string, string>) {
 }
 
 export async function fetchFeedbackInbox(adminKey: string, limit = 100): Promise<{ ok: boolean; count: number; entries: FeedbackEntry[] }> {
-  const res = await fetch(`${API_BASE}/api/feedback/admin?limit=${encodeURIComponent(String(limit))}`, {
+  const res = await fetchWithTimeout(`${API_BASE}/api/feedback/admin?limit=${encodeURIComponent(String(limit))}`, {
     headers: adminHeaders(adminKey),
-  });
+  }, 20_000);
   if (!res.ok) throw await readError(res, "feedback inbox");
   return res.json() as Promise<{ ok: boolean; count: number; entries: FeedbackEntry[] }>;
 }
@@ -73,11 +73,11 @@ export async function summarizeFeedback(adminKey: string): Promise<{
   themes: string[];
   message?: string;
 }> {
-  const res = await fetch(`${API_BASE}/api/feedback/admin/summary`, {
+  const res = await fetchWithTimeout(`${API_BASE}/api/feedback/admin/summary`, {
     method: "POST",
     headers: adminHeaders(adminKey, { "Content-Type": "application/json" }),
     body: "{}",
-  });
+  }, 30_000);
   if (!res.ok) throw await readError(res, "feedback summary");
   return res.json() as Promise<{
     ok: boolean;
@@ -90,11 +90,11 @@ export async function summarizeFeedback(adminKey: string): Promise<{
 }
 
 export async function generateFeedbackPriorities(adminKey: string): Promise<{ ok: boolean; count: number; prompt: string }> {
-  const res = await fetch(`${API_BASE}/api/feedback/admin/priorities`, {
+  const res = await fetchWithTimeout(`${API_BASE}/api/feedback/admin/priorities`, {
     method: "POST",
     headers: adminHeaders(adminKey, { "Content-Type": "application/json" }),
     body: "{}",
-  });
+  }, 30_000);
   if (!res.ok) throw await readError(res, "feedback priorities");
   return res.json() as Promise<{ ok: boolean; count: number; prompt: string }>;
 }

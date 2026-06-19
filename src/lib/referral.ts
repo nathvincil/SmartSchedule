@@ -1,6 +1,6 @@
 import { apiHeaders } from "./ai";
 import { useStore } from "./store";
-import { API_BASE } from "./apiBase";
+import { API_BASE, fetchWithTimeout } from "./apiBase";
 
 /**
  * Referral program. Each install has a stable, shareable code; a friend who redeems it gets a
@@ -70,11 +70,11 @@ function ownCode(code: string): boolean {
 /** Register this install's code so redemptions can credit the right referrer. Idempotent. */
 export async function registerReferralCode(): Promise<void> {
   try {
-    await fetch(`${API_BASE}/api/referral/register`, {
+    await fetchWithTimeout(`${API_BASE}/api/referral/register`, {
       method: "POST",
       headers: apiHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ code: myReferralCode() }),
-    });
+    }, 15_000);
   } catch {
     /* best-effort */
   }
@@ -86,11 +86,11 @@ export async function redeemReferral(code: string): Promise<RedeemResult> {
   if (!clean) return { ok: false, error: "Enter a code." };
   if (ownCode(clean)) return { ok: false, error: "You can't redeem your own code." };
   try {
-    const res = await fetch(`${API_BASE}/api/referral/redeem`, {
+    const res = await fetchWithTimeout(`${API_BASE}/api/referral/redeem`, {
       method: "POST",
       headers: apiHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ code: clean }),
-    });
+    }, 15_000);
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.ok) {
       const days = Number(data.days) || REFERRAL_REDEEMER_DAYS;
@@ -107,7 +107,7 @@ export async function redeemReferral(code: string): Promise<RedeemResult> {
 export async function syncReferralRewards(): Promise<ReferralStatus | null> {
   await registerReferralCode();
   try {
-    const res = await fetch(`${API_BASE}/api/referral/status`, { headers: apiHeaders() });
+    const res = await fetchWithTimeout(`${API_BASE}/api/referral/status`, { headers: apiHeaders() }, 15_000);
     if (!res.ok) return null;
     const data = (await res.json().catch(() => null)) as ReferralStatus | null;
     if (!data) return null;

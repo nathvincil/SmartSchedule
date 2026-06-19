@@ -656,9 +656,11 @@ export default function App() {
               {/* Chat lives OUTSIDE the page scroller: a viewport-fixed surface with a
                   pinned composer, so messages stay contained and the input rides the keyboard. */}
               {tab === "assistant" && (
-                <Suspense fallback={<AppLoading />}>
-                  <AssistantScreen keyboardOpen={keyboardOpen} onStartImport={startBackgroundImport} />
-                </Suspense>
+                <ErrorBoundary label="assistant">
+                  <Suspense fallback={<AppLoading />}>
+                    <AssistantScreen keyboardOpen={keyboardOpen} onStartImport={startBackgroundImport} />
+                  </Suspense>
+                </ErrorBoundary>
               )}
               <EventEditor open={editorOpen} onClose={() => setEditorOpen(false)} initial={{ date: quickAddDate }} onSave={onQuickSave} />
               <GoalEditor open={goalOpen} onClose={() => setGoalOpen(false)} />

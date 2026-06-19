@@ -922,7 +922,10 @@ export const useStore = create<State>()(
       },
       changeInterval: (interval) =>
         set((s) => {
-          if (!s.subscription) return s;
+          // Switching billing interval is a renewal-management action — it must only
+          // apply to an ACTIVE subscription. Never let it flip a cancelled sub back to
+          // active (that would re-arm auto-renewal with no new purchase).
+          if (!s.subscription || s.subscription.status !== "active") return s;
           const trialEnd = dayjs(s.subscription.startedAt).add(7, "day").valueOf();
           const renewsAt = s.subscription.renewsAt <= trialEnd && s.subscription.renewsAt > Date.now()
             ? trialEnd

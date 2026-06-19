@@ -27,3 +27,21 @@ function resolveApiBase(): string {
 }
 
 export const API_BASE = resolveApiBase();
+
+/**
+ * fetch() that always aborts after `ms`. A bare fetch can hang indefinitely when the
+ * OS suspends the webview (backgrounding) or the network stalls — and a try/catch
+ * cannot rescue a promise that never settles, so the UI's "busy" flag stays stuck.
+ * Every network call must use this (or its own AbortController) so it always settles.
+ * If the caller passes its own signal, that wins.
+ */
+export async function fetchWithTimeout(input: string, init: RequestInit = {}, ms = 30000): Promise<Response> {
+  if (init.signal) return fetch(input, init);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
