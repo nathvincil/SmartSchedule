@@ -87,8 +87,7 @@ export interface GeoPoint {
 }
 
 import { apiHeadersAsync } from "./ai";
-
-const API_BASE = (import.meta as any).env?.VITE_API_BASE?.replace(/\/$/, "") || "";
+import { API_BASE } from "./apiBase";
 const MAPS_TIMEOUT_MS = 8000;
 const GEOCODE_CACHE_MS = 12 * 60 * 60 * 1000;
 const GEOCODE_NEGATIVE_CACHE_MS = 60 * 1000;

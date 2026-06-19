@@ -1,5 +1,6 @@
 import { apiHeaders } from "./ai";
 import { useStore } from "./store";
+import { API_BASE } from "./apiBase";
 
 /**
  * Referral program. Each install has a stable, shareable code; a friend who redeems it gets a
@@ -13,7 +14,6 @@ import { useStore } from "./store";
  * client is intentionally not the source of truth — a local-only grant would be trivially gamed.
  */
 
-const API_BASE = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE || "").replace(/\/$/, "");
 
 export const REFERRAL_REDEEMER_DAYS = 14; // friend who redeems
 export const REFERRAL_REFERRER_DAYS = 14; // person who shared, per successful referral

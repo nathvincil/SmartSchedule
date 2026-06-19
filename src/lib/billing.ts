@@ -1,6 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 import type { Tier } from "./tiers";
 import type { BillingInterval } from "./types";
+import { API_BASE } from "./apiBase";
 
 /**
  * Unified subscription layer.
@@ -265,14 +266,89 @@ function isAnonymousAppUserID(appUserID?: string | null): boolean {
   return !!appUserID && /^\$RCAnonymousID:/.test(appUserID);
 }
 
+function nativeStorePlatform(): "ios" | "android" | "web" {
+  if (!native) return "web";
+  return Capacitor.getPlatform() === "android" ? "android" : "ios";
+}
+
+function revenueCatStoreName(): "App Store" | "Google Play" | "the store" {
+  const platform = nativeStorePlatform();
+  if (platform === "ios") return "App Store";
+  if (platform === "android") return "Google Play";
+  return "the store";
+}
+
 function revenueCatConfigErrorMessage(): string {
-  const checklist = [
-    "RevenueCat iOS app uses the exact fasti_* product IDs",
-    "those products are in the Current offering",
-    "Xcode Run scheme points to Fasti.storekit for local testing",
-    "or the App Store Connect subscriptions are fully configured and available to your sandbox tester",
-  ];
-  return `RevenueCat couldn't load any iOS products. Check that ${checklist.join(", ")}.`;
+  const platform = nativeStorePlatform();
+  if (platform === "android") {
+    const checklist = [
+      "RevenueCat Android app uses the exact fasti_* product IDs",
+      "those Google Play products are in the Current offering",
+      "the Play Console subscriptions are active",
+      "and this build is installed for a Google Play license tester",
+    ];
+    return `RevenueCat couldn't load any Google Play products. Check that ${checklist.join(", ")}.`;
+  }
+  if (platform === "ios") {
+    const checklist = [
+      "RevenueCat iOS app uses the exact fasti_* product IDs",
+      "those App Store products are in the Current offering",
+      "Xcode Run scheme points to Fasti.storekit for local testing",
+      "or the App Store Connect subscriptions are fully configured and available to your sandbox tester",
+    ];
+    return `RevenueCat couldn't load any App Store products. Check that ${checklist.join(", ")}.`;
+  }
+  return "RevenueCat couldn't load any store products. Check that the fasti_* products are configured for this platform and added to the Current offering.";
+}
+
+function noMatchingPlanMessage(): string {
+  return `No matching plan in ${revenueCatStoreName()}. Add the fasti_* products to your Current offering in RevenueCat (see BILLING_SETUP.md).`;
+}
+
+function unavailablePlanMessage(): string {
+  const platform = nativeStorePlatform();
+  if (platform === "android") {
+    return "This plan isn't available from Google Play yet. Check the subscription is active in Play Console, linked in RevenueCat, available to your license tester, and added to the Current offering.";
+  }
+  if (platform === "ios") {
+    return "This plan isn't available from the App Store yet. Check the product is approved or available in App Store Connect, available to your sandbox tester, and added to the Current offering.";
+  }
+  return "This plan isn't available from the store yet. Check the product is active, linked in RevenueCat, and added to the Current offering.";
+}
+
+function storeTimeoutMessage(): string {
+  const platform = nativeStorePlatform();
+  if (platform === "android") {
+    return "Google Play didn't respond. Make sure the subscriptions are active in Play Console, the app was installed from a Play testing track or internal app sharing, and you're using a license tester account.";
+  }
+  if (platform === "ios") {
+    return "The App Store didn't respond. Make sure the products are available in App Store Connect or Fasti.storekit, and you're signed into a sandbox account.";
+  }
+  return "The store didn't respond. Make sure the products are live and you're using a valid test account, then try again.";
+}
+
+function productUnavailableMessage(): string {
+  const platform = nativeStorePlatform();
+  if (platform === "android") {
+    return "Google Play couldn't find this subscription item. Install this exact build from a Play testing track or internal app sharing, confirm the Google account is opted in as a tester/license tester, and make sure the fasti_* subscriptions and base plans are active in Play Console.";
+  }
+  if (platform === "ios") {
+    return "The App Store couldn't find this subscription item. Check the fasti_* products are available in App Store Connect or Fasti.storekit and added to the Current RevenueCat offering.";
+  }
+  return "The store couldn't find this subscription item. Check the product is active and added to the Current RevenueCat offering.";
+}
+
+function isProductUnavailableError(e: any): boolean {
+  const haystack = `${e?.code || ""} ${e?.message || ""} ${e?.underlyingErrorMessage || ""}`.toLowerCase();
+  return (
+    haystack.includes("item_unavailable") ||
+    haystack.includes("productnotavailable") ||
+    haystack.includes("product_not_available") ||
+    haystack.includes("not available for purchase") ||
+    haystack.includes("item could not be found") ||
+    haystack.includes("item you were attempting to purchase could not be found") ||
+    haystack.includes("item you requested is not available")
+  );
 }
 
 /** Keep RevenueCat's customer identity aligned with the signed-in Firebase user
@@ -474,15 +550,15 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
         const offeringIds = Object.keys(offerings?.all || {});
         const productIds = allOfferings(offerings).flatMap((o: any) => (o?.availablePackages || []).map((p: any) => p?.product?.identifier).filter(Boolean));
         console.warn(`[billing] no '${tier}/${interval}' package. expected product '${productId(tier, interval)}'. offerings: ${JSON.stringify(offeringIds)} · products found: ${JSON.stringify(productIds)}`);
-        return { tier: null, error: "No matching plan in your store. Add the fasti_* products to your Current offering in RevenueCat (see BILLING_SETUP.md)." };
+        return { tier: null, error: noMatchingPlanMessage() };
       }
       // Fast-fail the most common "spins forever" cause: a package exists but the
-      // store never loaded its product (not Approved in App Store Connect / Play, no
-      // sandbox tester, or a Test-Store offering without products). Without this the
+      // store never loaded its product (not active in the platform store, no
+      // tester account, or a Test-Store offering without products). Without this the
       // purchase sheet can't open and we'd block on the 45s timeout.
       const priced = pkg.product?.priceString || pkg.product?.price;
       if (!priced) {
-        return { tier: null, error: "This plan isn't available from the store yet. Check the product is Approved/active in App Store Connect (or Play) and added to your sandbox / RevenueCat offering." };
+        return { tier: null, error: unavailablePlanMessage() };
       }
       const { customerInfo } = await withTimeout<{ customerInfo: any }>(Purchases.purchasePackage({ aPackage: pkg }), 45000, "purchasePackage");
       let entitlement = storeEntitlementFromCustomerInfo(customerInfo);
@@ -502,8 +578,11 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
       if (String(e?.code || "") === "23") {
         return { tier: null, error: revenueCatConfigErrorMessage() };
       }
+      if (isProductUnavailableError(e)) {
+        return { tier: null, error: productUnavailableMessage() };
+      }
       if (/timed out/.test(e?.message || "")) {
-        return { tier: null, error: "The store didn't respond. Make sure the products are live in App Store Connect / Play and you're signed into a sandbox account, then try again." };
+        return { tier: null, error: storeTimeoutMessage() };
       }
       return { tier: null, error: e?.message || "Purchase failed" };
     }
@@ -511,7 +590,7 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
 
   if (mode === "square") {
     try {
-      const base = env.VITE_API_BASE?.replace(/\/$/, "") || "";
+      const base = API_BASE;
       const appKey = (env as any).VITE_APP_API_KEY || "";
       const ctrl = new AbortController();
       const to = setTimeout(() => ctrl.abort(), 20000); // never let checkout hang

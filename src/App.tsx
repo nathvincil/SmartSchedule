@@ -162,6 +162,10 @@ export default function App() {
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const runningImportIds = useRef<Set<string>>(new Set());
+  // When the app was last backgrounded. An import whose run started before this was
+  // suspended mid-fetch by the OS, so on resume we force-restart it (its in-memory
+  // "running" flag is stale) instead of waiting on a dead promise forever.
+  const backgroundedAtRef = useRef<number | null>(null);
   useThemeController();
 
   useEffect(() => {
@@ -509,8 +513,17 @@ export default function App() {
 
   const resumeUploadingImports = useCallback(async () => {
     const jobs = useStore.getState().importJobs.filter((j) => j.status === "uploading");
+    const bgAt = backgroundedAtRef.current;
     for (const job of jobs) {
-      if (runningImportIds.current.has(job.id)) continue;
+      // A run is only "live" if it's flagged running AND wasn't started before the app
+      // was last backgrounded (the OS suspends the webview, killing the in-flight fetch).
+      // If it was interrupted, clear the stale flag so we can re-fire it.
+      const startedAt = job.lastStartedAt || job.createdAt;
+      const interruptedByBackground = bgAt != null && startedAt <= bgAt;
+      if (runningImportIds.current.has(job.id)) {
+        if (!interruptedByBackground) continue;
+        runningImportIds.current.delete(job.id);
+      }
       const payload = await loadImportPayload(job.id).catch(() => null);
       if (!payload) {
         const age = Date.now() - (job.lastStartedAt || job.createdAt);
@@ -546,6 +559,7 @@ export default function App() {
     resume();
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") resume();
+      else backgroundedAtRef.current = Date.now();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     (async () => {
@@ -553,6 +567,7 @@ export default function App() {
         const { App: CapApp } = await import("@capacitor/app");
         const sub = await CapApp.addListener("appStateChange", ({ isActive }) => {
           if (isActive) resume();
+          else backgroundedAtRef.current = Date.now();
         });
         removeNativeListener = () => {
           sub.remove().catch(() => {});

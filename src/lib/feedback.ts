@@ -1,7 +1,6 @@
 import { ApiError, apiHeaders } from "./ai";
+import { API_BASE } from "./apiBase";
 
-const API_BASE =
-  (import.meta as any).env?.VITE_API_BASE?.replace(/\/$/, "") || "";
 const APP_VERSION = (import.meta as any).env?.VITE_APP_VERSION || "1.0.0";
 
 export interface FeedbackEntry {

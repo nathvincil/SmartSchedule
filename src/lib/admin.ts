@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { watchCloudUser } from "./cloudSync";
 import { useStore } from "./store";
 import { apiHeaders } from "./ai";
+import { API_BASE } from "./apiBase";
 
 /** The only accounts allowed to use in-app admin/debug powers (tier override, feedback
  *  inbox). Anyone else — including paying users — never sees them. */
@@ -31,7 +32,6 @@ export function useAdminAccess(): { isAdmin: boolean; email?: string; viaPromo: 
   return { isAdmin: isAdminEmail(email) || viaPromo, email, viaPromo };
 }
 
-const API_BASE = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE || "").replace(/\/$/, "");
 
 export type PromoResult =
   | { ok: true; days: number; remaining: number }

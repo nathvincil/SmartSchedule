@@ -1,4 +1,5 @@
 import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers, CalendarSyncPrefs } from "./types";
+import { API_BASE } from "./apiBase";
 
 const VALID_CATS = new Set<Category>(["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"]);
 
@@ -157,9 +158,6 @@ export function compactPlannerEventContext(value: unknown, opts: { today?: strin
     .slice(0, max);
 }
 
-// On native (Capacitor) builds the dev origin won't exist, so allow an override.
-const API_BASE =
-  (import.meta as any).env?.VITE_API_BASE?.replace(/\/$/, "") || "";
 
 // Shared app key sent on every API call (gates the deployed backend).
 const APP_KEY: string = (import.meta as any).env?.VITE_APP_API_KEY || "";
