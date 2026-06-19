@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex,nofollow" />
+  <title>Fasti Portal</title>
+  <link rel="icon" href="/favicon.svg" />
+  <style>
+    :root {
+      --bg: #0a0a0f; --bg-soft: #12121a; --card: #16161f; --card-border: #262633;
+      --text: #f3f4f8; --text-dim: #9aa0b0; --accent: #7c6cff; --accent-soft: #9b8cff;
+      --grad: linear-gradient(135deg, #7c6cff, #18c8d8); --good: #34d399; --bad: #ff6b6b; --warn: #ffb454;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+    a { color: var(--accent-soft); }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 24px 18px 80px; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 28px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 18px; }
+    .brand img { width: 30px; height: 30px; border-radius: 8px; }
+    .muted { color: var(--text-dim); }
+    .btn { appearance: none; border: 0; cursor: pointer; font-weight: 700; font-size: 14px; border-radius: 14px; padding: 11px 16px; color: #fff; background: var(--grad); }
+    .btn.ghost { background: var(--card); border: 1px solid var(--card-border); color: var(--text); }
+    .btn.sm { padding: 7px 12px; font-size: 12.5px; border-radius: 10px; }
+    .btn:disabled { opacity: .55; cursor: default; }
+    .card { background: var(--card); border: 1px solid var(--card-border); border-radius: 20px; padding: 18px; }
+    .center { min-height: 70vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 18px; }
+    .hero-badge { width: 56px; height: 56px; border-radius: 16px; background: var(--grad); display: flex; align-items: center; justify-content: center; font-size: 26px; }
+    h1 { font-size: 26px; margin: 0; letter-spacing: -.02em; }
+    h2 { font-size: 16px; margin: 0 0 12px; }
+    .grid { display: grid; gap: 14px; }
+    .grid.cols { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+    .stat { background: var(--bg-soft); border: 1px solid var(--card-border); border-radius: 14px; padding: 14px; }
+    .stat .n { font-size: 24px; font-weight: 800; }
+    .stat .l { font-size: 11.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--text-dim); margin-top: 2px; }
+    .tabs { display: flex; gap: 8px; margin: 8px 0 18px; flex-wrap: wrap; }
+    .tab { padding: 8px 14px; border-radius: 999px; background: var(--card); border: 1px solid var(--card-border); color: var(--text-dim); cursor: pointer; font-weight: 600; font-size: 13px; }
+    .tab.active { background: var(--grad); color: #fff; border-color: transparent; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--card-border); vertical-align: top; }
+    th { color: var(--text-dim); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+    .pill.admin { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent-soft); }
+    .pill.active { background: color-mix(in srgb, var(--good) 18%, transparent); color: var(--good); }
+    .pill.pending, .pill.inactive { background: var(--card); color: var(--text-dim); border: 1px solid var(--card-border); }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    input, select, textarea { background: var(--bg-soft); border: 1px solid var(--card-border); border-radius: 10px; color: var(--text); padding: 9px 11px; font: inherit; font-size: 13px; }
+    .feedback-item { border-bottom: 1px solid var(--card-border); padding: 12px 0; }
+    .feedback-item .meta { color: var(--text-dim); font-size: 11.5px; margin-top: 4px; }
+    .err { color: var(--bad); font-size: 13px; }
+    .hidden { display: none !important; }
+    .spinner { width: 18px; height: 18px; border: 2px solid var(--card-border); border-top-color: var(--accent-soft); border-radius: 50%; animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    pre { white-space: pre-wrap; background: var(--bg-soft); border: 1px solid var(--card-border); border-radius: 12px; padding: 14px; font-size: 12.5px; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="brand"><img src="/favicon.svg" alt="" /> Fasti <span class="muted" style="font-weight:600">Portal</span></div>
+      <div id="who" class="row hidden">
+        <span id="who-name" class="muted"></span>
+        <button id="signout" class="btn ghost sm">Sign out</button>
+      </div>
+    </div>
+
+    <!-- Signed out -->
+    <div id="view-signin" class="center hidden">
+      <div class="hero-badge">🔐</div>
+      <h1>Partner &amp; admin portal</h1>
+      <p class="muted" style="max-width:30rem">Sign in with the Google account linked to your Fasti partner or admin access.</p>
+      <button id="signin" class="btn">Sign in with Google</button>
+      <p id="signin-err" class="err"></p>
+    </div>
+
+    <!-- Loading -->
+    <div id="view-loading" class="center"><div class="spinner"></div><p class="muted">Loading…</p></div>
+
+    <!-- No access -->
+    <div id="view-noaccess" class="center hidden">
+      <div class="hero-badge">✋</div>
+      <h1>No portal access yet</h1>
+      <p class="muted" id="noaccess-msg" style="max-width:30rem"></p>
+      <button class="btn ghost" onclick="location.href='/creators.html'">About the partner program</button>
+    </div>
+
+    <!-- Dashboard -->
+    <div id="view-dash" class="hidden">
+      <div class="tabs" id="tabs"></div>
+      <div id="tab-overview"></div>
+      <div id="tab-partners" class="hidden"></div>
+      <div id="tab-feedback" class="hidden"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/portal.js"></script>
+</body>
+</html>
