@@ -107,7 +107,9 @@ export default function EventEditor({
       deviceDirty: _deviceDirty,
       deviceDeletePending: _deviceDeletePending,
       deviceLocalEditAt: _deviceLocalEditAt,
+      deviceLocalRevision: _deviceLocalRevision,
       deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
+      deviceSyncBaseline: _deviceSyncBaseline,
       ...editableDraft
     } = draft;
     if (wasRecurringEvent && seriesBase && initial?.date && initial.date !== seriesBase.date) {
@@ -350,7 +352,9 @@ export default function EventEditor({
         deviceDirty: _deviceDirty,
         deviceDeletePending: _deviceDeletePending,
         deviceLocalEditAt: _deviceLocalEditAt,
+        deviceLocalRevision: _deviceLocalRevision,
         deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
+        deviceSyncBaseline: _deviceSyncBaseline,
         origin: _origin,
         ...rest
       } = e as Omit<SchedEvent, "id"> & { exDates?: string[] };

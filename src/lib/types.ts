@@ -99,7 +99,9 @@ export interface SchedEvent {
   deviceDirty?: boolean; // edited in Fasti after linking to the OS calendar; push this change back out
   deviceDeletePending?: boolean; // hidden tombstone: delete linked native calendar item, then remove locally
   deviceLocalEditAt?: number; // epoch ms of the latest unsynced Fasti edit/delete
+  deviceLocalRevision?: number; // monotonic local mutation token used for compare-and-set sync acknowledgements
   deviceRemoteModifiedAt?: number; // latest OS-calendar modification timestamp observed/confirmed
+  deviceSyncBaseline?: string; // normalized content last confirmed equal on both sides
 }
 
 export interface CalendarSyncPrefs {

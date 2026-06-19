@@ -49,7 +49,9 @@ function detachOccurrenceDraft(ev: SchedEvent, patch: Partial<SchedEvent> = {}):
     deviceDirty: _deviceDirty,
     deviceDeletePending: _deviceDeletePending,
     deviceLocalEditAt: _deviceLocalEditAt,
+    deviceLocalRevision: _deviceLocalRevision,
     deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
+    deviceSyncBaseline: _deviceSyncBaseline,
     origin: _origin,
     ...rest
   } = ev;

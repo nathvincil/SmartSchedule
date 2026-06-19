@@ -17,6 +17,11 @@ const { runCalendarSync, __setCalendarSyncDeviceForTests, calendarSyncWorkSignat
 const { expandEvents } = await import("../src/lib/date");
 
 type MutableDeviceEvent = DeviceEvent & { startMs?: number; endMs?: number };
+type DeviceHooks = {
+  beforeCreate?: () => void | Promise<void>;
+  beforeModify?: () => void | Promise<void>;
+  beforeDelete?: () => void | Promise<void>;
+};
 
 const today = dayjs().add(2, "day").format("YYYY-MM-DD");
 const nextWeek = dayjs(today).add(7, "day").format("YYYY-MM-DD");
@@ -34,7 +39,7 @@ function resetStore(events: SchedEvent[] = []) {
   });
 }
 
-function makeDevice(events: MutableDeviceEvent[]) {
+function makeDevice(events: MutableDeviceEvent[], hooks: DeviceHooks = {}) {
   let seq = 1;
   const calls = {
     created: [] as any[],
@@ -54,6 +59,7 @@ function makeDevice(events: MutableDeviceEvent[]) {
       })
       .map((event) => ({ ...event })),
     createDeviceEvent: async (input) => {
+      await hooks.beforeCreate?.();
       const nativeId = `created-${seq++}`;
       calls.created.push({ nativeId, ...input });
       const start = dayjs(input.startMs);
@@ -72,6 +78,7 @@ function makeDevice(events: MutableDeviceEvent[]) {
       return nativeId;
     },
     modifyDeviceEvent: async (id, input) => {
+      await hooks.beforeModify?.();
       calls.modified.push({ id, ...input });
       const event = byId().get(id);
       if (!event) return false;
@@ -90,6 +97,7 @@ function makeDevice(events: MutableDeviceEvent[]) {
       return true;
     },
     deleteDeviceEvent: async (id, span) => {
+      await hooks.beforeDelete?.();
       calls.deleted.push({ id, span });
       const idx = events.findIndex((event) => event.nativeId === id);
       if (idx === -1) return false;
@@ -256,6 +264,98 @@ async function testFastiDeleteBeatsNewerDeviceEdit() {
 
   assert.equal(device.events.length, 0, "explicit Fasti deletion should beat a concurrent native edit");
   assert.equal(useStore.getState().events.some((item) => item.id === id), false, "Fasti delete tombstone should clear after native confirmation");
+}
+
+async function testNewerEditSurvivesInFlightModifyAcknowledgement() {
+  resetStore();
+  const hooks: DeviceHooks = {};
+  const device = makeDevice([{ nativeId: "inflight-modify", title: "Original", date: today, start: "10:00", end: "11:00", modifiedAt: Date.now() }], hooks);
+  await sync();
+  const id = useStore.getState().events[0].id;
+  useStore.getState().updateEvent(id, { title: "First Fasti edit" });
+  hooks.beforeModify = () => {
+    hooks.beforeModify = undefined;
+    useStore.getState().updateEvent(id, { title: "Newer Fasti edit" });
+  };
+
+  await sync();
+  let local = useStore.getState().events.find((event) => event.id === id)!;
+  assert.equal(local.title, "Newer Fasti edit");
+  assert.equal(local.deviceDirty, true, "an old native acknowledgement must not clear a newer local revision");
+  assert.equal(device.events[0].title, "First Fasti edit", "the first native write may finish, but remains only the acknowledged baseline");
+
+  await sync();
+  local = useStore.getState().events.find((event) => event.id === id)!;
+  assert.equal(device.events[0].title, "Newer Fasti edit", "the queued newer revision should flush next");
+  assert.equal(local.deviceDirty, false);
+}
+
+async function testNewerEditSurvivesInFlightCreateAcknowledgement() {
+  resetStore();
+  const hooks: DeviceHooks = {};
+  const device = makeDevice([], hooks);
+  const id = useStore.getState().addEvent(event("create-race", { title: "Create old" }));
+  hooks.beforeCreate = () => {
+    hooks.beforeCreate = undefined;
+    useStore.getState().updateEvent(id, { title: "Create newest" });
+  };
+
+  await sync();
+  let local = useStore.getState().events.find((event) => event.id === id)!;
+  assert.equal(local.title, "Create newest");
+  assert.equal(local.deviceDirty, true, "editing during native creation should queue a follow-up write");
+  assert.equal(device.events[0].title, "Create old");
+
+  await sync();
+  local = useStore.getState().events.find((event) => event.id === id)!;
+  assert.equal(device.events[0].title, "Create newest");
+  assert.equal(local.deviceDirty, false);
+}
+
+async function testDeleteDuringInFlightCreateCleansNativeOrphan() {
+  resetStore();
+  const hooks: DeviceHooks = {};
+  const device = makeDevice([], hooks);
+  const id = useStore.getState().addEvent(event("create-delete-race", { title: "Never keep" }));
+  hooks.beforeCreate = () => {
+    hooks.beforeCreate = undefined;
+    useStore.getState().deleteEvent(id);
+  };
+
+  await sync();
+
+  assert.equal(useStore.getState().events.some((event) => event.id === id), false);
+  assert.equal(device.events.length, 0, "deleting during native creation must clean the newly-created orphan");
+  assert.equal(device.calls.deleted.length, 1);
+}
+
+async function testRestoreDuringInFlightDeleteRecreatesEvent() {
+  resetStore();
+  const hooks: DeviceHooks = {};
+  const device = makeDevice([{ nativeId: "restore-delete-race", title: "Keep me", date: today, start: "10:00", end: "11:00", modifiedAt: Date.now() }], hooks);
+  await sync();
+  const id = useStore.getState().events[0].id;
+  useStore.getState().deleteEvent(id);
+  hooks.beforeDelete = () => {
+    hooks.beforeDelete = undefined;
+    useStore.getState().updateEvent(id, {
+      title: "Restored newest",
+      cancelled: false,
+      deviceDeletePending: false,
+    });
+  };
+
+  await sync();
+  let local = useStore.getState().events.find((event) => event.id === id)!;
+  assert.ok(local, "restoring during native deletion should preserve the newer local intent");
+  assert.equal(local.deviceDirty, true);
+  assert.equal(device.events.length, 0);
+
+  await sync();
+  local = useStore.getState().events.find((event) => event.id === id)!;
+  assert.equal(device.events.length, 1, "the restored event should be recreated after deletion confirms");
+  assert.equal(device.events[0].title, "Restored newest");
+  assert.equal(local.deviceDirty, false);
 }
 
 async function testDeviceDeleteRemovesLinkedLocalEvent() {
@@ -712,6 +812,10 @@ try {
   await testDeviceDeleteBeatsPendingFastiEdit();
   await testDeviceMoveBeyondNormalWindowIsNotDeletion();
   await testFastiDeleteBeatsNewerDeviceEdit();
+  await testNewerEditSurvivesInFlightModifyAcknowledgement();
+  await testNewerEditSurvivesInFlightCreateAcknowledgement();
+  await testDeleteDuringInFlightCreateCleansNativeOrphan();
+  await testRestoreDuringInFlightDeleteRecreatesEvent();
   await testDeviceDeleteRemovesLinkedLocalEvent();
   await testAllDayCoercionAndAdoption();
   await testAllDayPushUsesExclusiveNativeEnd();

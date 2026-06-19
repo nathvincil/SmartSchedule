@@ -615,14 +615,16 @@ function isDeviceMirror(e: unknown): boolean {
  *  mean anything on the device that created them, and the flag toggling true→false every
  *  calendar sync would churn the cloud hash and trigger a needless push each run. */
 function stripDeviceLinkage(e: SchedEvent): SchedEvent {
-  if (e.extId === undefined && e.deviceSyncIds === undefined && !e.deviceDirty && !e.deviceDeletePending && e.deviceLocalEditAt === undefined && e.deviceRemoteModifiedAt === undefined) return e;
+  if (e.extId === undefined && e.deviceSyncIds === undefined && !e.deviceDirty && !e.deviceDeletePending && e.deviceLocalEditAt === undefined && e.deviceLocalRevision === undefined && e.deviceRemoteModifiedAt === undefined && e.deviceSyncBaseline === undefined) return e;
   const {
     extId: _x,
     deviceSyncIds: _d,
     deviceDirty: _dd,
     deviceDeletePending: _dp,
     deviceLocalEditAt: _localEditAt,
+    deviceLocalRevision: _localRevision,
     deviceRemoteModifiedAt: _remoteModifiedAt,
+    deviceSyncBaseline: _syncBaseline,
     ...rest
   } = e;
   return rest as SchedEvent;
@@ -650,6 +652,7 @@ function deviceDeleteTombstone(event: SchedEvent): SchedEvent {
     deviceDirty: true,
     deviceDeletePending: true,
     deviceLocalEditAt: Date.now(),
+    deviceLocalRevision: (event.deviceLocalRevision || 0) + 1,
   };
 }
 
@@ -758,7 +761,9 @@ function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
                 deviceDirty: local.deviceDirty,
                 deviceDeletePending: local.deviceDeletePending,
                 deviceLocalEditAt: local.deviceLocalEditAt,
+                deviceLocalRevision: local.deviceLocalRevision,
                 deviceRemoteModifiedAt: local.deviceRemoteModifiedAt,
+                deviceSyncBaseline: local.deviceSyncBaseline,
               }
             : e;
         });
