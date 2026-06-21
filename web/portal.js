@@ -2,15 +2,18 @@
 // No build step: loaded as a module by portal.html. Firebase web config below is
 // public by design (security is enforced server-side via verified ID tokens + the
 // PORTAL_ADMIN_EMAILS allow-list).
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js";
 import {
-  getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged, setPersistence, browserLocalPersistence,
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+  getAuth, GoogleAuthProvider, signInWithCredential, signOut, onAuthStateChanged,
+  setPersistence, browserLocalPersistence,
+} from "https://www.gstatic.com/firebasejs/12.15.0/firebase-auth.js";
 
 const API_BASE = "https://smartschedule-api-896231089376.us-central1.run.app";
+const GOOGLE_CLIENT_ID = "896231089376-kbu7qoocgfc2m2ugvb9e64oh7spdp7gh.apps.googleusercontent.com";
+const DEFAULT_AUTH_DOMAIN = "ai-studio-applet-webapp-b5618.firebaseapp.com";
 const firebaseConfig = {
   apiKey: "AIzaSyDcj3SE1KFdk_L9bkRLDcnhnuAugleGYFY",
-  authDomain: "ai-studio-applet-webapp-b5618.firebaseapp.com",
+  authDomain: DEFAULT_AUTH_DOMAIN,
   projectId: "ai-studio-applet-webapp-b5618",
   storageBucket: "ai-studio-applet-webapp-b5618.firebasestorage.app",
   messagingSenderId: "896231089376",
@@ -19,6 +22,7 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
+auth.languageCode = "en";
 setPersistence(auth, browserLocalPersistence).catch(() => {});
 
 const requestedRole = new URLSearchParams(location.search).get("role") === "admin" ? "admin" : "partner";
@@ -55,17 +59,74 @@ async function api(path, opts = {}) {
 }
 
 // ── auth ─────────────────────────────────────────────────────────────────────
-$("signin").addEventListener("click", async () => {
+function authMessage(error) {
+  if (error?.code === "auth/unauthorized-domain") {
+    return "This domain is not authorized in Firebase Auth yet. Add getfasti.com and www.getfasti.com under Authentication -> Settings -> Authorized domains.";
+  }
+  if (error?.code === "auth/account-exists-with-different-credential") {
+    return "This Google account is already linked with another sign-in method. Try that method first, then link Google from the portal.";
+  }
+  return error?.message || "Sign-in failed. Please try again.";
+}
+
+let googleIdentityPromise = null;
+function loadGoogleIdentity() {
+  if (window.google?.accounts?.id) return Promise.resolve(window.google);
+  if (googleIdentityPromise) return googleIdentityPromise;
+  googleIdentityPromise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.onload = () => window.google?.accounts?.id ? resolve(window.google) : reject(new Error("Google sign-in did not initialize."));
+    script.onerror = () => reject(new Error("Google sign-in could not be loaded. Check your connection and try again."));
+    document.head.appendChild(script);
+  });
+  return googleIdentityPromise;
+}
+
+async function finishGoogleSignIn(response) {
   $("signin-err").textContent = "";
   try {
-    await signInWithPopup(auth, new GoogleAuthProvider());
+    if (!response?.credential) throw new Error("Google did not return a sign-in credential.");
+    const credential = GoogleAuthProvider.credential(response.credential);
+    await signInWithCredential(auth, credential);
   } catch (e) {
-    $("signin-err").textContent = e?.code === "auth/unauthorized-domain"
-      ? "This domain isn't authorized in Firebase Auth. Add it under Authentication → Settings → Authorized domains."
-      : (e?.message || "Sign-in failed.");
+    $("signin-err").textContent = authMessage(e);
+    show("signin");
   }
-});
+}
+
+async function renderGoogleButton() {
+  $("signin-err").textContent = "";
+  try {
+    const google = await loadGoogleIdentity();
+    $("google-signin").innerHTML = "";
+    google.accounts.id.initialize({
+      client_id: GOOGLE_CLIENT_ID,
+      callback: finishGoogleSignIn,
+      auto_select: false,
+      cancel_on_tap_outside: true,
+    });
+    google.accounts.id.renderButton($("google-signin"), {
+      type: "standard",
+      theme: "filled_black",
+      size: "large",
+      text: "signin_with",
+      shape: "pill",
+      logo_alignment: "left",
+      width: 260,
+    });
+    hide("signin");
+  } catch (e) {
+    $("signin-err").textContent = authMessage(e);
+    show("signin");
+  }
+}
+
+$("signin").addEventListener("click", renderGoogleButton);
 $("signout").addEventListener("click", () => signOut(auth));
+renderGoogleButton();
 
 onAuthStateChanged(auth, async (user) => {
   if (!user) {
@@ -95,7 +156,7 @@ onAuthStateChanged(auth, async (user) => {
 // ── dashboard shell + tabs ─────────────────────────────────────────────────────
 function renderDashboard() {
   const tabs = [{ id: "overview", label: "Overview" }];
-  if (session.isAdmin) tabs.push({ id: "partners", label: "Partners" }, { id: "feedback", label: "Feedback" });
+  if (session.isAdmin && requestedRole === "admin") tabs.push({ id: "partners", label: "Partners" }, { id: "feedback", label: "Feedback" });
   $("tabs").innerHTML = tabs.map((t, i) => `<div class="tab${i === 0 ? " active" : ""}" data-tab="${t.id}">${t.label}</div>`).join("");
   $("tabs").querySelectorAll(".tab").forEach((el) => el.addEventListener("click", () => switchTab(el.dataset.tab)));
   showView("view-dash");
