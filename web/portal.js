@@ -21,6 +21,14 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 setPersistence(auth, browserLocalPersistence).catch(() => {});
 
+const requestedRole = new URLSearchParams(location.search).get("role") === "admin" ? "admin" : "partner";
+document.title = requestedRole === "admin" ? "Fasti Admin Dashboard" : "Fasti Partner Dashboard";
+document.getElementById(`role-${requestedRole}`)?.classList.add("active");
+document.getElementById("portal-title").textContent = requestedRole === "admin" ? "Admin dashboard" : "Partner dashboard";
+document.getElementById("portal-subtitle").textContent = requestedRole === "admin"
+  ? "Manage partners, review channel performance, and turn customer feedback into clear priorities."
+  : "View referrals, conversions, commission tier, earnings, payouts, and partner assets.";
+
 // ── tiny DOM helpers ──────────────────────────────────────────────────────────
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));

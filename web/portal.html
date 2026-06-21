@@ -49,6 +49,9 @@
     .feedback-item { border-bottom: 1px solid var(--card-border); padding: 12px 0; }
     .feedback-item .meta { color: var(--text-dim); font-size: 11.5px; margin-top: 4px; }
     .err { color: var(--bad); font-size: 13px; }
+    .role-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: min(100%, 360px); padding: 6px; border-radius: 16px; background: var(--bg-soft); border: 1px solid var(--card-border); }
+    .role-link { padding: 10px 14px; border-radius: 11px; color: var(--text-dim); text-decoration: none; font-size: 13px; font-weight: 700; }
+    .role-link.active { color: #fff; background: var(--grad); }
     .hidden { display: none !important; }
     .spinner { width: 18px; height: 18px; border: 2px solid var(--card-border); border-top-color: var(--accent-soft); border-radius: 50%; animation: spin .8s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
@@ -68,10 +71,15 @@
     <!-- Signed out -->
     <div id="view-signin" class="center hidden">
       <div class="hero-badge">🔐</div>
-      <h1>Partner &amp; admin portal</h1>
-      <p class="muted" style="max-width:30rem">Sign in with the Google account linked to your Fasti partner or admin access.</p>
+      <div class="role-switch" aria-label="Portal type">
+        <a id="role-partner" class="role-link" href="/portal?role=partner">Partner dashboard</a>
+        <a id="role-admin" class="role-link" href="/portal?role=admin">Admin dashboard</a>
+      </div>
+      <h1 id="portal-title">Partner dashboard</h1>
+      <p id="portal-subtitle" class="muted" style="max-width:30rem">View referrals, conversions, commission tier, earnings, payouts, and partner assets.</p>
       <button id="signin" class="btn">Sign in with Google</button>
       <p id="signin-err" class="err"></p>
+      <a href="/creators.html" class="muted" style="font-size:13px">Not a partner yet? Learn about the program</a>
     </div>
 
     <!-- Loading -->
