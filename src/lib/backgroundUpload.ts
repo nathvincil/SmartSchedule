@@ -29,6 +29,22 @@ function nativeAvailable() {
 }
 
 async function fileBase64(file: File): Promise<string> {
+  // Let the WebView's native FileReader perform the encode when available. The
+  // previous JS byte loop was noticeably slow and memory-heavy for PDFs/photos.
+  if (typeof FileReader !== "undefined") {
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("file read failed"));
+        reader.onerror = () => reject(reader.error || new Error("file read failed"));
+        reader.readAsDataURL(file);
+      });
+      const comma = dataUrl.indexOf(",");
+      if (comma >= 0) return dataUrl.slice(comma + 1);
+    } catch {
+      // Fall through to the portable byte encoder.
+    }
+  }
   const bytes = new Uint8Array(await file.arrayBuffer());
   const chunkSize = 32 * 1024;
   let binary = "";

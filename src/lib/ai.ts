@@ -1,6 +1,7 @@
 import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers, CalendarSyncPrefs } from "./types";
 import { API_BASE, fetchWithTimeout } from "./apiBase";
 import { getNativeBackgroundUpload, NATIVE_UPLOAD_PREFIX, startNativeBackgroundUpload } from "./backgroundUpload";
+import { compressImageForUpload } from "./imageCompress";
 
 const VALID_CATS = new Set<Category>(["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"]);
 
@@ -270,9 +271,20 @@ async function currentAuthHeader(): Promise<Record<string, string>> {
   }
 }
 
+async function currentRevenueCatHeader(): Promise<Record<string, string>> {
+  try {
+    const { currentRevenueCatAppUserID } = await import("./billing");
+    const appUserID = await currentRevenueCatAppUserID();
+    return appUserID ? { "X-SS-RevenueCat-User": appUserID } : {};
+  } catch {
+    return {};
+  }
+}
+
 /** Async version for server routes that can use Firebase claims for trusted entitlements. */
 export async function apiHeadersAsync(extra?: Record<string, string>): Promise<Record<string, string>> {
-  return { ...apiHeaders(extra), ...(await currentAuthHeader()) };
+  const [authHeader, revenueCatHeader] = await Promise.all([currentAuthHeader(), currentRevenueCatHeader()]);
+  return { ...apiHeaders(extra), ...revenueCatHeader, ...authHeader };
 }
 
 async function responseError(res: Response, label: string): Promise<ApiError> {
@@ -293,17 +305,6 @@ async function postJSON<T>(path: string, body: unknown): Promise<T> {
   }, 60_000); // AI/planner calls can be slow, but must never hang forever
   if (!res.ok) throw await responseError(res, path);
   return res.json() as Promise<T>;
-}
-
-/** Reset this device's server-side upload quota (after "delete all data"). Server caps it to 2/month. */
-export async function resetUploadQuota(): Promise<{ ok: boolean; remaining?: number }> {
-  try {
-    const res = await fetchWithTimeout(`${API_BASE}/api/quota/reset`, { method: "POST", headers: await apiHeadersAsync() }, 10_000);
-    if (!res.ok) return { ok: false };
-    return (await res.json()) as { ok: boolean; remaining?: number };
-  } catch {
-    return { ok: false };
-  }
 }
 
 export interface ExtractResult { events: ExtractedEvent[]; scheduleCount: number }
@@ -335,8 +336,8 @@ const toExtractJob = (data: any): ExtractJob => ({
 // network drop or the OS idle-timing the socket surfaced as "error while
 // uploading"). We give each attempt a generous timeout and transparently retry
 // transient failures (network errors / 5xx) so one blip doesn't kill the import.
-const EXTRACT_TIMEOUT_MS = 150_000;
-const EXTRACT_RETRIES = 2;
+const EXTRACT_TIMEOUT_MS = 90_000;
+const EXTRACT_RETRIES = 1;
 
 /** True for failures worth retrying: network/abort errors, or 5xx server errors.
  *  Never retried: 4xx (quota, bad request) — a retry would just fail the same way. */
@@ -372,9 +373,10 @@ async function postExtract(build: () => FormData): Promise<ExtractResult> {
 }
 
 export async function extractFromFile(file: File, today: string, opts?: { mode?: "schedule" | "syllabus" }): Promise<ExtractResult> {
+  const upload = await compressImageForUpload(file);
   return postExtract(() => {
     const fd = new FormData();
-    fd.append("file", file);
+    fd.append("file", upload);
     fd.append("today", today);
     if (opts?.mode) fd.append("mode", opts.mode);
     return fd;
@@ -405,9 +407,12 @@ async function startExtractJob(clientJobKey: string, build: () => FormData): Pro
 
 export async function startExtractJobFromFile(file: File, today: string, opts?: { mode?: "schedule" | "syllabus"; clientJobKey?: string }): Promise<ExtractJob> {
   const clientJobKey = opts?.clientJobKey || crypto.randomUUID();
+  // Downscale photos before they hit the wire (covers both the native background
+  // upload and the web fallback below, since both consume this File).
+  const upload = await compressImageForUpload(file);
   const nativeStarted = await startNativeBackgroundUpload({
     key: clientJobKey,
-    file,
+    file: upload,
     today,
     mode: opts?.mode,
     headers: await apiHeadersAsync(),
@@ -415,7 +420,7 @@ export async function startExtractJobFromFile(file: File, today: string, opts?: 
   if (nativeStarted) return { id: `${NATIVE_UPLOAD_PREFIX}${clientJobKey}`, status: "processing", createdAt: Date.now(), updatedAt: Date.now() };
   return startExtractJob(clientJobKey, () => {
     const fd = new FormData();
-    fd.append("file", file);
+    fd.append("file", upload);
     fd.append("today", today);
     if (opts?.mode) fd.append("mode", opts.mode);
     return fd;
@@ -436,7 +441,16 @@ export async function getExtractJob(id: string): Promise<ExtractJob> {
   if (id.startsWith(NATIVE_UPLOAD_PREFIX)) {
     const upload = await getNativeBackgroundUpload(id);
     if (upload.status === "processing" || upload.status === "missing") return { id, status: "processing", updatedAt: upload.updatedAt };
-    if (upload.status === "error") return { id, status: "error", error: upload.error || "upload failed", updatedAt: upload.updatedAt };
+    if (upload.status === "error") {
+      let message = upload.error || "upload failed";
+      try {
+        const payload = JSON.parse(message);
+        message = payload?.error === "quota_exceeded" ? "quota_exceeded" : payload?.message || payload?.error || message;
+      } catch {
+        /* native/network error text */
+      }
+      return { id, status: "error", error: message, updatedAt: upload.updatedAt };
+    }
     let accepted: any;
     try {
       accepted = JSON.parse(upload.response || "{}");

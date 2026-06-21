@@ -1,10 +1,79 @@
 import type { Category, ExtractedEvent, Recurrence } from "./types";
+import dayjs from "dayjs";
 
 export type ImportKind = "schedule" | "syllabus";
 export type ImportVariation = "a" | "b" | "c";
 
 export function defaultImportRecurrence(category: Category, kind: ImportKind): Recurrence {
   return category === "school" && kind === "schedule" ? "weekly" : "none";
+}
+
+export function defaultImportPeriod(startDate = dayjs().format("YYYY-MM-DD")) {
+  return {
+    startDate,
+    endDate: dayjs(startDate).add(4, "month").format("YYYY-MM-DD"),
+    indefinite: false,
+  };
+}
+
+function validDate(value?: string): value is string {
+  return !!value && /^\d{4}-\d{2}-\d{2}$/.test(value) && dayjs(value).isValid() && dayjs(value).format("YYYY-MM-DD") === value;
+}
+
+/** Anchor an extracted recurring item inside the selected schedule period while preserving
+ * its weekday/day-of-month. Rotation offsets are applied to the period start, so B/C
+ * schedules keep their phase instead of collapsing onto A. */
+export function alignImportDateToPeriod(
+  sourceDate: string,
+  recurrence: Recurrence,
+  startDate?: string,
+  offsetDays = 0,
+): string {
+  if (recurrence === "none" || !validDate(sourceDate) || !validDate(startDate)) return sourceDate;
+  const source = dayjs(sourceDate);
+  const start = dayjs(startDate).add(Math.max(0, offsetDays), "day");
+  if (recurrence === "daily") return start.format("YYYY-MM-DD");
+  if (recurrence === "weekly" || recurrence === "biweekly") {
+    const weekdayOffset = (source.day() - start.day() + 7) % 7;
+    return start.add(weekdayOffset, "day").format("YYYY-MM-DD");
+  }
+  if (recurrence === "monthly") {
+    let candidate = start.date(Math.min(source.date(), start.daysInMonth()));
+    if (candidate.isBefore(start, "day")) {
+      const next = start.add(1, "month");
+      candidate = next.date(Math.min(source.date(), next.daysInMonth()));
+    }
+    return candidate.format("YYYY-MM-DD");
+  }
+  let candidate = start.month(source.month()).date(1);
+  candidate = candidate.date(Math.min(source.date(), candidate.daysInMonth()));
+  if (candidate.isBefore(start, "day")) {
+    candidate = candidate.add(1, "year").month(source.month()).date(1);
+    candidate = candidate.date(Math.min(source.date(), candidate.daysInMonth()));
+  }
+  return candidate.format("YYYY-MM-DD");
+}
+
+export function importRecurrenceEnd(
+  input: Pick<BackgroundImportInput, "category" | "recurrence" | "endDate" | "indefinite">,
+  eventDate: string,
+): string | undefined {
+  if (!input.recurrence || input.recurrence === "none" || input.indefinite) return undefined;
+  if (validDate(input.endDate)) return input.endDate;
+  // Backward compatibility for imports created before schedule periods were persisted.
+  if (input.category !== "school") return undefined;
+  const date = dayjs(eventDate);
+  const month = date.month();
+  const endMonth = month <= 3 ? 3 : month <= 7 ? 7 : 11;
+  return date.month(endMonth).endOf("month").format("YYYY-MM-DD");
+}
+
+export function importPeriodError(input: Pick<BackgroundImportInput, "recurrence" | "startDate" | "endDate" | "indefinite">): "start" | "end" | "order" | null {
+  if (input.recurrence === "none") return null;
+  if (!validDate(input.startDate)) return "start";
+  if (input.indefinite) return null;
+  if (!validDate(input.endDate)) return "end";
+  return dayjs(input.endDate).isBefore(dayjs(input.startDate), "day") ? "order" : null;
 }
 
 export interface BackgroundImportInput {

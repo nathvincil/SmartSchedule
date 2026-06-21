@@ -112,6 +112,16 @@ async function main() {
     errors.push("`VITE_REVENUECAT_ANDROID_KEY` must be a real Android public SDK key (`goog_...`).");
   }
 
+  const revenueCatSecret = envValue(env, "REVENUECAT_SECRET_API_KEY");
+  if ((checkIos || checkAndroid) && !revenueCatSecret) {
+    warnings.push("`REVENUECAT_SECRET_API_KEY` is unset; paid users need Firebase entitlement claims or they will receive the secure Free API quota.");
+  } else if (/^(appl_|goog_|test_)/.test(revenueCatSecret)) {
+    errors.push("`REVENUECAT_SECRET_API_KEY` must be a server secret key, not a public RevenueCat SDK key.");
+  }
+  if ((checkIos || checkAndroid) && !envValue(env, "REVENUECAT_WEBHOOK_SECRET")) {
+    warnings.push("`REVENUECAT_WEBHOOK_SECRET` is unset; partner revenue-share dashboards will not update from RevenueCat webhooks until configured.");
+  }
+
   const appKey = envValue(env, "APP_API_KEY");
   const viteAppKey = envValue(env, "VITE_APP_API_KEY");
   if (!appKey || !viteAppKey) {
@@ -127,6 +137,9 @@ async function main() {
   }
   if (isEnabled(envValue(env, "TRUST_CLIENT_INSTALL_ID"))) {
     errors.push("`TRUST_CLIENT_INSTALL_ID` is enabled; production quota enforcement must not trust client-controlled install ids.");
+  }
+  if (isEnabled(envValue(env, "ALLOW_IN_MEMORY_QUOTA_FALLBACK"))) {
+    errors.push("`ALLOW_IN_MEMORY_QUOTA_FALLBACK` is enabled; production quotas must fail closed without durable Firestore counters.");
   }
   const nativeApiBase = envValue(env, "VITE_API_BASE");
   if ((checkIos || checkAndroid) && (!nativeApiBase || !nativeApiBase.startsWith("https://"))) {

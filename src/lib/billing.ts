@@ -53,6 +53,10 @@ export interface StoreEntitlement {
   renewsAt?: number | null;
   productIdentifier?: string | null;
   willRenew?: boolean | null;
+  // True when a "free" reading came from a missing/lagging customerInfo (e.g. the
+  // listener fired before RevenueCat finished syncing on resume) rather than a real
+  // free account. The store must NOT downgrade a subscriber on a transient read.
+  transientEmpty?: boolean;
 }
 
 export interface StorePlanPrice {
@@ -225,11 +229,16 @@ function storeEntitlementFromCustomerInfo(ci: any): StoreEntitlement {
   const ent = activeEntitlementFromCustomerInfo(ci);
   const expires = ent.info?.expirationDate || ent.info?.expirationDateMillis || ent.info?.expiresDate;
   const renewsAt = typeof expires === "number" ? expires : expires ? Date.parse(expires) : null;
+  // A "free" tier with no readable customerInfo (null/undefined, or no entitlements
+  // object at all) is almost always a transient/lagging read, not a real free account.
+  // A genuine free user has a present customerInfo with an empty entitlements.active.
+  const transientEmpty = ent.tier === "free" && (!ci || !ci.entitlements);
   return {
     tier: ent.tier,
     renewsAt: Number.isFinite(renewsAt) ? renewsAt : null,
     productIdentifier: ent.info?.productIdentifier || ent.info?.productId || null,
     willRenew: typeof ent.info?.willRenew === "boolean" ? ent.info.willRenew : null,
+    transientEmpty,
   };
 }
 
@@ -242,6 +251,7 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
 }
 
 let _configured = false;
+let _appUserIdCache: { value: string; expiresAt: number } | null = null;
 // Returns the Purchases plugin wrapped in a PLAIN object. Returning the Capacitor
 // plugin proxy directly from an async fn makes JS treat it as a thenable and call
 // `.then()` on it → "Purchases.then() is not implemented on ios". The wrapper avoids that.
@@ -357,19 +367,37 @@ export async function syncRevenueCatIdentity(appUserID?: string | null): Promise
   const Purchases = (await rc())?.Purchases;
   if (!Purchases) return;
   const nextId = appUserID?.trim() || null;
+  // Firebase restores its persisted session asynchronously. During that short
+  // window currentUser/onAuthStateChanged can be null even though the same user
+  // will be restored a moment later. Logging RevenueCat out here creates a new
+  // anonymous customer and makes the paid entitlement appear to disappear.
+  // Keep the current store identity unless we have a concrete user to log in.
+  if (!nextId) return;
   try {
     const currentId = (await withTimeout<{ appUserID: string }>(Purchases.getAppUserID(), 8000, "getAppUserID"))?.appUserID || null;
-    if (nextId) {
-      if (currentId !== nextId) {
-        await withTimeout(Purchases.logIn({ appUserID: nextId }), 12000, "logIn");
-      }
-      return;
+    if (currentId !== nextId) {
+      await withTimeout(Purchases.logIn({ appUserID: nextId }), 12000, "logIn");
     }
-    if (currentId && !isAnonymousAppUserID(currentId)) {
-      await withTimeout(Purchases.logOut(), 12000, "logOut");
-    }
+    _appUserIdCache = { value: nextId, expiresAt: Date.now() + 5 * 60_000 };
   } catch (e: any) {
     console.warn("[billing] identity sync failed:", e?.message || e);
+  }
+}
+
+/** RevenueCat's current customer id for server-side entitlement verification.
+ * Anonymous ids are random bearer identifiers; signed-in ids are additionally
+ * bound to the Firebase token by the server. */
+export async function currentRevenueCatAppUserID(): Promise<string | null> {
+  if (_appUserIdCache && _appUserIdCache.expiresAt > Date.now()) return _appUserIdCache.value;
+  const Purchases = (await rc())?.Purchases;
+  if (!Purchases) return null;
+  try {
+    const value = (await withTimeout<{ appUserID: string }>(Purchases.getAppUserID(), 5000, "getAppUserID"))?.appUserID?.trim();
+    if (!value) return null;
+    _appUserIdCache = { value, expiresAt: Date.now() + 5 * 60_000 };
+    return value;
+  } catch {
+    return null;
   }
 }
 

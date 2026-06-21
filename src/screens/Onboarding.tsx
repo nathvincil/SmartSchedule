@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import dayjs from "dayjs";
 import { Activity, AlertCircle, Bell, BellRing, Briefcase, CalendarDays, Check, CheckCircle2, Clipboard, Clock, Cloud, CloudSun, ExternalLink, FileCheck2, FileText, GraduationCap, ListChecks, MapPinned, Navigation, Route, ScanLine, ShieldCheck, Upload, WalletCards } from "lucide-react";
 import { useStore } from "../lib/store";
 import { LIFE_AREAS } from "../lib/theme";
 import type { Category, Persona, Recurrence, UserProfile } from "../lib/types";
-import type { BackgroundImportInput, ImportKind, ImportVariation } from "../lib/importJob";
+import { defaultImportPeriod, type BackgroundImportInput, type ImportKind, type ImportVariation } from "../lib/importJob";
 import { filterDuplicateMeetings } from "../lib/courseSync";
 import { sanitizeEventDraft } from "../lib/eventSanitize";
 import { haptics } from "../lib/haptics";
@@ -16,6 +16,7 @@ import Paywall from "../components/Paywall";
 import { firebaseReady } from "../lib/firebase";
 import { pullCloudState, signInWithApple, signInWithGoogle } from "../lib/cloudSync";
 import { checkPermission, requestPermission, type PermKey, type PermState } from "../lib/permissions";
+import { detectRegionFromLocation, defaultRegionFromLocale, regionLabel, type RegionDetectionSource } from "../lib/region";
 
 // Named step indices — a calm Apple-style arc. The import is placed EARLY (right after
 // the first two value beats) on purpose: the read runs in the background while the user
@@ -124,12 +125,6 @@ const LOADING_FACTS = [
   "Shift imports can power pay forecasts and overload warnings later.",
 ];
 
-const REGION_OPTIONS = [
-  { value: "", label: "None" },
-  { value: "US", label: "United States" },
-  { value: "CA", label: "Canada" },
-] as const;
-
 type FeatureRecommendation = {
   key: string;
   title: string;
@@ -200,15 +195,6 @@ function recommendedFeatures(role: Persona, challenge: Challenge, areas: Categor
   return pool.sort((a, b) => b.score - a.score).slice(0, 5);
 }
 
-function defaultRegion(): string {
-  try {
-    const region = Intl.DateTimeFormat().resolvedOptions().locale.split("-")[1];
-    return region === "US" || region === "CA" ? region : "";
-  } catch {
-    return "";
-  }
-}
-
 type Challenge = (typeof CHALLENGES)[number]["key"];
 type ImportChoice = (typeof IMPORT_OPTIONS)[number]["key"];
 type OnboardingImportInput = (
@@ -246,7 +232,38 @@ export default function Onboarding({
   const [factIndex, setFactIndex] = useState(0);
   const [name, setName] = useState("");
   const [birthday, setBirthday] = useState("");
-  const [region, setRegion] = useState(defaultRegion);
+  // Region starts from an instant locale guess, then upgrades to a precise value
+  // from geolocation once permission is available.
+  const [region, setRegion] = useState(() => defaultRegionFromLocale());
+  const [regionSource, setRegionSource] = useState<RegionDetectionSource | "detecting">("detecting");
+  const refreshRegion = useCallback(async (requestPermission = false) => {
+    setRegionSource("detecting");
+    try {
+      const res = await detectRegionFromLocation({ requestPermission });
+      setRegion(res.region);
+      setRegionSource(res.source);
+    } catch {
+      const fallback = defaultRegionFromLocale();
+      setRegion(fallback);
+      setRegionSource(fallback ? "locale" : "none");
+    }
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await detectRegionFromLocation();
+        if (cancelled) return;
+        setRegion(res.region);
+        setRegionSource(res.source);
+      } catch {
+        if (!cancelled) setRegionSource(defaultRegionFromLocale() ? "locale" : "none");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [trialOpen, setTrialOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [authBusy, setAuthBusy] = useState<null | "apple" | "google">(null);
@@ -314,14 +331,18 @@ export default function Onboarding({
     if (jobStatus === "error") haptics.error();
   }, [jobStatus]);
 
-  const importMeta = () => ({
-    label: selectedImport?.label || "First import",
-    category: (selectedImport?.category || "other") as Category,
-    recurrence: (selectedImport?.recurrence || "none") as Recurrence,
-    kind: (selectedImport?.kind || "schedule") as ImportKind,
-    variation: "a" as ImportVariation,
-    reminderLeadMinutes: selectedImport?.kind === "syllabus" ? 1440 : null,
-  });
+  const importMeta = () => {
+    const recurrence = (selectedImport?.recurrence || "none") as Recurrence;
+    return {
+      label: selectedImport?.label || "First import",
+      category: (selectedImport?.category || "other") as Category,
+      recurrence,
+      ...(recurrence !== "none" ? defaultImportPeriod() : {}),
+      kind: (selectedImport?.kind || "schedule") as ImportKind,
+      variation: "a" as ImportVariation,
+      reminderLeadMinutes: selectedImport?.kind === "syllabus" ? 1440 : null,
+    };
+  };
 
   const startImport = async (input: { source: "file"; file: File } | { source: "text"; text: string }) => {
     if (startingImport || !selectedImport) {
@@ -663,7 +684,7 @@ export default function Onboarding({
                   style={{ background: "var(--card)", border: "1px solid var(--card-border)", color: birthday ? "var(--text)" : "var(--text-dim)" }}
                 />
               </div>
-              <RegionSelector value={region} onChange={setRegion} />
+              <RegionSelector value={region} source={regionSource} onDetect={() => void refreshRegion(true)} />
             </div>
           </Step>
         )}
@@ -754,6 +775,7 @@ export default function Onboarding({
           <Step key="permission">
             <PermissionsStep
               onNotificationsGranted={() => setNotifPrefs({ enabled: true, eventReminders: true, dailyCheckin: true, morningSummary: true })}
+              onLocationGranted={() => void refreshRegion(false)}
               onDone={() => { haptics.impact("light"); setStep(STEP.ready); }}
               importing={firstImportJob?.status === "uploading"}
             />
@@ -939,27 +961,32 @@ function AuthSheet({
   );
 }
 
-function RegionSelector({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+function RegionSelector({ value, source, onDetect }: { value: string; source: RegionDetectionSource | "detecting"; onDetect: () => void }) {
+  const detectedLabel = value ? regionLabel(value) : "";
+  const status =
+    source === "detecting"
+      ? { text: "Detecting your region…", spin: true }
+      : source === "location"
+        ? { text: detectedLabel ? `Detected from your location · ${detectedLabel}` : "Detected from your location", spin: false }
+        : source === "locale"
+          ? { text: detectedLabel ? `From your device language · ${detectedLabel}` : "From your device language", spin: false }
+          : null;
   return (
     <div>
       <span className="block text-[12px] font-bold mb-2" style={{ color: "var(--text-dim)" }}>Region</span>
-      <div className="grid grid-cols-3 gap-2 p-1 rounded-2xl" style={{ background: "var(--fill)" }}>
-        {REGION_OPTIONS.map((option) => {
-          const active = value === option.value;
-          return (
-            <Tap
-              key={option.value || "none"}
-              haptic="selection"
-              onClick={() => onChange(option.value)}
-              ariaPressed={active}
-              className="relative min-h-[44px] rounded-xl px-2 text-[12.5px] font-bold"
-            >
-              {active && <motion.div layoutId="onboard-region-pill" className="absolute inset-0 rounded-xl" style={{ background: "var(--grad)" }} transition={spring} />}
-              <span className="relative z-10" style={{ color: active ? "#fff" : "var(--text-dim)" }}>{option.label}</span>
-            </Tap>
-          );
-        })}
+      <div className="min-h-[50px] rounded-2xl px-4 flex items-center gap-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+        <MapPinned size={18} color="var(--accent-soft)" />
+        <span className="flex-1 min-w-0 text-[14px] font-bold truncate">{detectedLabel || "Not detected"}</span>
+        <Tap haptic="selection" onClick={onDetect} disabled={source === "detecting"} className="shrink-0 min-h-[34px] px-3 rounded-xl text-[12px] font-bold disabled:opacity-50" style={{ background: "var(--card)" }}>
+          {source === "detecting" ? <Spinner size={12} /> : "Detect"}
+        </Tap>
       </div>
+      {status && (
+        <div className="flex items-center gap-1.5 mt-2 text-[11.5px] font-semibold" style={{ color: "var(--text-dim)" }}>
+          {status.spin ? <Spinner size={12} /> : <MapPinned size={13} />}
+          <span>{status.text}</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -1396,10 +1423,12 @@ const PERMISSION_ITEMS: { key: PermKey; icon: typeof Bell; title: string; sub: s
 
 function PermissionsStep({
   onNotificationsGranted,
+  onLocationGranted,
   onDone,
   importing,
 }: {
   onNotificationsGranted: () => void;
+  onLocationGranted: () => void;
   onDone: () => void;
   importing?: boolean;
 }) {
@@ -1420,6 +1449,7 @@ function PermissionsStep({
       const s = await requestPermission(key);
       setStates((p) => ({ ...p, [key]: s }));
       if (key === "notifications" && s === "granted") onNotificationsGranted();
+      if (key === "location" && s === "granted") onLocationGranted();
       s === "granted" ? haptics.success() : haptics.warning();
     } finally {
       setBusy(null);
@@ -1436,6 +1466,7 @@ function PermissionsStep({
         const s = await requestPermission(item.key);
         setStates((p) => ({ ...p, [item.key]: s }));
         if (item.key === "notifications" && s === "granted") onNotificationsGranted();
+        if (item.key === "location" && s === "granted") onLocationGranted();
       }
       haptics.success();
     } finally {

@@ -186,7 +186,9 @@ final class BackgroundUploadCoordinator: NSObject, URLSessionDataDelegate {
         if error == nil, (200..<300).contains(status), let response = String(data: body, encoding: .utf8) {
             save(["status": "done", "response": response, "updatedAt": Date().timeIntervalSince1970 * 1000], for: key)
         } else {
-            save(["status": "error", "error": error?.localizedDescription ?? "Upload failed (\(status))", "updatedAt": Date().timeIntervalSince1970 * 1000], for: key)
+            let responseError = String(data: body, encoding: .utf8)
+            let message = error?.localizedDescription ?? ((responseError?.isEmpty == false) ? responseError! : "Upload failed (\(status))")
+            save(["status": "error", "error": message, "updatedAt": Date().timeIntervalSince1970 * 1000], for: key)
         }
         if let uploadTask = task as? URLSessionUploadTask, let original = uploadTask.originalRequest?.httpBodyStream {
             original.close()

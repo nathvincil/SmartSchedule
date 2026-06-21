@@ -31,8 +31,15 @@ export function defaultRegionFromLocale(): string {
   }
 }
 
-export async function detectRegionFromLocation(): Promise<RegionDetectionResult> {
-  const point = await getCurrentLocation();
+export async function detectRegionFromLocation(opts: { requestPermission?: boolean } = {}): Promise<RegionDetectionResult> {
+  const point = await getCurrentLocation({
+    allowCached: true,
+    cacheMaxAgeMs: 24 * 60 * 60 * 1000,
+    highAccuracy: false,
+    timeoutMs: 10_000,
+    maximumAgeMs: 10 * 60_000,
+    requestPermission: opts.requestPermission,
+  });
   if (point) {
     const countryCode = await reverseGeocodeRegion(point);
     const region = normalizeRegion(countryCode);

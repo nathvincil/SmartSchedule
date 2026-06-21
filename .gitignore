@@ -1,6 +1,7 @@
 node_modules
 dist
 dist-server
+build/
 .env
 .env.production
 .secrets/
@@ -23,6 +24,8 @@ android/keystore.properties
 dev.log
 test-*.js
 find_setState_loop*.cjs
+android/app/src/main/res/xml/config 2.xml
+ios/App/App/config 2.xml
 
 # Generated marketing images (reproduce with marketing/capture.sh)
 marketing/out/

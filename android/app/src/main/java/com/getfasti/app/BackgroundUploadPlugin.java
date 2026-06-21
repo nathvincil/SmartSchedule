@@ -154,7 +154,7 @@ public class BackgroundUploadPlugin extends Plugin {
                     return Result.success();
                 }
                 if ((status == 408 || status >= 500) && getRunAttemptCount() < 5) return Result.retry();
-                store(key, "error", null, "Upload failed (" + status + ")");
+                store(key, "error", null, responseText.isEmpty() ? "Upload failed (" + status + ")" : responseText);
                 body.delete();
                 return Result.failure();
             } catch (Exception error) {

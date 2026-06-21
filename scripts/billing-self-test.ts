@@ -92,7 +92,31 @@ useStore.getState().applyStoreEntitlement({
 useStore.getState().applyStoreEntitlement({ tier: "free" });
 assert.equal(useStore.getState().tier, "free", "free read clears a cancelled (lapsing) subscription");
 
+// Regression: a TRANSIENT empty read (no readable customerInfo — the RC listener fired
+// on resume before sync finished) must never touch state, even for a cancelled sub. This
+// is the "tester loses their plan after a few minutes/hours out of the app" bug.
+reset();
+useStore.getState().applyStoreEntitlement({ tier: "pro", productIdentifier: "fasti_pro_monthly", renewsAt: future, willRenew: true });
+useStore.getState().applyStoreEntitlement({ tier: "free", transientEmpty: true });
+assert.equal(useStore.getState().tier, "pro", "a transient empty read must not downgrade an active sub on resume");
+useStore.getState().applyStoreEntitlement({ tier: "pro", productIdentifier: "fasti_pro_monthly", renewsAt: future, willRenew: false });
+assert.equal(useStore.getState().subscription?.status, "cancelled", "sub is cancelled but in-period");
+useStore.getState().applyStoreEntitlement({ tier: "free", transientEmpty: true });
+assert.equal(useStore.getState().tier, "pro", "a transient empty read must not clear a cancelled-but-unexpired sub either");
+assert.equal(useStore.getState().subscription?.status, "cancelled", "the cancelled sub survives a transient read");
+
+// A stale local renewsAt must not revoke an actively renewing store plan while the
+// app was suspended/offline. RevenueCat's next explicit entitlement is authoritative.
+reset();
+useStore.getState().applyStoreEntitlement({ tier: "plus", productIdentifier: "fasti_plus_monthly", renewsAt: future, willRenew: true });
+useStore.setState((state) => ({ subscription: state.subscription ? { ...state.subscription, renewsAt: Date.now() - 1 } : null }));
+useStore.getState().reconcileBilling();
+assert.equal(useStore.getState().tier, "plus", "active store subscription survives a stale local renewal date");
+useStore.getState().applyStoreEntitlement({ tier: "free" });
+assert.equal(useStore.getState().tier, "free", "an explicit store free read revokes an expired local entitlement");
+
 // Lifecycle: upgrade → cancel keeps access until period end → re-subscribe reactivates.
+reset();
 useStore.getState().subscribe("plus", "monthly");
 assert.equal(useStore.getState().tier, "plus", "subscribe activates the plan");
 useStore.getState().subscribe("pro", "yearly");

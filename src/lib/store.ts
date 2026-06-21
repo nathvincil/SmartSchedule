@@ -913,13 +913,18 @@ export const useStore = create<State>()(
                 s.subscription?.source === "debug" || s.subscription?.source === "promo" ? s.subscription : null;
               return { tier: "pro", subscription, ...tierStatePatch("pro", s) };
             }
-            // An empty "free" reading must NOT revoke an ACTIVE subscription. Store reads
-            // come back empty transiently (customerInfo lag right after purchase) or when
-            // the RC entitlement isn't perfectly attached in the dashboard — downgrading
-            // on that yanks access from a paying user (the reported bug). Keep an active,
-            // unexpired sub; real expiry is driven by renewsAt in reconcileBilling. A
-            // *cancelled* sub, by contrast, is cleared by an explicit free read (the user
-            // let it lapse / a restore found nothing).
+            // A "free" reading that came from a missing/lagging customerInfo (the listener
+            // fired on resume before RevenueCat finished syncing, or no entitlements object
+            // was present at all) is NOT a signal that the user is free — it's noise. Never
+            // touch state on a transient read; the real entitlement arrives a moment later
+            // and expiry is owned by renewsAt in reconcileBilling. This is the core cause of
+            // testers losing their plan after a few minutes/hours out of the app.
+            if (entitlement.transientEmpty) return s;
+            // An *explicit* free read (customerInfo present, no active entitlements) must
+            // still NOT revoke an ACTIVE, unexpired subscription — that's the lingering
+            // customerInfo-lag bug. A *cancelled* sub, by contrast, is intentionally cleared
+            // by an explicit free read (the user let it lapse / a restore found nothing);
+            // its in-period access is owned by reconcileBilling via renewsAt.
             const localActive =
               !!s.subscription &&
               s.subscription.status === "active" &&
@@ -988,7 +993,11 @@ export const useStore = create<State>()(
           if (!sub) return s;
           if (sub.status === "active") {
             if (sub.source === "store") {
-              if (now >= sub.renewsAt) return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
+              // A cached renewal date can pass while the app is suspended even though
+              // StoreKit/Play renewed successfully. Never revoke an ACTIVE store plan
+              // from local time alone; a successful RevenueCat free entitlement read
+              // is the authority that ends access. Cancelled store plans still expire
+              // below at their confirmed paid-through date.
               return s;
             }
             // simulate recurring charges: roll the renewal date forward past now

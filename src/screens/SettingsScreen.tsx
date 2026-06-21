@@ -3,7 +3,6 @@ import { motion } from "motion/react";
 import dayjs from "dayjs";
 import { Sun, Moon, Smartphone, Check, Lock, ChevronRight, RefreshCw, XCircle, Shield, FileText, Info, LifeBuoy, UserX, GraduationCap, WalletCards, Cake, Globe2, ThumbsUp, AlertTriangle, Trash2, Volume2, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
-import { resetUploadQuota } from "../lib/ai";
 import { useT } from "../lib/useT";
 import { LANGS, LANG_META, type Lang } from "../lib/i18n";
 import { ALL_ACCENTS, ACCENT_META, TIERS, accentUnlocked, type Accent, type Tier } from "../lib/tiers";
@@ -20,6 +19,7 @@ import { soundFeedback } from "../lib/soundFeedback";
 import { billingMode, getBillingDiagnostics, manageSubscription, type BillingDiagnostics } from "../lib/billing";
 import { deleteCloudAccount, resetLocalAndCloudData, watchCloudUser } from "../lib/cloudSync";
 import { firebaseReady } from "../lib/firebase";
+import { detectRegionFromLocation, regionLabel } from "../lib/region";
 
 // Debug tier switcher visibility: on in dev, or when VITE_DEBUG_TIERS=true in .env.local.
 // Leave it unset for App Store / Play release builds.
@@ -27,12 +27,6 @@ const META_ENV = (import.meta as unknown as { env?: Record<string, string | unde
 const DEBUG_TIERS = !!META_ENV.DEV || META_ENV.VITE_DEBUG_TIERS === "true";
 const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.0.0";
 const SHOW_BILLING_DIAGNOSTICS = DEBUG_TIERS || META_ENV.VITE_DEBUG_BILLING === "true";
-const REGION_OPTIONS = [
-  { value: "", label: "None" },
-  { value: "US", label: "United States" },
-  { value: "CA", label: "Canada" },
-] as const;
-
 export default function SettingsScreen() {
   const t = useT();
   const {
@@ -85,7 +79,6 @@ export default function SettingsScreen() {
     setResetting(true);
     try {
       await resetLocalAndCloudData();
-      await resetUploadQuota();
       haptics.warning();
     } catch {
       haptics.error();
@@ -95,6 +88,18 @@ export default function SettingsScreen() {
   };
 
   useEffect(() => watchCloudUser((u) => setSignedIn(!!u)), []);
+
+  // Backfill region for users who completed onboarding before automatic
+  // detection existed. This never prompts; it uses an existing location grant
+  // or the device locale and leaves the value empty only when neither is known.
+  useEffect(() => {
+    if (userProfile.region) return;
+    let cancelled = false;
+    detectRegionFromLocation().then((result) => {
+      if (!cancelled && result.region) setUserProfile({ region: result.region });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [setUserProfile, userProfile.region]);
 
   // Permanent, in-app account + data deletion (App Store / Play requirement: must be
   // initiable in-app, not via a web link). Deletes the cloud account when signed in,
@@ -108,7 +113,6 @@ export default function SettingsScreen() {
         await deleteCloudAccount();
       }
       await resetLocalAndCloudData();
-      await resetUploadQuota();
       haptics.success();
       // store.reset() set onboarded=false → the app unmounts Settings into onboarding.
     } catch (err) {
@@ -666,6 +670,18 @@ function ProfileField({
 }
 
 function ProfileRegionField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const [detecting, setDetecting] = useState(false);
+  const detect = async () => {
+    if (detecting) return;
+    setDetecting(true);
+    try {
+      const result = await detectRegionFromLocation({ requestPermission: true });
+      if (result.region) onChange(result.region);
+      result.region ? haptics.success() : haptics.warning();
+    } finally {
+      setDetecting(false);
+    }
+  };
   return (
     <div className="flex items-start gap-3 min-w-0">
       <span className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-5" style={{ background: "color-mix(in srgb, #38bdf8 22%, transparent)" }}>
@@ -673,21 +689,11 @@ function ProfileRegionField({ value, onChange }: { value: string; onChange: (val
       </span>
       <div className="min-w-0 flex-1">
         <span className="block text-[13px] font-medium mb-1.5">Region</span>
-        <div className="grid grid-cols-3 gap-2 p-1 rounded-2xl" style={{ background: "var(--fill)" }}>
-          {REGION_OPTIONS.map((option) => {
-            const active = value === option.value;
-            return (
-              <Tap
-                key={option.value || "none"}
-                haptic="selection"
-                onClick={() => onChange(option.value)}
-                className="relative min-h-[42px] rounded-xl px-2 text-[12px] font-bold"
-              >
-                {active && <motion.div layoutId="settings-region-pill" className="absolute inset-0 rounded-xl" style={{ background: "var(--grad)" }} transition={spring} />}
-                <span className="relative z-10" style={{ color: active ? "#fff" : "var(--text-dim)" }}>{option.label}</span>
-              </Tap>
-            );
-          })}
+        <div className="min-h-[44px] rounded-xl px-3 flex items-center gap-2" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+          <span className="flex-1 min-w-0 text-[13px] font-semibold truncate">{regionLabel(value)}</span>
+          <Tap haptic="selection" disabled={detecting} onClick={() => void detect()} className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center disabled:opacity-50" style={{ background: "var(--card)" }} ariaLabel="Detect region from current location">
+            <RefreshCw size={14} className={detecting ? "animate-spin" : ""} />
+          </Tap>
         </div>
       </div>
     </div>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import dayjs from "dayjs";
-import { ImagePlus, FileText, Check, X, Lock, Tag, Trash2, BellOff, CheckCircle2, AlertCircle, Repeat, Plus, ClipboardPaste } from "lucide-react";
+import { ImagePlus, FileText, Check, X, Lock, Tag, Trash2, BellOff, CheckCircle2, AlertCircle, Repeat, Plus, ClipboardPaste, CalendarRange } from "lucide-react";
 import { useStore } from "../lib/store";
 import { CATEGORY_META } from "../lib/theme";
 import { fmtTime } from "../lib/date";
@@ -12,7 +12,7 @@ import EventEditor from "../components/EventEditor";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
 import { filterDuplicateMeetings } from "../lib/courseSync";
-import { defaultImportRecurrence, type ImportJob, type ImportKind, type ImportVariation } from "../lib/importJob";
+import { alignImportDateToPeriod, defaultImportPeriod, defaultImportRecurrence, importPeriodError, importRecurrenceEnd, type ImportJob, type ImportKind, type ImportVariation } from "../lib/importJob";
 import { deleteImportPayload } from "../lib/importPayloadStore";
 import type { Category, Recurrence, SchedEvent } from "../lib/types";
 
@@ -20,14 +20,7 @@ const IMPORT_CATS = Object.keys(CATEGORY_META) as Category[];
 const IMPORT_REMINDERS: (number | null | undefined)[] = [undefined, null, 10, 15, 30, 60];
 const IMPORT_RECURRENCES: Recurrence[] = ["none", "daily", "weekly", "biweekly", "monthly", "yearly"];
 
-function recurrenceEndForImport(dateISO: string, category: Category, recurrence?: Recurrence, kind?: ImportKind): string | undefined {
-  if (category !== "school" || !recurrence || recurrence === "none") return undefined;
-  void kind;
-  const d = dayjs(dateISO);
-  const m = d.month();
-  const endMonth = m <= 3 ? 3 : m <= 7 ? 7 : 11;
-  return d.month(endMonth).endOf("month").format("YYYY-MM-DD");
-}
+const DEFAULT_IMPORT_PERIOD = defaultImportPeriod();
 
 function importVariationShift(job: ImportJob, nextRecurrence: Recurrence, nextVariation: ImportVariation): number {
   if (nextRecurrence !== "biweekly") return 0;
@@ -36,6 +29,14 @@ function importVariationShift(job: ImportJob, nextRecurrence: Recurrence, nextVa
     return nextVariation === "b" ? 7 : -7;
   }
   return nextVariation === "b" ? 7 : 0;
+}
+
+function importVariationOffset(job: ImportJob, recurrence: Recurrence, variation: ImportVariation): number {
+  if (recurrence === "weekly" && job.rotationCount && job.rotationCount > 1) {
+    const index = variation === "c" ? 2 : variation === "b" ? 1 : 0;
+    return index * (job.rotationWeeks ?? 1) * 7;
+  }
+  return recurrence === "biweekly" && variation === "b" ? 7 : 0;
 }
 
 function importSeriesKey(job: ImportJob, event: Pick<SchedEvent, "title" | "date" | "start">, variation: ImportVariation) {
@@ -57,7 +58,7 @@ export default function ImportScreen({
     input: (
       { source: "file"; file: File } |
       { source: "text"; text: string }
-    ) & { label: string; category: Category; recurrence: Recurrence; kind: ImportKind; variation: ImportVariation; reminderLeadMinutes?: number | null; parentImportId?: string; rotationCount?: 2 | 3; rotationWeeks?: 1 | 2 }
+    ) & { label: string; category: Category; recurrence: Recurrence; startDate?: string; endDate?: string; indefinite?: boolean; kind: ImportKind; variation: ImportVariation; reminderLeadMinutes?: number | null; parentImportId?: string; rotationCount?: 2 | 3; rotationWeeks?: 1 | 2 }
   ) => void;
   onDone: () => void;
 }) {
@@ -86,6 +87,9 @@ export default function ImportScreen({
   const [kind, setKind] = useState<ImportKind>("schedule");
   const [recurrence, setRecurrence] = useState<Recurrence>("none");
   const [recurrenceTouched, setRecurrenceTouched] = useState(false);
+  const [startDate, setStartDate] = useState(DEFAULT_IMPORT_PERIOD.startDate);
+  const [endDate, setEndDate] = useState(DEFAULT_IMPORT_PERIOD.endDate);
+  const [indefinite, setIndefinite] = useState(false);
   const [variation, setVariation] = useState<ImportVariation>("a");
   const [reminderLeadMinutes, setReminderLeadMinutes] = useState<number | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
@@ -125,6 +129,10 @@ export default function ImportScreen({
     setKind("schedule");
     setRecurrence("none");
     setRecurrenceTouched(false);
+    const period = defaultImportPeriod();
+    setStartDate(period.startDate);
+    setEndDate(period.endDate);
+    setIndefinite(period.indefinite);
     setVariation("a");
     setReminderLeadMinutes(undefined);
     setMode("choose");
@@ -154,6 +162,12 @@ export default function ImportScreen({
       haptics.warning();
       setError(t("limit.uploadsBody", { n: limits.uploadsPerMonth, tier: TIERS[tier].name }));
       setPaywall(true);
+      return false;
+    }
+    const rangeError = importPeriodError({ recurrence, startDate, endDate, indefinite });
+    if (rangeError) {
+      haptics.warning();
+      setError(t(`import.period${rangeError === "start" ? "Start" : rangeError === "end" ? "End" : "Order"}Error`));
       return false;
     }
     return true;
@@ -192,7 +206,11 @@ export default function ImportScreen({
   const onFile = async (file: File) => {
     if (!guardUpload()) return;
     setError(null);
-    onStartImport({ source: "file", file, label: cleanLabel(label), category, recurrence, kind, variation, reminderLeadMinutes });
+    onStartImport({
+      source: "file", file, label: cleanLabel(label), category, recurrence,
+      ...(recurrence !== "none" ? { startDate, endDate: indefinite ? undefined : endDate, indefinite } : {}),
+      kind, variation, reminderLeadMinutes,
+    });
     if (fileRef.current) fileRef.current.value = "";
     resetWizard();
   };
@@ -201,7 +219,11 @@ export default function ImportScreen({
     if (!text.trim()) return;
     if (!guardUpload()) return;
     setError(null);
-    onStartImport({ source: "text", text, label: cleanLabel(label), category, recurrence, kind, variation, reminderLeadMinutes });
+    onStartImport({
+      source: "text", text, label: cleanLabel(label), category, recurrence,
+      ...(recurrence !== "none" ? { startDate, endDate: indefinite ? undefined : endDate, indefinite } : {}),
+      kind, variation, reminderLeadMinutes,
+    });
     resetWizard();
   };
 
@@ -230,16 +252,18 @@ export default function ImportScreen({
 
   const applyJobRecurrence = (job: ImportJob, next: Recurrence, nextVariation: ImportVariation = job.variation) => {
     const shift = importVariationShift(job, next, nextVariation);
+    const offsetDays = importVariationOffset(job, next, nextVariation);
     const recurrenceStepDays = next === "weekly" && job.rotationCount && job.rotationCount > 1
       ? job.rotationCount * (job.rotationWeeks ?? 1) * 7
       : undefined;
     const results = job.results?.map((r) => {
-      const date = shift ? dayjs(r.date).add(shift, "day").format("YYYY-MM-DD") : r.date;
+      const shifted = !job.startDate && shift ? dayjs(r.date).add(shift, "day").format("YYYY-MM-DD") : r.date;
+      const date = alignImportDateToPeriod(shifted, next, job.startDate, offsetDays);
       return {
         ...r,
         date,
         recurrence: next,
-        recurrenceEnd: recurrenceEndForImport(date, job.category, next, job.kind),
+        recurrenceEnd: importRecurrenceEnd({ ...job, recurrence: next }, date),
         recurrenceStepDays,
         seriesKey: importSeriesKey(job, { ...r, date }, nextVariation),
       };
@@ -250,16 +274,37 @@ export default function ImportScreen({
       ...(results ? { results } : {}),
     });
     for (const event of events.filter((e) => (e.importJobId === job.id || (!e.importJobId && e.importLabel === job.label)) && (e.importCategory === job.category || e.category === job.category))) {
-      const date = shift ? dayjs(event.date).add(shift, "day").format("YYYY-MM-DD") : event.date;
+      const shifted = !job.startDate && shift ? dayjs(event.date).add(shift, "day").format("YYYY-MM-DD") : event.date;
+      const date = alignImportDateToPeriod(shifted, next, job.startDate, offsetDays);
       updateEvent(event.id, {
         date,
         recurrence: next,
-        recurrenceEnd: recurrenceEndForImport(date, job.category, next, job.kind),
+        recurrenceEnd: importRecurrenceEnd({ ...job, recurrence: next }, date),
         recurrenceStepDays,
         seriesKey: importSeriesKey(job, { ...event, date }, nextVariation),
       });
     }
     haptics.success();
+  };
+
+  const applyJobPeriod = (job: ImportJob, period: Pick<ImportJob, "startDate" | "endDate" | "indefinite">) => {
+    const nextJob = { ...job, ...period };
+    if (importPeriodError(nextJob)) return;
+    const offsetDays = importVariationOffset(nextJob, nextJob.recurrence, nextJob.variation);
+    const patchEvent = <T extends Pick<SchedEvent, "date" | "recurrence">>(event: T) => {
+      const date = alignImportDateToPeriod(event.date, event.recurrence || nextJob.recurrence, nextJob.startDate, offsetDays);
+      return {
+        ...event,
+        date,
+        recurrenceEnd: importRecurrenceEnd({ ...nextJob, recurrence: event.recurrence || nextJob.recurrence }, date),
+      };
+    };
+    const results = nextJob.results?.map(patchEvent);
+    updateImportJob(job.id, { ...period, ...(results ? { results } : {}) });
+    for (const event of events.filter((e) => e.importJobId === job.id || (!e.importJobId && e.importLabel === job.label))) {
+      updateEvent(event.id, patchEvent(event));
+    }
+    haptics.selection();
   };
 
   const confirmReview = () => {
@@ -356,6 +401,7 @@ export default function ImportScreen({
           onEditExtracted={setEditingExtractedIndex}
           onEditAdded={setEditingAddedId}
           onRecurrenceChange={applyJobRecurrence}
+          onPeriodChange={applyJobPeriod}
           onConfirm={confirmReview}
         />
       ) : (
@@ -421,6 +467,12 @@ export default function ImportScreen({
                     setKind={setKind}
                     recurrence={recurrence}
                     setRecurrence={(next) => { setRecurrenceTouched(true); setRecurrence(next); }}
+                    startDate={startDate}
+                    setStartDate={setStartDate}
+                    endDate={endDate}
+                    setEndDate={setEndDate}
+                    indefinite={indefinite}
+                    setIndefinite={setIndefinite}
                     variation={variation}
                     setVariation={setVariation}
                     reminderLeadMinutes={reminderLeadMinutes}
@@ -440,7 +492,7 @@ export default function ImportScreen({
 
             {mode === "text" && (
               <motion.div key="text" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
-                <ImportSetupSummary label={label} category={category} recurrence={recurrence} kind={kind} variation={variation} reminderLeadMinutes={reminderLeadMinutes} />
+                <ImportSetupSummary label={label} category={category} recurrence={recurrence} startDate={startDate} endDate={endDate} indefinite={indefinite} kind={kind} variation={variation} reminderLeadMinutes={reminderLeadMinutes} />
                 <textarea
                   value={text} onChange={(e) => setText(e.target.value)}
                   placeholder={t("import.pastePlaceholder")}
@@ -507,6 +559,9 @@ export default function ImportScreen({
             label: `${baseLabel} (${variation.toUpperCase()})`,
             category: parent.category,
             recurrence: parent.recurrence,
+            startDate: parent.startDate,
+            endDate: parent.endDate,
+            indefinite: parent.indefinite,
             kind: parent.kind,
             variation,
             parentImportId: parent.id,
@@ -743,6 +798,7 @@ function ReviewView({
   onEditExtracted,
   onEditAdded,
   onRecurrenceChange,
+  onPeriodChange,
   onConfirm,
 }: {
   job: ImportJob;
@@ -752,6 +808,7 @@ function ReviewView({
   onEditExtracted: (i: number) => void;
   onEditAdded: (id: string) => void;
   onRecurrenceChange: (job: ImportJob, next: Recurrence, variation?: ImportVariation) => void;
+  onPeriodChange: (job: ImportJob, period: Pick<ImportJob, "startDate" | "endDate" | "indefinite">) => void;
   onConfirm: () => void;
 }) {
   const t = useT();
@@ -777,7 +834,7 @@ function ReviewView({
           {t("common.back")}
         </Tap>
       </div>
-      <ImportRecurrenceControls job={job} onChange={onRecurrenceChange} />
+      <ImportRecurrenceControls job={job} onChange={onRecurrenceChange} onPeriodChange={onPeriodChange} />
       <div className="space-y-2.5 mb-4">
         {reviewItems.length === 0 && (
           <div className="glass rounded-2xl p-4 text-[13px]" style={{ color: "var(--text-dim)" }}>{t("import.noAddedEvents")}</div>
@@ -848,11 +905,18 @@ function ReviewView({
 function ImportRecurrenceControls({
   job,
   onChange,
+  onPeriodChange,
 }: {
   job: ImportJob;
   onChange: (job: ImportJob, next: Recurrence, variation?: ImportVariation) => void;
+  onPeriodChange: (job: ImportJob, period: Pick<ImportJob, "startDate" | "endDate" | "indefinite">) => void;
 }) {
   const t = useT();
+  const resultDates = (job.results || []).map((event) => event.date).filter(Boolean).sort();
+  const inferredStartDate = job.startDate || resultDates[0] || defaultImportPeriod().startDate;
+  const resultEndDates = (job.results || []).map((event) => event.recurrenceEnd).filter((date): date is string => !!date).sort();
+  const inferredEndDate = job.endDate || resultEndDates[resultEndDates.length - 1];
+  const inferredIndefinite = job.indefinite ?? !inferredEndDate;
   return (
     <div className="rounded-2xl p-3 mb-4" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
       <div className="flex items-center gap-2 mb-2">
@@ -877,11 +941,22 @@ function ImportRecurrenceControls({
           ))}
         </div>
       )}
+      {job.recurrence !== "none" && (
+        <div className="mt-3 pt-3" style={{ borderTop: "1px solid var(--card-border)" }}>
+          <ImportPeriodFields
+            startDate={inferredStartDate}
+            endDate={inferredEndDate || defaultImportPeriod(inferredStartDate).endDate}
+            indefinite={inferredIndefinite}
+            onChange={(period) => onPeriodChange(job, period)}
+            compact
+          />
+        </div>
+      )}
     </div>
   );
 }
 
-function ImportSetupSummary({ label, category, recurrence, kind, variation, reminderLeadMinutes }: { label: string; category: Category; recurrence: Recurrence; kind: ImportKind; variation: ImportVariation; reminderLeadMinutes: number | null | undefined }) {
+function ImportSetupSummary({ label, category, recurrence, startDate, endDate, indefinite, kind, variation, reminderLeadMinutes }: { label: string; category: Category; recurrence: Recurrence; startDate: string; endDate: string; indefinite: boolean; kind: ImportKind; variation: ImportVariation; reminderLeadMinutes: number | null | undefined }) {
   const t = useT();
   const m = CATEGORY_META[category];
   const reminder = reminderLeadMinutes === undefined ? t("notif.default") : reminderLeadMinutes === null ? t("notif.off") : t("notif.minBefore", { m: reminderLeadMinutes });
@@ -891,7 +966,7 @@ function ImportSetupSummary({ label, category, recurrence, kind, variation, remi
       <div className="min-w-0">
         <div className="text-[13px] font-semibold truncate">{label}</div>
         <div className="text-[11px]" style={{ color: "var(--text-dim)" }}>
-          {t(`area.${category}`)} · {t(`rec.${recurrence}`)} · {reminder}{kind === "syllabus" ? ` · ${t("import.kind.syllabus")}` : ""}{recurrence === "biweekly" ? ` · ${t(`import.week${variation.toUpperCase()}`)}` : ""}
+          {t(`area.${category}`)} · {t(`rec.${recurrence}`)}{recurrence !== "none" ? ` · ${startDate} → ${indefinite ? t("import.periodIndefinite") : endDate}` : ""} · {reminder}{kind === "syllabus" ? ` · ${t("import.kind.syllabus")}` : ""}{recurrence === "biweekly" ? ` · ${t(`import.week${variation.toUpperCase()}`)}` : ""}
         </div>
       </div>
     </div>
@@ -927,6 +1002,12 @@ function ImportOptions({
   setKind,
   recurrence,
   setRecurrence,
+  startDate,
+  setStartDate,
+  endDate,
+  setEndDate,
+  indefinite,
+  setIndefinite,
   variation,
   setVariation,
   reminderLeadMinutes,
@@ -938,6 +1019,12 @@ function ImportOptions({
   setKind: (v: ImportKind) => void;
   recurrence: Recurrence;
   setRecurrence: (v: Recurrence) => void;
+  startDate: string;
+  setStartDate: (v: string) => void;
+  endDate: string;
+  setEndDate: (v: string) => void;
+  indefinite: boolean;
+  setIndefinite: (v: boolean) => void;
   variation: ImportVariation;
   setVariation: (v: ImportVariation) => void;
   reminderLeadMinutes: number | null | undefined;
@@ -982,6 +1069,19 @@ function ImportOptions({
           ))}
         </div>
       )}
+      {recurrence !== "none" && (
+        <ImportPeriodFields
+          startDate={startDate}
+          endDate={endDate}
+          indefinite={indefinite}
+          onChange={(period) => {
+            if (period.startDate !== undefined) setStartDate(period.startDate);
+            if (period.endDate !== undefined) setEndDate(period.endDate);
+            if (period.indefinite !== undefined) setIndefinite(period.indefinite);
+          }}
+          compact={compact}
+        />
+      )}
       <div>
         {!compact && <div className="text-xs font-semibold mb-2 uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("notif.eventReminder")}</div>}
         <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(86px, 1fr))" }}>
@@ -998,6 +1098,55 @@ function ImportOptions({
           })}
         </div>
       </div>
+    </div>
+  );
+}
+
+function ImportPeriodFields({
+  startDate,
+  endDate,
+  indefinite,
+  onChange,
+  compact,
+}: {
+  startDate: string;
+  endDate: string;
+  indefinite: boolean;
+  onChange: (period: { startDate: string; endDate?: string; indefinite: boolean }) => void;
+  compact?: boolean;
+}) {
+  const t = useT();
+  return (
+    <div>
+      <div className="flex items-center gap-2 mb-2">
+        <CalendarRange size={14} color="var(--accent-soft)" />
+        <div className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("import.period")}</div>
+      </div>
+      <div className="grid grid-cols-2 gap-2 mb-2">
+        <Tap haptic="selection" onClick={() => onChange({ startDate, endDate, indefinite: false })} className="py-2.5 rounded-xl text-[11.5px] font-semibold"
+          style={{ background: !indefinite ? "var(--grad)" : "var(--fill)", color: !indefinite ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+          {t("import.periodFinite")}
+        </Tap>
+        <Tap haptic="selection" onClick={() => onChange({ startDate, endDate: undefined, indefinite: true })} className="py-2.5 rounded-xl text-[11.5px] font-semibold"
+          style={{ background: indefinite ? "var(--grad)" : "var(--fill)", color: indefinite ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+          {t("import.periodIndefinite")}
+        </Tap>
+      </div>
+      <div className={`grid ${indefinite ? "grid-cols-1" : "grid-cols-2"} gap-2`}>
+        <label className="block">
+          <span className="block text-[10.5px] font-semibold mb-1" style={{ color: "var(--text-dim)" }}>{t("import.periodStart")}</span>
+          <input type="date" value={startDate} onChange={(event) => onChange({ startDate: event.target.value, endDate, indefinite })}
+            className="w-full rounded-xl px-3 py-2.5 text-[12px] outline-none" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }} />
+        </label>
+        {!indefinite && (
+          <label className="block">
+            <span className="block text-[10.5px] font-semibold mb-1" style={{ color: "var(--text-dim)" }}>{t("import.periodEnd")}</span>
+            <input type="date" value={endDate} min={startDate} onChange={(event) => onChange({ startDate, endDate: event.target.value, indefinite: false })}
+              className="w-full rounded-xl px-3 py-2.5 text-[12px] outline-none" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }} />
+          </label>
+        )}
+      </div>
+      {indefinite && !compact && <div className="text-[11px] mt-1.5" style={{ color: "var(--text-dim)" }}>{t("import.periodIndefiniteHint")}</div>}
     </div>
   );
 }

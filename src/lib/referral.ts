@@ -1,4 +1,4 @@
-import { apiHeaders } from "./ai";
+import { apiHeadersAsync } from "./ai";
 import { useStore } from "./store";
 import { API_BASE, fetchWithTimeout } from "./apiBase";
 
@@ -22,6 +22,7 @@ export const REFERRAL_REFERRER_DAYS = 14; // person who shared, per successful r
 // this module doesn't depend on an ai.ts export. The code only needs to be stable per device;
 // server-side crediting uses the X-SS-Install header that apiHeaders() already attaches.
 const INSTALL_KEY = "smartschedule-install-id";
+const PARTNER_REF_KEY = "fasti-partner-ref";
 function getInstallId(): string {
   try {
     if (typeof localStorage !== "undefined") {
@@ -35,6 +36,39 @@ function getInstallId(): string {
     /* storage disabled */
   }
   return "ss_anon";
+}
+
+function cleanPartnerRef(value: unknown): string {
+  return String(value || "").trim().toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 64);
+}
+
+export function rememberPartnerReferral(ref: unknown): string {
+  const clean = cleanPartnerRef(ref);
+  if (!clean) return "";
+  try { localStorage.setItem(PARTNER_REF_KEY, clean); } catch { /* storage disabled */ }
+  return clean;
+}
+
+export function rememberPartnerReferralFromUrl(url?: string | null): string {
+  if (!url) return "";
+  try {
+    const parsed = new URL(url, "https://getfasti.com");
+    return rememberPartnerReferral(parsed.searchParams.get("ref") || parsed.searchParams.get("partner"));
+  } catch {
+    return "";
+  }
+}
+
+function storedPartnerReferral(): string {
+  try { return cleanPartnerRef(localStorage.getItem(PARTNER_REF_KEY)); } catch { return ""; }
+}
+
+async function referralHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+  const partnerRef = storedPartnerReferral();
+  return apiHeadersAsync({
+    ...extra,
+    ...(partnerRef ? { "X-SS-Partner-Ref": partnerRef } : {}),
+  });
 }
 
 /** Deterministic, shareable code derived from the install id (e.g. "FASTI-7Q2K9"). */
@@ -72,7 +106,7 @@ export async function registerReferralCode(): Promise<void> {
   try {
     await fetchWithTimeout(`${API_BASE}/api/referral/register`, {
       method: "POST",
-      headers: apiHeaders({ "Content-Type": "application/json" }),
+      headers: await referralHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ code: myReferralCode() }),
     }, 15_000);
   } catch {
@@ -88,7 +122,7 @@ export async function redeemReferral(code: string): Promise<RedeemResult> {
   try {
     const res = await fetchWithTimeout(`${API_BASE}/api/referral/redeem`, {
       method: "POST",
-      headers: apiHeaders({ "Content-Type": "application/json" }),
+      headers: await referralHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ code: clean }),
     }, 15_000);
     const data = await res.json().catch(() => ({}));
@@ -105,9 +139,10 @@ export async function redeemReferral(code: string): Promise<RedeemResult> {
 
 /** On launch: register our code, then claim any reward earned because friends redeemed it. */
 export async function syncReferralRewards(): Promise<ReferralStatus | null> {
+  try { rememberPartnerReferralFromUrl(window.location?.href); } catch { /* web location unavailable */ }
   await registerReferralCode();
   try {
-    const res = await fetchWithTimeout(`${API_BASE}/api/referral/status`, { headers: apiHeaders() }, 15_000);
+    const res = await fetchWithTimeout(`${API_BASE}/api/referral/status`, { headers: await referralHeaders() }, 15_000);
     if (!res.ok) return null;
     const data = (await res.json().catch(() => null)) as ReferralStatus | null;
     if (!data) return null;

@@ -30,6 +30,10 @@ const EXTRACT_QUEUE = process.env.EXTRACT_QUEUE || "smartschedule-extract";
 const EXTRACT_BUCKET = process.env.EXTRACT_BUCKET || `${PROJECT}-extract-jobs`;
 const SERVICE_URL = (process.env.SERVICE_URL || "").replace(/\/$/, "");
 const EXTRACT_WORKER_KEY = (process.env.EXTRACT_WORKER_KEY || "").trim();
+const REVENUECAT_SECRET_API_KEY = (process.env.REVENUECAT_SECRET_API_KEY || "").trim();
+const REVENUECAT_WEBHOOK_SECRET = (process.env.REVENUECAT_WEBHOOK_SECRET || process.env.REVENUECAT_WEBHOOK_AUTHORIZATION || "").trim();
+const PARTNER_COMMISSION_HOLD_DAYS = Math.max(0, Number(process.env.PARTNER_COMMISSION_HOLD_DAYS || 30));
+const ALLOW_IN_MEMORY_QUOTA_FALLBACK = process.env.ALLOW_IN_MEMORY_QUOTA_FALLBACK === "1";
 const MODEL = process.env.PLANNING_MODEL || process.env.VERTEX_MODEL || "gemini-2.5-flash";
 // Upload extraction is the product moat — accuracy matters more than cost/latency.
 // It runs an ADAPTIVE two-tier pipeline that routes by how hard the input is:
@@ -132,6 +136,8 @@ app.use(
       "X-SS-Key",
       "X-SS-Install",
       "X-SS-Tier",
+      "X-SS-RevenueCat-User",
+      "X-SS-Partner-Ref",
       "X-SS-Persona",
       "X-SS-Admin",
       "X-SS-Version",
@@ -161,6 +167,7 @@ if (!FEEDBACK_ADMIN_KEY) console.warn("[feedback] FEEDBACK_ADMIN_KEY not set —
 if (!process.env.GOOGLE_MAPS_API_KEY) console.warn("[maps] GOOGLE_MAPS_API_KEY not set — /api/directions live traffic disabled");
 app.use((req, res, next) => {
   if (req.method === "OPTIONS" || PUBLIC_API_PATHS.has(req.path)) return next();
+  if (req.path === "/api/billing/revenuecat/webhook") return next();
   if (req.path.startsWith("/api/portal/")) return next();
   if (req.path.startsWith("/api/internal/")) return next();
   if (!APP_KEY) {
@@ -205,8 +212,8 @@ const AI_ROUTE_PATHS = ["/api/extract", "/api/extract/jobs", "/api/syllabus", "/
 type ServerTier = "free" | "plus" | "pro";
 type QuotaBucket = "uploads" | "planner" | "auto";
 type QuotaRecord = { month: string; uploads: number; planner: number; auto: number };
-type QuotaChargeMeta = { key: string; bucket: QuotaBucket; month: string };
-type TrustedRequestContext = { tier: ServerTier; subject: string; source: "firebase" | "override" | "ip" | "install" };
+type QuotaChargeMeta = { key: string; bucket: QuotaBucket; month: string; tier?: ServerTier; limit?: number };
+type TrustedRequestContext = { tier: ServerTier; subject: string; source: "firebase" | "revenuecat" | "override" | "ip" | "install" };
 type FeedbackEntry = {
   id: string;
   message: string;
@@ -266,6 +273,64 @@ type PortalAuth = {
   hasAccess: boolean;
   profile: PortalUserRecord | null;
 };
+type PartnerReferralEventRecord = {
+  id: string;
+  partnerEmail: string;
+  referralCode: string;
+  kind: "click" | "visit" | "redeem" | "signup";
+  path: string;
+  ipHash: string;
+  userAgentHash: string;
+  createdAt: string;
+};
+type PartnerAttributionRecord = {
+  id: string;
+  partnerEmail: string;
+  referralCode: string;
+  installHash?: string;
+  appUserIdHash?: string;
+  source: "web" | "redeem" | "status" | "webhook";
+  createdAt: string;
+  updatedAt: string;
+  lastSeenAt: string;
+};
+type PartnerLedgerStatus = "pending" | "confirmed" | "paid" | "void" | "ignored";
+type PartnerLedgerRecord = {
+  id: string;
+  partnerEmail: string;
+  referralCode: string;
+  customerHash: string;
+  appUserIdHash: string;
+  revenueEventId: string;
+  transactionId: string;
+  originalTransactionId: string;
+  eventType: string;
+  productId: string;
+  tier: ServerTier;
+  store: string;
+  environment: string;
+  currency: string;
+  grossRevenue: number;
+  netRevenue: number;
+  commissionRate: number;
+  commissionMonths: number;
+  shareAmount: number;
+  monthlyEquivalent: number;
+  status: PartnerLedgerStatus;
+  purchasedAt: string;
+  expirationAt: string;
+  confirmedAt: string;
+  createdAt: string;
+  updatedAt: string;
+  voidedAt?: string;
+  voidReason?: string;
+};
+type PartnerComputedDashboard = {
+  metrics: PortalUserRecord["metrics"];
+  payouts: PortalUserRecord["payouts"];
+  revenue: { recent: PartnerLedgerRecord[]; updatedAt: string };
+  paidRolling60: number;
+};
 
 const SERVER_QUOTAS: Record<ServerTier, Record<QuotaBucket, number>> = {
   free: { uploads: 2, planner: 5, auto: 30 },
@@ -273,6 +338,10 @@ const SERVER_QUOTAS: Record<ServerTier, Record<QuotaBucket, number>> = {
   pro: { uploads: 30, planner: 300, auto: 300 },
 };
 const quotaHits = new Map<string, QuotaRecord>();
+const revenueCatTierCache = new Map<string, { tier: ServerTier; expiresAt: number }>();
+const partnerReferralEventMemory = new Map<string, PartnerReferralEventRecord>();
+const partnerAttributionMemory = new Map<string, PartnerAttributionRecord>();
+const partnerLedgerMemory = new Map<string, PartnerLedgerRecord>();
 
 // Firestore-backed counters give the quota REAL cross-instance enforcement
 // (the in-memory map is per-instance and resets on cold start). Uses the
@@ -326,9 +395,36 @@ async function consumeFirestoreQuota(key: string, bucket: QuotaBucket, limit: nu
   });
 }
 
-/** Add extra usage to the uploads bucket (e.g. when one image held 2 schedules). */
-async function addUploadUsage(req: Request, extra: number): Promise<void> {
-  await adjustUploadUsage(req, Math.max(0, extra));
+/** Reserve extra upload units (e.g. one image held 2 schedules) without ever
+ * allowing the aggregate charge to exceed the caller's authoritative tier cap. */
+async function addUploadUsage(req: Request, extra: number): Promise<boolean> {
+  const amount = Math.max(0, Math.floor(extra));
+  if (!amount) return true;
+  const meta = (req as any).ssQuota as QuotaChargeMeta | undefined;
+  if (!meta) return false;
+  const limit = meta.limit ?? SERVER_QUOTAS[meta.tier || "free"].uploads;
+  const fs = quotaStore();
+  if (fs) {
+    try {
+      return await fs.runTransaction(async (tx) => {
+        const ref = fs.collection("ai_usage").doc(meta.key);
+        const snap = await tx.get(ref);
+        const data = (snap.exists ? snap.data() : null) || {};
+        const used = typeof (data as any).uploads === "number" ? (data as any).uploads : 0;
+        if (used + amount > limit) return false;
+        tx.set(ref, { month: meta.month, uploads: used + amount, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+        return true;
+      });
+    } catch {
+      if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) return false;
+    }
+  }
+  if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) return false;
+  const record = quotaHits.get(meta.key) || { month: meta.month, uploads: 0, planner: 0, auto: 0 };
+  if (record.uploads + amount > limit) return false;
+  record.uploads += amount;
+  quotaHits.set(meta.key, record);
+  return true;
 }
 
 /** Refund upload usage when extraction fails or produces nothing usable. */
@@ -356,8 +452,11 @@ async function adjustUploadUsage(req: Request, delta: number): Promise<void> {
         });
       }
       return;
-    } catch { /* fall through to memory */ }
+    } catch {
+      if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) return;
+    }
   }
+  if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) return;
   const rec = quotaHits.get(key);
   if (rec) rec.uploads = Math.max(0, rec.uploads + delta);
 }
@@ -385,6 +484,49 @@ function hashId(raw: string): string {
 
 function normalizeServerTier(raw: string | undefined): ServerTier {
   return raw === "plus" || raw === "pro" ? raw : "free";
+}
+
+function revenueCatEntitlementIsActive(value: any): boolean {
+  if (!value || typeof value !== "object") return false;
+  const expires = value.expires_date || value.expiresDate || value.expiration_date;
+  if (!expires) return true;
+  const ts = Date.parse(String(expires));
+  return Number.isFinite(ts) && ts > Date.now();
+}
+
+/** Resolve a signed-in Firebase uid against RevenueCat on the server. RevenueCat
+ * uses that uid as app_user_id because the mobile SDK logs in with the same value.
+ * A secret server key is required; public SDK keys are deliberately rejected. */
+async function revenueCatTierForAppUserId(appUserId: string): Promise<ServerTier | null> {
+  if (!REVENUECAT_SECRET_API_KEY || /^(appl_|goog_|test_)/.test(REVENUECAT_SECRET_API_KEY)) return null;
+  const cached = revenueCatTierCache.get(appUserId);
+  if (cached && cached.expiresAt > Date.now()) return cached.tier;
+  try {
+    const response = await fetchWithServerTimeout(
+      `https://api.revenuecat.com/v1/subscribers/${encodeURIComponent(appUserId)}`,
+      { headers: { Authorization: `Bearer ${REVENUECAT_SECRET_API_KEY}`, Accept: "application/json" } },
+      6000,
+    );
+    if (response.status === 404) {
+      revenueCatTierCache.set(appUserId, { tier: "free", expiresAt: Date.now() + 60_000 });
+      return "free";
+    }
+    if (!response.ok) return null;
+    const payload: any = await response.json();
+    const entitlements = payload?.subscriber?.entitlements || {};
+    const entries = Object.entries(entitlements);
+    const active = (name: string) => entries.some(([key, value]) => key.toLowerCase() === name.toLowerCase() && revenueCatEntitlementIsActive(value));
+    const tier: ServerTier = active(process.env.VITE_RC_ENTITLEMENT_PRO || "Pro")
+      ? "pro"
+      : active(process.env.VITE_RC_ENTITLEMENT_PLUS || "Plus")
+        ? "plus"
+        : "free";
+    revenueCatTierCache.set(appUserId, { tier, expiresAt: Date.now() + (tier === "free" ? 60_000 : 5 * 60_000) });
+    return tier;
+  } catch (error: any) {
+    console.warn("[billing] RevenueCat server lookup failed:", error?.message || error);
+    return null;
+  }
 }
 
 function safeSecretEqual(actual: unknown, expected: string): boolean {
@@ -445,8 +587,9 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
   if (token) {
     try {
       const verified = await verifyFirebaseIdToken(token);
+      const tier = verified.tier || await revenueCatTierForAppUserId(verified.uid) || "free";
       return {
-        tier: verified.tier || "free",
+        tier,
         subject: quotaSubjectForRequest(req, verified.uid).subject,
         source: "firebase",
       };
@@ -455,11 +598,22 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
     }
   }
 
-  // Requests reaching this point already passed the shared app-key gate. Firebase
-  // claims remain the trusted source when present; otherwise use the app's local
-  // tier for quota sizing so store/local subscribers are not throttled as Free.
+  // RevenueCat anonymous customer ids contain 128+ bits of random entropy and act
+  // as bearer identifiers for users who purchase before creating an account. Only
+  // accept that random form here; predictable/signed-in ids must use Firebase above.
+  const revenueCatUser = String(req.get("x-ss-revenuecat-user") || "").trim();
+  if (/^\$RCAnonymousID:[A-Za-z0-9-]{24,160}$/.test(revenueCatUser)) {
+    const tier = await revenueCatTierForAppUserId(revenueCatUser);
+    if (tier === "plus" || tier === "pro") {
+      return { tier, subject: `rc:${revenueCatUser}`, source: "revenuecat" };
+    }
+  }
+
+  // The app bundle and local storage are user-controlled, so X-SS-Tier is only a
+  // UI hint and can never grant paid server quota. Anonymous callers receive the
+  // Free cap; signed-in users are resolved above from claims/RevenueCat.
   const fallback = quotaSubjectForRequest(req);
-  return { tier: normalizeServerTier(req.get("x-ss-tier")), subject: fallback.subject, source: fallback.source };
+  return { tier: "free", subject: fallback.subject, source: fallback.source };
 }
 
 function cleanPortalText(value: unknown, max = 240): string {
@@ -468,6 +622,162 @@ function cleanPortalText(value: unknown, max = 240): string {
 
 function normalizeEmail(value: unknown): string {
   return cleanPortalText(value, 320).toLowerCase();
+}
+
+function cleanReferralCodeValue(raw: unknown, max = 64): string {
+  return String(raw || "").trim().toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, max);
+}
+
+function timestampToIso(value: any): string {
+  if (!value) return isoNow();
+  if (typeof value?.toDate === "function") return value.toDate().toISOString();
+  if (typeof value === "number") return new Date(value).toISOString();
+  const parsed = Date.parse(String(value));
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : isoNow();
+}
+
+function isoFromMs(value: unknown): string {
+  const ms = Number(value);
+  return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : "";
+}
+
+function addMonthsIso(iso: string, months: number): string {
+  const date = new Date(iso || Date.now());
+  if (!Number.isFinite(date.getTime())) return isoNow();
+  date.setUTCMonth(date.getUTCMonth() + Math.max(0, Math.floor(months) || 0));
+  return date.toISOString();
+}
+
+function addDaysIso(iso: string, days: number): string {
+  const date = new Date(iso || Date.now());
+  if (!Number.isFinite(date.getTime())) return isoNow();
+  date.setUTCDate(date.getUTCDate() + (Math.floor(days) || 0));
+  return date.toISOString();
+}
+
+function daysAgoIso(days: number): string {
+  return addDaysIso(isoNow(), -Math.max(0, days));
+}
+
+function roundMoney(value: number): number {
+  return Math.round((Number(value) || 0) * 100) / 100;
+}
+
+function eventInWindow(iso: string, sinceIso: string): boolean {
+  const ts = Date.parse(iso || "");
+  const since = Date.parse(sinceIso || "");
+  return Number.isFinite(ts) && Number.isFinite(since) && ts >= since;
+}
+
+function installHashFromRequest(req: Request): string {
+  return hashId((req.get("x-ss-install") || req.ip || req.get("x-forwarded-for") || "unknown").slice(0, 160));
+}
+
+function revenueCatUserFromRequest(req: Request): string {
+  return String(req.get("x-ss-revenuecat-user") || "").trim().slice(0, 200);
+}
+
+function appUserHash(appUserId: string): string {
+  return hashId(`rc:${appUserId}`);
+}
+
+function customerHashForAppUser(appUserId: string): string {
+  return hashId(`customer:${appUserId}`);
+}
+
+function productTier(productId: string): ServerTier {
+  const id = productId.toLowerCase();
+  if (id.includes("pro")) return "pro";
+  if (id.includes("plus")) return "plus";
+  return "free";
+}
+
+function productInterval(productId: string): "monthly" | "yearly" | "unknown" {
+  const id = productId.toLowerCase();
+  if (id.includes("year") || id.includes("annual")) return "yearly";
+  if (id.includes("month")) return "monthly";
+  return "unknown";
+}
+
+function monthlyEquivalent(amount: number, productId: string): number {
+  const interval = productInterval(productId);
+  if (interval === "yearly") return roundMoney(amount / 12);
+  return roundMoney(amount);
+}
+
+function portalReferralEventCollection() {
+  const fs = portalStore();
+  return fs ? fs.collection("partner_referral_events") : null;
+}
+
+function portalAttributionCollection() {
+  const fs = portalStore();
+  return fs ? fs.collection("partner_attributions") : null;
+}
+
+function portalLedgerCollection() {
+  const fs = portalStore();
+  return fs ? fs.collection("partner_revenue_ledger") : null;
+}
+
+function referralEventDocToRecord(id: string, raw: any): PartnerReferralEventRecord {
+  return {
+    id,
+    partnerEmail: normalizeEmail(raw?.partnerEmail),
+    referralCode: cleanReferralCodeValue(raw?.referralCode),
+    kind: ["click", "visit", "redeem", "signup"].includes(raw?.kind) ? raw.kind : "visit",
+    path: cleanPortalText(raw?.path, 400),
+    ipHash: cleanPortalText(raw?.ipHash, 80),
+    userAgentHash: cleanPortalText(raw?.userAgentHash, 80),
+    createdAt: timestampToIso(raw?.createdAt),
+  };
+}
+
+function attributionDocToRecord(id: string, raw: any): PartnerAttributionRecord {
+  return {
+    id,
+    partnerEmail: normalizeEmail(raw?.partnerEmail),
+    referralCode: cleanReferralCodeValue(raw?.referralCode),
+    installHash: cleanPortalText(raw?.installHash, 80) || undefined,
+    appUserIdHash: cleanPortalText(raw?.appUserIdHash, 80) || undefined,
+    source: ["web", "redeem", "status", "webhook"].includes(raw?.source) ? raw.source : "web",
+    createdAt: timestampToIso(raw?.createdAt),
+    updatedAt: timestampToIso(raw?.updatedAt),
+    lastSeenAt: timestampToIso(raw?.lastSeenAt),
+  };
+}
+
+function ledgerDocToRecord(id: string, raw: any): PartnerLedgerRecord {
+  return {
+    id,
+    partnerEmail: normalizeEmail(raw?.partnerEmail),
+    referralCode: cleanReferralCodeValue(raw?.referralCode),
+    customerHash: cleanPortalText(raw?.customerHash, 80),
+    appUserIdHash: cleanPortalText(raw?.appUserIdHash, 80),
+    revenueEventId: cleanPortalText(raw?.revenueEventId, 140),
+    transactionId: cleanPortalText(raw?.transactionId, 160),
+    originalTransactionId: cleanPortalText(raw?.originalTransactionId, 160),
+    eventType: cleanPortalText(raw?.eventType, 80),
+    productId: cleanPortalText(raw?.productId, 160),
+    tier: normalizeServerTier(raw?.tier),
+    store: cleanPortalText(raw?.store, 80),
+    environment: cleanPortalText(raw?.environment, 80),
+    currency: cleanPortalText(raw?.currency, 16) || "USD",
+    grossRevenue: roundMoney(Number(raw?.grossRevenue) || 0),
+    netRevenue: roundMoney(Number(raw?.netRevenue) || 0),
+    commissionRate: Number(raw?.commissionRate) || 0,
+    commissionMonths: Number(raw?.commissionMonths) || 0,
+    shareAmount: roundMoney(Number(raw?.shareAmount) || 0),
+    monthlyEquivalent: roundMoney(Number(raw?.monthlyEquivalent) || 0),
+    status: ["pending", "confirmed", "paid", "void", "ignored"].includes(raw?.status) ? raw.status : "pending",
+    purchasedAt: timestampToIso(raw?.purchasedAt),
+    expirationAt: raw?.expirationAt ? timestampToIso(raw.expirationAt) : "",
+    confirmedAt: raw?.confirmedAt ? timestampToIso(raw.confirmedAt) : "",
+    createdAt: timestampToIso(raw?.createdAt),
+    updatedAt: timestampToIso(raw?.updatedAt),
+    voidedAt: raw?.voidedAt ? timestampToIso(raw.voidedAt) : undefined,
+    voidReason: cleanPortalText(raw?.voidReason, 80) || undefined,
+  };
 }
 
 /** Canonical Fasti creator-partner tier ladder (matches fasti_creator_partner_platform_plan.md).
@@ -646,6 +956,400 @@ async function ensureCeoPortalRecord(email: string, displayName = "CEO"): Promis
   const existing = await getPortalRecord(email);
   if (existing && existing.role === "admin") return existing;
   return savePortalRecord(email, { displayName, role: "admin", status: "active", currentTier: "CEO", commissionRate: 0, commissionMonths: 0 });
+}
+
+function portalRecordMatchesReferralCode(record: PortalUserRecord, code: string): boolean {
+  const clean = cleanReferralCodeValue(code);
+  if (!clean) return false;
+  if (cleanReferralCodeValue(record.referralCode) === clean) return true;
+  try {
+    const path = new URL(record.referralPath, "https://getfasti.com");
+    return cleanReferralCodeValue(path.searchParams.get("ref") || path.searchParams.get("partner")) === clean;
+  } catch {
+    return false;
+  }
+}
+
+async function findPortalRecordByReferralCode(code: string): Promise<PortalUserRecord | null> {
+  const clean = cleanReferralCodeValue(code);
+  if (!clean) return null;
+  const partners = await listPortalRecords();
+  return partners.find((partner) => partner.status === "active" && portalRecordMatchesReferralCode(partner, clean)) || null;
+}
+
+async function recordPartnerReferralEvent(partner: PortalUserRecord, req: Request, kind: PartnerReferralEventRecord["kind"], path = ""): Promise<void> {
+  const id = `pre_${Date.now().toString(36)}_${randomBytes(6).toString("hex")}`;
+  const record: PartnerReferralEventRecord = {
+    id,
+    partnerEmail: partner.email,
+    referralCode: cleanReferralCodeValue(partner.referralCode),
+    kind,
+    path: cleanPortalText(path || req.body?.path || req.get("referer") || "", 400),
+    ipHash: hashId(`ip:${requestIp(req)}`),
+    userAgentHash: hashId(`ua:${req.get("user-agent") || ""}`),
+    createdAt: isoNow(),
+  };
+  const col = portalReferralEventCollection();
+  if (!col) {
+    partnerReferralEventMemory.set(record.id, record);
+    return;
+  }
+  await col.doc(record.id).set({ ...record, createdAt: FieldValue.serverTimestamp() });
+}
+
+async function findAttributionByInstallHash(installHash: string): Promise<PartnerAttributionRecord | null> {
+  if (!installHash) return null;
+  const col = portalAttributionCollection();
+  if (!col) return [...partnerAttributionMemory.values()].find((entry) => entry.installHash === installHash) || null;
+  const snap = await col.where("installHash", "==", installHash).limit(1).get();
+  return snap.empty ? null : attributionDocToRecord(snap.docs[0].id, snap.docs[0].data());
+}
+
+async function upsertPartnerAttribution(
+  partner: PortalUserRecord,
+  req: Request,
+  source: PartnerAttributionRecord["source"],
+  explicitAppUserId?: string,
+): Promise<PartnerAttributionRecord> {
+  const appUserId = cleanPortalText(explicitAppUserId || revenueCatUserFromRequest(req), 200);
+  const installHash = installHashFromRequest(req);
+  const hashedAppUser = appUserId ? appUserHash(appUserId) : "";
+  const id = hashedAppUser ? `rc_${hashedAppUser}` : `install_${installHash}`;
+  const existing = hashedAppUser
+    ? await getAttributionByAppUserHash(hashedAppUser)
+    : await findAttributionByInstallHash(installHash);
+  const now = isoNow();
+  const record: PartnerAttributionRecord = {
+    id,
+    partnerEmail: existing?.partnerEmail || partner.email,
+    referralCode: existing?.referralCode || cleanReferralCodeValue(partner.referralCode),
+    installHash,
+    appUserIdHash: hashedAppUser || existing?.appUserIdHash,
+    source,
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+    lastSeenAt: now,
+  };
+  const col = portalAttributionCollection();
+  if (!col) {
+    partnerAttributionMemory.set(record.id, record);
+    if (hashedAppUser) partnerAttributionMemory.set(`install_${installHash}`, { ...record, id: `install_${installHash}` });
+    return record;
+  }
+  await col.doc(record.id).set(record, { merge: true });
+  if (hashedAppUser) {
+    await col.doc(`install_${installHash}`).set({ ...record, id: `install_${installHash}` }, { merge: true });
+  }
+  return record;
+}
+
+async function getAttributionByAppUserHash(hash: string): Promise<PartnerAttributionRecord | null> {
+  if (!hash) return null;
+  const id = `rc_${hash}`;
+  const col = portalAttributionCollection();
+  if (!col) return partnerAttributionMemory.get(id) || null;
+  const snap = await col.doc(id).get();
+  return snap.exists ? attributionDocToRecord(snap.id, snap.data()) : null;
+}
+
+async function linkPartnerAttributionFromRequest(req: Request, source: PartnerAttributionRecord["source"] = "status"): Promise<PartnerAttributionRecord | null> {
+  const appUserId = revenueCatUserFromRequest(req);
+  const partnerRef = cleanReferralCodeValue(req.get("x-ss-partner-ref") || req.body?.partnerRef || req.query?.partnerRef);
+  let partner = partnerRef ? await findPortalRecordByReferralCode(partnerRef) : null;
+  if (!partner) {
+    const existing = await findAttributionByInstallHash(installHashFromRequest(req));
+    if (!existing) return null;
+    partner = await getPortalRecord(existing.partnerEmail);
+  }
+  if (!partner) return null;
+  return upsertPartnerAttribution(partner, req, source, appUserId);
+}
+
+async function findAttributionForRevenueCatUser(appUserId: string, aliases: string[] = []): Promise<PartnerAttributionRecord | null> {
+  const candidates = Array.from(new Set([appUserId, ...aliases].map((value) => cleanPortalText(value, 200)).filter(Boolean)));
+  for (const candidate of candidates) {
+    const byUser = await getAttributionByAppUserHash(appUserHash(candidate));
+    if (byUser) return byUser;
+  }
+  return null;
+}
+
+async function listPartnerReferralEvents(partnerEmail: string): Promise<PartnerReferralEventRecord[]> {
+  const email = normalizeEmail(partnerEmail);
+  const col = portalReferralEventCollection();
+  if (!col) return [...partnerReferralEventMemory.values()].filter((entry) => entry.partnerEmail === email);
+  const snap = await col.where("partnerEmail", "==", email).get();
+  return snap.docs.map((doc) => referralEventDocToRecord(doc.id, doc.data()));
+}
+
+async function listPartnerAttributions(partnerEmail: string): Promise<PartnerAttributionRecord[]> {
+  const email = normalizeEmail(partnerEmail);
+  const col = portalAttributionCollection();
+  if (!col) return [...partnerAttributionMemory.values()].filter((entry) => entry.partnerEmail === email);
+  const snap = await col.where("partnerEmail", "==", email).get();
+  return snap.docs.map((doc) => attributionDocToRecord(doc.id, doc.data()));
+}
+
+async function listPartnerLedger(partnerEmail: string): Promise<PartnerLedgerRecord[]> {
+  const email = normalizeEmail(partnerEmail);
+  const col = portalLedgerCollection();
+  if (!col) return [...partnerLedgerMemory.values()].filter((entry) => entry.partnerEmail === email);
+  const snap = await col.where("partnerEmail", "==", email).get();
+  return snap.docs.map((doc) => ledgerDocToRecord(doc.id, doc.data()));
+}
+
+function effectiveLedgerStatus(row: PartnerLedgerRecord, now = Date.now()): PartnerLedgerStatus {
+  if (row.status === "pending" && row.confirmedAt && Date.parse(row.confirmedAt) <= now) return "confirmed";
+  return row.status;
+}
+
+async function computePartnerDashboard(profile: PortalUserRecord): Promise<PartnerComputedDashboard> {
+  const [events, attributions, ledger] = await Promise.all([
+    listPartnerReferralEvents(profile.email),
+    listPartnerAttributions(profile.email),
+    listPartnerLedger(profile.email),
+  ]);
+  const now = Date.now();
+  const today = new Date().toISOString().slice(0, 10);
+  const since7 = daysAgoIso(7);
+  const since30 = daysAgoIso(30);
+  const since60 = daysAgoIso(60);
+  const activeRows = ledger.filter((row) => {
+    const status = effectiveLedgerStatus(row, now);
+    return status !== "void" && status !== "ignored" && row.shareAmount >= 0;
+  });
+  const paid30Customers = new Set(activeRows.filter((row) => eventInWindow(row.purchasedAt, since30)).map((row) => row.customerHash));
+  const paid60Customers = new Set(activeRows.filter((row) => eventInWindow(row.purchasedAt, since60)).map((row) => row.customerHash));
+  const currentByCustomer = new Map<string, PartnerLedgerRecord>();
+  for (const row of activeRows) {
+    const expires = Date.parse(row.expirationAt || "");
+    const purchased = Date.parse(row.purchasedAt || "");
+    const inferredActive = productInterval(row.productId) === "yearly" ? purchased + 370 * 86_400_000 : purchased + 40 * 86_400_000;
+    const activeUntil = Number.isFinite(expires) ? expires : inferredActive;
+    if (!Number.isFinite(activeUntil) || activeUntil < now) continue;
+    const prev = currentByCustomer.get(row.customerHash);
+    if (!prev || Date.parse(row.purchasedAt) > Date.parse(prev.purchasedAt)) currentByCustomer.set(row.customerHash, row);
+  }
+  const payoutRows = ledger.filter((row) => row.shareAmount > 0);
+  const payouts = payoutRows.reduce((sum, row) => {
+    const status = effectiveLedgerStatus(row, now);
+    if (status === "paid") sum.paidOut += row.shareAmount;
+    else if (status === "confirmed") sum.confirmed += row.shareAmount;
+    else if (status === "pending") sum.pending += row.shareAmount;
+    return sum;
+  }, { estimatedNext: 0, pending: 0, confirmed: 0, paidOut: 0 });
+  payouts.estimatedNext = roundMoney(payouts.pending + payouts.confirmed);
+  payouts.pending = roundMoney(payouts.pending);
+  payouts.confirmed = roundMoney(payouts.confirmed);
+  payouts.paidOut = roundMoney(payouts.paidOut);
+  const metrics: PortalUserRecord["metrics"] = {
+    clicksToday: events.filter((entry) => entry.createdAt.startsWith(today)).length,
+    clicks7d: events.filter((entry) => eventInWindow(entry.createdAt, since7)).length,
+    clicks30d: events.filter((entry) => eventInWindow(entry.createdAt, since30)).length,
+    visits30d: events.filter((entry) => eventInWindow(entry.createdAt, since30)).length,
+    signups30d: attributions.filter((entry) => eventInWindow(entry.createdAt, since30)).length,
+    imports30d: profile.metrics.imports30d || 0,
+    paid30d: paid30Customers.size,
+    activePaid: currentByCustomer.size,
+    attributedMrr: roundMoney([...currentByCustomer.values()].reduce((sum, row) => sum + row.monthlyEquivalent, 0)),
+    nextTierDelta: 0,
+  };
+  const recent = ledger
+    .slice()
+    .sort((a, b) => Date.parse(b.purchasedAt) - Date.parse(a.purchasedAt))
+    .slice(0, 20)
+    .map((row) => ({ ...row, status: effectiveLedgerStatus(row, now) }));
+  return {
+    metrics,
+    payouts,
+    revenue: { recent, updatedAt: isoNow() },
+    paidRolling60: paid60Customers.size,
+  };
+}
+
+function revenueCatWebhookAuthorized(req: Request): boolean {
+  if (!REVENUECAT_WEBHOOK_SECRET) return false;
+  const authorization = req.get("authorization") || "";
+  const bearer = authorization.match(/^Bearer\s+(.+)$/i)?.[1] || authorization;
+  const alt = req.get("x-revenuecat-authorization") || req.get("x-revenuecat-secret") || "";
+  return safeSecretEqual(bearer, REVENUECAT_WEBHOOK_SECRET) || safeSecretEqual(alt, REVENUECAT_WEBHOOK_SECRET);
+}
+
+function normalizeFraction(value: unknown): number | null {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return null;
+  if (n <= 1) return n;
+  if (n <= 100) return n / 100;
+  return null;
+}
+
+function revenueCatEvent(body: any): any {
+  return body?.event && typeof body.event === "object" ? body.event : body;
+}
+
+function revenueCatEventType(event: any): string {
+  return cleanPortalText(event?.type || event?.event_type || "", 80).toUpperCase();
+}
+
+function revenueCatAppUserId(event: any): string {
+  return cleanPortalText(event?.app_user_id || event?.original_app_user_id || event?.subscriber_id || "", 200);
+}
+
+function revenueCatAliases(event: any): string[] {
+  const raw = Array.isArray(event?.aliases) ? event.aliases : [];
+  return raw
+    .map((alias: any) => typeof alias === "string" ? alias : alias?.app_user_id || alias?.id || "")
+    .concat([event?.original_app_user_id, event?.transferred_from, event?.transferred_to].flat().filter(Boolean))
+    .map((alias: any) => cleanPortalText(alias, 200))
+    .filter(Boolean);
+}
+
+function revenueCatEventId(event: any): string {
+  return cleanPortalText(
+    event?.id ||
+    event?.event_id ||
+    `${event?.transaction_id || event?.original_transaction_id || "unknown"}_${event?.type || "event"}_${event?.event_timestamp_ms || event?.purchased_at_ms || Date.now()}`,
+    180,
+  );
+}
+
+function revenueCatPurchasedAt(event: any): string {
+  return isoFromMs(event?.purchased_at_ms) || isoFromMs(event?.event_timestamp_ms) || isoNow();
+}
+
+function revenueCatExpirationAt(event: any): string {
+  return isoFromMs(event?.expiration_at_ms);
+}
+
+function revenueCatProductId(event: any): string {
+  return cleanPortalText(event?.product_id || event?.product_identifier || event?.new_product_id || "", 160);
+}
+
+function revenueCatGrossRevenue(event: any): number {
+  const value = event?.price_in_purchased_currency ?? event?.price ?? event?.amount_paid ?? event?.proceeds;
+  const n = Number(value);
+  return roundMoney(Number.isFinite(n) ? n : 0);
+}
+
+function revenueCatNetRevenue(event: any): number {
+  const gross = revenueCatGrossRevenue(event);
+  const takehome = normalizeFraction(event?.takehome_percentage ?? event?.take_home_percentage);
+  if (takehome !== null) return roundMoney(gross * takehome);
+  const storeCommission = normalizeFraction(event?.commission_percentage);
+  const tax = normalizeFraction(event?.tax_percentage);
+  if (storeCommission !== null || tax !== null) {
+    return roundMoney(gross * Math.max(0, 1 - (storeCommission || 0) - (tax || 0)));
+  }
+  return gross;
+}
+
+function isPositiveRevenueCatEvent(type: string): boolean {
+  return ["INITIAL_PURCHASE", "RENEWAL", "NON_RENEWING_PURCHASE", "PRODUCT_CHANGE"].includes(type);
+}
+
+function isVoidRevenueCatEvent(type: string): boolean {
+  return ["REFUND", "CHARGEBACK", "SUBSCRIPTION_REVOKED"].includes(type);
+}
+
+async function firstLedgerPurchaseForCustomer(partnerEmail: string, customerHash: string): Promise<string | null> {
+  const rows = (await listPartnerLedger(partnerEmail))
+    .filter((row) => row.customerHash === customerHash && row.shareAmount >= 0 && !["void", "ignored"].includes(row.status))
+    .sort((a, b) => Date.parse(a.purchasedAt) - Date.parse(b.purchasedAt));
+  return rows[0]?.purchasedAt || null;
+}
+
+async function savePartnerLedgerFromRevenueCatEvent(attribution: PartnerAttributionRecord, partner: PortalUserRecord, event: any): Promise<PartnerLedgerRecord> {
+  const type = revenueCatEventType(event);
+  const appUserId = revenueCatAppUserId(event);
+  const appHash = appUserHash(appUserId);
+  const customerHash = customerHashForAppUser(appUserId);
+  const productId = revenueCatProductId(event);
+  const purchasedAt = revenueCatPurchasedAt(event);
+  const expirationAt = revenueCatExpirationAt(event);
+  const grossRevenue = revenueCatGrossRevenue(event);
+  const netRevenue = revenueCatNetRevenue(event);
+  const computed = await computePartnerDashboard(partner);
+  const tierInfo = deriveTierInfo(computed.paidRolling60);
+  const commissionRate = partner.commissionRate > 0 ? partner.commissionRate : tierInfo.rate;
+  const commissionMonths = partner.commissionMonths > 0 ? partner.commissionMonths : tierInfo.months;
+  const firstPurchaseAt = await firstLedgerPurchaseForCustomer(partner.email, customerHash) || purchasedAt;
+  const commissionEndsAt = addMonthsIso(firstPurchaseAt, commissionMonths);
+  const inCommissionWindow = commissionMonths > 0 && Date.parse(purchasedAt) <= Date.parse(commissionEndsAt);
+  const shareAmount = inCommissionWindow ? roundMoney(netRevenue * commissionRate / 100) : 0;
+  const id = `rc_${hashId(revenueCatEventId(event))}`;
+  const status: PartnerLedgerStatus = grossRevenue > 0 && shareAmount > 0 ? "pending" : "ignored";
+  const record: PartnerLedgerRecord = {
+    id,
+    partnerEmail: partner.email,
+    referralCode: attribution.referralCode || cleanReferralCodeValue(partner.referralCode),
+    customerHash,
+    appUserIdHash: appHash,
+    revenueEventId: revenueCatEventId(event),
+    transactionId: cleanPortalText(event?.transaction_id || event?.transaction_identifier || "", 160),
+    originalTransactionId: cleanPortalText(event?.original_transaction_id || event?.original_transaction_identifier || "", 160),
+    eventType: type,
+    productId,
+    tier: productTier(productId),
+    store: cleanPortalText(event?.store || "", 80),
+    environment: cleanPortalText(event?.environment || "", 80),
+    currency: cleanPortalText(event?.currency || event?.currency_code || event?.price_currency || "", 16) || "USD",
+    grossRevenue,
+    netRevenue,
+    commissionRate,
+    commissionMonths,
+    shareAmount,
+    monthlyEquivalent: monthlyEquivalent(netRevenue, productId),
+    status,
+    purchasedAt,
+    expirationAt,
+    confirmedAt: addDaysIso(purchasedAt, PARTNER_COMMISSION_HOLD_DAYS),
+    createdAt: isoNow(),
+    updatedAt: isoNow(),
+  };
+  const col = portalLedgerCollection();
+  if (!col) {
+    partnerLedgerMemory.set(record.id, record);
+    return record;
+  }
+  await col.doc(record.id).set(record, { merge: true });
+  return record;
+}
+
+async function voidPartnerLedgerForRevenueCatEvent(event: any): Promise<number> {
+  const ids = Array.from(new Set([
+    cleanPortalText(event?.transaction_id || event?.transaction_identifier || "", 160),
+    cleanPortalText(event?.original_transaction_id || event?.original_transaction_identifier || "", 160),
+  ].filter(Boolean)));
+  if (!ids.length) return 0;
+  const col = portalLedgerCollection();
+  let voided = 0;
+  if (!col) {
+    for (const row of partnerLedgerMemory.values()) {
+      if (ids.includes(row.transactionId) || ids.includes(row.originalTransactionId)) {
+        partnerLedgerMemory.set(row.id, { ...row, status: "void", voidedAt: isoNow(), voidReason: revenueCatEventType(event), updatedAt: isoNow() });
+        voided += 1;
+      }
+    }
+    return voided;
+  }
+  const seen = new Set<string>();
+  for (const id of ids) {
+    for (const field of ["transactionId", "originalTransactionId"]) {
+      const snap = await col.where(field, "==", id).get();
+      for (const doc of snap.docs) {
+        if (seen.has(doc.id)) continue;
+        seen.add(doc.id);
+        await doc.ref.set({
+          status: "void",
+          voidedAt: isoNow(),
+          voidReason: revenueCatEventType(event),
+          updatedAt: isoNow(),
+        }, { merge: true });
+        voided += 1;
+      }
+    }
+  }
+  return voided;
 }
 
 async function portalAuthFromRequest(req: Request): Promise<PortalAuth> {
@@ -884,11 +1588,31 @@ async function serverQuotaGuard(req: Request, res: Response, next: NextFunction)
   const key = quotaUsageKey(month, trusted.subject);
   const limit = SERVER_QUOTAS[tier][bucket];
 
+  // Starting the same durable job is idempotent. A retry after a timeout must be
+  // able to retrieve the existing job even when the user is now exactly at quota,
+  // and it must not consume/refund another unit.
+  if (bucket === "uploads" && routePath(req) === "/api/extract/jobs" && req.method === "POST" && req.get("x-ss-job-key")) {
+    try {
+      const existing = await extractJobStore().doc(extractJobId(req)).get();
+      const job = existing.exists ? existing.data() as ExtractJobRecord : null;
+      if (job?.quota?.key === key) {
+        (req as any).ssQuota = job.quota;
+        (req as any).ssQuotaReused = true;
+        res.locals.ssQuota = job.quota;
+        return next();
+      }
+    } catch {
+      // Continue through the normal atomic quota charge.
+    }
+  }
+
   let result: QuotaCheck;
   try {
     result = await consumeFirestoreQuota(key, bucket, limit, month);
   } catch {
-    // Firestore unreachable → degrade to the per-instance in-memory guard
+    if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) {
+      return res.status(503).json({ error: "quota_store_unavailable", message: "Usage verification is temporarily unavailable" });
+    }
     result = consumeMemoryQuota(key, bucket, limit, month);
   }
 
@@ -903,7 +1627,7 @@ async function serverQuotaGuard(req: Request, res: Response, next: NextFunction)
     });
   }
   res.set("X-SS-Quota-Remaining", String(result.remaining));
-  const meta = { key, bucket, month } satisfies QuotaChargeMeta;
+  const meta = { key, bucket, month, tier, limit } satisfies QuotaChargeMeta;
   res.locals.ssQuota = meta;
   (req as any).ssQuota = meta;
   next();
@@ -918,34 +1642,27 @@ setInterval(() => {
 
 app.use(AI_ROUTE_PATHS, aiLimit, jsonPayloadGuard, serverQuotaGuard);
 
-// ── Reset this subject's upload quota (used after "delete all data"). Capped at
-// MAX_QUOTA_RESETS per subject per month so it can't be abused for free uploads.
-const MAX_QUOTA_RESETS = 2;
+// Monthly service usage is independent from local/cloud data. Resetting app data
+// must never replenish AI quota, otherwise clearing storage becomes a quota bypass.
 app.post("/api/quota/reset", async (req, res) => {
-  const trusted = await trustedRequestContext(req);
-  const month = quotaMonth();
-  const usageKey = quotaUsageKey(month, trusted.subject);
-  const fs = quotaStore();
+  return res.status(403).json({ error: "quota_reset_disabled", message: "Monthly usage cannot be reset by the app" });
+});
 
-  if (!fs) {
-    quotaHits.delete(usageKey); // best-effort in-memory reset
-    return res.json({ ok: true, remaining: MAX_QUOTA_RESETS });
-  }
+app.post("/api/portal/track", rateLimit({ windowMs: 60_000, max: 60 }), async (req, res) => {
   try {
-    const result = await fs.runTransaction(async (tx) => {
-      const resetRef = fs.collection("quota_resets").doc(usageKey);
-      const snap = await tx.get(resetRef);
-      const count = (snap.exists ? (snap.data() as any).count : 0) || 0;
-      if (count >= MAX_QUOTA_RESETS) return { ok: false, remaining: 0 };
-      tx.set(resetRef, { month, count: count + 1, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-      tx.set(fs.collection("ai_usage").doc(usageKey), { month, uploads: 0, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-      return { ok: true, remaining: MAX_QUOTA_RESETS - (count + 1) };
-    });
-    if (!result.ok) return res.status(403).json({ error: "reset_limit", message: "Monthly quota-reset limit reached" });
-    quotaHits.delete(usageKey);
-    return res.json(result);
-  } catch {
-    return res.status(500).json({ error: "reset_failed" });
+    const code = cleanReferralCodeValue(req.body?.referralCode || req.body?.ref || req.query?.ref);
+    const partner = await findPortalRecordByReferralCode(code);
+    if (!partner) return res.json({ ok: true, tracked: false });
+    await recordPartnerReferralEvent(
+      partner,
+      req,
+      req.body?.kind === "click" ? "click" : "visit",
+      cleanPortalText(req.body?.path || req.get("referer") || "", 400),
+    );
+    return res.json({ ok: true, tracked: true });
+  } catch (e: any) {
+    console.warn("[portal] referral track failed:", e?.message || e);
+    return res.json({ ok: true, tracked: false });
   }
 });
 
@@ -1043,20 +1760,24 @@ app.get("/api/portal/session", requirePortalUser, async (_req, res) => {
 app.get("/api/portal/dashboard", requirePortalAccess, async (_req, res) => {
   const auth = (res.locals as any).portalAuth as PortalAuth;
   const profile = auth.profile || defaultPortalRecord(auth.email, { displayName: auth.displayName, role: auth.role || "partner" });
-  // Plan-driven tier: derive from rolling-60-day paid subscribers so rate/duration and the
-  // "N more to next tier" message always match the published ladder. Admin-stored values
-  // win when explicitly set (non-default), so manual overrides remain possible.
-  const rolling60Paid = Number(profile.metrics.paid30d) || 0;
+  const computed = await computePartnerDashboard(profile);
+  // Plan-driven tier: derive from rolling-60-day paid subscribers so rate/duration
+  // and the "N more to next tier" message always match the published ladder.
+  // Admin-stored rate/month values win when explicitly set, so manual overrides
+  // remain possible without letting manual metric fields become source-of-truth.
+  const rolling60Paid = computed.paidRolling60;
   const tierInfo = deriveTierInfo(rolling60Paid);
   const effectiveRate = profile.commissionRate > 0 ? profile.commissionRate : tierInfo.rate;
   const effectiveMonths = profile.commissionMonths > 0 ? profile.commissionMonths : tierInfo.months;
   const effectiveTier = profile.currentTier && profile.currentTier !== "Starter" ? profile.currentTier : tierInfo.tier;
+  computed.metrics.nextTierDelta = tierInfo.nextTierDelta;
   return res.json({
     ok: true,
     dashboard: {
-      overview: profile.metrics,
-      payouts: profile.payouts,
-      profile: { ...profile, currentTier: effectiveTier, commissionRate: effectiveRate, commissionMonths: effectiveMonths },
+      overview: computed.metrics,
+      payouts: computed.payouts,
+      revenue: computed.revenue,
+      profile: { ...profile, metrics: computed.metrics, payouts: computed.payouts, currentTier: effectiveTier, commissionRate: effectiveRate, commissionMonths: effectiveMonths },
       tiers: FASTI_TIERS,
       milestones: {
         tier: effectiveTier,
@@ -1071,7 +1792,16 @@ app.get("/api/portal/dashboard", requirePortalAccess, async (_req, res) => {
 
 app.get("/api/portal/admin/partners", requirePortalAdmin, async (_req, res) => {
   try {
-    const partners = await listPortalRecords();
+    const rawPartners = await listPortalRecords();
+    const partners = await Promise.all(rawPartners.map(async (partner) => {
+      const computed = await computePartnerDashboard(partner);
+      const tierInfo = deriveTierInfo(computed.paidRolling60);
+      computed.metrics.nextTierDelta = tierInfo.nextTierDelta;
+      const currentTier = partner.currentTier && partner.currentTier !== "Starter" ? partner.currentTier : tierInfo.tier;
+      const commissionRate = partner.commissionRate > 0 ? partner.commissionRate : tierInfo.rate;
+      const commissionMonths = partner.commissionMonths > 0 ? partner.commissionMonths : tierInfo.months;
+      return { ...partner, metrics: computed.metrics, payouts: computed.payouts, currentTier, commissionRate, commissionMonths };
+    }));
     return res.json({
       ok: true,
       partners,
@@ -1079,6 +1809,9 @@ app.get("/api/portal/admin/partners", requirePortalAdmin, async (_req, res) => {
         total: partners.length,
         active: partners.filter((partner) => partner.status === "active").length,
         admins: partners.filter((partner) => partner.role === "admin").length,
+        pending: roundMoney(partners.reduce((sum, partner) => sum + (partner.payouts?.pending || 0), 0)),
+        confirmed: roundMoney(partners.reduce((sum, partner) => sum + (partner.payouts?.confirmed || 0), 0)),
+        paidOut: roundMoney(partners.reduce((sum, partner) => sum + (partner.payouts?.paidOut || 0), 0)),
       },
     });
   } catch (e: any) {
@@ -1706,16 +2439,17 @@ const memReferralPending = new Map<string, number>();      // ownerHash → pend
 const memReferralCount = new Map<string, number>();        // code → uses
 
 function referralInstallHash(req: Request): string {
-  return hashId((req.get("x-ss-install") || req.ip || req.get("x-forwarded-for") || "unknown").slice(0, 160));
+  return installHashFromRequest(req);
 }
 function cleanReferralCode(raw: unknown): string {
-  return String(raw || "").trim().toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 24);
+  return cleanReferralCodeValue(raw, 24);
 }
 
 app.post("/api/referral/register", express.json(), async (req, res) => {
   const code = cleanReferralCode(req.body?.code);
   if (!code) return res.status(400).json({ ok: false });
   const owner = referralInstallHash(req);
+  linkPartnerAttributionFromRequest(req, "status").catch(() => {});
   const fs = quotaStore();
   if (!fs) {
     if (!memReferralCodes.has(code)) memReferralCodes.set(code, owner); // first writer wins (no hijack)
@@ -1737,6 +2471,19 @@ app.post("/api/referral/redeem", express.json(), async (req, res) => {
   const code = cleanReferralCode(req.body?.code);
   const redeemer = referralInstallHash(req);
   if (!code) return res.status(400).json({ ok: false, message: "Enter a code." });
+  const partner = await findPortalRecordByReferralCode(code).catch((e: any) => {
+    console.warn("[referral] partner code lookup failed:", e?.message || e);
+    return null;
+  });
+  if (partner) {
+    await upsertPartnerAttribution(partner, req, "redeem").catch((e: any) => {
+      console.warn("[referral] partner attribution failed:", e?.message || e);
+    });
+    await recordPartnerReferralEvent(partner, req, "redeem", "in-app-code").catch((e: any) => {
+      console.warn("[referral] partner redeem event failed:", e?.message || e);
+    });
+    return res.json({ ok: true, days: REFERRAL_REDEEMER_DAYS, partner: true });
+  }
   const fs = quotaStore();
   if (!fs) {
     const owner = memReferralCodes.get(code);
@@ -1774,6 +2521,7 @@ app.post("/api/referral/redeem", express.json(), async (req, res) => {
 
 app.get("/api/referral/status", async (req, res) => {
   const install = referralInstallHash(req);
+  linkPartnerAttributionFromRequest(req, "status").catch(() => {});
   const fs = quotaStore();
   if (!fs) {
     const pending = memReferralPending.get(install) || 0;
@@ -1845,6 +2593,41 @@ async function squareClient(): Promise<any | null> {
     return null;
   }
 }
+
+app.post("/api/billing/revenuecat/webhook", billingLimit, async (req, res) => {
+  try {
+    if (!revenueCatWebhookAuthorized(req)) {
+      return res.status(REVENUECAT_WEBHOOK_SECRET ? 401 : 503).json({
+        error: REVENUECAT_WEBHOOK_SECRET ? "revenuecat_webhook_unauthorized" : "revenuecat_webhook_secret_missing",
+      });
+    }
+    const event = revenueCatEvent(req.body);
+    const type = revenueCatEventType(event);
+    if (!event || !type) return res.status(400).json({ error: "invalid_revenuecat_event" });
+
+    if (isVoidRevenueCatEvent(type)) {
+      const voided = await voidPartnerLedgerForRevenueCatEvent(event);
+      return res.json({ ok: true, action: "voided", voided });
+    }
+
+    if (!isPositiveRevenueCatEvent(type)) {
+      return res.json({ ok: true, action: "ignored", type });
+    }
+
+    const appUserId = revenueCatAppUserId(event);
+    if (!appUserId) return res.json({ ok: true, action: "unattributed", reason: "missing_app_user_id" });
+    const attribution = await findAttributionForRevenueCatUser(appUserId, revenueCatAliases(event));
+    if (!attribution) return res.json({ ok: true, action: "unattributed", reason: "no_partner_attribution" });
+    const partner = await getPortalRecord(attribution.partnerEmail);
+    if (!partner || partner.status !== "active") return res.json({ ok: true, action: "unattributed", reason: "partner_inactive" });
+
+    const record = await savePartnerLedgerFromRevenueCatEvent(attribution, partner, event);
+    return res.json({ ok: true, action: record.status === "ignored" ? "ignored" : "recorded", ledgerId: record.id, shareAmount: record.shareAmount });
+  } catch (e: any) {
+    console.error("[billing] RevenueCat webhook failed:", e?.message || e);
+    return res.status(500).json({ error: "revenuecat_webhook_failed" });
+  }
+});
 
 app.post("/api/billing/checkout", billingLimit, async (req, res) => {
   try {
@@ -1952,6 +2735,14 @@ type ExtractJobRecord = {
   result?: { events: any[]; scheduleCount: number };
   error?: string;
 };
+
+class UploadQuotaExceededError extends Error {
+  quotaRefunded = true;
+  constructor() {
+    super("quota_exceeded");
+    this.name = "UploadQuotaExceededError";
+  }
+}
 
 const EXTRACT_JOB_TTL_MS = 24 * 60 * 60 * 1000;
 const EXTRACT_JOB_MAX_ATTEMPTS = 3;
@@ -2186,8 +2977,12 @@ ${JSON.stringify(events)}${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`;
       await refundUploadUsage(req, 1);
     } else if (scheduleCount > 1) {
       // Two schedules in one upload = two uploads. The quota guard already charged
-      // one; add the rest so the device's monthly count stays fair.
-      await addUploadUsage(req, scheduleCount - 1);
+      // one; atomically reserve the rest without crossing the tier cap.
+      const reserved = await addUploadUsage(req, scheduleCount - 1);
+      if (!reserved) {
+        await refundUploadUsage(req, 1);
+        throw new UploadQuotaExceededError();
+      }
     }
     return { events, scheduleCount };
 }
@@ -2196,9 +2991,12 @@ app.post("/api/extract", upload.single("file"), async (req, res) => {
   try {
     res.json(await extractFromRequest(req));
   } catch (err: any) {
-    await refundUploadUsage(req, 1);
+    if (!err?.quotaRefunded) await refundUploadUsage(req, 1);
+    if (err instanceof UploadQuotaExceededError) {
+      return res.status(429).json({ error: "quota_exceeded", quota: "uploads", message: "Upload limit reached for this plan" });
+    }
     console.error("[extract] error:", err?.message || err);
-    res.status(500).json({ error: "extraction failed", events: [] });
+    return res.status(500).json({ error: "extraction failed", events: [] });
   }
 });
 
@@ -2240,7 +3038,7 @@ app.post("/api/extract/jobs", upload.single("file"), async (req, res) => {
       created = true;
     });
     if (!created) {
-      await refundUploadUsage(req, 1);
+      if (!(req as any).ssQuotaReused) await refundUploadUsage(req, 1);
       const existing = await ref.get();
       return res.status(202).json(publicExtractJob(existing.data() as ExtractJobRecord));
     }
@@ -2341,17 +3139,18 @@ app.post("/api/internal/extract/jobs/:id/run", async (req, res) => {
     await deleteExtractSource(claimedJob.sourceObject);
     return res.json({ ok: true });
   } catch (err: any) {
-    const finalAttempt = claimedJob.attempts >= EXTRACT_JOB_MAX_ATTEMPTS;
+    const quotaExceeded = err instanceof UploadQuotaExceededError;
+    const finalAttempt = quotaExceeded || claimedJob.attempts >= EXTRACT_JOB_MAX_ATTEMPTS;
     console.error(`[extract-worker] attempt ${claimedJob.attempts} failed:`, err?.message || err);
     if (!finalAttempt) {
       await ref.set({ status: "queued", updatedAt: Date.now(), leaseUntil: FieldValue.delete() }, { merge: true });
       return res.status(503).json({ error: "extract_retry" });
     }
     const refundReq = { ssQuota: claimedJob.quota } as unknown as Request;
-    await refundUploadUsage(refundReq, 1);
+    if (!err?.quotaRefunded) await refundUploadUsage(refundReq, 1);
     await ref.set({
       status: "error",
-      error: "extraction failed",
+      error: quotaExceeded ? "quota_exceeded" : "extraction failed",
       quotaRefunded: true,
       updatedAt: Date.now(),
       leaseUntil: FieldValue.delete(),
@@ -2939,8 +3738,9 @@ app.get("/api/directions", async (req, res) => {
   }
 });
 
-app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
+app.use(async (err: any, req: Request, res: Response, next: NextFunction) => {
   if (err instanceof multer.MulterError) {
+    if ((req as any).ssQuota?.bucket === "uploads") await refundUploadUsage(req, 1);
     return res.status(413).json({
       error: "payload_too_large",
       limit: err.field,

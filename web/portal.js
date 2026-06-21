@@ -181,6 +181,7 @@ async function loadOverview() {
     const p = dashboard.payouts || {};
     const prof = dashboard.profile || {};
     const ms = dashboard.milestones || {};
+    const recent = dashboard.revenue?.recent || [];
     host.innerHTML = `
       <div class="card" style="margin-bottom:14px">
         <div class="row" style="justify-content:space-between">
@@ -204,6 +205,19 @@ async function loadOverview() {
           ${stat(money(p.confirmed), "Confirmed")}
           ${stat(money(p.paidOut), "Paid out")}
         </div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h2>Attributed payments</h2>
+        ${recent.length ? `<table>
+          <thead><tr><th>Date</th><th>Product</th><th>Net</th><th>Your share</th><th>Status</th></tr></thead>
+          <tbody>${recent.map((row) => `<tr>
+            <td>${esc(row.purchasedAt ? new Date(row.purchasedAt).toLocaleDateString() : "—")}</td>
+            <td>${esc(row.productId || "—")}<div class="muted" style="font-size:11.5px">${esc(row.eventType || "")} · ${esc(row.store || "")}</div></td>
+            <td>${money(row.netRevenue)}</td>
+            <td>${money(row.shareAmount)}</td>
+            <td><span class="pill ${esc(row.status || "pending")}">${esc(row.status || "pending")}</span></td>
+          </tr>`).join("")}</tbody>
+        </table>` : `<p class="muted">No attributed payments yet. Share your referral link/code, then paid RevenueCat events will appear here automatically.</p>`}
       </div>`;
   } catch (e) {
     host.innerHTML = `<div class="card err">${esc(e?.message || "Could not load dashboard.")}</div>`;
@@ -219,7 +233,7 @@ async function loadPartners() {
     const { partners, summary } = await api("/api/portal/admin/partners");
     host.innerHTML = `
       <div class="grid cols" style="margin-bottom:14px">
-        ${stat(num(summary.total), "Partners")}${stat(num(summary.active), "Active")}${stat(num(summary.admins), "Admins")}
+        ${stat(num(summary.total), "Partners")}${stat(num(summary.active), "Active")}${stat(num(summary.admins), "Admins")}${stat(money(summary.pending), "Pending share")}${stat(money(summary.confirmed), "Confirmed share")}
       </div>
       <div class="card" style="margin-bottom:14px">
         <h2>Add / update a partner</h2>
@@ -236,7 +250,7 @@ async function loadPartners() {
       </div>
       <div class="card">
         <table>
-          <thead><tr><th>Partner</th><th>Role</th><th>Status</th><th>Tier</th><th>Paid 30d</th><th>MRR</th></tr></thead>
+          <thead><tr><th>Partner</th><th>Role</th><th>Status</th><th>Tier</th><th>Paid 30d</th><th>MRR</th><th>Pending</th><th>Confirmed</th></tr></thead>
           <tbody>${partners.map((p) => `<tr>
             <td><strong>${esc(p.displayName || p.email)}</strong><div class="muted" style="font-size:11.5px">${esc(p.email)}</div></td>
             <td>${p.role === "admin" ? '<span class="pill admin">admin</span>' : "partner"}</td>
@@ -244,7 +258,9 @@ async function loadPartners() {
             <td>${esc(p.currentTier || "—")}</td>
             <td>${num(p.metrics?.paid30d)}</td>
             <td>${money(p.metrics?.attributedMrr)}</td>
-          </tr>`).join("") || `<tr><td colspan="6" class="muted">No partners yet.</td></tr>`}</tbody>
+            <td>${money(p.payouts?.pending)}</td>
+            <td>${money(p.payouts?.confirmed)}</td>
+          </tr>`).join("") || `<tr><td colspan="8" class="muted">No partners yet.</td></tr>`}</tbody>
         </table>
       </div>`;
     $("p-save").addEventListener("click", savePartner);

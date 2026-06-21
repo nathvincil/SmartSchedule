@@ -14,7 +14,7 @@ const storage = new Map<string, string>();
 const { useStore } = await import("../src/lib/store");
 const { courseItemToEvent, syllabusItemToCourseItem } = await import("../src/lib/course");
 const { filterDuplicateMeetings } = await import("../src/lib/courseSync");
-const { defaultImportRecurrence } = await import("../src/lib/importJob");
+const { alignImportDateToPeriod, defaultImportPeriod, defaultImportRecurrence, importPeriodError, importRecurrenceEnd } = await import("../src/lib/importJob");
 
 function course(id: string, patch: Partial<Course> = {}): Course {
   return {
@@ -172,11 +172,37 @@ function testImportRecurrenceDefaults() {
   assert.equal(defaultImportRecurrence("work", "schedule"), "none", "work schedules should stay one-off unless the user picks a cadence");
 }
 
+function testImportSchedulePeriods() {
+  const defaults = defaultImportPeriod("2026-08-24");
+  assert.deepEqual(defaults, { startDate: "2026-08-24", endDate: "2026-12-24", indefinite: false });
+  assert.equal(
+    alignImportDateToPeriod("2026-06-16", "weekly", "2026-09-01"),
+    "2026-09-01",
+    "weekly imports should begin on the first matching weekday in the selected period",
+  );
+  assert.equal(
+    alignImportDateToPeriod("2026-06-16", "weekly", "2026-09-01", 7),
+    "2026-09-08",
+    "an alternating B schedule should retain its one-week phase offset",
+  );
+  assert.equal(
+    alignImportDateToPeriod("2026-01-31", "monthly", "2026-02-01"),
+    "2026-02-28",
+    "monthly schedule anchors should clamp safely at month end",
+  );
+  assert.equal(importRecurrenceEnd({ category: "work", recurrence: "weekly", endDate: "2026-12-20", indefinite: false }, "2026-09-01"), "2026-12-20");
+  assert.equal(importRecurrenceEnd({ category: "work", recurrence: "weekly", endDate: "2026-12-20", indefinite: true }, "2026-09-01"), undefined);
+  assert.equal(importPeriodError({ recurrence: "weekly", startDate: "2026-09-01", endDate: "2026-08-31", indefinite: false }), "order");
+  assert.equal(importPeriodError({ recurrence: "weekly", startDate: "2026-09-01", indefinite: true }), null);
+  assert.equal(importPeriodError({ recurrence: "none", indefinite: false }), null, "one-off imports keep the dates extracted from their source");
+}
+
 testCourseUnlinkSuppression();
 testStaleCourseMetadataRelinksToLiveCourse();
 testRotationPatchesWholeSet();
 testSyllabusRecurrenceAndSafety();
 testDuplicateMeetingFilter();
 testImportRecurrenceDefaults();
+testImportSchedulePeriods();
 
 console.log("course/import self-test passed");

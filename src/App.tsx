@@ -7,13 +7,13 @@ import { useT } from "./lib/useT";
 import { haptics } from "./lib/haptics";
 import { PrimaryButton, Sheet, Spinner, Tap, spring } from "./components/ui";
 import type { BottomDockTab, Recurrence, SchedEvent } from "./lib/types";
-import type { BackgroundImportInput } from "./lib/importJob";
+import { alignImportDateToPeriod, importRecurrenceEnd, type BackgroundImportInput } from "./lib/importJob";
 import { deleteImportPayload, loadImportPayload, saveImportPayload, type ResumableImportInput } from "./lib/importPayloadStore";
 import { TIERS } from "./lib/tiers";
 import { todayISO } from "./lib/date";
 import { normalizeTimeValue, sanitizeEventDraft } from "./lib/eventSanitize";
 import { filterDuplicateMeetings } from "./lib/courseSync";
-import { getExtractJob, isQuotaError, resetUploadQuota, startExtractJobFromFile, startExtractJobFromText, type ExtractJob } from "./lib/ai";
+import { getExtractJob, isQuotaError, startExtractJobFromFile, startExtractJobFromText, type ExtractJob } from "./lib/ai";
 import LinkDetector from "./components/LinkDetector";
 import GlobalMapsSheet from "./components/GlobalMapsSheet";
 import CalendarMatchPrompt from "./components/CalendarMatchPrompt";
@@ -34,6 +34,7 @@ import { useTour } from "./lib/tour/controller";
 import { notifPermission, sendImportDoneNotification } from "./lib/notify";
 import { runBackHandler } from "./lib/backButton";
 import { launchGreeting, launchSubtext } from "./lib/launchGreeting";
+import { rememberPartnerReferralFromUrl } from "./lib/referral";
 
 export type Tab = "home" | "calendar" | "assistant" | "import" | "settings" | "courses" | "money";
 type ImportRunInput = ({ source: "file"; file: File } | { source: "text"; text: string } | { source: "server"; serverJobId: string }) & Omit<BackgroundImportInput, "source">;
@@ -57,6 +58,11 @@ const TABS: { key: Tab; icon: LucideIcon; labelKey?: string; label?: string }[] 
 
 const VALID_IMPORT_RECURRENCES = new Set<Recurrence>(["none", "daily", "weekly", "biweekly", "monthly", "yearly"]);
 const EXTRACT_JOB_POLL_MS = 2500;
+// Poll quickly during the window where most extractions finish so a fast result
+// surfaces in ~1s instead of waiting out a full 2.5s tick, then back off to keep
+// the connection light on long jobs.
+const EXTRACT_JOB_FAST_POLL_MS = 1000;
+const EXTRACT_JOB_FAST_POLL_WINDOW_MS = 12_000;
 const EXTRACT_JOB_MAX_WAIT_MS = 45 * 60 * 1000;
 
 const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -69,7 +75,8 @@ async function waitForExtractJob(serverJobId: string): Promise<ExtractJob> {
       const job = await getExtractJob(serverJobId);
       if (job.status !== "processing") return job;
       lastError = null;
-      await sleep(EXTRACT_JOB_POLL_MS);
+      const elapsed = Date.now() - startedAt;
+      await sleep(elapsed < EXTRACT_JOB_FAST_POLL_WINDOW_MS ? EXTRACT_JOB_FAST_POLL_MS : EXTRACT_JOB_POLL_MS);
     } catch (error) {
       // The durable server job keeps running through network changes and app
       // backgrounding. Keep reconnecting instead of turning a brief outage into
@@ -79,14 +86,6 @@ async function waitForExtractJob(serverJobId: string): Promise<ExtractJob> {
     }
   }
   throw lastError instanceof Error ? lastError : new Error("extract job timed out");
-}
-
-function semesterEndForImport(dateISO: string, category: string, recurrence?: string, _kind?: string): string | undefined {
-  if (category !== "school" || !recurrence || recurrence === "none") return undefined;
-  const d = dayjs(dateISO);
-  const m = d.month();
-  const endMonth = m <= 3 ? 3 : m <= 7 ? 7 : 11;
-  return d.month(endMonth).endOf("month").format("YYYY-MM-DD");
 }
 
 function normalizeImportDate(raw?: string | null): string | null {
@@ -256,15 +255,21 @@ export default function App() {
         ]);
         const refreshStoreEntitlement = async () => {
           const ent = await currentStoreEntitlement();
-          if (ent && !disposed) useStore.getState().applyStoreEntitlement(ent);
+          if (disposed) return;
+          // Apply the fresh entitlement, then let reconcileBilling own real expiry. Doing
+          // both on launch AND on every resume means a sub is never left downgraded by a
+          // stale read, and a genuinely-lapsed sub is rolled off promptly (not left granting
+          // access). A transient/empty read is ignored inside applyStoreEntitlement.
+          if (ent) useStore.getState().applyStoreEntitlement(ent);
+          useStore.getState().reconcileBilling();
         };
-        await syncRevenueCatIdentity(auth?.currentUser?.uid || null);
+        if (auth?.currentUser?.uid) await syncRevenueCatIdentity(auth.currentUser.uid);
         await refreshStoreEntitlement();
         stopBillingListener = await listenForCustomerInfoUpdates((next) => {
           useStore.getState().applyStoreEntitlement(next);
         });
         stopAuthListener = auth?.onAuthStateChanged((user) => {
-          syncRevenueCatIdentity(user?.uid || null).catch(() => {});
+          if (user?.uid) syncRevenueCatIdentity(user.uid).catch(() => {});
         }) || null;
         try {
           const { App: CapApp } = await import("@capacitor/app");
@@ -352,6 +357,7 @@ export default function App() {
     let disposed = false;
     const route = (url?: string | null) => {
       if (!url) return;
+      rememberPartnerReferralFromUrl(url);
       const u = url.toLowerCase();
       if (u.includes("planner") || u.includes("assistant")) setTab("assistant");
       else if (u.includes("calendar")) setTab("calendar");
@@ -456,21 +462,7 @@ export default function App() {
           updateImportJob(id, { serverJobId: started.id, resumable: true });
           return started;
         };
-        let serverJob: ExtractJob;
-        try {
-          serverJob = await startOrResumeJob();
-        } catch (err) {
-          const state = useStore.getState();
-          const currentTier = state.tier;
-          const uploadLimit = TIERS[currentTier].limits.uploadsPerMonth;
-          const localUploads = state.freshUsage().uploads;
-          const paidQuotaMismatch = currentTier !== "free" && uploadLimit >= 0 && localUploads < uploadLimit;
-          if (!isQuotaError(err, "uploads") || !paidQuotaMismatch) throw err;
-
-          const reset = await resetUploadQuota();
-          if (!reset.ok) throw err;
-          serverJob = await startOrResumeJob();
-        }
+        const serverJob: ExtractJob = await startOrResumeJob();
         const completedJob = serverJob.status === "processing" ? await waitForExtractJob(serverJob.id) : serverJob;
         if (completedJob.status === "error" || !completedJob.result) throw new Error(completedJob.error || "extract job failed");
         const extracted = completedJob.result;
@@ -500,8 +492,9 @@ export default function App() {
           const rawEnd = normalizeTimeValue(e.end);
           const timed = !e.allDay && !e.reminder;
           if (timed && (!rawStart || !rawEnd || rawEnd <= rawStart)) return [];
-          const date = offsetDays ? dayjs(baseDate).add(offsetDays, "day").format("YYYY-MM-DD") : baseDate;
           const recurrence = input.kind === "syllabus" ? normalizeImportRecurrence(e.recurrence) : input.recurrence;
+          const date = alignImportDateToPeriod(baseDate, recurrence, input.startDate, offsetDays);
+          if (recurrence !== "none" && !input.indefinite && input.endDate && dayjs(date).isAfter(input.endDate, "day")) return [];
           const recurrenceStepDays = recurrence === "weekly" && cycleStepDays ? cycleStepDays : undefined;
           const weekday = dayjs(date).format("d");
           const draft = sanitizeEventDraft({
@@ -510,7 +503,7 @@ export default function App() {
             importCategory: input.category,
             date,
             recurrence,
-            recurrenceEnd: semesterEndForImport(date, input.category, recurrence, input.kind),
+            recurrenceEnd: importRecurrenceEnd({ ...input, recurrence }, date),
             recurrenceStepDays,
             reminderLeadMinutes: input.reminderLeadMinutes,
             notes: input.kind === "syllabus" ? [e.notes, "Imported from syllabus"].filter(Boolean).join("\n") : e.notes,
@@ -545,11 +538,12 @@ export default function App() {
         haptics.success();
       } catch (err) {
         terminal = true;
+        const uploadQuotaReached = isQuotaError(err, "uploads") || (err instanceof Error && err.message === "quota_exceeded");
         updateImportJob(id, {
           status: "error",
-          messageKey: isQuotaError(err, "uploads") ? "limit.uploadsTitle" : input.source === "file" ? "import.errRead" : "import.errParse",
+          messageKey: uploadQuotaReached ? "limit.uploadsTitle" : input.source === "file" ? "import.errRead" : "import.errParse",
         });
-        if (isQuotaError(err, "uploads")) setPaywallOpen(true);
+        if (uploadQuotaReached) setPaywallOpen(true);
         void notifyDone(false);
         haptics.error();
       } finally {
@@ -576,6 +570,9 @@ export default function App() {
         label: job.label,
         category: job.category,
         recurrence: job.recurrence,
+        startDate: job.startDate,
+        endDate: job.endDate,
+        indefinite: job.indefinite,
         kind: job.kind,
         variation: job.variation,
         reminderLeadMinutes: job.reminderLeadMinutes,
@@ -643,6 +640,9 @@ export default function App() {
       category: input.category,
       source: input.source,
       recurrence: input.recurrence,
+      startDate: input.startDate,
+      endDate: input.endDate,
+      indefinite: input.indefinite,
       kind: input.kind,
       variation: input.variation,
       reminderLeadMinutes: input.reminderLeadMinutes,
