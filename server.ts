@@ -331,6 +331,18 @@ type PartnerComputedDashboard = {
   revenue: { recent: PartnerLedgerRecord[]; updatedAt: string };
   paidRolling60: number;
 };
+type ServerEntitlementRecord = {
+  id: string;
+  appUserIdHash: string;
+  tier: ServerTier;
+  productId: string;
+  store: string;
+  environment: string;
+  expiresAt: string;
+  source: "revenuecat";
+  lastEventType: string;
+  updatedAt: string;
+};
 
 const SERVER_QUOTAS: Record<ServerTier, Record<QuotaBucket, number>> = {
   free: { uploads: 2, planner: 5, auto: 30 },
@@ -339,6 +351,7 @@ const SERVER_QUOTAS: Record<ServerTier, Record<QuotaBucket, number>> = {
 };
 const quotaHits = new Map<string, QuotaRecord>();
 const revenueCatTierCache = new Map<string, { tier: ServerTier; expiresAt: number }>();
+const serverEntitlementMemory = new Map<string, ServerEntitlementRecord>();
 const partnerReferralEventMemory = new Map<string, PartnerReferralEventRecord>();
 const partnerAttributionMemory = new Map<string, PartnerAttributionRecord>();
 const partnerLedgerMemory = new Map<string, PartnerLedgerRecord>();
@@ -529,6 +542,53 @@ async function revenueCatTierForAppUserId(appUserId: string): Promise<ServerTier
   }
 }
 
+function serverEntitlementCollection() {
+  const fs = quotaStore();
+  return fs ? fs.collection("server_entitlements") : null;
+}
+
+function serverEntitlementDocToRecord(id: string, raw: any): ServerEntitlementRecord {
+  return {
+    id,
+    appUserIdHash: cleanPortalText(raw?.appUserIdHash, 80),
+    tier: normalizeServerTier(raw?.tier),
+    productId: cleanPortalText(raw?.productId, 160),
+    store: cleanPortalText(raw?.store, 80),
+    environment: cleanPortalText(raw?.environment, 80),
+    expiresAt: raw?.expiresAt ? timestampToIso(raw.expiresAt) : "",
+    source: "revenuecat",
+    lastEventType: cleanPortalText(raw?.lastEventType, 80),
+    updatedAt: timestampToIso(raw?.updatedAt),
+  };
+}
+
+function activeServerEntitlementTier(record: ServerEntitlementRecord | null): ServerTier | null {
+  if (!record || record.tier === "free") return null;
+  if (!record.expiresAt) return record.tier;
+  const expires = Date.parse(record.expiresAt);
+  if (!Number.isFinite(expires)) return record.tier;
+  return expires > Date.now() ? record.tier : null;
+}
+
+async function serverEntitlementTierForAppUserId(appUserId: string): Promise<ServerTier | null> {
+  const clean = cleanPortalText(appUserId, 200);
+  if (!clean) return null;
+  const id = `rc_${appUserHash(clean)}`;
+  const col = serverEntitlementCollection();
+  if (!col) return activeServerEntitlementTier(serverEntitlementMemory.get(id) || null);
+  const snap = await col.doc(id).get();
+  return snap.exists ? activeServerEntitlementTier(serverEntitlementDocToRecord(snap.id, snap.data())) : null;
+}
+
+async function saveServerEntitlement(record: ServerEntitlementRecord): Promise<void> {
+  const col = serverEntitlementCollection();
+  if (!col) {
+    serverEntitlementMemory.set(record.id, record);
+    return;
+  }
+  await col.doc(record.id).set(record, { merge: true });
+}
+
 function safeSecretEqual(actual: unknown, expected: string): boolean {
   const left = Buffer.from(String(actual ?? ""));
   const right = Buffer.from(expected);
@@ -587,7 +647,7 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
   if (token) {
     try {
       const verified = await verifyFirebaseIdToken(token);
-      const tier = verified.tier || await revenueCatTierForAppUserId(verified.uid) || "free";
+      const tier = verified.tier || await serverEntitlementTierForAppUserId(verified.uid) || await revenueCatTierForAppUserId(verified.uid) || "free";
       return {
         tier,
         subject: quotaSubjectForRequest(req, verified.uid).subject,
@@ -603,7 +663,7 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
   // accept that random form here; predictable/signed-in ids must use Firebase above.
   const revenueCatUser = String(req.get("x-ss-revenuecat-user") || "").trim();
   if (/^\$RCAnonymousID:[A-Za-z0-9-]{24,160}$/.test(revenueCatUser)) {
-    const tier = await revenueCatTierForAppUserId(revenueCatUser);
+    const tier = await serverEntitlementTierForAppUserId(revenueCatUser) || await revenueCatTierForAppUserId(revenueCatUser);
     if (tier === "plus" || tier === "pro") {
       return { tier, subject: `rc:${revenueCatUser}`, source: "revenuecat" };
     }
@@ -1249,6 +1309,63 @@ function isPositiveRevenueCatEvent(type: string): boolean {
 
 function isVoidRevenueCatEvent(type: string): boolean {
   return ["REFUND", "CHARGEBACK", "SUBSCRIPTION_REVOKED"].includes(type);
+}
+
+function isEntitlementClearingRevenueCatEvent(type: string): boolean {
+  return ["EXPIRATION", "REFUND", "CHARGEBACK", "SUBSCRIPTION_REVOKED"].includes(type);
+}
+
+function fallbackExpirationForProduct(productId: string, purchasedAt: string): string {
+  const interval = productInterval(productId);
+  if (interval === "yearly") return addMonthsIso(purchasedAt, 12);
+  if (interval === "monthly") return addMonthsIso(purchasedAt, 1);
+  return "";
+}
+
+async function applyServerEntitlementFromRevenueCatEvent(event: any, type: string): Promise<"granted" | "cleared" | "ignored"> {
+  const appUserId = revenueCatAppUserId(event);
+  if (!appUserId) return "ignored";
+  const id = `rc_${appUserHash(appUserId)}`;
+  const now = isoNow();
+  const productId = revenueCatProductId(event);
+  if (isEntitlementClearingRevenueCatEvent(type)) {
+    const record: ServerEntitlementRecord = {
+      id,
+      appUserIdHash: appUserHash(appUserId),
+      tier: "free",
+      productId,
+      store: cleanPortalText(event?.store || "", 80),
+      environment: cleanPortalText(event?.environment || "", 80),
+      expiresAt: now,
+      source: "revenuecat",
+      lastEventType: type,
+      updatedAt: now,
+    };
+    await saveServerEntitlement(record);
+    revenueCatTierCache.set(appUserId, { tier: "free", expiresAt: Date.now() + 60_000 });
+    return "cleared";
+  }
+  if (!isPositiveRevenueCatEvent(type)) return "ignored";
+  const tier = productTier(productId);
+  if (tier === "free") return "ignored";
+  const purchasedAt = revenueCatPurchasedAt(event);
+  const expiresAt = revenueCatExpirationAt(event) || fallbackExpirationForProduct(productId, purchasedAt);
+  const record: ServerEntitlementRecord = {
+    id,
+    appUserIdHash: appUserHash(appUserId),
+    tier,
+    productId,
+    store: cleanPortalText(event?.store || "", 80),
+    environment: cleanPortalText(event?.environment || "", 80),
+    expiresAt,
+    source: "revenuecat",
+    lastEventType: type,
+    updatedAt: now,
+  };
+  await saveServerEntitlement(record);
+  const expiresMs = Date.parse(expiresAt || "");
+  revenueCatTierCache.set(appUserId, { tier, expiresAt: Number.isFinite(expiresMs) ? expiresMs : Date.now() + 5 * 60_000 });
+  return "granted";
 }
 
 async function firstLedgerPurchaseForCustomer(partnerEmail: string, customerHash: string): Promise<string | null> {
@@ -2604,14 +2721,15 @@ app.post("/api/billing/revenuecat/webhook", billingLimit, async (req, res) => {
     const event = revenueCatEvent(req.body);
     const type = revenueCatEventType(event);
     if (!event || !type) return res.status(400).json({ error: "invalid_revenuecat_event" });
+    const entitlementAction = await applyServerEntitlementFromRevenueCatEvent(event, type);
 
     if (isVoidRevenueCatEvent(type)) {
       const voided = await voidPartnerLedgerForRevenueCatEvent(event);
-      return res.json({ ok: true, action: "voided", voided });
+      return res.json({ ok: true, action: "voided", entitlementAction, voided });
     }
 
     if (!isPositiveRevenueCatEvent(type)) {
-      return res.json({ ok: true, action: "ignored", type });
+      return res.json({ ok: true, action: "ignored", entitlementAction, type });
     }
 
     const appUserId = revenueCatAppUserId(event);
@@ -2622,7 +2740,7 @@ app.post("/api/billing/revenuecat/webhook", billingLimit, async (req, res) => {
     if (!partner || partner.status !== "active") return res.json({ ok: true, action: "unattributed", reason: "partner_inactive" });
 
     const record = await savePartnerLedgerFromRevenueCatEvent(attribution, partner, event);
-    return res.json({ ok: true, action: record.status === "ignored" ? "ignored" : "recorded", ledgerId: record.id, shareAmount: record.shareAmount });
+    return res.json({ ok: true, action: record.status === "ignored" ? "ignored" : "recorded", entitlementAction, ledgerId: record.id, shareAmount: record.shareAmount });
   } catch (e: any) {
     console.error("[billing] RevenueCat webhook failed:", e?.message || e);
     return res.status(500).json({ error: "revenuecat_webhook_failed" });
