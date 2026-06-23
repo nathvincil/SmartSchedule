@@ -157,6 +157,10 @@ final class BackgroundUploadCoordinator: NSObject, URLSessionDataDelegate {
         for (name, value) in headers { request.setValue(String(describing: value), forHTTPHeaderField: name) }
         let task = session.uploadTask(with: request, fromFile: bodyURL)
         task.taskDescription = key
+        // The user is actively waiting on this import (onboarding / Upload tab), so ask the
+        // background session to schedule it ahead of any other queued transfers instead of
+        // treating it as a low-priority trickle upload.
+        task.priority = URLSessionTask.highPriority
         let next: JSObject = ["status": "processing", "updatedAt": Date().timeIntervalSince1970 * 1000]
         save(next, for: key)
         task.resume()

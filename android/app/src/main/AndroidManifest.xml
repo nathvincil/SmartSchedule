@@ -67,4 +67,9 @@
     <!-- Talk to the planner (voice conversation) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <!-- Finish a schedule import in the background even if the user leaves the app
+         (expedited WorkManager upload runs as a short data-sync foreground service). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 </manifest>

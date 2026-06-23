@@ -51,8 +51,15 @@ async function loadDrawable(file: File): Promise<Drawable | null> {
  */
 export async function compressImageForUpload(file: File): Promise<File> {
   try {
-    if (!file || typeof file.type !== "string" || !file.type.startsWith("image/")) return file;
-    if (file.type === "image/gif") return file; // could be animated — leave alone
+    if (!file) return file;
+    const type = typeof file.type === "string" ? file.type : "";
+    const name = typeof file.name === "string" ? file.name.toLowerCase() : "";
+    // iPhone photos are HEIC/HEIF and sometimes arrive with an empty/odd MIME type from the
+    // file picker. Treat them as images by extension too so the biggest uploads still get
+    // downscaled and re-encoded to JPEG (which also sidesteps HEIC compatibility downstream).
+    const isHeic = type === "image/heic" || type === "image/heif" || /\.(heic|heif)$/.test(name);
+    if (!type.startsWith("image/") && !isHeic) return file;
+    if (type === "image/gif") return file; // could be animated — leave alone
     if (file.size <= MIN_BYTES_TO_COMPRESS) return file;
     if (typeof document === "undefined") return file; // node/self-test — no-op
 
