@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 import { CalendarSync, RefreshCw, Repeat, Lock } from "lucide-react";
 import { useStore } from "../lib/store";
 import { runCalendarSync } from "../lib/calendarSync";
-import { calendarPlatformSupported, requestCalendarAccess } from "../lib/deviceCalendar";
+import { calendarPlatformSupported, hasCalendarAccess, requestCalendarAccess } from "../lib/deviceCalendar";
 import { TIERS } from "../lib/tiers";
 import Paywall from "./Paywall";
 import { Tap, spring } from "./ui";
@@ -69,9 +69,22 @@ export default function CalendarSyncSettings() {
         setDenied(false);
         haptics.success();
       } else {
-        setDenied(true);
-        setCalendarSync({ enabled: false });
-        setError(supported ? t("calsync.unavailable") : t("calsync.webOnly"));
+        // A null result does NOT mean the user revoked access. runCalendarSync returns null
+        // for transient reasons too — a slow/timed-out native calendar bridge, a failed
+        // device read, a plugin that didn't load in time. Disabling the master toggle on
+        // those was the "calendar sync turns itself off after a few times" bug. Only ever
+        // disable on a CONFIRMED loss of access; otherwise show a soft, non-destructive hint.
+        if (!supported) {
+          setError(t("calsync.webOnly"));
+        } else if (!(await hasCalendarAccess())) {
+          setDenied(true);
+          setCalendarSync({ enabled: false });
+          setError(t("calsync.denied"));
+          haptics.error?.();
+        } else {
+          setError(t("calsync.slow"));
+          haptics.error?.();
+        }
       }
     } catch (err) {
       setDenied(false);

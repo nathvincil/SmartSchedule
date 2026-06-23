@@ -345,7 +345,16 @@ function tierFromPersistedAccess(p: Partial<State>, _fallback: Tier): Tier {
   const now = Date.now();
   if (p.promo && typeof p.promo.until === "number" && now < p.promo.until) return "pro";
   const sub = p.subscription;
-  if ((sub?.status === "active" || sub?.status === "cancelled") && sub.renewsAt > now) return normalizeTier(sub.tier);
+  if (sub?.status === "active" || sub?.status === "cancelled") {
+    // STORE plans: RevenueCat owns expiry, NOT this cached renewsAt, which routinely goes
+    // stale while the app is suspended (and on every sandbox/Play-test renewal). Grant the
+    // persisted tier on rehydrate; the launch RevenueCat read clears it if it truly lapsed.
+    // This is critical: a "free" rehydrate detaches calendar links and disables sync (see
+    // merge), so a stale renewsAt must never be allowed to demote a real store subscriber.
+    if (sub.source === "store") return normalizeTier(sub.tier);
+    // Non-store (simulated/promo) plans have no store to consult, so honor their local date.
+    if (sub.renewsAt > now) return normalizeTier(sub.tier);
+  }
   return "free";
 }
 
@@ -996,8 +1005,7 @@ export const useStore = create<State>()(
               // A cached renewal date can pass while the app is suspended even though
               // StoreKit/Play renewed successfully. Never revoke an ACTIVE store plan
               // from local time alone; a successful RevenueCat free entitlement read
-              // is the authority that ends access. Cancelled store plans still expire
-              // below at their confirmed paid-through date.
+              // is the authority that ends access.
               return s;
             }
             // simulate recurring charges: roll the renewal date forward past now
@@ -1007,7 +1015,14 @@ export const useStore = create<State>()(
             while (renewsAt <= now && guard++ < 60) renewsAt = dayjs(renewsAt).add(1, unit).valueOf();
             return renewsAt !== sub.renewsAt ? { subscription: { ...sub, renewsAt } } : s;
           }
-          // cancelled → downgrade once the paid period ends
+          // cancelled → downgrade once the paid period ends.
+          // EXCEPT for store plans: a cancelled (auto-renew-off, or sandbox/Play-test
+          // willRenew=false) store sub still has its real paid-through date owned by
+          // RevenueCat, not by this cached `renewsAt`, which routinely goes stale while
+          // the app is suspended (the "tester loses their plan after a few minutes/hours"
+          // bug). Let an authoritative RevenueCat free read (applyStoreEntitlement) be the
+          // only thing that ends a store plan; never expire one from the local clock.
+          if (sub.source === "store") return s;
           if (now >= sub.renewsAt) return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
           return s;
         }),

@@ -667,6 +667,20 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
     if (tier === "plus" || tier === "pro") {
       return { tier, subject: `rc:${revenueCatUser}`, source: "revenuecat" };
     }
+  } else if (revenueCatUser) {
+    // A non-anonymous RC id is the user's Firebase uid (the mobile SDK logs in with it).
+    // The header alone can't grant a tier, but the server-WRITTEN webhook entitlement
+    // cache (keyed by that uid) is trustworthy. Honor a cache HIT so a paying, signed-in
+    // user whose Firebase bearer token momentarily failed to attach (cold launch /
+    // getIdToken 3s timeout) still gets their paid quota instead of dropping to Free and
+    // hitting "Upload limit reached". Cache-only on purpose: never hit the live RC API for
+    // a caller-supplied predictable id (that would be a spoof/cost/griefing surface). The
+    // subject is unified with the Firebase path so tokenless and authenticated requests
+    // from the same user share one quota bucket instead of splitting it.
+    const tier = await serverEntitlementTierForAppUserId(revenueCatUser);
+    if (tier === "plus" || tier === "pro") {
+      return { tier, subject: quotaSubjectForRequest(req, revenueCatUser).subject, source: "revenuecat" };
+    }
   }
 
   // The app bundle and local storage are user-controlled, so X-SS-Tier is only a

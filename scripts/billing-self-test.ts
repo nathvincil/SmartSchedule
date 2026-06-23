@@ -115,6 +115,29 @@ assert.equal(useStore.getState().tier, "plus", "active store subscription surviv
 useStore.getState().applyStoreEntitlement({ tier: "free" });
 assert.equal(useStore.getState().tier, "free", "an explicit store free read revokes an expired local entitlement");
 
+// Regression (the core "loses plan after minutes/hours" bug): a CANCELLED store sub
+// (auto-renew off, or sandbox/Play-test willRenew=false) whose cached renewsAt has gone
+// stale while suspended must NOT be revoked by reconcileBilling from the local clock.
+// Only an authoritative RevenueCat free read may end a store plan.
+reset();
+useStore.getState().applyStoreEntitlement({ tier: "pro", productIdentifier: "fasti_pro_monthly", renewsAt: future, willRenew: false });
+assert.equal(useStore.getState().subscription?.status, "cancelled", "willRenew=false marks the store sub cancelled");
+useStore.setState((state) => ({ subscription: state.subscription ? { ...state.subscription, renewsAt: Date.now() - 1 } : null }));
+useStore.getState().reconcileBilling();
+assert.equal(useStore.getState().tier, "pro", "reconcile must NOT downgrade a cancelled STORE sub from a stale local renewsAt");
+assert.ok(useStore.getState().subscription, "the store subscription record is preserved for the next RC read");
+useStore.getState().applyStoreEntitlement({ tier: "free" });
+assert.equal(useStore.getState().tier, "free", "an explicit RC free read still ends the cancelled store plan");
+
+// A cancelled SIMULATED sub (web/debug, not store-owned) DOES still expire at renewsAt —
+// reconcile owns its lifecycle since there is no store to consult.
+reset();
+useStore.getState().subscribe("plus", "monthly");
+useStore.getState().cancelSubscription();
+useStore.setState((state) => ({ subscription: state.subscription ? { ...state.subscription, renewsAt: Date.now() - 1 } : null }));
+useStore.getState().reconcileBilling();
+assert.equal(useStore.getState().tier, "free", "reconcile still expires a cancelled non-store sub past its renewsAt");
+
 // Lifecycle: upgrade → cancel keeps access until period end → re-subscribe reactivates.
 reset();
 useStore.getState().subscribe("plus", "monthly");
