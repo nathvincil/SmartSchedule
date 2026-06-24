@@ -179,7 +179,7 @@ export default function Paywall({
     : t("billing.subscribe", { price: subscribePrice });
   const billingDisclosure = hasFreeTrial
     ? t("billing.trialDisclosure", { trial: freeTrialLabel, price: subscribePrice, store: storeSettings })
-    : `${subscribePrice}. Auto-renews unless cancelled at least 24 hours before renewal in ${storeSettings}.`;
+    : `${TIERS[picked].name} — ${subscribePrice}. Payment is charged at confirmation of purchase and renews automatically at the same price unless cancelled at least 24 hours before the period ends. Manage or cancel anytime in ${storeSettings}.`;
   const confirmCancel = () => {
     cancelSubscription(cancelReason);
     setCancelReason("");
