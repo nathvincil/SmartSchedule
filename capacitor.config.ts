@@ -22,7 +22,10 @@ const config: CapacitorConfig = {
       resize: "native" as import("@capacitor/keyboard").KeyboardResize,
     },
     FirebaseAuthentication: {
-      skipNativeAuth: false,
+      // The app uses the Firebase JS SDK as the source of truth. Keep native
+      // auth in credential-only mode so Apple/Google tokens are not consumed
+      // before `src/lib/cloudSync.ts` signs into the JS Auth instance.
+      skipNativeAuth: true,
       providers: authProviders,
     },
   },

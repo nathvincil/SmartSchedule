@@ -13,23 +13,27 @@ Output lands in `marketing/out/`:
 
 | File | Size | Where it goes |
 |------|------|----------------|
-| `appstore-69-1..6.png` | 1320x2868 | App Store Connect - iPhone 6.9" (primary, required) |
-| `appstore-65-1..6.png` | 1242x2688 | App Store Connect - iPhone 6.5" (fallback) |
-| `play-phone-1..6.png` | 1080x1920 | Play Console - phone screenshots (min 2, up to 8) |
+| `appstore-69-1..8.png` | 1320x2868 | App Store Connect - iPhone 6.9" (primary, required) |
+| `appstore-65-1..8.png` | 1242x2688 | App Store Connect - iPhone 6.5" (fallback) |
+| `appstore-ipad-13-1..8.png` | 2064x2752 | App Store Connect - iPad 13" (required if iPad is supported) |
+| `play-phone-1..8.png` | 1080x1920 | Play Console - phone screenshots (min 2, up to 8) |
 | `play-feature-1024x500.png` | 1024×500 | Play Console — **Feature graphic (required)** |
 | `social-wide-1200x630.png` | 1200×630 | Open Graph / Twitter / ads |
 | `social-square-1080x1080.png` | 1080×1080 | Instagram / square ads |
 | `screens/iphone-*.png` | raw app captures | Intermediate real iPhone app screenshots |
+| `screens/ipad-*.png` | raw app captures | Intermediate real iPad app screenshots |
 | `screens/android-*.png` | raw app captures | Intermediate real Android app screenshots |
 
-The 6 scenes are:
+The 8 scenes are:
 
-1. Today command center
-2. Calendar weekly planning
-3. Import review
-4. Course workspace
-5. Money forecast
-6. AI planner chat
+1. Import review
+2. Today command center
+3. Calendar weekly planning
+4. Planner calendar update
+5. Course workspace
+6. Money forecast
+7. Background import
+8. AI planner chat
 
 ## Edit
 - App screenshot scenes, demo data, captions, and device containers: `capture.mjs`.
@@ -39,7 +43,7 @@ Then re-run `capture.sh`.
 
 ## Store rules baked in
 - App Store screenshots have **no transparency / no rounded device frame bleed** and use the
-  required 6.9" + 6.5" sizes.
+  required 6.9" iPhone + 13" iPad sizes, with 6.5" iPhone fallback output too.
 - Play **feature graphic is exactly 1024×500** (Play rejects anything else).
 - Captions are truthful and avoid price/superlative claims that violate review guidelines.
 - Use the **official** Apple "Download on the App Store" and Google Play badges in store/marketing

@@ -108,7 +108,7 @@ Fasti turns a screenshot/photo of a class schedule or syllabus into calendar eve
    "Calculus II — Monday & Wednesday 10:30-11:45, room MB-2.210. Midterm Friday June 12, 18:00."
 2. Fasti will extract the events; confirm to save them.
 
-Permissions: Onboarding offers Notifications, Calendar, and Location together on one screen, but every one is optional ("Allow all" or "Maybe later") and the app is fully usable if all are declined. Photos/Camera are used only to import a schedule image. Location is used only for maps/commute estimates. Calendar is optional two-way sync. None are required to use the core app.
+Permissions: Onboarding explains Notifications, Calendar, and Location, then the Continue button presents the native iOS permission prompts. Every permission remains optional and the app is fully usable if declined. Photos/Camera are used only to import a schedule image. Location is used only for maps/commute estimates. Calendar is optional two-way sync. None are required to use the core app.
 
 Account: Sign-in with Apple and Google are OPTIONAL and only used for cloud backup (offered on the first onboarding screen and in Settings). Account deletion is available in-app at Settings → "Delete account & data" — it removes the account (when signed in) and wipes all data; it does not require a website. No login is required to use or test the app.
 
@@ -217,26 +217,31 @@ Create subscription products with base plans using the exact IDs `fasti_plus_mon
 
 ---
 
-# 3. SCREENSHOTS — capture plan
+# 3. SCREENSHOTS — generated assets
 
-Store screenshots must be **real device resolutions** (capture on an iPhone/Android device or simulator running Fasti, *not* a desktop browser). Seed a realistic week first (classes, a couple of café shifts, gym, a midterm) so frames look alive.
+Store screenshots are generated from real local Fasti UI via `./marketing/capture.sh`.
+The script seeds a realistic week, captures iPhone and Android mobile viewports, then
+frames them at store-ready sizes in `marketing/out/`.
 
-### Required sizes
-**Apple (one set covers all iPhones):** **6.7"** = **1290 × 2796 px** (portrait). Upload 3–6. *(6.5" 1242×2688 optional.)* iPad only if you ship iPad.
-**Google Play:** **2–8 phone screenshots**, 16:9 or 9:16, min 1080px on the short side (e.g. **1080 × 2340**). Plus a **Feature Graphic 1024 × 500** (required).
+### Generated sizes
+**Apple:** `appstore-69-1..8.png` at **1320 × 2868 px** and `appstore-65-1..8.png` at **1242 × 2688 px**.
+**Apple iPad:** `appstore-ipad-13-1..8.png` at **2064 × 2752 px**.
+**Google Play:** `play-phone-1..8.png` at **1080 × 1920 px** plus `play-feature-1024x500.png`.
 
-### The 6 frames (in order) + caption to overlay
-1. **Import magic** — the import screen / a screenshot turning into events. Caption: **"Snap your schedule. Sorted in seconds."**
-2. **Today view (populated)** — classes, a shift, gym, the "up next" card. Caption: **"Your whole day, at a glance."**
-3. **Weekly review** — the weekly diagnosis / time-budget ring. Caption: **"Fasti reviews your week — not just stores it."**
-4. **Planner chat** — the Planner tab with example prompts. Caption: **"Just ask: 'Make a study plan for my midterm.'"**
-5. **Money/shifts** — wage + expected pay view. Caption: **"Track shifts, pay, and expenses."**
-6. **Paywall / plans** — Plus & Pro, annual highlighted. Caption: **"Free to start. Upgrade when you're ready."**
+### The 8 frames (in order)
+1. **Import review** — Caption: **"Snap your schedule. Sorted in seconds."**
+2. **Today view** — Caption: **"Your whole day, at a glance."**
+3. **Weekly calendar** — Caption: **"Classes and shifts in one calendar."**
+4. **Planner update** — Caption: **"Ask Fasti to change your week."**
+5. **Course workspace** — Caption: **"Turn syllabi into deadlines."**
+6. **Money/shifts** — Caption: **"Know what work is worth."**
+7. **Background import** — Caption: **"Imports keep running."**
+8. **Planner chat** — Caption: **"Ask for a smarter plan."**
 
-### How to capture + frame
-- Run Fasti on a device/simulator, seed data, take native screenshots (iOS: side+volume; Simulator: ⌘S).
-- Add the caption + a device frame with a free tool: **Screenshots.pro, Previewed, Shotbot, or Figma** (search "App Store screenshot template 6.7").
-- Keep a consistent dark-gradient background matching the app's aurora; one short caption per frame.
+### How to regenerate
+```bash
+./marketing/capture.sh
+```
 
 ### Feature graphic (Google, 1024×500)
 Dark aurora background, the **Fasti** wordmark + tagline **"Snap your schedule. Sorted."**

@@ -18,10 +18,20 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const SCENES = [
   {
+    id: "import",
+    openImport: true,
+    after: [{ click: "Review" }],
+    eyebrow: "Snap it, then confirm",
+    title: "Snap your schedule. Sorted in seconds.",
+    subtitle: "Screenshots, PDFs, syllabi, and rosters become real events.",
+    accent: "#18e0c8",
+    importReady: true,
+  },
+  {
     id: "today",
     tab: "Today",
     eyebrow: "Day command center",
-    title: "Your day, already prioritized",
+    title: "Your whole day, at a glance",
     subtitle: "Classes, shifts, commutes, reminders, and goals stay in one calm view.",
     accent: "#7c5cff",
   },
@@ -30,26 +40,25 @@ const SCENES = [
     tab: "Calendar",
     after: [{ click: "Week" }],
     eyebrow: "Real weekly planning",
-    title: "Plan around the whole week",
+    title: "Classes and shifts in one calendar",
     subtitle: "Swipe days, scan busy blocks, and keep every transition readable.",
     accent: "#38bdf8",
   },
   {
-    id: "import",
-    openImport: true,
-    after: [{ click: "Review" }],
-    eyebrow: "Snap it, then confirm",
-    title: "Import schedules without retyping",
-    subtitle: "Review every extracted event before anything touches your calendar.",
-    accent: "#18e0c8",
-    importReady: true,
+    id: "planner-update",
+    tab: "Planner",
+    eyebrow: "AI planner",
+    title: "Ask Fasti to change your week",
+    subtitle: "Planner adds, moves, and rewinds calendar updates with context.",
+    accent: "#ff6b9d",
+    plannerUpdate: true,
   },
   {
     id: "courses",
     tab: "Courses",
     after: [{ click: "MATH 240" }],
     eyebrow: "Course workspace",
-    title: "Turn syllabi into action",
+    title: "Turn syllabi into deadlines",
     subtitle: "Track meetings, sources, deadlines, and study plans in one workspace.",
     accent: "#c084fc",
   },
@@ -60,6 +69,15 @@ const SCENES = [
     title: "Know what work is worth",
     subtitle: "Forecast take-home pay, expenses, goals, and paydays from your schedule.",
     accent: "#4ade80",
+  },
+  {
+    id: "background-import",
+    openImport: true,
+    eyebrow: "Background import",
+    title: "Imports keep running",
+    subtitle: "Start an upload, leave the screen, and review it when it is ready.",
+    accent: "#f59e0b",
+    backgroundImport: true,
   },
   {
     id: "planner",
@@ -73,12 +91,14 @@ const SCENES = [
 
 const APP_DEVICES = {
   iphone: { width: 430, height: 932, dpr: 3, safeTop: 54, safeBottom: 28 },
+  ipad: { width: 1032, height: 1376, dpr: 2, safeTop: 24, safeBottom: 20 },
   android: { width: 412, height: 915, dpr: 2.75, safeTop: 30, safeBottom: 22 },
 };
 
 const OUTPUTS = [
   { name: "appstore-69", platform: "iphone", width: 1320, height: 2868 },
   { name: "appstore-65", platform: "iphone", width: 1242, height: 2688 },
+  { name: "appstore-ipad-13", platform: "ipad", width: 2064, height: 2752 },
   { name: "play-phone", platform: "android", width: 1080, height: 1920 },
 ];
 
@@ -296,11 +316,85 @@ function readyImportJob() {
   };
 }
 
+function uploadingImportJob() {
+  return {
+    id: "import-work-roster",
+    label: "Work roster PDF",
+    category: "work",
+    source: "file",
+    recurrence: "weekly",
+    startDate: iso(0),
+    endDate: iso(56),
+    indefinite: false,
+    kind: "schedule",
+    variation: "a",
+    reminderLeadMinutes: 30,
+    createdAt: ts(0),
+    status: "uploading",
+    resumable: true,
+    serverJobId: "demo-background-job",
+    attempts: 1,
+    lastStartedAt: ts(0),
+  };
+}
+
+function fixedEvent(id, title, category, date, start, end, extra = {}) {
+  return {
+    id,
+    title,
+    category,
+    date,
+    start,
+    end,
+    recurrence: "none",
+    ...extra,
+  };
+}
+
+function plannerUpdateChangeSet() {
+  const tue = iso(1);
+  const thu = iso(3);
+  const beforeByDate = {
+    [tue]: [
+      fixedEvent("tu-eng-top", "ENGR 213 LEC", "school", tue, "09:00", "09:50"),
+      fixedEvent("tu-eng", "ENGR 213 LEC", "school", tue, "10:00", "11:30"),
+      fixedEvent("tu-work", "BX286", "work", tue, "14:00", "18:00", { location: "1500 McGill College" }),
+    ],
+    [thu]: [
+      fixedEvent("th-eng-top", "ENGR 213 LEC", "school", thu, "09:00", "09:50"),
+      fixedEvent("th-eng", "ENGR 213 LEC", "school", thu, "10:00", "11:30"),
+      fixedEvent("th-work", "BX286", "work", thu, "14:00", "18:00", { location: "1500 McGill College" }),
+    ],
+  };
+  const afterByDate = {
+    [tue]: [
+      ...beforeByDate[tue],
+      fixedEvent("tu-gym", "Gym session", "fitness", tue, "13:00", "14:00", { notes: "Added by Planner" }),
+    ],
+    [thu]: [
+      ...beforeByDate[thu],
+      fixedEvent("th-gym", "Gym session", "fitness", thu, "13:00", "14:00", { notes: "Added by Planner" }),
+    ],
+  };
+  return {
+    id: "cs-planner-gym",
+    ts: ts(0),
+    label: "Calendar update",
+    affectedDates: [tue, thu],
+    beforeByDate,
+    afterByDate,
+    before: [],
+    addedIds: ["tu-gym", "th-gym"],
+  };
+}
+
 function baseState(scene) {
   const subscription = { tier: "pro", interval: "monthly", startedAt: ts(-8), renewsAt: ts(24), status: "active", source: "debug" };
+  const plannerUpdate = scene.plannerUpdate ? plannerUpdateChangeSet() : null;
   return {
     onboarded: true,
     onboardedAt: ts(-5),
+    tourSeen: true,
     areas: ["school", "work", "fitness", "personal"],
     persona: "studentJob",
     userProfile: { region: "CA" },
@@ -314,7 +408,20 @@ function baseState(scene) {
       { id: "goal-trip", kind: "money", title: "Montreal trip fund", emoji: "$", targetAmount: 900, savedAmount: 360, deadline: iso(45), destination: "Montreal", createdAt: ts(-12) },
       { id: "goal-study", kind: "event", title: "Study 4 nights a week", emoji: "A+", startDate: iso(-10), cadence: "weekly", createdAt: ts(-10) },
     ],
-    importJobs: scene.importReady ? [readyImportJob()] : [],
+    importJobs: scene.importReady
+      ? [readyImportJob()]
+      : scene.backgroundImport
+        ? [
+            uploadingImportJob(),
+            {
+              ...readyImportJob(),
+              id: "import-fall-ready",
+              label: "Fall timetable photo",
+              createdAt: ts(-1),
+              status: "ready",
+            },
+          ]
+        : [],
     courses: demoCourses(),
     courseSources: demoCourseSources(),
     courseItems: demoCourseItems(),
@@ -332,7 +439,7 @@ function baseState(scene) {
       { id: "comment-1", text: "Move one study block earlier if lab runs long.", author: "ai", ts: ts(-1) },
     ],
     links: [],
-    history: [],
+    history: plannerUpdate ? [plannerUpdate] : [],
     syllabi: {
       "chem 101": "Midterm 1, lab report 2, and weekly readings.",
       "math 240": "Linear systems, vector spaces, eigenvalues, and project milestones.",
@@ -340,7 +447,17 @@ function baseState(scene) {
     checkIns: [
       { date: iso(-1), ts: ts(-1), answers: { energy: 4, stress: 2, focus: 4, note: "Good rhythm." } },
     ],
-    chatMessages: scene.id === "planner"
+    chatMessages: scene.plannerUpdate
+      ? [
+          { id: "chat-planner-user", role: "user", text: "If there’s a one hour free time between work and school, add a gym session there." },
+          {
+            id: "chat-planner-assistant",
+            role: "assistant",
+            text: "I’ve added two one-hour gym sessions for you: Tuesday and Thursday from 1 PM to 2 PM. Your schedule is already packed, so keep an eye on your overall load.",
+            changeSetId: plannerUpdate.id,
+          },
+        ]
+      : scene.id === "planner"
       ? [
           { id: "chat-1", role: "user", text: "Can you make room to study before the CHEM midterm?" },
           { id: "chat-2", role: "assistant", text: "I found two useful openings without touching your cafe shift. Use tonight after gym for formulas, then Thursday morning for practice problems." },
@@ -623,12 +740,12 @@ function wrapText(text, maxChars, maxLines = 3) {
 
 function layoutFor(output) {
   const { platform, width, height } = output;
-  const top = platform === "iphone" ? Math.round(height * 0.215) : Math.round(height * 0.225);
-  const bottom = platform === "iphone" ? Math.round(height * 0.07) : Math.round(height * 0.065);
-  const aspect = platform === "iphone" ? 0.49 : 0.46;
-  let phoneH = platform === "iphone" ? Math.round(height * 0.715) : Math.round(height * 0.72);
+  const top = platform === "ipad" ? Math.round(height * 0.295) : platform === "iphone" ? Math.round(height * 0.215) : Math.round(height * 0.225);
+  const bottom = platform === "ipad" ? Math.round(height * 0.055) : platform === "iphone" ? Math.round(height * 0.07) : Math.round(height * 0.065);
+  const aspect = platform === "ipad" ? 0.75 : platform === "iphone" ? 0.49 : 0.46;
+  let phoneH = platform === "ipad" ? Math.round(height * 0.64) : platform === "iphone" ? Math.round(height * 0.715) : Math.round(height * 0.72);
   let phoneW = Math.round(phoneH * aspect);
-  const maxW = Math.round(width * (platform === "iphone" ? 0.82 : 0.72));
+  const maxW = Math.round(width * (platform === "ipad" ? 0.82 : platform === "iphone" ? 0.82 : 0.72));
   if (phoneW > maxW) {
     phoneW = maxW;
     phoneH = Math.round(phoneW / aspect);
@@ -647,13 +764,13 @@ function layoutFor(output) {
 
 function stageSvg(scene, output, layout) {
   const { width: w, height: h, platform } = output;
-  const titleSize = platform === "iphone" ? Math.round(w * 0.061) : Math.round(w * 0.052);
-  const subSize = platform === "iphone" ? Math.round(w * 0.028) : Math.round(w * 0.031);
-  const eyeSize = platform === "iphone" ? Math.round(w * 0.018) : Math.round(w * 0.017);
-  const titleLines = wrapText(scene.title, platform === "iphone" ? 27 : 25, 2);
-  const subtitleLines = wrapText(scene.subtitle, platform === "iphone" ? 48 : 38, 2);
+  const titleSize = platform === "ipad" ? Math.round(w * 0.045) : platform === "iphone" ? Math.round(w * 0.061) : Math.round(w * 0.052);
+  const subSize = platform === "ipad" ? Math.round(w * 0.023) : platform === "iphone" ? Math.round(w * 0.028) : Math.round(w * 0.031);
+  const eyeSize = platform === "ipad" ? Math.round(w * 0.014) : platform === "iphone" ? Math.round(w * 0.018) : Math.round(w * 0.017);
+  const titleLines = wrapText(scene.title, platform === "ipad" ? 34 : platform === "iphone" ? 27 : 25, 2);
+  const subtitleLines = wrapText(scene.subtitle, platform === "ipad" ? 58 : platform === "iphone" ? 48 : 38, 2);
   const x = w / 2;
-  const titleY = platform === "iphone" ? Math.round(h * 0.101) : Math.round(h * 0.097);
+  const titleY = platform === "ipad" ? Math.round(h * 0.105) : platform === "iphone" ? Math.round(h * 0.101) : Math.round(h * 0.097);
   const eyeY = titleY - Math.round(titleSize * 0.94);
   const subStart = titleY + titleLines.length * Math.round(titleSize * 1.08) + Math.round(subSize * 0.82);
   const brandY = h - Math.round(platform === "iphone" ? h * 0.035 : h * 0.033);
@@ -705,11 +822,11 @@ async function roundedImage(input, width, height, radius) {
 }
 
 async function deviceImage(screenPath, platform, outerW, outerH) {
-  const inset = platform === "iphone" ? Math.round(outerW * 0.045) : Math.round(outerW * 0.038);
+  const inset = platform === "ipad" ? Math.round(outerW * 0.026) : platform === "iphone" ? Math.round(outerW * 0.045) : Math.round(outerW * 0.038);
   const screenW = outerW - inset * 2;
   const screenH = outerH - inset * 2;
-  const screenRadius = platform === "iphone" ? Math.round(outerW * 0.095) : Math.round(outerW * 0.075);
-  const outerRadius = platform === "iphone" ? Math.round(outerW * 0.13) : Math.round(outerW * 0.10);
+  const screenRadius = platform === "ipad" ? Math.round(outerW * 0.036) : platform === "iphone" ? Math.round(outerW * 0.095) : Math.round(outerW * 0.075);
+  const outerRadius = platform === "ipad" ? Math.round(outerW * 0.052) : platform === "iphone" ? Math.round(outerW * 0.13) : Math.round(outerW * 0.10);
   const screen = await roundedImage(screenPath, screenW, screenH, screenRadius);
   const base = sharp({
     create: {
@@ -738,6 +855,12 @@ async function deviceImage(screenPath, platform, outerW, outerH) {
         <rect x="${Math.round(outerW * 0.36)}" y="${Math.round(inset + outerW * 0.035)}" width="${Math.round(outerW * 0.28)}" height="${Math.round(outerW * 0.075)}" rx="${Math.round(outerW * 0.04)}" fill="#050507"/>
         <circle cx="${Math.round(outerW * 0.605)}" cy="${Math.round(inset + outerW * 0.072)}" r="${Math.round(outerW * 0.011)}" fill="#121827"/>
         <rect x="${inset}" y="${inset}" width="${screenW}" height="${screenH}" rx="${screenRadius}" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="${Math.max(1, Math.round(outerW * 0.005))}"/>
+      </svg>
+    `
+    : platform === "ipad"
+    ? `
+      <svg xmlns="http://www.w3.org/2000/svg" width="${outerW}" height="${outerH}" viewBox="0 0 ${outerW} ${outerH}">
+        <rect x="${inset}" y="${inset}" width="${screenW}" height="${screenH}" rx="${screenRadius}" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="${Math.max(1, Math.round(outerW * 0.004))}"/>
       </svg>
     `
     : `

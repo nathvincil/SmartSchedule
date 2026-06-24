@@ -880,7 +880,7 @@ export default function Onboarding({
             </Tap>
           </>
         ) : step === STEP.permission ? (
-          // The permission screen owns its own Allow / "Not now" buttons.
+          // The permission screen owns its own native-prompt flow.
           null
         ) : (
           <PrimaryButton onClick={primary} loading={startingImport} disabled={step === STEP.import && !importChoice}>
@@ -897,7 +897,7 @@ export default function Onboarding({
             Skip for now
           </Tap>
         )}
-        {step > STEP.welcome && step !== STEP.import && (
+        {step > STEP.welcome && step !== STEP.import && step !== STEP.permission && (
           <Tap haptic="light" onClick={() => setStep((s) => s - 1)} className="w-full text-center py-3 text-sm mt-1" style={{ color: "var(--text-dim)" }}>
             {t("common.back")}
           </Tap>
@@ -1434,6 +1434,7 @@ function PermissionsStep({
 }) {
   const [states, setStates] = useState<Record<PermKey, PermState>>({ notifications: "prompt", calendar: "prompt", location: "prompt" });
   const [busy, setBusy] = useState<PermKey | "all" | null>(null);
+  const [promptSequenceCompleted, setPromptSequenceCompleted] = useState(false);
 
   useEffect(() => {
     for (const item of PERMISSION_ITEMS) {
@@ -1470,11 +1471,13 @@ function PermissionsStep({
       }
       haptics.success();
     } finally {
+      setPromptSequenceCompleted(true);
       setBusy(null);
     }
   };
 
   const allDecided = PERMISSION_ITEMS.every((i) => states[i.key] !== "prompt");
+  const canContinueLater = promptSequenceCompleted || allDecided;
 
   return (
     <div className="flex flex-col items-center text-center pt-2">
@@ -1482,9 +1485,9 @@ function PermissionsStep({
         className="w-20 h-20 rounded-[24px] flex items-center justify-center mb-6" style={{ background: "var(--grad)", boxShadow: "0 18px 44px -18px color-mix(in srgb, var(--accent) 70%, transparent)" }}>
         <ShieldCheck size={32} color="#fff" />
       </motion.div>
-      <h1 className="text-[27px] font-bold leading-[1.1] tracking-tight max-w-[18rem] text-balance">Turn Fasti all the way on.</h1>
+      <h1 className="text-[27px] font-bold leading-[1.1] tracking-tight max-w-[18rem] text-balance">Set up access for Fasti.</h1>
       <p className="mt-3 text-[15px] leading-relaxed max-w-[19.5rem]" style={{ color: "var(--text-dim)" }}>
-        Allow these so every feature works from day one. You can change any of them later in Settings.
+        These help reminders, calendar sync, maps, and commute checks work from day one. You can change any of them later in Settings.
       </p>
 
       <div className="mt-6 w-full max-w-[21rem] space-y-2.5">
@@ -1510,7 +1513,7 @@ function PermissionsStep({
                 <span className="shrink-0 text-[11px] font-semibold px-2" style={{ color: "var(--text-dim)" }}>n/a</span>
               ) : (
                 <Tap haptic="selection" disabled={!!busy} onClick={() => ask(key)} className="shrink-0 px-3 h-8 rounded-full text-[12.5px] font-bold flex items-center justify-center disabled:opacity-50" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
-                  {busy === key ? <Spinner size={12} /> : "Allow"}
+                  {busy === key ? <Spinner size={12} /> : "Continue"}
                 </Tap>
               )}
             </motion.div>
@@ -1523,12 +1526,14 @@ function PermissionsStep({
           <PrimaryButton onClick={onDone}>Continue</PrimaryButton>
         ) : (
           <PrimaryButton onClick={askAll} loading={busy === "all"}>
-            <span className="inline-flex items-center gap-2"><ShieldCheck size={16} /> Allow all</span>
+            <span className="inline-flex items-center gap-2"><ShieldCheck size={16} /> Continue</span>
           </PrimaryButton>
         )}
-        <Tap haptic="light" onClick={onDone} className="w-full text-center py-3 text-sm mt-1 font-semibold" style={{ color: "var(--text-dim)" }}>
-          {allDecided ? "Done" : "Maybe later"}
-        </Tap>
+        {canContinueLater && (
+          <Tap haptic="light" onClick={onDone} className="w-full text-center py-3 text-sm mt-1 font-semibold" style={{ color: "var(--text-dim)" }}>
+            {allDecided ? "Done" : "Not now"}
+          </Tap>
+        )}
       </div>
 
       {importing && (

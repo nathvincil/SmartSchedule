@@ -36,9 +36,10 @@ Before pressing submit, verify:
 - App name, subtitle, description, keywords, and What's New are filled in.
 - Privacy Policy URL is live.
 - Terms URL is live.
+- App Description includes the Terms URL, or the EULA field is filled in App Store Connect.
 - Support URL is live.
 - Support email is correct wherever `support@getfasti.com` appears, or replace it everywhere first.
-- Screenshots are uploaded for the required iPhone sizes.
+- Screenshots are uploaded for the required iPhone sizes and the 13-inch iPad size because Fasti supports iPad.
 - Age rating is completed.
 - App Privacy answers are completed.
 
@@ -77,7 +78,8 @@ How to test core functionality without an account:
 
 Permissions:
 - Photos / Camera are only used when the user chooses to import a schedule image.
-- Calendar is optional and only used when the user enables device-calendar sync.
+- Onboarding explains Notifications, Calendar, and Location, then Continue presents the native iOS permission prompts.
+- Calendar is optional and only used for device-calendar sync.
 - Location is optional and only used for maps / commute estimates.
 - Microphone / speech recognition are optional and only used for voice interaction with the planner.
 
