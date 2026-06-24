@@ -3,7 +3,6 @@ import type { CSSProperties, ReactNode } from "react";
 import type { HTMLMotionProps } from "motion/react";
 import { Children, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Capacitor } from "@capacitor/core";
 import { haptics } from "../lib/haptics";
 import { useBackHandler } from "../lib/backButton";
 
@@ -14,7 +13,6 @@ export const fadeUp = {
   hidden: { opacity: 0, y: 14, scale: 0.985 },
   show: { opacity: 1, y: 0, scale: 1 },
 };
-const androidNative = Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
@@ -37,24 +35,27 @@ export function MotionStack({
   delay?: number;
 }) {
   const reduceMotion = useReducedMotion();
-  // Staggered fade-in often never runs on iOS after onboarding → invisible content.
   if (reduceMotion) return <div className={className}>{children}</div>;
+  // Each child animates independently with a manual stagger delay — NO parent-variant
+  // orchestration. The old variant-based stagger silently failed to fire on iOS WKWebView
+  // (content stuck invisible), so it had been disabled on iOS only, leaving Android with an
+  // entrance animation iOS never got. Independent initial/animate is the canonical pattern
+  // used elsewhere in the app and runs reliably on BOTH platforms, restoring parity. The
+  // static opacity:1 keeps the resting state visible regardless.
   return (
-    <motion.div
-      initial={androidNative ? "hidden" : false}
-      animate="show"
-      variants={{
-        hidden: {},
-        show: { transition: { delayChildren: delay, staggerChildren: 0.04 } },
-      }}
-      className={className}
-    >
+    <div className={className}>
       {Children.toArray(children).map((child, i) => (
-        <motion.div key={i} variants={{ hidden: { opacity: 0, y: 14, scale: 0.985 }, show: { opacity: 1, y: 0, scale: 1 } }} transition={playfulSpring}>
+        <motion.div
+          key={i}
+          style={{ opacity: 1 }}
+          initial={{ opacity: 0, y: 14, scale: 0.985 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ ...playfulSpring, delay: delay + i * 0.04 }}
+        >
           {child}
         </motion.div>
       ))}
-    </motion.div>
+    </div>
   );
 }
 

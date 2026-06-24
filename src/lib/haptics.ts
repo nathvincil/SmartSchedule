@@ -65,9 +65,18 @@ export const haptics = {
     if (!canBuzz()) return;
     if (native) {
       await load();
-      _haptics!.Haptics.selectionStart().catch(() => {});
-      _haptics!.Haptics.selectionChanged().catch(() => {});
-      _haptics!.Haptics.selectionEnd().catch(() => {});
+      const { Haptics, ImpactStyle } = _haptics!;
+      // iOS has a dedicated crisp selection tick. Android's selection waveform is a ~100ms
+      // buzz that is actually heavier and longer than a light impact, inverting the intended
+      // hierarchy (selection should be the lightest cue). Use a light impact on Android so
+      // "selection" feels like a quick tick on both platforms.
+      if (Capacitor.getPlatform() === "android") {
+        Haptics.impact({ style: ImpactStyle.Light }).catch(() => {});
+      } else {
+        Haptics.selectionStart().catch(() => {});
+        Haptics.selectionChanged().catch(() => {});
+        Haptics.selectionEnd().catch(() => {});
+      }
     } else {
       webVibrate(5);
     }

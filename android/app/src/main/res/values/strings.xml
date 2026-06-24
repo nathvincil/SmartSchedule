@@ -3,5 +3,5 @@
     <string name="app_name">Fasti</string>
     <string name="title_activity_main">Fasti</string>
     <string name="package_name">com.getfasti.app</string>
-    <string name="custom_url_scheme">com.getfasti.app</string>
+    <string name="custom_url_scheme">fasti</string>
 </resources>
