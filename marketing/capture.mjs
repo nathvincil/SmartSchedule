@@ -31,18 +31,17 @@ const SCENES = [
     id: "today",
     tab: "Today",
     eyebrow: "Day command center",
-    title: "Your whole day, at a glance",
+    title: "Your whole week, already handled",
     subtitle: "Classes, shifts, commutes, reminders, and goals stay in one calm view.",
     accent: "#7c5cff",
   },
   {
-    id: "calendar",
-    tab: "Calendar",
-    after: [{ click: "Week" }],
-    eyebrow: "Real weekly planning",
-    title: "Classes and shifts in one calendar",
-    subtitle: "Swipe days, scan busy blocks, and keep every transition readable.",
-    accent: "#38bdf8",
+    id: "money",
+    tab: "Money",
+    eyebrow: "Pay forecasting",
+    title: "Know what your shifts pay",
+    subtitle: "Track shifts, take-home pay, expenses, goals, and paydays from your schedule.",
+    accent: "#4ade80",
   },
   {
     id: "planner-update",
@@ -63,29 +62,30 @@ const SCENES = [
     accent: "#c084fc",
   },
   {
-    id: "money",
-    tab: "Money",
-    eyebrow: "Pay forecasting",
-    title: "Know what work is worth",
-    subtitle: "Forecast take-home pay, expenses, goals, and paydays from your schedule.",
-    accent: "#4ade80",
-  },
-  {
-    id: "background-import",
-    openImport: true,
-    eyebrow: "Background import",
-    title: "Imports keep running",
-    subtitle: "Start an upload, leave the screen, and review it when it is ready.",
-    accent: "#f59e0b",
-    backgroundImport: true,
+    id: "calendar",
+    tab: "Calendar",
+    after: [{ click: "Week" }],
+    eyebrow: "Real weekly planning",
+    title: "A full week, calmly tamed",
+    subtitle: "Classes, shifts, gym, and study blocks stay readable across every day.",
+    accent: "#38bdf8",
   },
   {
     id: "planner",
     tab: "Planner",
     eyebrow: "AI planner",
-    title: "Ask for a smarter plan",
-    subtitle: "Chat through schedule cleanup, study plans, and changes with context.",
+    title: "Plan study around your shifts",
+    subtitle: "Ask for focused study blocks that protect work, class, and recovery time.",
     accent: "#ff6b9d",
+  },
+  {
+    id: "commute",
+    tab: "Today",
+    eyebrow: "Leave-by timing",
+    title: "Know when to leave",
+    subtitle: "Commute checks add live timing around classes, shifts, and weather.",
+    accent: "#f59e0b",
+    commuteFocus: true,
   },
 ];
 
@@ -136,6 +136,74 @@ function ev(id, title, category, offset, start, end, extra = {}) {
 function demoEvents() {
   const semesterEnd = iso(92);
   return [
+    ev("evt-sun-study", "Sunday planning reset", "school", -4, "10:00", "11:30", {
+      importLabel: "Study plan",
+      notes: "Plan the week before classes start.",
+    }),
+    ev("evt-sun-shift", "Brunch shift", "work", -4, "12:00", "16:00", {
+      location: "Mile End Cafe",
+      importLabel: "Cafe schedule",
+      workProfileId: "job-cafe",
+      payRate: 18.5,
+      commission: 18,
+    }),
+    ev("evt-sun-gym", "Gym reset", "fitness", -4, "17:00", "18:00", { location: "Campus gym" }),
+    ev("evt-mon-math", "MATH 240 Lecture", "school", -3, "09:00", "10:15", {
+      location: "Hall Building B-142",
+      importLabel: "Fall timetable",
+      courseId: "course-math",
+      courseComponent: "lecture",
+      recurrence: "weekly",
+      recurrenceEnd: semesterEnd,
+    }),
+    ev("evt-mon-study", "Linear algebra problem set", "school", -3, "11:00", "12:30", {
+      courseId: "course-math",
+      courseItemId: "item-math-problem-set",
+    }),
+    ev("evt-mon-tutor", "Tutoring client", "work", -3, "16:00", "18:00", {
+      location: "Library study room",
+      importLabel: "Tutoring",
+      workProfileId: "job-tutor",
+      payRate: 30,
+      commission: 10,
+    }),
+    ev("evt-tue-chem", "CHEM 101 Lab", "school", -2, "10:00", "12:00", {
+      location: "Science Lab 2",
+      importLabel: "Fall timetable",
+      courseId: "course-chem",
+      courseComponent: "lab",
+      recurrence: "weekly",
+      recurrenceEnd: semesterEnd,
+    }),
+    ev("evt-tue-shift", "Cafe shift", "work", -2, "14:00", "19:00", {
+      location: "Mile End Cafe",
+      importLabel: "Cafe schedule",
+      workProfileId: "job-cafe",
+      payRate: 18.5,
+      commission: 22,
+    }),
+    ev("evt-tue-review", "Chem quiz review", "school", -2, "20:00", "21:00", {
+      courseId: "course-chem",
+      courseItemId: "item-chem-quiz",
+    }),
+    ev("evt-wed-psych", "PSYC 210 Seminar", "school", -1, "09:30", "10:45", {
+      location: "Arts W-215",
+      importLabel: "Fall timetable",
+      courseId: "course-psych",
+      courseComponent: "seminar",
+    }),
+    ev("evt-wed-office", "Office hours", "school", -1, "13:00", "13:45", {
+      location: "Online",
+      importLabel: "Fall timetable",
+      courseId: "course-math",
+    }),
+    ev("evt-wed-shift", "Dinner shift", "work", -1, "17:00", "22:00", {
+      location: "Mile End Cafe",
+      importLabel: "Cafe schedule",
+      workProfileId: "job-cafe",
+      payRate: 18.5,
+      commission: 26,
+    }),
     ev("evt-rent", "Rent due", "personal", 0, "08:00", "08:00", { allDay: true, reminder: true, priority: "important" }),
     ev("evt-math-lec", "MATH 240 Lecture", "school", 0, "09:00", "10:15", {
       location: "Hall Building B-142",
@@ -277,20 +345,24 @@ function demoCourseSources() {
 function demoCourseItems() {
   return [
     { id: "item-chem-midterm", courseId: "course-chem", sourceId: "src-chem-syllabus", type: "exam", title: "Midterm 1", date: iso(7), start: "10:00", end: "12:00", confidence: 0.94, status: "approved", createdEventIds: ["evt-exam"], createdAt: ts(-4) },
-    { id: "item-math-project", courseId: "course-math", sourceId: "src-math-syllabus", type: "deadline", title: "Vector spaces project", date: iso(10), start: "17:00", end: "17:00", confidence: 0.89, status: "needsReview", createdEventIds: ["evt-paper"], createdAt: ts(-4) },
+    { id: "item-math-project", courseId: "course-math", sourceId: "src-math-syllabus", type: "deadline", title: "Vector spaces project", date: iso(10), start: "17:00", end: "17:00", confidence: 0.89, status: "approved", createdEventIds: ["evt-paper"], createdAt: ts(-4) },
     { id: "item-psych-reading", courseId: "course-psych", sourceId: "src-psych-reading", type: "reading", title: "Chapter 6 reading", date: iso(4), start: "15:00", end: "16:30", confidence: 0.82, status: "approved", createdEventIds: ["evt-reading"], createdAt: ts(-3) },
     { id: "item-math-quiz", courseId: "course-math", sourceId: "src-math-syllabus", type: "quiz", title: "Eigenvalues quiz", date: iso(14), start: "09:00", end: "09:30", confidence: 0.78, status: "needsReview", createdAt: ts(-3) },
-    { id: "item-chem-lab-report", courseId: "course-chem", sourceId: "src-chem-syllabus", type: "deadline", title: "Lab report 2", date: iso(12), start: "23:00", end: "23:00", confidence: 0.91, status: "needsReview", createdAt: ts(-3) },
+    { id: "item-chem-lab-report", courseId: "course-chem", sourceId: "src-chem-syllabus", type: "deadline", title: "Lab report 2", date: iso(12), start: "23:00", end: "23:00", confidence: 0.91, status: "approved", createdAt: ts(-3) },
+    { id: "item-math-problem-set", courseId: "course-math", sourceId: "src-math-syllabus", type: "deadline", title: "Problem set 3", date: iso(5), start: "18:00", end: "18:00", confidence: 0.93, status: "approved", createdEventIds: ["evt-mon-study"], createdAt: ts(-2) },
+    { id: "item-chem-quiz", courseId: "course-chem", sourceId: "src-chem-syllabus", type: "quiz", title: "Stoichiometry quiz", date: iso(6), start: "09:30", end: "10:00", confidence: 0.86, status: "approved", createdEventIds: ["evt-tue-review"], createdAt: ts(-2) },
+    { id: "item-psych-paper", courseId: "course-psych", sourceId: "src-psych-reading", type: "deadline", title: "Reflection paper", date: iso(15), start: "18:00", end: "18:00", confidence: 0.74, status: "needsReview", createdAt: ts(-1) },
   ];
 }
 
 function demoExpenses() {
   return [
-    { id: "exp-rent", title: "Rent", amount: 820, category: "housing", date: iso(-2), recurring: "monthly", flow: "expense", essential: true },
-    { id: "exp-groceries", title: "Groceries", amount: 62, category: "groceries", date: iso(0), recurring: "weekly", flow: "expense", essential: true },
-    { id: "exp-transit", title: "Transit pass", amount: 58, category: "transport", date: iso(-1), recurring: "monthly", flow: "expense", essential: true },
+    { id: "exp-rent", title: "Rent share", amount: 280, category: "housing", date: iso(-2), recurring: "monthly", flow: "expense", essential: true },
+    { id: "exp-groceries", title: "Groceries", amount: 54, category: "groceries", date: iso(0), recurring: "weekly", flow: "expense", essential: true },
+    { id: "exp-transit", title: "Transit top-up", amount: 28, category: "transport", date: iso(-1), recurring: "monthly", flow: "expense", essential: true },
     { id: "exp-coffee", title: "Coffee with Sam", amount: 9, category: "coffee", date: iso(1), recurring: "none", flow: "expense" },
-    { id: "inc-scholarship", title: "Scholarship refund", amount: 180, category: "refund", date: iso(2), recurring: "none", flow: "income" },
+    { id: "inc-scholarship", title: "Scholarship refund", amount: 240, category: "refund", date: iso(2), recurring: "none", flow: "income" },
+    { id: "inc-tip-out", title: "Weekend tips", amount: 86, category: "tips", date: iso(1), recurring: "none", flow: "income" },
   ];
 }
 
@@ -303,6 +375,13 @@ function readyImportJob() {
     kind: "schedule",
     variation: "a",
     reminderLeadMinutes: 30,
+    startDate: iso(0),
+    endDate: iso(92),
+    sourcePreviewRows: [
+      ["MON", "MATH 240", "9:00 AM", "Hall B-142"],
+      ["MON", "CHEM 101", "10:30 AM", "Science Lab 2"],
+      ["TUE", "PSYC 210", "11:00 AM", "Arts W-215"],
+    ],
     createdAt: ts(-1),
     status: "ready",
     dismissed: true,
@@ -391,6 +470,9 @@ function plannerUpdateChangeSet() {
 function baseState(scene) {
   const subscription = { tier: "pro", interval: "monthly", startedAt: ts(-8), renewsAt: ts(24), status: "active", source: "debug" };
   const plannerUpdate = scene.plannerUpdate ? plannerUpdateChangeSet() : null;
+  const todayCards = scene.commuteFocus
+    ? ["commute", "upnext", "pay", "money"]
+    : ["ring", "upnext", "commute", "money", "weekhealth", "pay", "study"];
   return {
     onboarded: true,
     onboardedAt: ts(-5),
@@ -449,7 +531,7 @@ function baseState(scene) {
     ],
     chatMessages: scene.plannerUpdate
       ? [
-          { id: "chat-planner-user", role: "user", text: "If there’s a one hour free time between work and school, add a gym session there." },
+          { id: "chat-planner-user", role: "user", text: "If there’s a one-hour free time between work and school, add a gym session there." },
           {
             id: "chat-planner-assistant",
             role: "assistant",
@@ -494,6 +576,7 @@ function baseState(scene) {
     },
     lastOpenedAt: ts(0),
     widgetOrder: ["health", "today", "next", "ring", "study", "pay", "ask"],
+    todayCards,
     bottomTabs: ["home", "calendar", "courses", "money", "assistant"],
     mapsSheetLocation: null,
     retentionLaunchActionId: null,
@@ -584,6 +667,11 @@ async function captureScreen(browser, scene, platform) {
         transition-duration: 0.001ms !important;
         caret-color: transparent !important;
       }
+      ${scene.commuteFocus ? `
+      [data-tour="tour-home-retention-card"] {
+        display: none !important;
+      }
+      ` : ""}
     `,
   });
   await page.evaluate(() => document.fonts?.ready);
@@ -597,9 +685,9 @@ async function captureScreen(browser, scene, platform) {
   for (const step of scene.after || []) {
     if (step.click) await clickControl(page, step.click);
   }
-  await page.evaluate(() => {
-    document.querySelector(".app-main-scroll")?.scrollTo({ top: 0, left: 0, behavior: "instant" });
-  });
+  await page.evaluate((scrollTop) => {
+    document.querySelector(".app-main-scroll")?.scrollTo({ top: scrollTop, left: 0, behavior: "instant" });
+  }, scene.commuteFocus ? 210 : 0);
   await sleep(600);
 
   const file = path.join(RAW, `${platform}-${String(SCENES.indexOf(scene) + 1).padStart(2, "0")}-${scene.id}.png`);

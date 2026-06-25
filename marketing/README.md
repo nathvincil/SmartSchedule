@@ -28,12 +28,12 @@ The 8 scenes are:
 
 1. Import review
 2. Today command center
-3. Calendar weekly planning
+3. Money forecast
 4. Planner calendar update
 5. Course workspace
-6. Money forecast
-7. Background import
-8. AI planner chat
+6. Calendar weekly planning
+7. AI study planner chat
+8. Commute leave-by timing
 
 ## Edit
 - App screenshot scenes, demo data, captions, and device containers: `capture.mjs`.

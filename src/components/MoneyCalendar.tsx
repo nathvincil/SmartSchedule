@@ -100,7 +100,7 @@ export default function MoneyCalendar({
 
       {!locked && (
         <div className="glass rounded-2xl px-4 py-3 flex items-center justify-between">
-          <span className="text-[12.5px]" style={{ color: "var(--text-dim)" }}>{t("money.gross")} · {t("money.payCut")} {money.cutPct}%</span>
+          <span className="text-[12.5px]" style={{ color: "var(--text-dim)" }}>{t("money.gross")} · {t("money.payCut")} ~{Math.round(100 - money.cutPct)}%</span>
           <span className="text-[15px] font-bold tabular-nums">${Math.round(money.gross)}</span>
         </div>
       )}

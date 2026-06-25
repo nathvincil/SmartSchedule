@@ -1114,6 +1114,7 @@ function MoneyView({
     () => (profile.paySchedule?.enabled ? upcomingPaydays(profile.paySchedule, events, wage, profile, 4) : []),
     [profile, events, wage]
   );
+  const takeHomeRate = Math.round(Math.max(0, 100 - summary.projectedPayCutPct));
 
   return (
     <>
@@ -1143,7 +1144,7 @@ function MoneyView({
               {summary.learnedPayCutPct == null ? t("money.cutProjected") : t("money.cutLearned")}
             </div>
           </div>
-          <div className="text-[20px] font-bold tabular-nums" style={{ color: "var(--accent-soft)" }}>{summary.projectedPayCutPct}%</div>
+          <div className="text-[20px] font-bold tabular-nums" style={{ color: "var(--accent-soft)" }}>~{takeHomeRate}%</div>
         </div>
         <div className="flex items-center justify-between gap-3 mb-3">
           <div className="flex items-center gap-2">

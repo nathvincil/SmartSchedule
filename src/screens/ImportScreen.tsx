@@ -816,6 +816,7 @@ function ReviewView({
   const selectedCount = results.filter((r) => r._selected).length;
   const accepted = !!job.accepted;
   const reviewItems = accepted ? addedEvents : results;
+  const sourcePreviewRows = ((job as ImportJob & { sourcePreviewRows?: string[][] }).sourcePreviewRows || []).slice(0, 3);
   return (
     <motion.div key="review" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
       <div className="flex items-start justify-between gap-3 mb-3">
@@ -834,6 +835,30 @@ function ReviewView({
           {t("common.back")}
         </Tap>
       </div>
+      {sourcePreviewRows.length > 0 && (
+        <div className="mb-3 rounded-2xl p-3 flex items-stretch gap-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+          <div className="w-24 rounded-xl p-2 shrink-0 overflow-hidden" style={{ background: "linear-gradient(145deg, rgba(255,255,255,0.16), rgba(24,224,200,0.10))", border: "1px solid rgba(255,255,255,0.14)" }}>
+            <div className="flex items-center gap-1.5 text-[10px] font-bold mb-2" style={{ color: "var(--accent-soft)" }}>
+              <ImagePlus size={11} /> Source photo
+            </div>
+            <div className="space-y-1">
+              {sourcePreviewRows.map((row, i) => (
+                <div key={i} className="grid grid-cols-[18px_1fr] gap-1 text-[8px] leading-tight rounded-md px-1 py-0.5" style={{ background: "rgba(255,255,255,0.08)", color: "var(--text)" }}>
+                  <span className="font-bold" style={{ color: "var(--accent-soft)" }}>{row[0]}</span>
+                  <span className="truncate">{row[1]} · {row[2]}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="min-w-0 flex-1 flex flex-col justify-center">
+            <div className="text-[12px] uppercase tracking-wide font-bold" style={{ color: "var(--text-dim)" }}>Photo to calendar</div>
+            <div className="text-[15px] font-bold mt-0.5">Fasti found the events below.</div>
+            <div className="text-[11.5px] mt-1" style={{ color: "var(--text-dim)" }}>
+              Keep the high-confidence matches, edit anything fuzzy, then add them to your calendar.
+            </div>
+          </div>
+        </div>
+      )}
       <ImportRecurrenceControls job={job} onChange={onRecurrenceChange} onPeriodChange={onPeriodChange} />
       <div className="space-y-2.5 mb-4">
         {reviewItems.length === 0 && (

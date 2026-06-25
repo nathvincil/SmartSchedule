@@ -230,13 +230,13 @@ frames them at store-ready sizes in `marketing/out/`.
 
 ### The 8 frames (in order)
 1. **Import review** — Caption: **"Snap your schedule. Sorted in seconds."**
-2. **Today view** — Caption: **"Your whole day, at a glance."**
-3. **Weekly calendar** — Caption: **"Classes and shifts in one calendar."**
+2. **Today view** — Caption: **"Your whole week, already handled."**
+3. **Money/shifts** — Caption: **"Know what your shifts pay."**
 4. **Planner update** — Caption: **"Ask Fasti to change your week."**
 5. **Course workspace** — Caption: **"Turn syllabi into deadlines."**
-6. **Money/shifts** — Caption: **"Know what work is worth."**
-7. **Background import** — Caption: **"Imports keep running."**
-8. **Planner chat** — Caption: **"Ask for a smarter plan."**
+6. **Weekly calendar** — Caption: **"A full week, calmly tamed."**
+7. **Planner chat** — Caption: **"Plan study around your shifts."**
+8. **Commute timing** — Caption: **"Know when to leave."**
 
 ### How to regenerate
 ```bash

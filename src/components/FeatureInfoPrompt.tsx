@@ -79,7 +79,7 @@ export default function FeatureInfoPrompt({ active = false }: { active?: boolean
             ))}
           </div>
         </div>
-        <PromptNumber label="Expected pay cut" value={payCutPct} suffix="%" step={0.5} onChange={setPayCutPct} />
+        <PromptNumber label="Deductions estimate" value={payCutPct} suffix="%" step={0.5} onChange={setPayCutPct} />
         <PromptNumber label="Invest from hourly pay" value={payPct} suffix="%" step={1} onChange={setPayPct} />
         <PromptNumber label="Invest from commission" value={commissionPct} suffix="%" step={1} onChange={setCommissionPct} />
         <PromptNumber label="Projection length" value={years} suffix="yr" step={1} onChange={setYears} />
