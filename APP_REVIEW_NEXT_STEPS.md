@@ -1,5 +1,24 @@
 # Fasti App Review Next Steps
 
+## June 2026 rejection (Submission 2620fedb) — fixes & resubmission
+
+Rejected on 2.3.3, 3.1.2(c), 2.1(a), 5.1.1(iv). All four are resolved.
+
+**Code (ships in build 8):**
+- **2.1(a) — "error signing in with Apple":** `capacitor.config.ts` `skipNativeAuth: true`. The native auth layer was consuming Apple's single-use credential before the Firebase JS SDK could use it → "invalid credential" error. Also confirm **Apple is enabled as a provider in Firebase Console** (Authentication → Sign-in method).
+- **5.1.1(iv) — permission buttons:** the onboarding permission step button is now **"Continue"** (was "Allow all"), and the pre-prompt exit (**"Maybe later"**) is gone — the user always proceeds to the native prompt. Permissions stay optional; the app works if declined.
+
+**Metadata (do in App Store Connect before resubmitting):**
+- **2.3.3 — iPad screenshots:** run `./marketing/capture.sh`, then App Store Connect → Previews & Screenshots → **View All Sizes in Media Manager** → replace the **13" iPad** set with `marketing/out/appstore-ipad-13-1..8.png` (they show the app in use, not a login screen). Refresh the 6.9"/6.5" iPhone sets too.
+- **3.1.2(c) — EULA in metadata:** put `https://getfasti.com/privacy` in the **Privacy Policy URL** field, and ensure the **App Description** ends with the Terms (EULA) + Privacy links (the description block in `STORE_SUBMISSION.md` already does). In-app paywall already shows title/length/price + Terms/Privacy/Restore.
+- **App Review Notes:** remove the promo-code line; use the clean notes from `STORE_SUBMISSION.md` (no account needed; IAP testable via Sandbox).
+
+**Reply in Resolution Center** (attach a ~30s screen recording for 3.1.2 showing the paywall price/terms + tapping the Terms and Privacy links).
+
+**Resubmit:** build number bumped to **8** (`CURRENT_PROJECT_VERSION`). Archive → upload → attach build 8 → save metadata → submit.
+
+---
+
 Current status as of 2026-06-17:
 
 - Web deploy is live.
