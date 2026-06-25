@@ -357,10 +357,15 @@ type ServerEntitlementRecord = {
   updatedAt: string;
 };
 
+// NB: free uploads was 2/month — so testing (and any real user) hit the cap almost
+// immediately and every further import returned 429 quota_exceeded, which the app
+// surfaced as an endless "uploading…". Raised for the pre-launch/testing phase so the
+// core feature is actually usable. TUNE THESE FOR MONETIZATION BEFORE LAUNCH (and keep
+// src/lib/tiers.ts uploadsPerMonth in sync with the free value shown in-app).
 const SERVER_QUOTAS: Record<ServerTier, Record<QuotaBucket, number>> = {
-  free: { uploads: 2, planner: 5, auto: 30 },
-  plus: { uploads: 10, planner: 100, auto: 120 },
-  pro: { uploads: 30, planner: 300, auto: 300 },
+  free: { uploads: 20, planner: 30, auto: 60 },
+  plus: { uploads: 60, planner: 300, auto: 240 },
+  pro: { uploads: 200, planner: 800, auto: 600 },
 };
 const quotaHits = new Map<string, QuotaRecord>();
 const revenueCatTierCache = new Map<string, { tier: ServerTier; expiresAt: number }>();
