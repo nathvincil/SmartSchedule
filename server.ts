@@ -211,9 +211,14 @@ function rateLimit(opts: { windowMs: number; max: number }) {
     next();
   };
 }
-// Broad ceiling for everything, then a much tighter budget for the costly AI uploads.
-app.use(rateLimit({ windowMs: 60_000, max: 120 }));
-const aiLimit = rateLimit({ windowMs: 60_000, max: 15 });
+// Broad ceiling for everything, then a tighter budget for the costly AI routes.
+// NB: 15/min was far too low — a single active session fires several AI calls
+// (recommend, links, diagnose) on load, which starved the user's own import
+// upload and returned 429 ("upload stuck forever"). Cheap job-status polls are
+// already exempted from aiLimit (see aiRateLimit); abuse stays bounded by this
+// global ceiling plus the Cloud Run max-instances cap.
+app.use(rateLimit({ windowMs: 60_000, max: 240 }));
+const aiLimit = rateLimit({ windowMs: 60_000, max: 45 });
 const billingLimit = rateLimit({ windowMs: 60_000, max: 20 });
 
 const AI_ROUTE_PATHS = ["/api/extract", "/api/extract/jobs", "/api/syllabus", "/api/transcribe", "/api/assistant", "/api/gameplan", "/api/checkin", "/api/diagnose", "/api/recommend", "/api/links"];
