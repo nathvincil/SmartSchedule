@@ -1,6 +1,6 @@
 import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers, CalendarSyncPrefs } from "./types";
 import { API_BASE, fetchWithTimeout } from "./apiBase";
-import { getNativeBackgroundUpload, NATIVE_UPLOAD_PREFIX, startNativeBackgroundUpload } from "./backgroundUpload";
+import { getNativeBackgroundUpload, NATIVE_UPLOAD_PREFIX } from "./backgroundUpload";
 import { compressImageForUpload } from "./imageCompress";
 
 const VALID_CATS = new Set<Category>(["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"]);
@@ -407,17 +407,15 @@ async function startExtractJob(clientJobKey: string, build: () => FormData): Pro
 
 export async function startExtractJobFromFile(file: File, today: string, opts?: { mode?: "schedule" | "syllabus"; clientJobKey?: string }): Promise<ExtractJob> {
   const clientJobKey = opts?.clientJobKey || crypto.randomUUID();
-  // Downscale photos before they hit the wire (covers both the native background
-  // upload and the web fallback below, since both consume this File).
+  // Downscale photos before they hit the wire.
   const upload = await compressImageForUpload(file);
-  const nativeStarted = await startNativeBackgroundUpload({
-    key: clientJobKey,
-    file: upload,
-    today,
-    mode: opts?.mode,
-    headers: await apiHeadersAsync(),
-  });
-  if (nativeStarted) return { id: `${NATIVE_UPLOAD_PREFIX}${clientJobKey}`, status: "processing", createdAt: Date.now(), updatedAt: Date.now() };
+  // Create the job via a direct POST and then track the DURABLE SERVER job (polled by
+  // its id). We deliberately do NOT use the iOS native background upload here: it
+  // completed server-side fine, but its local "upload state" never flipped to done, so
+  // the app polled it forever ("stuck uploading") even though the extraction was ready.
+  // The server job is durable — the Cloud Tasks worker finishes it regardless of app
+  // state, and importPayloadStore + resumeUploadingImports re-fire this (idempotently,
+  // same clientJobKey → same server job) if the app is backgrounded mid-upload.
   return startExtractJob(clientJobKey, () => {
     const fd = new FormData();
     fd.append("file", upload);
