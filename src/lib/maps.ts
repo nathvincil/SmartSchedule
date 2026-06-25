@@ -92,7 +92,38 @@ const MAPS_TIMEOUT_MS = 8000;
 const GEOCODE_CACHE_MS = 12 * 60 * 60 * 1000;
 const GEOCODE_NEGATIVE_CACHE_MS = 60 * 1000;
 
-const geoCache = new Map<string, { ts: number; result: GeoPoint | null }>();
+type GeoCacheEntry = { ts: number; result: GeoPoint | null };
+const GEOCODE_CACHE_STORAGE_KEY = "fasti-geocode-cache-v1";
+const geoCache = new Map<string, GeoCacheEntry>();
+// Share a single in-flight request across concurrent identical lookups (e.g. several
+// weather chips for the same place on one screen) instead of firing one network call each.
+const geoInflight = new Map<string, Promise<GeoPoint | null>>();
+
+// An address's coordinates don't change, so persist successful geocodes across launches.
+// This removes the cold-start geocode round-trip that made weather/commute chips slow.
+(function loadGeoCache() {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const parsed = JSON.parse(localStorage.getItem(GEOCODE_CACHE_STORAGE_KEY) || "{}") as Record<string, GeoCacheEntry>;
+    const now = Date.now();
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v?.result && now - v.ts < GEOCODE_CACHE_MS) geoCache.set(k, v);
+    }
+  } catch { /* ignore */ }
+})();
+
+let geoPersistTimer: ReturnType<typeof setTimeout> | null = null;
+function persistGeoCache() {
+  if (typeof localStorage === "undefined" || geoPersistTimer) return;
+  geoPersistTimer = setTimeout(() => {
+    geoPersistTimer = null;
+    try {
+      const obj: Record<string, GeoCacheEntry> = {};
+      for (const [k, v] of geoCache) if (v.result) obj[k] = v; // only persist resolved hits
+      localStorage.setItem(GEOCODE_CACHE_STORAGE_KEY, JSON.stringify(obj));
+    } catch { /* ignore */ }
+  }, 1000);
+}
 
 /** Geocode an address string to coordinates via the backend (OSM Nominatim).
  * When a nearby device coordinate is available, pass it so ambiguous places
@@ -111,9 +142,16 @@ export async function geocode(query: string, near?: LatLng | null): Promise<GeoP
     geoCache.delete(key);
   }
 
-  const result = await backendGeocode(clean, near) || await fallbackGeocode(clean, near);
-  geoCache.set(key, { ts: Date.now(), result });
-  return result;
+  const pending = geoInflight.get(key);
+  if (pending) return pending;
+  const promise = (async () => {
+    const result = await backendGeocode(clean, near) || await fallbackGeocode(clean, near);
+    geoCache.set(key, { ts: Date.now(), result });
+    persistGeoCache();
+    return result;
+  })().finally(() => geoInflight.delete(key));
+  geoInflight.set(key, promise);
+  return promise;
 }
 
 async function backendGeocode(query: string, near?: LatLng | null): Promise<GeoPoint | null> {

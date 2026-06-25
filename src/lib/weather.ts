@@ -29,6 +29,8 @@ const CURRENT_LOCATION_MAX_AGE_MS = 30 * 60_000;
 
 type Cache = Record<string, { ts: number; day: WeatherDay }>;
 
+const weatherInflight = new Map<string, Promise<WeatherDay | null>>();
+
 function readCache(): Cache {
   try {
     return JSON.parse(localStorage.getItem(CACHE_KEY) || "{}");
@@ -89,11 +91,15 @@ export async function getWeatherDay(dateISO: string, opts: { location?: string |
   if (!resolved) return null;
 
   const key = cacheKey(resolved.point, dateISO, resolved.label);
-  const cache = readCache();
-  const cached = cache[key];
+  const cached = readCache()[key];
   const date = dayjs(dateISO);
   const staleMs = date.isSame(dayjs(), "day") ? 45 * 60 * 1000 : 6 * 60 * 60 * 1000;
   if (cached && Date.now() - cached.ts < staleMs) return cached.day;
+
+  // De-dupe concurrent identical lookups (several events sharing a place+day on one
+  // screen) so they share a single forecast request instead of each firing one.
+  const pending = weatherInflight.get(key);
+  if (pending) return pending;
 
   const params = new URLSearchParams({
     latitude: String(resolved.point.lat),
@@ -106,40 +112,46 @@ export async function getWeatherDay(dateISO: string, opts: { location?: string |
     daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max",
     hourly: "temperature_2m,precipitation,precipitation_probability,weather_code",
   });
-  try {
-    const res = await fetchWithTimeout(`https://api.open-meteo.com/v1/forecast?${params.toString()}`);
-    if (!res.ok) return null;
-    const data = await res.json();
-    const code = Number(data.daily?.weather_code?.[0] ?? 3);
-    const meta = weatherCode(code);
-    const hourlyTimes: string[] = data.hourly?.time || [];
-    const hourly: WeatherHour[] = hourlyTimes
-      .map((time, i) => ({
-        time,
-        tempC: Number(data.hourly?.temperature_2m?.[i] ?? 0),
-        precipMm: Number(data.hourly?.precipitation?.[i] ?? 0),
-        precipProb: Number(data.hourly?.precipitation_probability?.[i] ?? 0),
-        code: Number(data.hourly?.weather_code?.[i] ?? code),
-      }))
-      .filter((h) => dayjs(h.time).format("YYYY-MM-DD") === dateISO);
-    const day: WeatherDay = {
-      date: dateISO,
-      tempMaxC: Number(data.daily?.temperature_2m_max?.[0] ?? 0),
-      tempMinC: Number(data.daily?.temperature_2m_min?.[0] ?? 0),
-      precipMm: Number(data.daily?.precipitation_sum?.[0] ?? 0),
-      precipProb: Number(data.daily?.precipitation_probability_max?.[0] ?? 0),
-      code,
-      label: meta.label,
-      icon: meta.icon,
-      sourceLabel: resolved.label,
-      hourly,
-    };
-    cache[key] = { ts: Date.now(), day };
-    writeCache(cache);
-    return day;
-  } catch {
-    return null;
-  }
+  const promise = (async (): Promise<WeatherDay | null> => {
+    try {
+      const res = await fetchWithTimeout(`https://api.open-meteo.com/v1/forecast?${params.toString()}`);
+      if (!res.ok) return null;
+      const data = await res.json();
+      const code = Number(data.daily?.weather_code?.[0] ?? 3);
+      const meta = weatherCode(code);
+      const hourlyTimes: string[] = data.hourly?.time || [];
+      const hourly: WeatherHour[] = hourlyTimes
+        .map((time, i) => ({
+          time,
+          tempC: Number(data.hourly?.temperature_2m?.[i] ?? 0),
+          precipMm: Number(data.hourly?.precipitation?.[i] ?? 0),
+          precipProb: Number(data.hourly?.precipitation_probability?.[i] ?? 0),
+          code: Number(data.hourly?.weather_code?.[i] ?? code),
+        }))
+        .filter((h) => dayjs(h.time).format("YYYY-MM-DD") === dateISO);
+      const day: WeatherDay = {
+        date: dateISO,
+        tempMaxC: Number(data.daily?.temperature_2m_max?.[0] ?? 0),
+        tempMinC: Number(data.daily?.temperature_2m_min?.[0] ?? 0),
+        precipMm: Number(data.daily?.precipitation_sum?.[0] ?? 0),
+        precipProb: Number(data.daily?.precipitation_probability_max?.[0] ?? 0),
+        code,
+        label: meta.label,
+        icon: meta.icon,
+        sourceLabel: resolved.label,
+        hourly,
+      };
+      // Re-read before writing so a concurrent fetch for a different key isn't clobbered.
+      const fresh = readCache();
+      fresh[key] = { ts: Date.now(), day };
+      writeCache(fresh);
+      return day;
+    } catch {
+      return null;
+    }
+  })().finally(() => weatherInflight.delete(key));
+  weatherInflight.set(key, promise);
+  return promise;
 }
 
 export function weatherHour(day: WeatherDay, hhmm?: string | null): WeatherHour | null {

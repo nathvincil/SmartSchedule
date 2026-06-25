@@ -4,6 +4,7 @@ import dayjs from "dayjs";
 import { AlertTriangle, Check, Cloud, GitMerge, Smartphone, Trash2 } from "lucide-react";
 import { Sheet, Tap, PrimaryButton } from "./ui";
 import {
+  pushIfChanged,
   resolveSyncConflict,
   startRealtimeSync,
   watchCloudUser,
@@ -33,6 +34,31 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
       onConflict: setConflict,
       onScheduleConflicts: setScheduleConflicts,
     });
+  }, [user, cloudSync]);
+
+  // Sync the moment the app returns to the foreground. The realtime listener already
+  // pushes on every change and pulls remote changes live, but a change made right before
+  // the OS suspended the webview can have its debounced push cancelled — this nudge
+  // catches it. pushIfChanged is hash-deduped, so it no-ops when nothing actually changed
+  // (no infinite syncing).
+  useEffect(() => {
+    if (!user || !cloudSync) return;
+    let disposed = false;
+    let removeApp: (() => void) | null = null;
+    const nudge = () => { void pushIfChanged(user).catch(() => {}); };
+    const onVisible = () => { if (document.visibilityState === "visible") nudge(); };
+    document.addEventListener("visibilitychange", onVisible);
+    import("@capacitor/app")
+      .then(async ({ App }) => {
+        const sub = await App.addListener("appStateChange", ({ isActive }) => { if (isActive) nudge(); });
+        if (disposed) sub.remove(); else removeApp = () => { void sub.remove(); };
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      removeApp?.();
+    };
   }, [user, cloudSync]);
 
   const liveScheduleConflicts = useMemo(() => {
