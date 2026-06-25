@@ -14,6 +14,7 @@ import { todayISO } from "./lib/date";
 import { normalizeTimeValue, sanitizeEventDraft } from "./lib/eventSanitize";
 import { filterDuplicateMeetings } from "./lib/courseSync";
 import { getExtractJob, isQuotaError, startExtractJobFromFile, startExtractJobFromText, type ExtractJob } from "./lib/ai";
+import { ImportCancelledError, importErrorMessageKey, importSourceForMessage, isImportCancelledError, waitForExtractJob } from "./lib/importRuntime";
 import LinkDetector from "./components/LinkDetector";
 import GlobalMapsSheet from "./components/GlobalMapsSheet";
 import CalendarMatchPrompt from "./components/CalendarMatchPrompt";
@@ -57,37 +58,6 @@ const TABS: { key: Tab; icon: LucideIcon; labelKey?: string; label?: string }[] 
 ];
 
 const VALID_IMPORT_RECURRENCES = new Set<Recurrence>(["none", "daily", "weekly", "biweekly", "monthly", "yearly"]);
-const EXTRACT_JOB_POLL_MS = 2500;
-// Poll quickly during the window where most extractions finish so a fast result
-// surfaces in ~1s instead of waiting out a full 2.5s tick, then back off to keep
-// the connection light on long jobs.
-const EXTRACT_JOB_FAST_POLL_MS = 1000;
-const EXTRACT_JOB_FAST_POLL_WINDOW_MS = 12_000;
-const EXTRACT_JOB_MAX_WAIT_MS = 45 * 60 * 1000;
-
-const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
-
-async function waitForExtractJob(serverJobId: string): Promise<ExtractJob> {
-  const startedAt = Date.now();
-  let lastError: unknown = null;
-  while (Date.now() - startedAt < EXTRACT_JOB_MAX_WAIT_MS) {
-    try {
-      const job = await getExtractJob(serverJobId);
-      if (job.status !== "processing") return job;
-      lastError = null;
-      const elapsed = Date.now() - startedAt;
-      await sleep(elapsed < EXTRACT_JOB_FAST_POLL_WINDOW_MS ? EXTRACT_JOB_FAST_POLL_MS : EXTRACT_JOB_POLL_MS);
-    } catch (error) {
-      // The durable server job keeps running through network changes and app
-      // backgrounding. Keep reconnecting instead of turning a brief outage into
-      // a failed import while the worker still owns the job.
-      lastError = error;
-      await sleep(5000);
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error("extract job timed out");
-}
-
 function normalizeImportDate(raw?: string | null): string | null {
   const m = String(raw || "").trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
   if (!m) return null;
@@ -433,8 +403,17 @@ export default function App() {
 
   const runBackgroundImport = useCallback((id: string, input: ImportRunInput) => {
     if (runningImportIds.current.has(id)) return;
+    const jobSnapshot = () => useStore.getState().importJobs.find((j) => j.id === id);
+    const isCancelled = () => {
+      const state = useStore.getState();
+      return state.cancelledImportJobIds.includes(id) || !state.importJobs.some((j) => j.id === id);
+    };
+    const throwIfCancelled = () => {
+      if (isCancelled()) throw new ImportCancelledError();
+    };
+    if (isCancelled()) return;
     runningImportIds.current.add(id);
-    const existing = useStore.getState().importJobs.find((j) => j.id === id);
+    const existing = jobSnapshot();
     updateImportJob(id, {
       status: "uploading",
       ...(input.source === "server" ? {} : { source: input.source }),
@@ -443,10 +422,11 @@ export default function App() {
       attempts: (existing?.attempts || 0) + 1,
     });
     const notifyDone = async (ok: boolean) => {
+      if (isCancelled()) return;
       if (!useStore.getState().notifPrefs.enabled) return;
       try {
         const allowed = await notifPermission();
-        if (allowed) void sendImportDoneNotification(input.label, ok);
+        if (allowed && !isCancelled()) void sendImportDoneNotification(input.label, ok);
       } catch {
         /* notification unavailable */
       }
@@ -455,20 +435,25 @@ export default function App() {
       let terminal = false;
       try {
         const startOrResumeJob = async (): Promise<ExtractJob> => {
+          throwIfCancelled();
           if (input.source === "server") return getExtractJob(input.serverJobId);
           const started = input.source === "file"
             ? await startExtractJobFromFile(input.file, todayISO(), { mode: input.kind, clientJobKey: id })
             : await startExtractJobFromText(input.text, todayISO(), { mode: input.kind, clientJobKey: id });
+          throwIfCancelled();
           updateImportJob(id, { serverJobId: started.id, resumable: true });
           return started;
         };
         const serverJob: ExtractJob = await startOrResumeJob();
-        const completedJob = serverJob.status === "processing" ? await waitForExtractJob(serverJob.id) : serverJob;
+        throwIfCancelled();
+        const completedJob = serverJob.status === "processing" ? await waitForExtractJob(serverJob.id, { isCancelled }) : serverJob;
+        throwIfCancelled();
         if (completedJob.status === "error" || !completedJob.result) throw new Error(completedJob.error || "extract job failed");
         const extracted = completedJob.result;
         const { events: evs, scheduleCount } = extracted;
         if (!evs.length) {
           terminal = true;
+          throwIfCancelled();
           updateImportJob(id, { status: "error", messageKey: "import.errNone" });
           void notifyDone(false);
           haptics.warning();
@@ -523,11 +508,13 @@ export default function App() {
         }
         if (!results.length) {
           terminal = true;
+          throwIfCancelled();
           updateImportJob(id, { status: "error", messageKey: "import.errNone" });
           void notifyDone(false);
           haptics.warning();
           return;
         }
+        throwIfCancelled();
         bumpUploads(scheduleCount); // only successful schedules with usable results count
         terminal = true;
         updateImportJob(id, {
@@ -538,17 +525,19 @@ export default function App() {
         haptics.success();
       } catch (err) {
         terminal = true;
+        if (isImportCancelledError(err) || isCancelled()) return;
+        const source = importSourceForMessage(input, jobSnapshot()?.source);
         const uploadQuotaReached = isQuotaError(err, "uploads") || (err instanceof Error && err.message === "quota_exceeded");
         updateImportJob(id, {
           status: "error",
-          messageKey: uploadQuotaReached ? "limit.uploadsTitle" : input.source === "file" ? "import.errRead" : "import.errParse",
+          messageKey: importErrorMessageKey(err, source),
         });
         if (uploadQuotaReached) setPaywallOpen(true);
         void notifyDone(false);
         haptics.error();
       } finally {
         runningImportIds.current.delete(id);
-        if (terminal) void deleteImportPayload(id).catch(() => {});
+        if (terminal || isCancelled()) void deleteImportPayload(id).catch(() => {});
       }
     })();
   }, [bumpUploads, updateImportJob]);

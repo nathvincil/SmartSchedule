@@ -1,7 +1,11 @@
 import { Capacitor } from "@capacitor/core";
 import dayjs from "dayjs";
+import { nearestIosCalendarColor, normalizeHexColor, type IosCalendarColor } from "./calendarColors";
 
 const native = Capacitor?.isNativePlatform?.() ?? false;
+const IOS_FASTI_CALENDAR_CACHE_KEY = "fasti-ios-color-calendar-ids-v1";
+const IOS_FASTI_CALENDAR_PREFIX = "Fasti";
+const iosCalendarInflight = new Map<string, Promise<string | null>>();
 
 /** Resolve to `fallback` if a native call hasn't settled in `ms` — never hang the UI. */
 function withTimeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -53,6 +57,68 @@ function hasReadWrite(result: any): boolean {
   const read = scopeState(result, "readCalendar");
   const write = scopeState(result, "writeCalendar");
   return isGranted(read) && isGranted(write);
+}
+
+function readIosCalendarCache(): Record<string, string> {
+  try {
+    if (typeof localStorage === "undefined") return {};
+    const parsed = JSON.parse(localStorage.getItem(IOS_FASTI_CALENDAR_CACHE_KEY) || "{}");
+    return parsed && typeof parsed === "object" ? parsed as Record<string, string> : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeIosCalendarCache(cache: Record<string, string>): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(IOS_FASTI_CALENDAR_CACHE_KEY, JSON.stringify(cache));
+  } catch { /* cache is an optimization only */ }
+}
+
+function iosCalendarTitle(entry: IosCalendarColor): string {
+  return `${IOS_FASTI_CALENDAR_PREFIX} ${entry.label}`;
+}
+
+async function ensureIosColorCalendar(c: any, requestedColor?: string): Promise<string | null> {
+  if (Capacitor.getPlatform() !== "ios") return null;
+  const target = nearestIosCalendarColor(requestedColor);
+  if (!target) return null;
+  const existingPromise = iosCalendarInflight.get(target.key);
+  if (existingPromise) return existingPromise;
+
+  const promise = (async () => {
+    const title = iosCalendarTitle(target);
+    const cache = readIosCalendarCache();
+    const calendarsResult = await callCalendar<any>(c, "listCalendars", undefined, 8000, null);
+    const calendars: any[] = Array.isArray(calendarsResult)
+      ? calendarsResult
+      : calendarsResult?.result ?? calendarsResult?.calendars ?? [];
+    const usable = (calendar: any) => !!calendar?.id && calendar?.allowsContentModifications !== false && calendar?.isImmutable !== true;
+    const cached = calendars.find((calendar) => usable(calendar) && calendar.id === cache[target.key]);
+    const named = calendars.find((calendar) => usable(calendar) && calendar.title === title);
+    const calendar = cached || named;
+    if (calendar?.id) {
+      cache[target.key] = String(calendar.id);
+      writeIosCalendarCache(cache);
+      if (normalizeHexColor(calendar.color) !== normalizeHexColor(target.color)) {
+        await callCalendar<void>(c, "modifyCalendar", { id: String(calendar.id), title, color: target.color }, 8000);
+      }
+      return String(calendar.id);
+    }
+
+    const created = await callCalendar<any>(c, "createCalendar", { title, color: target.color }, 10000, null);
+    const id = created?.id ?? created?.result?.id;
+    if (!id) return null;
+    cache[target.key] = String(id);
+    writeIosCalendarCache(cache);
+    return String(id);
+  })().finally(() => {
+    iosCalendarInflight.delete(target.key);
+  });
+
+  iosCalendarInflight.set(target.key, promise);
+  return promise;
 }
 
 async function callCalendar<T>(c: any, name: string, args?: unknown, timeoutMs = 12000, fallback: T | null = null): Promise<T | null> {
@@ -123,6 +189,9 @@ export interface DeviceEvent {
   allDay?: boolean;
   isDetached?: boolean;
   modifiedAt?: number;
+  color?: string;
+  nativeColorSupported?: boolean;
+  calendarId?: string;
 }
 
 /**
@@ -151,6 +220,11 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
       const allDay = !!(e.isAllDay ?? e.allDay);
       const modifiedAt = Number(e.lastModifiedDate);
       const normalizedModifiedAt = Number.isFinite(modifiedAt) && modifiedAt > 0 ? modifiedAt : undefined;
+      // iOS exposes the calendar's color, not a true per-event color. Avoid importing that
+      // as if the user picked it for this event; Fasti's exact color is preserved in notes.
+      const nativeColorSupported = Capacitor.getPlatform() !== "ios";
+      const color = nativeColorSupported ? normalizeHexColor(e.color) : undefined;
+      const calendarId = typeof e.calendarId === "string" ? e.calendarId : undefined;
       if (allDay) {
         // A multi-day all-day span becomes one per-day occurrence so each day mirrors cleanly.
         const dayCount = Math.max(1, en.startOf("day").diff(s.startOf("day"), "day"));
@@ -166,6 +240,9 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
             allDay: true,
             isDetached: !!e.isDetached,
             modifiedAt: normalizedModifiedAt,
+            color,
+            nativeColorSupported,
+            calendarId,
           });
         }
       } else {
@@ -180,6 +257,9 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
           allDay: false,
           isDetached: !!e.isDetached,
           modifiedAt: normalizedModifiedAt,
+          color,
+          nativeColorSupported,
+          calendarId,
         });
       }
     }
@@ -190,17 +270,21 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
 }
 
 /** Create an event in the OS calendar. Returns its native id (or null). */
-export async function createDeviceEvent(e: { title: string; startMs: number; endMs: number; location?: string; notes?: string; allDay?: boolean }): Promise<string | null> {
+export async function createDeviceEvent(e: { title: string; startMs: number; endMs: number; location?: string; notes?: string; allDay?: boolean; color?: string; calendarColor?: string }): Promise<string | null> {
   const wrapped = await plugin();
   const c = wrapped?.p;
   if (!c) return null;
+  const color = normalizeHexColor(e.color);
+  const calendarId = await ensureIosColorCalendar(c, e.calendarColor || color);
   const r = await callCalendar<any>(c, "createEvent", {
     title: e.title,
+    calendarId: calendarId || undefined,
     startDate: e.startMs,
     endDate: e.endMs,
     isAllDay: e.allDay,
     location: e.location || undefined,
     description: e.notes || undefined,
+    color,
     commit: true,
   });
   const id = r?.id ?? r?.result?.id ?? r?.eventId ?? r?.result?.eventId;
@@ -218,19 +302,24 @@ export async function commitCalendarChanges(): Promise<void> {
 /** Update an existing OS calendar event. Returns false on unsupported/missing events or timeout. */
 export async function modifyDeviceEvent(
   id: string,
-  e: { title: string; startMs: number; endMs: number; location?: string; notes?: string; allDay?: boolean }
+  e: { title: string; startMs: number; endMs: number; location?: string; notes?: string; allDay?: boolean; color?: string; calendarColor?: string }
 ): Promise<boolean> {
   const wrapped = await plugin();
   const c = wrapped?.p;
   if (!c) return false;
+  const color = normalizeHexColor(e.color);
+  const calendarId = await ensureIosColorCalendar(c, e.calendarColor || color);
   const r = await callCalendar<void | null>(c, "modifyEvent", {
     id,
     title: e.title,
+    calendarId: calendarId || undefined,
     startDate: e.startMs,
     endDate: e.endMs,
     isAllDay: e.allDay,
     location: e.location || undefined,
     description: e.notes || undefined,
+    color,
+    clearColor: !color,
   });
   if (r === null) return false;
   if (Capacitor.getPlatform() === "ios") await commitCalendarChanges();

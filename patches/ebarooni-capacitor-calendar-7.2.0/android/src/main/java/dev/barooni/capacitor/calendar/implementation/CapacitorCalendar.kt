@@ -121,7 +121,8 @@ class CapacitorCalendar(
                 input.description?.let { put(CalendarContract.Events.DESCRIPTION, it) }
                 input.availability?.let { put(CalendarContract.Events.AVAILABILITY, it) }
                 input.organizer?.let { put(CalendarContract.Events.ORGANIZER, it) }
-                input.color?.let { put(CalendarContract.Events.EVENT_COLOR, it) }
+                if (input.clearColor) putNull(CalendarContract.Events.EVENT_COLOR)
+                else input.color?.let { put(CalendarContract.Events.EVENT_COLOR, it) }
                 input.duration?.let { put(CalendarContract.Events.DURATION, it) }
             }
         val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, input.id)

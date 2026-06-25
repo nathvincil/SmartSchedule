@@ -73,6 +73,7 @@ function makeDevice(events: MutableDeviceEvent[], hooks: DeviceHooks = {}) {
         location: input.location,
         notes: input.notes,
         allDay: input.allDay,
+        color: input.color,
         modifiedAt: Date.now(),
       });
       return nativeId;
@@ -92,6 +93,7 @@ function makeDevice(events: MutableDeviceEvent[], hooks: DeviceHooks = {}) {
         location: input.location,
         notes: input.notes,
         allDay: input.allDay,
+        color: input.color,
         modifiedAt: Date.now(),
       });
       return true;
@@ -124,6 +126,24 @@ function event(id: string, patch: Partial<SchedEvent> = {}): SchedEvent {
 
 function deviceKey(nativeId: string, date = today, start = "10:00") {
   return `v2:${encodeURIComponent(nativeId)}:${date}T${start}`;
+}
+
+function oldDeviceBaseline(e: Partial<SchedEvent> = {}) {
+  return JSON.stringify([
+    (e.title || "Physics Lab").trim(),
+    e.date || today,
+    e.start || "10:00",
+    e.end || "11:00",
+    !!e.allDay,
+    !!e.reminder,
+    !!e.cancelled,
+    (e.location || "").trim(),
+    e.notes || "",
+    e.recurrence || "none",
+    e.recurrenceStepDays || 0,
+    e.recurrenceEnd || "",
+    [...(e.exDates || [])].sort(),
+  ]);
 }
 
 async function sync() {
@@ -692,6 +712,246 @@ async function testPriorityTagsCarryToDeviceWithoutFooterLeak() {
   assert.doesNotMatch(local?.notes || "", /Fasti/, "the device-only footer must NOT round-trip back into the app's notes");
 }
 
+async function testColorCarriesToDeviceAndBackWithoutFooterLeak() {
+  resetStore();
+  const device = makeDevice([{ nativeId: "dev-color", title: "Interview", date: today, start: "10:00", end: "11:00" }]);
+  await sync();
+  const id = useStore.getState().events[0].id;
+
+  useStore.getState().updateEvent(id, { color: "#22cc88" });
+  assert.equal(useStore.getState().events.find((e) => e.id === id)?.deviceDirty, true, "color edits mark a synced event dirty");
+
+  await sync();
+  assert.equal(device.events[0].color, "#22cc88", "Fasti color carries into the device event");
+  assert.match(device.events[0].notes || "", /Fasti color: #22cc88/, "Fasti color is also preserved in the device metadata footer");
+
+  await sync();
+  const local = useStore.getState().events.find((e) => e.id === id);
+  assert.equal(local?.color, "#22cc88", "Fasti color round-trips back from the device");
+  assert.doesNotMatch(local?.notes || "", /Fasti color/, "the color footer must NOT leak into the app's notes");
+}
+
+async function testCategoryColorCarriesToDeviceWhenExplicitColorMissing() {
+  resetStore();
+  const device = makeDevice([]);
+  const id = useStore.getState().addEvent(event("category-color", {
+    title: "Physics Lab",
+    category: "school",
+    color: undefined,
+  }));
+
+  await sync();
+
+  assert.equal(device.events[0].color, "#7c5cff", "the visible Fasti category color should carry to device calendars");
+  assert.equal(device.calls.created[0].calendarColor, "#7c5cff", "iOS should receive the same color for Fasti calendar-bucket routing");
+  assert.match(device.events[0].notes || "", /Fasti color: #7c5cff/, "category colors should be preserved in the metadata footer too");
+  assert.equal(useStore.getState().events.find((item) => item.id === id)?.deviceDirty, false);
+}
+
+async function testCategoryColorEditPushesDeviceColor() {
+  resetStore([event("category-edit-color", {
+    title: "Tutoring",
+    category: "school",
+    extId: deviceKey("category-edit-native"),
+    deviceSyncBaseline: oldDeviceBaseline({ title: "Tutoring" }),
+  })]);
+  const device = makeDevice([{ nativeId: "category-edit-native", title: "Tutoring", date: today, start: "10:00", end: "11:00" }]);
+
+  useStore.getState().updateEvent("category-edit-color", { category: "work" });
+  await sync();
+
+  assert.equal(device.events[0].color, "#18e0c8", "changing category should push the new visible Fasti color");
+  assert.equal(device.calls.modified[0].calendarColor, "#18e0c8", "iOS calendar-bucket routing should follow category edits");
+  assert.match(device.events[0].notes || "", /Fasti color: #18e0c8/);
+  assert.equal(useStore.getState().events.find((item) => item.id === "category-edit-color")?.deviceDirty, false);
+}
+
+async function testFastiColorWinsOlderDeviceEcho() {
+  resetStore();
+  const device = makeDevice([{ nativeId: "color-fasti-wins", title: "Class", date: today, start: "10:00", end: "11:00", color: "#111111", modifiedAt: Date.now() - 10_000 }]);
+  await sync();
+  const id = useStore.getState().events[0].id;
+
+  useStore.getState().updateEvent(id, { color: "#22cc88" });
+  const localEditAt = useStore.getState().events[0].deviceLocalEditAt!;
+  Object.assign(device.events[0], { color: "#ff0000", modifiedAt: localEditAt - 1 });
+
+  await sync();
+
+  assert.equal(useStore.getState().events[0].color, "#22cc88", "newer Fasti color should stay authoritative");
+  assert.equal(device.events[0].color, "#22cc88", "newer Fasti color should overwrite the older native echo");
+  assert.equal(useStore.getState().events[0].deviceDirty, false);
+}
+
+async function testNewestDeviceColorWinsPendingFastiColor() {
+  resetStore();
+  const device = makeDevice([{ nativeId: "color-device-wins", title: "Class", date: today, start: "10:00", end: "11:00", color: "#111111", modifiedAt: Date.now() - 10_000 }]);
+  await sync();
+  const id = useStore.getState().events[0].id;
+
+  useStore.getState().updateEvent(id, { color: "#22cc88" });
+  const localEditAt = useStore.getState().events[0].deviceLocalEditAt!;
+  Object.assign(device.events[0], { color: "#ff8800", modifiedAt: localEditAt + 1_000 });
+
+  await sync();
+
+  assert.equal(useStore.getState().events[0].color, "#ff8800", "a newer real native color edit should replace the pending Fasti color");
+  assert.equal(device.events[0].color, "#ff8800");
+  assert.equal(device.calls.modified.length, 0, "a newer device color edit must not be overwritten by a push");
+  assert.equal(useStore.getState().events[0].deviceDirty, false);
+}
+
+async function testDeviceColorClearWinsWhenNativeColorIsSupported() {
+  resetStore();
+  const device = makeDevice([{ nativeId: "color-clear", title: "Class", date: today, start: "10:00", end: "11:00", nativeColorSupported: true }]);
+  await sync();
+  const id = useStore.getState().events[0].id;
+
+  useStore.getState().updateEvent(id, { color: "#22cc88" });
+  await sync();
+  assert.equal(useStore.getState().events[0].color, "#22cc88");
+  assert.equal(device.events[0].color, "#22cc88");
+
+  Object.assign(device.events[0], { color: undefined, nativeColorSupported: true, modifiedAt: Date.now() + 1_000 });
+  await sync();
+
+  assert.equal(useStore.getState().events[0].color, undefined, "clearing a supported native event color should clear the Fasti event color too");
+  assert.equal(useStore.getState().events[0].deviceDirty, false);
+}
+
+async function testRetroactiveLocalColorPushesToExistingLinkedEvent() {
+  const observedAt = Date.now() - 30_000;
+  resetStore([event("retro-color", {
+    title: "Physics Lab",
+    extId: deviceKey("retro-native"),
+    color: "#22cc88",
+    deviceDirty: false,
+    deviceRemoteModifiedAt: observedAt,
+    deviceSyncBaseline: oldDeviceBaseline({ title: "Physics Lab" }),
+  })]);
+  const device = makeDevice([{
+    nativeId: "retro-native",
+    title: "Physics Lab",
+    date: today,
+    start: "10:00",
+    end: "11:00",
+    nativeColorSupported: true,
+    modifiedAt: observedAt + 5_000,
+  }]);
+
+  await sync();
+
+  const local = useStore.getState().events.find((item) => item.id === "retro-color")!;
+  assert.equal(local.color, "#22cc88", "old linked Fasti color should not be cleared by an uncolored native event");
+  assert.equal(local.deviceDirty, false, "retroactive color push should be acknowledged in the same sync pass");
+  assert.equal(device.events[0].color, "#22cc88", "old linked Fasti color should push retroactively to the native event");
+  assert.match(device.events[0].notes || "", /Fasti color: #22cc88/);
+}
+
+async function testRetroactiveCategoryColorPushesToExistingLinkedEvent() {
+  const observedAt = Date.now() - 30_000;
+  resetStore([event("retro-category-color", {
+    title: "Physics Lab",
+    category: "school",
+    extId: deviceKey("retro-category-native"),
+    deviceDirty: false,
+    deviceRemoteModifiedAt: observedAt,
+    deviceSyncBaseline: oldDeviceBaseline({ title: "Physics Lab" }),
+  })]);
+  const device = makeDevice([{
+    nativeId: "retro-category-native",
+    title: "Physics Lab",
+    date: today,
+    start: "10:00",
+    end: "11:00",
+    nativeColorSupported: true,
+    modifiedAt: observedAt + 5_000,
+  }]);
+
+  await sync();
+
+  const local = useStore.getState().events.find((item) => item.id === "retro-category-color")!;
+  assert.equal(local.color, undefined, "retroactive category-color sync should not create a fake explicit event color");
+  assert.equal(local.deviceDirty, false, "retroactive category color push should be acknowledged in the same sync pass");
+  assert.equal(device.events[0].color, "#7c5cff", "old linked category color should push retroactively to the native event");
+  assert.match(device.events[0].notes || "", /Fasti color: #7c5cff/);
+}
+
+async function testRetroactiveRecurringColorPushesLinkedOccurrences() {
+  resetStore([event("retro-series-color", {
+    title: "Chem Lecture",
+    recurrence: "weekly",
+    recurrenceEnd: nextWeek,
+    color: "#5b8cff",
+    deviceSyncIds: {
+      [today]: deviceKey("retro-series-today"),
+      [nextWeek]: deviceKey("retro-series-next", nextWeek),
+    },
+    deviceDirty: false,
+    deviceRemoteModifiedAt: Date.now() - 30_000,
+    deviceSyncBaseline: oldDeviceBaseline({ title: "Chem Lecture", recurrence: "weekly", recurrenceEnd: nextWeek }),
+  })]);
+  const device = makeDevice([
+    { nativeId: "retro-series-today", title: "Chem Lecture", date: today, start: "10:00", end: "11:00", nativeColorSupported: true },
+    { nativeId: "retro-series-next", title: "Chem Lecture", date: nextWeek, start: "10:00", end: "11:00", nativeColorSupported: true },
+  ]);
+
+  await sync();
+
+  assert.deepEqual(device.events.map((item) => item.color), ["#5b8cff", "#5b8cff"], "old recurring Fasti colors should push to every linked native occurrence");
+  assert.equal(useStore.getState().events.find((item) => item.id === "retro-series-color")?.deviceDirty, false);
+}
+
+async function testNewerExplicitDeviceColorBeatsRetroactiveLocalColor() {
+  const observedAt = Date.now() - 30_000;
+  resetStore([event("retro-device-wins", {
+    title: "Physics Lab",
+    extId: deviceKey("retro-device-wins-native"),
+    color: "#22cc88",
+    deviceDirty: false,
+    deviceRemoteModifiedAt: observedAt,
+    deviceSyncBaseline: oldDeviceBaseline({ title: "Physics Lab" }),
+  })]);
+  const device = makeDevice([{
+    nativeId: "retro-device-wins-native",
+    title: "Physics Lab",
+    date: today,
+    start: "10:00",
+    end: "11:00",
+    color: "#ff8800",
+    nativeColorSupported: true,
+    modifiedAt: observedAt + 5_000,
+  }]);
+
+  await sync();
+
+  assert.equal(useStore.getState().events[0].color, "#ff8800", "a newer explicit device-calendar color should win over retroactive Fasti color");
+  assert.equal(device.events[0].color, "#ff8800");
+  assert.equal(device.calls.modified.length, 0);
+}
+
+async function testRecurringColorEditPushesLinkedOccurrences() {
+  resetStore([event("linked-color-series", {
+    title: "Chem Lecture",
+    recurrence: "weekly",
+    recurrenceEnd: nextWeek,
+    deviceSyncIds: {
+      [today]: deviceKey("series-color-today"),
+      [nextWeek]: deviceKey("series-color-next", nextWeek),
+    },
+  })]);
+  const device = makeDevice([
+    { nativeId: "series-color-today", title: "Chem Lecture", date: today, start: "10:00", end: "11:00" },
+    { nativeId: "series-color-next", title: "Chem Lecture", date: nextWeek, start: "10:00", end: "11:00" },
+  ]);
+
+  useStore.getState().updateEvent("linked-color-series", { color: "#5b8cff" });
+  await sync();
+
+  assert.deepEqual(device.events.map((item) => item.color), ["#5b8cff", "#5b8cff"], "recurring color edits should push to every linked native occurrence");
+  assert.equal(useStore.getState().events.find((item) => item.id === "linked-color-series")?.deviceDirty, false);
+}
+
 async function testRecurringDeviceEditNotReverted() {
   resetStore();
   makeDevice([
@@ -835,6 +1095,17 @@ try {
   await testEditorAllDayConversionPersists();
   await testExplicitDeviceDirtyFalseStaysClean();
   await testPriorityTagsCarryToDeviceWithoutFooterLeak();
+  await testColorCarriesToDeviceAndBackWithoutFooterLeak();
+  await testCategoryColorCarriesToDeviceWhenExplicitColorMissing();
+  await testCategoryColorEditPushesDeviceColor();
+  await testFastiColorWinsOlderDeviceEcho();
+  await testNewestDeviceColorWinsPendingFastiColor();
+  await testDeviceColorClearWinsWhenNativeColorIsSupported();
+  await testRetroactiveLocalColorPushesToExistingLinkedEvent();
+  await testRetroactiveCategoryColorPushesToExistingLinkedEvent();
+  await testRetroactiveRecurringColorPushesLinkedOccurrences();
+  await testNewerExplicitDeviceColorBeatsRetroactiveLocalColor();
+  await testRecurringColorEditPushesLinkedOccurrences();
   await testRecurringDeviceEditNotReverted();
   await testNewestDeviceSeriesEditWinsPendingFastiEdit();
   __setCalendarSyncDeviceForTests();

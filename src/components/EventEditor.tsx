@@ -14,6 +14,7 @@ import { inferCategory, linksFor, otherId } from "../lib/links";
 import { useT } from "../lib/useT";
 import { CommuteMethodMark, RIDESHARE_METHODS, STANDARD_COMMUTE_METHODS } from "./CommuteMethodMark";
 import { isPayEvent } from "../lib/finance";
+import { IOS_CALENDAR_COLOR_PALETTE } from "../lib/calendarColors";
 
 const CATS = Object.keys(CATEGORY_META) as Category[];
 const RECUR: Recurrence[] = ["none", "daily", "weekly", "biweekly", "monthly"];
@@ -23,7 +24,7 @@ const PRIORITIES: { value: EventPriority; key: string; tone: string }[] = [
   { value: "important", key: "editor.priorityImportant", tone: "#ffb454" },
   { value: "urgent", key: "editor.priorityUrgent", tone: "#ff6b6b" },
 ];
-const EVENT_COLORS = ["#7c5cff", "#18e0c8", "#4ade80", "#60a5fa", "#ffb454", "#ff6b9d", "#f472b6", "#a78bfa", "#94a3b8"];
+const EVENT_COLORS = IOS_CALENDAR_COLOR_PALETTE.map((entry) => entry.color);
 const taskId = () => Math.random().toString(36).slice(2, 9);
 
 function uniqDates(dates: (string | undefined)[]): string[] {

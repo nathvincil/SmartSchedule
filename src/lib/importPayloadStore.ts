@@ -96,7 +96,12 @@ export async function loadImportPayload(id: string): Promise<ImportSourcePayload
 }
 
 export async function deleteImportPayload(id: string): Promise<void> {
-  await withStore("readwrite", (store) => store.delete(id));
+  try {
+    await withStore("readwrite", (store) => store.delete(id));
+  } catch {
+    // Deleting an import is best-effort cleanup. A private-mode/browser storage
+    // failure should never surface after the user asked the job to go away.
+  }
 }
 
 export async function clearImportPayloads(): Promise<void> {

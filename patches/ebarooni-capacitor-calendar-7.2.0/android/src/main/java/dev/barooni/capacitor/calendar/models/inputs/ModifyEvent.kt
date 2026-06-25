@@ -20,6 +20,7 @@ data class ModifyEvent(
     val availability: Int? = call.getInt("availability")
     val organizer: String? = call.getString("organizer")
     val color: Int? = ImplementationHelper.hexToColorInt(call.getString("color"))
+    val clearColor: Boolean = call.getBoolean("clearColor") == true
     val duration: String? = call.getString("duration")
     val attendees: List<EventGuest>? = ImplementationHelper.eventGuestsFromCall(call)
 }

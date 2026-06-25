@@ -26,6 +26,7 @@ const PORT = Number(process.env.PORT || 8787);
 const PROJECT = process.env.GOOGLE_CLOUD_PROJECT || "ai-studio-applet-webapp-b5618";
 const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || PROJECT;
 const LOCATION = process.env.GOOGLE_CLOUD_LOCATION || "us-central1";
+const VERTEX_LOCATION = process.env.VERTEX_LOCATION || process.env.GOOGLE_VERTEX_LOCATION || LOCATION;
 const EXTRACT_QUEUE = process.env.EXTRACT_QUEUE || "smartschedule-extract";
 const EXTRACT_BUCKET = process.env.EXTRACT_BUCKET || `${PROJECT}-extract-jobs`;
 const SERVICE_URL = (process.env.SERVICE_URL || "").replace(/\/$/, "");
@@ -48,7 +49,14 @@ const EXTRACT_MODEL = process.env.EXTRACT_MODEL || "gemini-2.5-pro";
 const EXTRACT_GRID_MODEL = process.env.EXTRACT_GRID_MODEL || EXTRACT_MODEL;
 const EXTRACT_FALLBACK_MODEL = process.env.EXTRACT_FALLBACK_MODEL || "gemini-2.5-flash";
 const EXTRACT_FAST_MODEL = process.env.EXTRACT_FAST_MODEL || "gemini-2.5-flash";
+const EXTRACT_PROMPT_STYLE = (process.env.EXTRACT_PROMPT_STYLE || "full").toLowerCase();
+const EXTRACT_COMPLETE_CONFIDENCE = Math.max(0, Math.min(1, Number(process.env.EXTRACT_COMPLETE_CONFIDENCE || 0.93)));
+const EXTRACT_PASS1_HEDGE_MS = Math.max(0, Number(process.env.EXTRACT_PASS1_HEDGE_MS || 0));
+const EXTRACT_PASS1_HEDGE_MODEL = process.env.EXTRACT_PASS1_HEDGE_MODEL || EXTRACT_FAST_MODEL;
+const EXTRACT_TRACE = process.env.EXTRACT_TRACE === "1";
 const AI_REQUEST_TIMEOUT_MS = Math.max(10_000, Number(process.env.AI_REQUEST_TIMEOUT_MS || 60_000));
+const EXTRACT_FAST_TIMEOUT_MS = Math.max(8_000, Number(process.env.EXTRACT_FAST_TIMEOUT_MS || 28_000));
+const EXTRACT_STRONG_TIMEOUT_MS = Math.max(12_000, Number(process.env.EXTRACT_STRONG_TIMEOUT_MS || 45_000));
 const GOOGLE_FETCH_TIMEOUT_MS = Math.max(3_000, Number(process.env.GOOGLE_FETCH_TIMEOUT_MS || 9_000));
 
 // Cap the longest image edge before it reaches the model. Gemini tiles/downscales
@@ -57,7 +65,7 @@ const GOOGLE_FETCH_TIMEOUT_MS = Math.max(3_000, Number(process.env.GOOGLE_FETCH_
 // schedule text fully legible while cutting per-pass latency roughly in line with
 // the pixel reduction — the speedup with no extraction-quality loss. Tunable/escapable
 // via env (IMAGE_MAX_DIM=0 disables it entirely).
-const IMAGE_MAX_DIM = Number(process.env.IMAGE_MAX_DIM ?? 2000);
+const IMAGE_MAX_DIM = Number(process.env.IMAGE_MAX_DIM ?? 1600);
 
 /** Normalize an upload for the model: fix EXIF rotation and downscale oversized
  *  images. No-op for non-images, already-small model-friendly images, or on error
@@ -97,7 +105,7 @@ function aiClient(): PlanningProviderClient {
     planningProvider = new PlanningProviderClient({
       vertexai: true,
       project: PROJECT,
-      location: LOCATION,
+      location: VERTEX_LOCATION,
     });
   }
   return planningProvider;
@@ -633,11 +641,12 @@ function quotaUsageKey(month: string, subject: string): string {
 }
 
 async function trustedRequestContext(req: Request): Promise<TrustedRequestContext> {
-  if (SERVER_TIER_OVERRIDE_KEY && safeSecretEqual(req.get("x-ss-entitlement-key"), SERVER_TIER_OVERRIDE_KEY)) {
+  const overrideKey = req.get("x-ss-entitlement-key");
+  if (SERVER_TIER_OVERRIDE_KEY && safeSecretEqual(overrideKey, SERVER_TIER_OVERRIDE_KEY)) {
     const fallback = quotaSubjectForRequest(req);
     return {
       tier: normalizeServerTier(req.get("x-ss-entitlement-tier") || req.get("x-ss-tier")),
-      subject: fallback.subject,
+      subject: `override:${hashId(String(overrideKey || ""))}:${fallback.subject}`,
       source: "override",
     };
   }
@@ -1707,6 +1716,15 @@ function jsonPayloadGuard(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
+function extractJobStatusIsCheapPoll(req: Request): boolean {
+  return req.method === "GET" && /^\/api\/extract\/jobs\/[^/]+$/.test(routePath(req));
+}
+
+function aiRateLimit(req: Request, res: Response, next: NextFunction) {
+  if (extractJobStatusIsCheapPoll(req)) return next();
+  return aiLimit(req, res, next);
+}
+
 // Monthly quotas mirror the product tiers and add a separate budget for automatic
 // AI helpers. The subject is trusted Firebase uid when present, otherwise IP
 // (client-provided install ids are intentionally not trusted in production).
@@ -1771,7 +1789,7 @@ setInterval(() => {
   }
 }, 6 * 60 * 60 * 1000).unref();
 
-app.use(AI_ROUTE_PATHS, aiLimit, jsonPayloadGuard, serverQuotaGuard);
+app.use(AI_ROUTE_PATHS, aiRateLimit, jsonPayloadGuard, serverQuotaGuard);
 
 // Monthly service usage is independent from local/cloud data. Resetting app data
 // must never replenish AI quota, otherwise clearing storage becomes a quota bypass.
@@ -2107,13 +2125,19 @@ function generateContentWithTimeout(args: any, timeoutMs = AI_REQUEST_TIMEOUT_MS
 async function generateRobust(
   base: { contents: any; config: any },
   models: string[],
-  attempts = 2,
+  attemptsOrOptions: number | {
+    attempts?: number;
+    timeoutMs?: number | ((model: string) => number);
+  } = 2,
 ): Promise<any> {
+  const attempts = typeof attemptsOrOptions === "number" ? attemptsOrOptions : attemptsOrOptions.attempts ?? 2;
+  const timeoutMs = typeof attemptsOrOptions === "number" ? undefined : attemptsOrOptions.timeoutMs;
   let lastErr: any;
   for (const model of models) {
     for (let i = 0; i < attempts; i++) {
       try {
-        const r = await generateContentWithTimeout({ ...base, model });
+        const modelTimeout = typeof timeoutMs === "function" ? timeoutMs(model) : timeoutMs;
+        const r = await generateContentWithTimeout({ ...base, model }, modelTimeout);
         if (r && typeof r.text === "string" && r.text.trim()) return r;
         lastErr = new Error("empty model response");
       } catch (e: any) {
@@ -2124,6 +2148,59 @@ async function generateRobust(
     }
   }
   throw lastErr || new Error("generation failed");
+}
+
+function extractionModelTimeout(model: string): number {
+  return model === EXTRACT_FAST_MODEL || model === EXTRACT_FALLBACK_MODEL
+    ? EXTRACT_FAST_TIMEOUT_MS
+    : EXTRACT_STRONG_TIMEOUT_MS;
+}
+
+function cloneGenerationBase(base: { contents: any; config: any }): { contents: any; config: any } {
+  return JSON.parse(JSON.stringify(base));
+}
+
+async function generateOneModel(base: { contents: any; config: any }, model: string, timeoutMs?: number): Promise<any> {
+  const response = await generateContentWithTimeout({ ...cloneGenerationBase(base), model }, timeoutMs);
+  if (response && typeof response.text === "string" && response.text.trim()) return response;
+  throw new Error("empty model response");
+}
+
+async function generateHedged(
+  base: { contents: any; config: any },
+  primaryModel: string,
+  hedgeModel: string,
+  hedgeAfterMs: number,
+  timeoutMs: number | ((model: string) => number),
+): Promise<any> {
+  if (!hedgeAfterMs) {
+    return generateRobust(base, [primaryModel, hedgeModel], { attempts: 1, timeoutMs });
+  }
+  const modelTimeout = (model: string) => typeof timeoutMs === "function" ? timeoutMs(model) : timeoutMs;
+  let done = false;
+  const hedgeState: { promise: Promise<any> | null } = { promise: null };
+  const primaryPromise = generateOneModel(base, primaryModel, modelTimeout(primaryModel));
+  const startHedge = () => {
+    if (done) return new Promise<any>(() => {});
+    hedgeState.promise ||= generateOneModel(base, hedgeModel, modelTimeout(hedgeModel));
+    return hedgeState.promise;
+  };
+  const hedgeTrigger = Promise.race([
+    sleep(hedgeAfterMs),
+    primaryPromise.catch(() => undefined),
+  ]).then(startHedge);
+  try {
+    return await Promise.any([primaryPromise, hedgeTrigger]);
+  } catch (e: any) {
+    const reasons = Array.isArray(e?.errors) ? e.errors.map((err: any) => err?.message || String(err)).join("; ") : e?.message || e;
+    console.warn(`[ai] hedged ${primaryModel}/${hedgeModel} failed:`, reasons);
+    throw e;
+  } finally {
+    done = true;
+    primaryPromise.catch(() => {});
+    const pendingHedge = hedgeState.promise;
+    if (pendingHedge) pendingHedge.catch(() => {});
+  }
 }
 
 async function transcribeScheduleAudio(file: Express.Multer.File, todayISO: string): Promise<string> {
@@ -2358,6 +2435,160 @@ function eventSetSignature(events: any[]): string {
 
 function concreteGridOccurrences(events: any[]): any[] {
   return events.map((e) => ({ ...e, recurrence: "none" }));
+}
+
+type AcademicBlock = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  col: number;
+  start: string;
+  end: string;
+};
+
+function mondayForWeek(dateISO: string): string {
+  const d = new Date(`${dateISO}T12:00:00Z`);
+  if (isNaN(d.getTime())) return dateISO;
+  const day = d.getUTCDay();
+  const offset = day === 0 ? -6 : 1 - day;
+  d.setUTCDate(d.getUTCDate() + offset);
+  return d.toISOString().slice(0, 10);
+}
+
+function roundToQuarter(mins: number): number {
+  return Math.round(mins / 15) * 15;
+}
+
+function eventLooksAcademic(e: any): boolean {
+  return /\b(LEC|TUT|LAB|SEM|REC)\b/i.test(String(e?.title || ""));
+}
+
+async function detectAcademicBlocks(buf: Buffer, mimetype: string, events: any[]): Promise<AcademicBlock[] | null> {
+  if (!mimetype.startsWith("image/") || events.length < 5 || !events.some(eventLooksAcademic)) return null;
+  let raw: Buffer;
+  let width = 0;
+  let height = 0;
+  try {
+    const img = await sharp(buf).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    raw = img.data;
+    width = img.info.width;
+    height = img.info.height;
+  } catch {
+    return null;
+  }
+  if (!width || !height || width * height > 8_000_000) return null;
+  const isGreenBlock = (idx: number) => {
+    const r = raw[idx], g = raw[idx + 1], b = raw[idx + 2];
+    return yForIndex(idx, width) > 220 && g > 95 && g > r * 1.28 && g > b * 1.18 && r < 120 && b < 150;
+  };
+  const visited = new Uint8Array(width * height);
+  const blocks: { x1: number; y1: number; x2: number; y2: number; area: number }[] = [];
+  const q: number[] = [];
+  for (let p = 0; p < width * height; p++) {
+    if (visited[p]) continue;
+    const idx = p * 3;
+    if (!isGreenBlock(idx)) continue;
+    visited[p] = 1;
+    q.length = 0;
+    q.push(p);
+    let x1 = width, y1 = height, x2 = 0, y2 = 0, area = 0;
+    for (let qi = 0; qi < q.length; qi++) {
+      const cur = q[qi];
+      const x = cur % width;
+      const y = Math.floor(cur / width);
+      area++;
+      if (x < x1) x1 = x;
+      if (x + 1 > x2) x2 = x + 1;
+      if (y < y1) y1 = y;
+      if (y + 1 > y2) y2 = y + 1;
+      const neigh = [cur - 1, cur + 1, cur - width, cur + width];
+      for (const n of neigh) {
+        if (n < 0 || n >= width * height || visited[n]) continue;
+        const nx = n % width;
+        if ((n === cur - 1 && nx !== x - 1) || (n === cur + 1 && nx !== x + 1)) continue;
+        if (isGreenBlock(n * 3)) {
+          visited[n] = 1;
+          q.push(n);
+        }
+      }
+    }
+    if (area > 2500 && x2 - x1 > 60 && y2 - y1 > 40) blocks.push({ x1, y1, x2, y2, area });
+  }
+  if (blocks.length !== events.length) return null;
+  const cols = Array.from(new Set(blocks.map((b) => b.x1))).sort((a, b) => a - b);
+  if (cols.length < 5 || cols.length > 7) return null;
+  const starts = events.map((e) => normalizeTime(e.start)).filter(Boolean) as string[];
+  if (!starts.length) return null;
+  const earliestStart = Math.min(...starts.map(toMin));
+  const earliestY = Math.min(...blocks.map((b) => b.y1));
+  const colGaps = cols.slice(1).map((x, i) => x - cols[i]).filter((gap) => gap > 40);
+  colGaps.sort((a, b) => a - b);
+  const columnPitch = colGaps[Math.floor(colGaps.length / 2)] || 0;
+  const detectedHourPx = detectHourSpacing(raw, width, height);
+  const hourPx = detectedHourPx && (!columnPitch || detectedHourPx >= columnPitch * 0.8) ? detectedHourPx : columnPitch;
+  if (!hourPx) return null;
+  const pxPerMinute = hourPx / 60;
+  return blocks.map((b) => {
+    const start = roundToQuarter(earliestStart + (b.y1 - earliestY) / pxPerMinute);
+    const end = roundToQuarter(earliestStart + (b.y2 - earliestY) / pxPerMinute);
+    const col = cols.reduce((best, x, i) => Math.abs(x - b.x1) < Math.abs(cols[best] - b.x1) ? i : best, 0);
+    return { x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1, col, start: fromMin(start), end: fromMin(Math.max(end, start + 15)) };
+  });
+}
+
+function yForIndex(idx: number, width: number): number {
+  return Math.floor(idx / 3 / width);
+}
+
+function detectHourSpacing(raw: Buffer, width: number, height: number): number | null {
+  const peaks: number[] = [];
+  let run: { score: number; y: number }[] = [];
+  for (let y = Math.floor(height * 0.1); y < height - 20; y++) {
+    let score = 0;
+    for (let x = Math.floor(width * 0.05); x < width; x += 2) {
+      const idx = (y * width + x) * 3;
+      const r = raw[idx], g = raw[idx + 1], b = raw[idx + 2];
+      if (Math.abs(r - g) < 6 && Math.abs(g - b) < 10 && r >= 185 && r <= 238) score++;
+    }
+    if (score > width * 0.3) {
+      run.push({ score, y });
+    } else if (run.length) {
+      peaks.push(run.reduce((best, p) => p.score > best.score ? p : best, run[0]).y);
+      run = [];
+    }
+  }
+  if (run.length) peaks.push(run.reduce((best, p) => p.score > best.score ? p : best, run[0]).y);
+  const diffs = peaks.flatMap((a, i) => peaks.slice(i + 1).map((b) => b - a)).filter((d) => d >= 80 && d <= 260);
+  if (!diffs.length) return null;
+  diffs.sort((a, b) => a - b);
+  return diffs[Math.floor(diffs.length / 2)];
+}
+
+async function repairAcademicGridFromImage(buf: Buffer, mimetype: string, events: any[], todayISO: string): Promise<any[]> {
+  const blocks = await detectAcademicBlocks(buf, mimetype, events);
+  if (!blocks) return events;
+  const monday = mondayForWeek(todayISO);
+  const rankedBlocks = [...blocks].sort((a, b) => toMin(a.start) - toMin(b.start) || a.col - b.col || a.y - b.y);
+  const rankedEvents = events.map((event, i) => ({ event, i })).sort((a, b) =>
+    toMin(a.event.start) - toMin(b.event.start) ||
+    String(a.event.date || "").localeCompare(String(b.event.date || "")) ||
+    String(a.event.title || "").localeCompare(String(b.event.title || "")),
+  );
+  const out = [...events];
+  for (let i = 0; i < Math.min(rankedBlocks.length, rankedEvents.length); i++) {
+    const block = rankedBlocks[i];
+    const target = rankedEvents[i];
+    out[target.i] = {
+      ...target.event,
+      date: isoAddDays(monday, block.col),
+      start: block.start,
+      end: block.end,
+      confidence: Math.min(typeof target.event.confidence === "number" ? target.event.confidence : 1, 0.94),
+    };
+  }
+  out.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+  return out;
 }
 
 const APP_EVENT_KIND_POLICY = `Fasti event-kind policy:
@@ -2934,6 +3165,13 @@ async function deleteExtractSource(objectName: string): Promise<void> {
 
 // ───────────────────────────────────────── extract events from image / pdf / text
 async function extractFromRequest(req: Request): Promise<{ events: any[]; scheduleCount: number }> {
+    const traceId = EXTRACT_TRACE ? randomBytes(3).toString("hex") : "";
+    const traceStart = Date.now();
+    const trace = (stage: string, extra = "") => {
+      if (!EXTRACT_TRACE) return;
+      const elapsed = ((Date.now() - traceStart) / 1000).toFixed(1);
+      console.log(`[extract:${traceId}] ${stage} ${elapsed}s${extra ? ` ${extra}` : ""}`);
+    };
     let text: string | undefined = req.body?.text;
     const todayISO: string = req.body?.today || new Date().toISOString().slice(0, 10);
     const mode: "schedule" | "syllabus" = req.body?.mode === "syllabus" ? "syllabus" : "schedule";
@@ -2951,23 +3189,38 @@ async function extractFromRequest(req: Request): Promise<{ events: any[]; schedu
         imagePart = { inlineData: { mimeType: prepped.mimeType, data: prepped.data.toString("base64") } };
       }
     }
-    const TIME_RULES = `TIME PRECISION — this is the most important part, be exact:
+    const compactPrompt = EXTRACT_PROMPT_STYLE === "compact" && mode === "schedule";
+    const TIME_RULES = compactPrompt
+      ? `TIME RULES:
+- Extract every visible event/block. Output 24-hour HH:mm with exact minutes.
+- For grids, use each colored block's TOP and BOTTOM edges against the time axis/gridlines, never the centered text.
+- Use sub-hour lines (:15/:30/:45). Do not assume a default class/shift length.
+- If a university weekly grid has cropped day headers, map columns Monday-Sunday left-to-right; if only five class columns are used, they are Monday-Friday.
+- Month screenshots: read the day cell date plus the event card title/start/end exactly. Preserve AM/PM.
+- Concrete dated screenshots should produce separate occurrences with recurrence "none" unless the source explicitly says recurring.`
+      : `TIME PRECISION — this is the most important part, be exact:
 - Read the exact START and END time of every event, to the minute. NEVER round to the nearest hour or half hour (a class from 10:30 to 11:45 must be "10:30"–"11:45", not "10:00"–"12:00").
 - In a timetable / grid, align each block to the precise time-axis labels and the gridlines it spans. A block that starts on the 9:35 line and ends on the 10:50 line is 09:35–10:50. Count rows/slots carefully so you never shift a class up or down by a row.
 - Calendar grids often have unlabeled 15-minute or 30-minute sub-lines between hour labels. Use those sub-lines. A block can start/end at :15, :30, or :45 even if only hour labels are printed.
 - Do not assume a default class length. University blocks are often 75 minutes, 90 minutes, 150 minutes, or 3 hours. The visible block height decides the duration.
+- For university class schedule grids with a vertical hour axis, read the block's colored rectangle, not the centered text. A block that starts three quarters from 8:00 to 9:00 and ends on the 10:00 gridline is 08:45-10:00, not 08:45-09:45. A block from 13:15 to 14:30 is common; do not snap it to 13:00-14:15.
+- If a weekly class timetable's day header is cropped out, do not anchor the first visible column to today's weekday. Treat a seven-column university timetable as Monday through Sunday left-to-right; if only five columns contain classes, they are Monday through Friday. Use dates whose weekdays match those columns.
 - In calendar screenshots, the event title is centered inside the colored rectangle. Do NOT infer start/end from where the text sits. Use the colored rectangle's top and bottom edges.
 - Respect AM/PM and 24-hour notation; always OUTPUT 24-hour "HH:mm" (e.g. 08:05, 13:05, 14:50, 18:30). Midnight is 00:00, noon is 12:00.
 - Keep the exact minutes shown (08:05 stays 08:05, not 08:00). If a range uses a dash/en-dash/"to"/"–", the left value is start and the right value is end.
 - If only a start time is given, infer a sensible end and lower that event's confidence. If a block clearly spans multiple slots, use its full span.
 - For a dated week-view calendar screenshot, output each visible block as a concrete occurrence with recurrence "none". Only set recurrence "weekly" when the source is an undated repeating template or explicitly says the item repeats weekly.`;
+    const eventKindPolicy = compactPrompt
+      ? `Event type rules: normal time blocks use allDay=false/reminder=false with real start/end; all-day items use allDay=true and 00:00-23:59; to-dos/reminders use reminder=true and start=end.`
+      : APP_EVENT_KIND_POLICY;
+    const appModelPolicy = compactPrompt ? "" : FASTI_APP_MODEL_POLICY;
+    const policyInstruction = [eventKindPolicy, appModelPolicy].filter(Boolean).join("\n");
     const instruction = `You are a ${mode === "syllabus" ? "syllabus intelligence parser" : "precise schedule & timetable parser"}. Today is ${todayISO}.
 ${mode === "syllabus"
   ? "Extract useful app-ready calendar items from the syllabus: class meeting times, exams, quizzes, assignment deadlines, project milestones, office hours, and important course logistics. Put non-date course details into notes on the most relevant event. Ignore boilerplate policies unless they create a date or actionable reminder."
   : `Extract every distinct calendar event you can find from the provided ${req.file ? "document/image" : "text"}. Read carefully and do not merge or drop classes.`}
 ${TIME_RULES}
-${APP_EVENT_KIND_POLICY}
-${FASTI_APP_MODEL_POLICY}
+${policyInstruction}
 For each event return title, category, date (resolve relative dates against today), start/end in 24h HH:mm,
 allDay, reminder, location, notes, recurrence, and a confidence score 0-1 (lower it when a time is ambiguous or inferred). If a year is missing assume the nearest future date.
 Also set scheduleCount = the number of DISTINCT separate schedules/timetables in the source — 1 normally, 2+ only if the image clearly contains multiple separate schedules (e.g. two people's timetables, or two different weeks side by side).
@@ -2986,10 +3239,9 @@ Return ONLY JSON matching the schema.${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`
       temperature: 0, // deterministic — extraction must not vary run to run
     };
 
-    // ── Pass 1 (generic extract) and the visual-grid reconstruction read the SAME
-    // image INDEPENDENTLY — the grid pass doesn't consume pass 1's output, it re-reads
-    // the picture from scratch. So we run them CONCURRENTLY and merge, which removes a
-    // whole model round-trip from the critical path with zero change to either result.
+    // ── Pass 1 is the cheapest generic read. Clean images can finish here. Hard visual
+    // grids escalate to an independent geometry reconstruction below; extraction-specific
+    // timeouts keep provider stalls from turning one import into a multi-minute wait.
     const gridEnabled = !!imagePart && mode === "schedule" && !!req.file?.mimetype.startsWith("image/");
     const pass1Parts: any[] = [];
     if (imagePart) pass1Parts.push(imagePart);
@@ -2999,58 +3251,101 @@ Return ONLY JSON matching the schema.${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`
     // the geometry (week/day columns/time axis/blocks), then convert blocks into events.
     // This catches the "found some blocks but missed the week structure" failure mode
     // common in university timetable screenshots.
-    const gridInstruction = `You are reconstructing a VISUAL CALENDAR GRID for a planner import. Today is ${todayISO}.
+    const gridInstruction = compactPrompt
+      ? `Reconstruct this visual calendar grid for import. Today is ${todayISO}.
+Return JSON only.
+Steps:
+1. Detect week/month/day grid, visible dates/day columns, and every colored event block/card.
+2. For weekly time grids, infer start/end from block top/bottom edges and the time-axis gridlines. Use :15/:30/:45 sub-lines. Do not use centered text position as time.
+3. If a university class grid has no visible day header, columns are Monday-Sunday left-to-right; if only five class columns are used, they are Monday-Friday.
+4. Preserve every repeated visible block as its own dated occurrence with recurrence "none".
+5. Keep exact titles such as COEN 212 LEC, COEN 231 TUT, BX286.`
+      : `You are reconstructing a VISUAL CALENDAR GRID for a planner import. Today is ${todayISO}.
 The screenshot may show a weekly class schedule: a header like "June 1 - 7, 2026", day columns (Mon/Tue/Wed...), a vertical time axis (7:00, 8:00...), and colored event blocks.
 
 Do this in order:
 1. Decide if this is a visual calendar grid. If yes, read the visible week/date range and each visible day column.
+   If the day header is cropped out on a university class schedule, assume the seven day columns are Monday through Sunday left-to-right; if only five columns contain classes, they are Monday through Friday.
 2. Read the vertical time axis. Use the block's TOP and BOTTOM edges against the gridlines to infer exact start/end. Do not round to whole hours unless the block edge is exactly on that line.
    Important: event text is vertically centered inside each colored rectangle. Do not use the text's vertical position as the event time. Use the rectangle's top edge and bottom edge.
+   Blocks often start or end at :15 or :45. For example, a block whose top is three quarters of the way from the 8:00 line to the 9:00 line and whose bottom lands on the 10:00 line is 08:45-10:00, not 08:45-09:45.
 3. Inventory EVERY visible colored event block, including repeated courses on different days. A Tue and Thu copy are two separate blocks. A Mon and Wed copy are two separate blocks.
 4. Preserve each visible block as a concrete occurrence with its own date. Do NOT collapse repeated classes into one weekly recurring event unless the source explicitly says this is a recurring template rather than a dated week view.
 5. Output only the reconstruction JSON. If part of a block is cut off by the screenshot edge or app chrome, include it only if title, day, start, and end are still readable; otherwise omit or lower confidence.
 
 For this app, university blocks usually have titles like ENGR 213 TUT, ENGR 213 LEC, COEN 311 LEC, COEN 311 LAB, COEN 352 TUT. Keep those exact course/component titles.`;
 
-    // Tier 1 routes by input type. IMAGES run the fast model first (the two independent
-    // image reads below cross-check each other for completeness, and disagreement escalates
-    // to pro) — this is where the latency lived. TEXT/PDF stays on pro: it's already only a
-    // few seconds, and a single fast read has no second read to catch a silently-dropped
-    // line, so there's no speed reason to risk completeness there.
+    // Tier 1 routes by input type. IMAGES start with the fast model. If that read already
+    // returns complete high-confidence events, accept it immediately; otherwise add the
+    // independent grid reconstruction and, if still uncertain, the pro audit. TEXT/PDF stays
+    // on pro: it's already only a few seconds, and a single fast read has no second read to
+    // catch a silently-dropped line, so there's no speed reason to risk completeness there.
     const pass1Models = imagePart ? [EXTRACT_FAST_MODEL, EXTRACT_MODEL] : [EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL];
-    const [r1, gridResponse] = await Promise.all([
-      generateRobust(
-        { contents: [{ role: "user", parts: pass1Parts }], config: extractConfig },
-        pass1Models,
-      ),
-      gridEnabled
-        ? generateRobust(
-            {
-              contents: [{ role: "user", parts: [imagePart!, { text: gridInstruction }] }],
-              config: {
-                responseMimeType: "application/json",
-                responseSchema: GRID_RECONSTRUCTION_SCHEMA,
-                temperature: 0,
-              },
-            },
-            [EXTRACT_FAST_MODEL, EXTRACT_GRID_MODEL, EXTRACT_MODEL],
-          ).catch((e: any) => {
-            console.warn("[extract] grid reconstruction skipped:", e?.message || e);
-            return null;
-          })
-        : Promise.resolve(null),
-    ]);
-
+    const pass1Base = { contents: [{ role: "user", parts: pass1Parts }], config: extractConfig };
+    const shouldHedgePass1 = !!imagePart && EXTRACT_PASS1_HEDGE_MS > 0;
+    trace("pass1:start", `models=${pass1Models.join(",")} prompt=${EXTRACT_PROMPT_STYLE}${shouldHedgePass1 ? ` hedge=${EXTRACT_PASS1_HEDGE_MODEL}@${EXTRACT_PASS1_HEDGE_MS}ms` : ""}`);
+    const r1 = shouldHedgePass1
+      ? await generateHedged(
+          pass1Base,
+          EXTRACT_FAST_MODEL,
+          EXTRACT_PASS1_HEDGE_MODEL,
+          EXTRACT_PASS1_HEDGE_MS,
+          extractionModelTimeout,
+        ).catch((e: any) => {
+          console.warn("[extract] pass1 hedge failed, falling back:", e?.message || e);
+          return generateRobust(
+            pass1Base,
+            Array.from(new Set([EXTRACT_FALLBACK_MODEL, EXTRACT_MODEL, EXTRACT_FAST_MODEL])),
+            { attempts: 1, timeoutMs: extractionModelTimeout },
+          );
+        })
+      : await generateRobust(
+          pass1Base,
+          pass1Models,
+          { attempts: imagePart ? 1 : 2, timeoutMs: imagePart ? extractionModelTimeout : undefined },
+        );
     const r1obj = safeJsonParse<any>(r1.text, {});
     let events = normalizeEvents(r1obj?.events ?? r1obj, todayISO);
     const pass1Events = events; // the generic read, kept for the agreement check below
     const scheduleCount = Math.max(1, Math.min(5, Math.round(Number(r1obj?.scheduleCount) || 1)));
+    const minEventConfidence = (items: any[]) => items.reduce((m, e) => Math.min(m, typeof e.confidence === "number" ? e.confidence : 1), 1);
+    trace("pass1:done", `events=${events.length} minConf=${minEventConfidence(events).toFixed(2)} scheduleCount=${scheduleCount}`);
+    const imageReadIsComplete = (items: any[]) => {
+      const min = minEventConfidence(items);
+      return !!imagePart &&
+        items.length > 0 &&
+        min >= EXTRACT_COMPLETE_CONFIDENCE &&
+        items.every((event) => {
+          if (!event.title || !event.date) return false;
+          if (event.allDay || event.reminder) return true;
+          return /^\d{2}:\d{2}$/.test(event.start || "") && /^\d{2}:\d{2}$/.test(event.end || "");
+        });
+    };
 
     let gridDraft: any = null;
     let gridEvents: any[] = [];
+    if (gridEnabled && !imageReadIsComplete(events)) trace("grid:start", `models=${[EXTRACT_FAST_MODEL, EXTRACT_GRID_MODEL, EXTRACT_MODEL].join(",")}`);
+    const gridResponse = gridEnabled && !imageReadIsComplete(events)
+      ? await generateRobust(
+          {
+            contents: [{ role: "user", parts: [imagePart!, { text: gridInstruction }] }],
+            config: {
+              responseMimeType: "application/json",
+              responseSchema: GRID_RECONSTRUCTION_SCHEMA,
+              temperature: 0,
+            },
+          },
+          [EXTRACT_FAST_MODEL, EXTRACT_GRID_MODEL, EXTRACT_MODEL],
+          { attempts: 1, timeoutMs: extractionModelTimeout },
+        ).catch((e: any) => {
+          console.warn("[extract] grid reconstruction skipped:", e?.message || e);
+          return null;
+        })
+      : null;
     if (gridResponse) {
       gridDraft = safeJsonParse<any>(gridResponse.text, null);
       gridEvents = normalizeGridEvents(gridDraft, todayISO);
+      trace("grid:done", `events=${gridEvents.length} isGrid=${gridDraft?.isCalendarGrid === true}`);
       if (gridEvents.length >= events.length || (gridEvents.length >= 3 && eventSetSignature(gridEvents) !== eventSetSignature(events))) {
         events = concreteGridOccurrences(gridEvents);
       }
@@ -3070,19 +3365,31 @@ For this app, university blocks usually have titles like ENGR 213 TUT, ENGR 213 
     const minConfidence = events.reduce((m, e) => Math.min(m, typeof e.confidence === "number" ? e.confidence : 1), 1);
     const readsAgree = gridEvents.length > 0 && eventSetSignature(gridEvents) === eventSetSignature(pass1Events);
     const confidentAgreement = readsAgree && minConfidence >= 0.85;
+    const completeFastImageRead = imageReadIsComplete(events);
     const needsVerify = process.env.EXTRACT_ALWAYS_VERIFY === "1"
       ? (!!imagePart || (events.length > 0 && minConfidence < 0.7))
-      : ((!!imagePart && !confidentAgreement) || (events.length > 0 && minConfidence < 0.7));
+      : ((!!imagePart && !confidentAgreement && !completeFastImageRead) || (events.length > 0 && minConfidence < 0.7));
+    trace("verify:decision", `needs=${needsVerify} events=${events.length} minConf=${minConfidence.toFixed(2)} readsAgree=${readsAgree} completeFast=${completeFastImageRead}`);
     if (needsVerify) try {
-      const verifyInstruction = `You previously extracted the events below from the SAME ${req.file ? "image/document" : "text"}. Today is ${todayISO}.
+      trace("verify:start", `models=${[EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL].join(",")}`);
+      const verifyInstruction = compactPrompt
+        ? `Re-read the SAME ${req.file ? "image/document" : "text"} and audit this draft. Today is ${todayISO}.
+Fix missed events, invented events, wrong dates, wrong AM/PM, wrong start/end, duplicated/merged repeated blocks.
+${TIME_RULES}
+${policyInstruction}
+${imagePart && mode === "schedule" ? `For visual calendars, reconstruct date columns/time axis/colored blocks first. Each visible dated block/card is one occurrence with recurrence "none".${gridDraft ? `\nGRID DRAFT:\n${JSON.stringify(gridDraft)}` : ""}` : ""}
+Return the complete corrected JSON object with "events" and "scheduleCount". If the draft is correct, return it unchanged.
+
+DRAFT:
+${JSON.stringify(events)}${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`
+        : `You previously extracted the events below from the SAME ${req.file ? "image/document" : "text"}. Today is ${todayISO}.
 Carefully RE-READ the source and AUDIT the draft for every kind of mistake:
 - MISSED events (a class/block/deadline that is present but not in the draft) — add it.
 - INVENTED events that aren't actually in the source — remove them.
 - WRONG times — re-check each block against the time axis & gridlines and fix any row-shift, AM/PM, or rounding error to the exact minute.
 - Wrong date/weekday/recurrence, or events that were wrongly merged or duplicated.
 ${TIME_RULES}
-${APP_EVENT_KIND_POLICY}
-${FASTI_APP_MODEL_POLICY}
+${policyInstruction}
 ${imagePart && mode === "schedule" ? `\nFor visual week calendars, first reconstruct the week header, day columns, time axis, and every visible colored block. Preserve each visible block as its own dated occurrence with recurrence "none". Do not collapse Tue/Thu or Mon/Wed copies into one recurring event. Use quarter-hour/sub-hour gridlines when block edges fall between printed hour labels.\n${gridDraft ? `\nGRID RECONSTRUCTION DRAFT:\n${JSON.stringify(gridDraft)}` : ""}` : ""}
 Return the COMPLETE corrected list (every event, not just the changes) as JSON matching the schema (an object with "events" and "scheduleCount"). If the draft is already correct, return it unchanged.
 
@@ -3094,15 +3401,22 @@ ${JSON.stringify(events)}${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`;
       const r2 = await generateRobust(
         { contents: [{ role: "user", parts: verifyParts }], config: extractConfig },
         [EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL],
+        { attempts: 1, timeoutMs: extractionModelTimeout },
       );
       const r2obj = safeJsonParse<any>(r2.text, {});
       const verified = normalizeEvents(r2obj?.events ?? r2obj, todayISO);
+      trace("verify:done", `events=${verified.length} minConf=${minEventConfidence(verified).toFixed(2)}`);
       // Trust the corrected pass unless it came back empty (then keep the draft).
       if (verified.length) events = imagePart && mode === "schedule" && (gridEvents.length || gridDraft?.isCalendarGrid)
         ? concreteGridOccurrences(verified)
         : verified;
     } catch (e: any) {
       console.warn("[extract] verify pass skipped:", e?.message || e);
+    }
+
+    if (imagePart && mode === "schedule" && req.file?.mimetype.startsWith("image/")) {
+      events = await repairAcademicGridFromImage(req.file.buffer, req.file.mimetype, events, todayISO);
+      trace("repair:done", `events=${events.length}`);
     }
 
     if (!events.length) {
@@ -3116,6 +3430,7 @@ ${JSON.stringify(events)}${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`;
         throw new UploadQuotaExceededError();
       }
     }
+    trace("done", `events=${events.length}`);
     return { events, scheduleCount };
 }
 
@@ -3890,5 +4205,5 @@ app.use(async (err: any, req: Request, res: Response, next: NextFunction) => {
 
 app.listen(PORT, () => {
   console.log(`\n  Fasti API → http://localhost:${PORT}`);
-  console.log(`  Planning service · project=${PROJECT} · location=${LOCATION} · model=${MODEL}\n`);
+  console.log(`  Planning service · project=${PROJECT} · location=${LOCATION} · vertex=${VERTEX_LOCATION} · model=${MODEL} · extractPrompt=${EXTRACT_PROMPT_STYLE} · pass1Hedge=${EXTRACT_PASS1_HEDGE_MODEL}@${EXTRACT_PASS1_HEDGE_MS}ms\n`);
 });

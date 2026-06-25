@@ -156,6 +156,7 @@ interface State {
   debts: Debt[];
   userGoals: Goal[];
   importJobs: ImportJob[];
+  cancelledImportJobIds: string[]; // recently deleted imports; guards late background results
   courses: Course[];
   courseSources: CourseSource[];
   courseItems: CourseItem[];
@@ -368,7 +369,7 @@ function sanitizeBottomTabs(ids?: BottomDockTab[] | string[]): BottomDockTab[] {
   return [...uniqTabs, ...required].slice(0, 5);
 }
 
-const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "date", "start", "end", "allDay", "reminder", "location", "notes", "cancelled", "priority", "tags", "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates"];
+const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "category", "date", "start", "end", "allDay", "reminder", "location", "notes", "cancelled", "priority", "tags", "color", "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates"];
 
 function eventPatchMarksDeviceDirty(event: SchedEvent, patch: Partial<SchedEvent>): boolean {
   if (!(event.extId || Object.keys(event.deviceSyncIds || {}).length)) return false;
@@ -547,6 +548,7 @@ export const useStore = create<State>()(
       debts: [],
       userGoals: [],
       importJobs: [],
+      cancelledImportJobIds: [],
       courses: [],
       courseSources: [],
       courseItems: [],
@@ -607,11 +609,18 @@ export const useStore = create<State>()(
       addImportJob: (meta) => {
         const id = uid();
         const job: ImportJob = { ...meta, id, createdAt: Date.now(), status: "uploading" };
-        set((s) => ({ importJobs: [job, ...s.importJobs].slice(0, MAX_IMPORT_JOBS) }));
+        set((s) => ({
+          importJobs: [job, ...s.importJobs].slice(0, MAX_IMPORT_JOBS),
+          cancelledImportJobIds: s.cancelledImportJobIds.filter((x) => x !== id),
+        }));
         return id;
       },
       updateImportJob: (id, patch) =>
-        set((s) => ({ importJobs: s.importJobs.map((j) => (j.id === id ? { ...j, ...patch } : j)) })),
+        set((s) => (
+          s.cancelledImportJobIds.includes(id)
+            ? s
+            : { importJobs: s.importJobs.map((j) => (j.id === id ? { ...j, ...patch } : j)) }
+        )),
       applyImportRotation: (parentId, { rotationCount, rotationWeeks }) =>
         set((s) => {
           const cycleStepDays = rotationCount * rotationWeeks * 7;
@@ -640,7 +649,10 @@ export const useStore = create<State>()(
           };
         }),
       removeImportJob: (id) =>
-        set((s) => ({ importJobs: s.importJobs.filter((j) => j.id !== id) })),
+        set((s) => ({
+          importJobs: s.importJobs.filter((j) => j.id !== id),
+          cancelledImportJobIds: [id, ...s.cancelledImportJobIds.filter((x) => x !== id)].slice(0, MAX_IMPORT_JOBS * 4),
+        })),
       failStaleImports: () =>
         set((s) => {
           const now = Date.now();
@@ -1185,6 +1197,7 @@ export const useStore = create<State>()(
           debts: [],
           userGoals: [],
           importJobs: [],
+          cancelledImportJobIds: [],
           courses: [],
           courseSources: [],
           courseItems: [],
@@ -1288,6 +1301,7 @@ export const useStore = create<State>()(
           pendingCalMatches: [],
           checkIns: asArray(p.checkIns ?? current.checkIns),
           importJobs: asArray(p.importJobs ?? current.importJobs),
+          cancelledImportJobIds: asArray<string>(p.cancelledImportJobIds ?? current.cancelledImportJobIds).slice(0, MAX_IMPORT_JOBS * 4),
           comments: asArray(p.comments ?? current.comments),
           expenses: asArray<Expense>(p.expenses ?? current.expenses).map(sanitizeExpense),
           debts: asArray<Debt>(p.debts ?? current.debts).map(sanitizeDebt),

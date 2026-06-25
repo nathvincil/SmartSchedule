@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import path from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import sharp from "sharp";
 import type { Course, CourseItem, SchedEvent } from "../src/lib/types";
 import type { ImportJob } from "../src/lib/importJob";
 
@@ -15,6 +19,23 @@ const { useStore } = await import("../src/lib/store");
 const { courseItemToEvent, syllabusItemToCourseItem } = await import("../src/lib/course");
 const { filterDuplicateMeetings } = await import("../src/lib/courseSync");
 const { alignImportDateToPeriod, defaultImportPeriod, defaultImportRecurrence, importPeriodError, importRecurrenceEnd } = await import("../src/lib/importJob");
+const { deleteImportPayload } = await import("../src/lib/importPayloadStore");
+const { ApiError } = await import("../src/lib/ai");
+const {
+  ImportCancelledError,
+  importErrorMessageKey,
+  importSourceForMessage,
+  isImportCancelledError,
+  shouldKeepPollingExtractJob,
+  waitForExtractJob,
+} = await import("../src/lib/importRuntime");
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const IMPORT_SCREENSHOT_FIXTURES = [
+  "class-schedule-week-grid.png",
+  "bx286-june-2026-month.png",
+  "bx286-july-2026-month.png",
+];
 
 function course(id: string, patch: Partial<Course> = {}): Course {
   return {
@@ -44,6 +65,11 @@ function event(id: string, patch: Partial<SchedEvent> = {}): SchedEvent {
   };
 }
 
+function extractedEvent(patch: Partial<Omit<SchedEvent, "id">> = {}) {
+  const { id: _id, ...draft } = event("extracted", patch);
+  return { ...draft, _selected: true };
+}
+
 function importJob(id: string, patch: Partial<ImportJob> = {}): ImportJob {
   return {
     id,
@@ -65,6 +91,7 @@ function resetStore(patch: Parameters<typeof useStore.setState>[0] = {}) {
     events: [],
     links: [],
     importJobs: [],
+    cancelledImportJobIds: [],
     courses: [],
     courseSources: [],
     courseItems: [],
@@ -74,6 +101,174 @@ function resetStore(patch: Parameters<typeof useStore.setState>[0] = {}) {
     tier: "pro",
     ...patch,
   });
+}
+
+async function testImportScreenshotFixtures() {
+  for (const name of IMPORT_SCREENSHOT_FIXTURES) {
+    const file = path.join(root, "test-fixtures/import-screenshots", name);
+    assert.ok(existsSync(file), `${name} should be kept as a durable import test fixture`);
+    assert.ok(statSync(file).size > 100 * 1024, `${name} should be the real screenshot, not a tiny placeholder`);
+    const meta = await sharp(file).metadata();
+    assert.equal(meta.width, 1320, `${name} width should match the provided screenshot`);
+    assert.equal(meta.height, 2868, `${name} height should match the provided screenshot`);
+  }
+}
+
+function testDeletedImportBlocksLateBackgroundUpdates() {
+  resetStore();
+  const id = useStore.getState().addImportJob({
+    label: "June work calendar",
+    category: "work",
+    source: "file",
+    recurrence: "none",
+    kind: "schedule",
+    variation: "a",
+  });
+
+  useStore.getState().removeImportJob(id);
+  const { id: _lateId, ...lateResult } = event("late-result", { category: "work", title: "BX286", date: "2026-06-02", start: "14:30", end: "21:15" });
+  useStore.getState().updateImportJob(id, {
+    status: "ready",
+    results: [{ ...lateResult, _selected: true }],
+  });
+
+  const state = useStore.getState();
+  assert.equal(state.importJobs.some((job) => job.id === id), false, "deleted import should stay deleted after a late result");
+  assert.equal(state.cancelledImportJobIds.includes(id), true, "deleted import id should tombstone late background writes");
+}
+
+function testMultipleImportJobsStayIsolated() {
+  resetStore();
+  const deletedId = useStore.getState().addImportJob({
+    label: "June work calendar",
+    category: "work",
+    source: "file",
+    recurrence: "none",
+    kind: "schedule",
+    variation: "a",
+  });
+  const liveId = useStore.getState().addImportJob({
+    label: "July work calendar",
+    category: "work",
+    source: "file",
+    recurrence: "none",
+    kind: "schedule",
+    variation: "a",
+  });
+
+  useStore.getState().removeImportJob(deletedId);
+  useStore.getState().updateImportJob(deletedId, { status: "ready", results: [extractedEvent()] });
+  useStore.getState().updateImportJob(liveId, { status: "ready", results: [extractedEvent({ title: "BX286", date: "2026-07-02", start: "15:30", end: "21:15" })] });
+
+  const state = useStore.getState();
+  assert.equal(state.importJobs.some((job) => job.id === deletedId), false, "a cancelled import should not reappear when another import completes");
+  const live = state.importJobs.find((job) => job.id === liveId);
+  assert.equal(live?.status, "ready", "a separate concurrent import should still complete");
+  assert.equal(live?.results?.[0]?.title, "BX286");
+}
+
+function testInterruptedImportsSurfaceActionableState() {
+  resetStore({
+    importJobs: [
+      importJob("stale-local", {
+        status: "uploading",
+        source: undefined,
+        resumable: false,
+        createdAt: Date.now() - 20 * 60 * 1000,
+        lastStartedAt: Date.now() - 20 * 60 * 1000,
+      }),
+      importJob("durable-server", {
+        status: "uploading",
+        source: undefined,
+        resumable: true,
+        serverJobId: "server-job-1",
+        createdAt: Date.now() - 20 * 60 * 1000,
+        lastStartedAt: Date.now() - 20 * 60 * 1000,
+      }),
+    ],
+  });
+
+  useStore.getState().failStaleImports();
+
+  const state = useStore.getState();
+  assert.equal(state.importJobs.find((job) => job.id === "stale-local")?.status, "error", "cold-killed uploads without a durable job should not stay stuck");
+  assert.equal(state.importJobs.find((job) => job.id === "stale-local")?.messageKey, "import.errInterrupted");
+  assert.equal(state.importJobs.find((job) => job.id === "durable-server")?.status, "uploading", "server-backed jobs should remain resumable after app offload/backgrounding");
+  assert.equal(state.importJobs.find((job) => job.id === "durable-server")?.serverJobId, "server-job-1");
+}
+
+async function testImportPayloadDeletionIsBestEffort() {
+  await deleteImportPayload("missing-or-private-mode");
+}
+
+function testImportErrorMessageKeys() {
+  assert.equal(importSourceForMessage({ source: "server" }, "text"), "text");
+  assert.equal(importSourceForMessage({ source: "server" }), "file");
+  assert.equal(importErrorMessageKey(new ApiError("quota", 429, { error: "quota_exceeded", quota: "uploads" }), "file"), "limit.uploadsTitle");
+  assert.equal(importErrorMessageKey(new ApiError("too large", 413), "file"), "import.errTooLarge");
+  assert.equal(importErrorMessageKey(new ApiError("auth", 401), "file"), "import.errAuth");
+  assert.equal(importErrorMessageKey(new ApiError("missing", 404, { error: "job_not_found" }), "file"), "import.errExpired");
+  assert.equal(importErrorMessageKey(new ApiError("server", 503), "file"), "import.errServer");
+  assert.equal(importErrorMessageKey(new ApiError("busy", 429, { error: "rate_limited" }), "file"), "import.errBusy");
+  assert.equal(importErrorMessageKey(new ApiError("bad text", 400), "text"), "import.errParse");
+  assert.equal(importErrorMessageKey(new Error("Failed to fetch"), "file"), "import.errOffline");
+  const abort = new Error("The operation was aborted");
+  abort.name = "AbortError";
+  assert.equal(importErrorMessageKey(abort, "file"), "import.errTimeout");
+}
+
+async function testExtractJobPollingEdgeCases() {
+  assert.equal(shouldKeepPollingExtractJob(new TypeError("network")), true, "network loss should keep polling durable jobs");
+  assert.equal(shouldKeepPollingExtractJob(new ApiError("too early", 425)), true);
+  assert.equal(shouldKeepPollingExtractJob(new ApiError("busy", 429)), true);
+  assert.equal(shouldKeepPollingExtractJob(new ApiError("server", 503)), true);
+  assert.equal(shouldKeepPollingExtractJob(new ApiError("bad request", 400)), false);
+  assert.equal(shouldKeepPollingExtractJob(new ApiError("missing", 404)), false);
+
+  let now = 0;
+  const sleeps: number[] = [];
+  let calls = 0;
+  const completed = await waitForExtractJob("server-job", {
+    now: () => now,
+    maxWaitMs: 20_000,
+    sleepFn: async (ms, shouldCancel) => {
+      if (shouldCancel?.()) throw new ImportCancelledError();
+      sleeps.push(ms);
+      now += ms;
+    },
+    getJob: async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError("network changed");
+      if (calls === 2) return { id: "server-job", status: "processing" };
+      return { id: "server-job", status: "done", result: { events: [extractedEvent()], scheduleCount: 1 } };
+    },
+  });
+  assert.equal(completed.status, "done");
+  assert.equal(calls, 3, "polling should retry after transient network loss and processing states");
+  assert.deepEqual(sleeps, [5000, 800], "polling should reconnect after outage, then use the fast polling window");
+
+  await assert.rejects(
+    () => waitForExtractJob("server-job", {
+      isCancelled: () => true,
+      getJob: async () => {
+        throw new Error("should not run");
+      },
+      sleepFn: async () => {},
+    }),
+    (err) => isImportCancelledError(err),
+    "deleted imports should stop polling immediately",
+  );
+
+  await assert.rejects(
+    () => waitForExtractJob("missing-job", {
+      getJob: async () => {
+        throw new ApiError("missing", 404, { error: "job_not_found" });
+      },
+      sleepFn: async () => {},
+    }),
+    (err) => err instanceof ApiError && err.status === 404,
+    "permanent job errors should not spin in the background",
+  );
 }
 
 function testCourseUnlinkSuppression() {
@@ -204,5 +399,12 @@ testSyllabusRecurrenceAndSafety();
 testDuplicateMeetingFilter();
 testImportRecurrenceDefaults();
 testImportSchedulePeriods();
+testDeletedImportBlocksLateBackgroundUpdates();
+testMultipleImportJobsStayIsolated();
+testInterruptedImportsSurfaceActionableState();
+await testImportPayloadDeletionIsBestEffort();
+testImportErrorMessageKeys();
+await testExtractJobPollingEdgeCases();
+await testImportScreenshotFixtures();
 
 console.log("course/import self-test passed");
