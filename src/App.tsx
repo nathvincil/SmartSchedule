@@ -1,6 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import dayjs from "dayjs";
+import "dayjs/locale/de";
+import "dayjs/locale/es";
+import "dayjs/locale/fr";
+import "dayjs/locale/pt";
 import { CalendarPlus, CheckCircle2, House, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { useStore } from "./lib/store";
 import { useT } from "./lib/useT";
@@ -52,7 +56,7 @@ const MoneyScreen = lazy(() => import("./screens/MoneyScreen"));
 const TABS: { key: Tab; icon: LucideIcon; labelKey?: string; label?: string }[] = [
   { key: "home", icon: House, labelKey: "nav.today" },
   { key: "calendar", icon: CalendarDays, labelKey: "nav.calendar" },
-  { key: "courses", icon: GraduationCap, label: "Courses" },
+  { key: "courses", icon: GraduationCap, labelKey: "nav.courses" },
   { key: "money", icon: WalletCards, labelKey: "money.title" },
   { key: "assistant", icon: ClipboardList, labelKey: "nav.planner" },
 ];
@@ -114,6 +118,24 @@ function useThemeController() {
   }, [effective, accent]);
 }
 
+function useLocaleController() {
+  const language = useStore((s) => s.language);
+  const languageAuto = useStore((s) => s.languageAuto);
+  const syncLanguageFromDevice = useStore((s) => s.syncLanguageFromDevice);
+
+  useEffect(() => {
+    dayjs.locale(language === "en" ? "en" : language);
+    document.documentElement.lang = language;
+  }, [language]);
+
+  useEffect(() => {
+    if (!languageAuto || typeof window === "undefined") return;
+    const onLanguageChange = () => syncLanguageFromDevice();
+    window.addEventListener?.("languagechange", onLanguageChange);
+    return () => window.removeEventListener?.("languagechange", onLanguageChange);
+  }, [languageAuto, syncLanguageFromDevice]);
+}
+
 function AppLoading() {
   return (
     <div className="flex h-full items-center justify-center" style={{ minHeight: "100dvh" }}>
@@ -160,6 +182,7 @@ export default function App() {
   // "running" flag is stale) instead of waiting on a dead promise forever.
   const backgroundedAtRef = useRef<number | null>(null);
   useThemeController();
+  useLocaleController();
 
   useEffect(() => {
     if (useStore.persist.hasHydrated()) {
@@ -219,22 +242,19 @@ export default function App() {
     // sync the real store entitlement (RevenueCat) → app tier; no-op in dev/web
     (async () => {
       try {
-        const [{ currentStoreEntitlement, listenForCustomerInfoUpdates, syncRevenueCatIdentity }, { auth }] = await Promise.all([
+        const [{ listenForCustomerInfoUpdates, syncRevenueCatIdentity }, { auth }] = await Promise.all([
           import("./lib/billing"),
           import("./lib/firebase"),
         ]);
-        const refreshStoreEntitlement = async () => {
-          const ent = await currentStoreEntitlement();
+        const refreshStoreEntitlement = async (force = false) => {
+          const ent = await useStore.getState().syncStoreEntitlement({ force });
           if (disposed) return;
-          // Apply the fresh entitlement, then let reconcileBilling own real expiry. Doing
-          // both on launch AND on every resume means a sub is never left downgraded by a
-          // stale read, and a genuinely-lapsed sub is rolled off promptly (not left granting
-          // access). A transient/empty read is ignored inside applyStoreEntitlement.
-          if (ent) useStore.getState().applyStoreEntitlement(ent);
-          useStore.getState().reconcileBilling();
+          // Force-refresh on launch/resume so the tier used by upload and planner gates
+          // is the store's latest state, not a stale Android customerInfo cache.
+          return ent;
         };
         if (auth?.currentUser?.uid) await syncRevenueCatIdentity(auth.currentUser.uid);
-        await refreshStoreEntitlement();
+        await refreshStoreEntitlement(true);
         stopBillingListener = await listenForCustomerInfoUpdates((next) => {
           useStore.getState().applyStoreEntitlement(next);
         });
@@ -245,7 +265,7 @@ export default function App() {
           const { App: CapApp } = await import("@capacitor/app");
           const sub = await CapApp.addListener("appStateChange", ({ isActive }) => {
             if (!isActive || disposed) return;
-            refreshStoreEntitlement().catch(() => {});
+            refreshStoreEntitlement(true).catch(() => {});
           });
           stopBillingResumeListener = () => {
             sub.remove().catch(() => {});
@@ -390,9 +410,14 @@ export default function App() {
   }, []);
 
   const quickAddDate = tab === "calendar" ? calendarDate : todayISO();
-  const onQuickSave = (e: Omit<SchedEvent, "id">) => {
-    const limits = TIERS[tier].limits;
+  const onQuickSave = async (e: Omit<SchedEvent, "id">) => {
+    let currentTier = tier;
+    let limits = TIERS[currentTier].limits;
     if (limits.activeEvents >= 0 && events.length >= limits.activeEvents) {
+      currentTier = await useStore.getState().syncStoreEntitlement({ force: true });
+      limits = TIERS[currentTier].limits;
+    }
+    if (limits.activeEvents >= 0 && useStore.getState().events.length >= limits.activeEvents) {
       haptics.warning();
       setPaywallOpen(true);
       return;
@@ -532,7 +557,10 @@ export default function App() {
           status: "error",
           messageKey: importErrorMessageKey(err, source),
         });
-        if (uploadQuotaReached) setPaywallOpen(true);
+        if (uploadQuotaReached) {
+          const freshTier = await useStore.getState().syncStoreEntitlement({ force: true });
+          if (freshTier !== "pro") setPaywallOpen(true);
+        }
         void notifyDone(false);
         haptics.error();
       } finally {

@@ -67,6 +67,7 @@ export default function ImportScreen({
   const tier = useStore((s) => s.tier);
   const events = useStore((s) => s.events);
   const freshUsage = useStore((s) => s.freshUsage);
+  const syncStoreEntitlement = useStore((s) => s.syncStoreEntitlement);
   const importJobs = useStore((s) => s.importJobs);
   const updateImportJob = useStore((s) => s.updateImportJob);
   const applyImportRotation = useStore((s) => s.applyImportRotation);
@@ -100,7 +101,18 @@ export default function ImportScreen({
   const [deletePromptJobId, setDeletePromptJobId] = useState<string | null>(null);
   const [alternateContext, setAlternateContext] = useState<{ parent: ImportJob; variation: "b" | "c" } | null>(null);
 
-  const uploadBlocked = () => limits.uploadsPerMonth >= 0 && freshUsage().uploads >= limits.uploadsPerMonth;
+  const uploadBlockedFor = (planLimits = limits) => planLimits.uploadsPerMonth >= 0 && freshUsage().uploads >= planLimits.uploadsPerMonth;
+  const uploadBlocked = () => uploadBlockedFor();
+  const blockIfUploadLimitStillApplies = async (): Promise<boolean> => {
+    if (!uploadBlocked()) return false;
+    const freshTier = await syncStoreEntitlement({ force: true });
+    const freshLimits = TIERS[freshTier].limits;
+    if (!uploadBlockedFor(freshLimits)) return false;
+    haptics.warning();
+    setError(t("limit.uploadsBody", { n: freshLimits.uploadsPerMonth, tier: TIERS[freshTier].name }));
+    setPaywall(true);
+    return true;
+  };
   const reviewJob = reviewId ? importJobs.find((j) => j.id === reviewId && j.status === "ready") ?? null : null;
   const addedEvents = reviewJob?.accepted
     ? events.filter((e) => e.importJobId === reviewJob.id || (!e.importJobId && e.importLabel === reviewJob.label))
@@ -139,31 +151,21 @@ export default function ImportScreen({
     setSetupStep("label");
   };
 
-  const beginSetup = (nextSource: "file" | "text") => {
-    if (uploadBlocked()) {
-      haptics.warning();
-      setError(t("limit.uploadsBody", { n: limits.uploadsPerMonth, tier: TIERS[tier].name }));
-      setPaywall(true);
-      return;
-    }
+  const beginSetup = async (nextSource: "file" | "text") => {
+    if (await blockIfUploadLimitStillApplies()) return;
     setError(null);
     setSource(nextSource);
     setSetupStep("label");
     setMode("setup");
   };
 
-  const guardUpload = (): boolean => {
+  const guardUpload = async (): Promise<boolean> => {
     if (!label.trim()) {
       haptics.warning();
       setError(t("import.errLabel"));
       return false;
     }
-    if (uploadBlocked()) {
-      haptics.warning();
-      setError(t("limit.uploadsBody", { n: limits.uploadsPerMonth, tier: TIERS[tier].name }));
-      setPaywall(true);
-      return false;
-    }
+    if (await blockIfUploadLimitStillApplies()) return false;
     const rangeError = importPeriodError({ recurrence, startDate, endDate, indefinite });
     if (rangeError) {
       haptics.warning();
@@ -173,7 +175,7 @@ export default function ImportScreen({
     return true;
   };
 
-  const nextSetup = () => {
+  const nextSetup = async () => {
     if (setupStep === "label") {
       if (!label.trim()) {
         haptics.warning();
@@ -190,7 +192,7 @@ export default function ImportScreen({
       return;
     }
     if (source === "file") {
-      if (!guardUpload()) return;
+      if (!(await guardUpload())) return;
       fileRef.current?.click();
       return;
     }
@@ -204,7 +206,7 @@ export default function ImportScreen({
   };
 
   const onFile = async (file: File) => {
-    if (!guardUpload()) return;
+    if (!(await guardUpload())) return;
     setError(null);
     onStartImport({
       source: "file", file, label: cleanLabel(label), category, recurrence,
@@ -217,7 +219,7 @@ export default function ImportScreen({
 
   const onText = async () => {
     if (!text.trim()) return;
-    if (!guardUpload()) return;
+    if (!(await guardUpload())) return;
     setError(null);
     onStartImport({
       source: "text", text, label: cleanLabel(label), category, recurrence,
@@ -307,7 +309,7 @@ export default function ImportScreen({
     haptics.selection();
   };
 
-  const confirmReview = () => {
+  const confirmReview = async () => {
     const jb = importJobs.find((j) => j.id === reviewId);
     if (!jb || jb.status !== "ready" || !jb.results) return;
     const importLabel = jb.label;
@@ -318,13 +320,23 @@ export default function ImportScreen({
       chosen = kept;
     }
     // enforce active-events cap
-    if (limits.activeEvents >= 0) {
+    let planTier = tier;
+    let planLimits = limits;
+    if (planLimits.activeEvents >= 0) {
       const activeEventCount = events.filter((e) => !e.cancelled && !e.deviceDeletePending).length;
-      const room = Math.max(0, limits.activeEvents - activeEventCount);
+      const room = Math.max(0, planLimits.activeEvents - activeEventCount);
+      if (chosen.length > room) {
+        planTier = await syncStoreEntitlement({ force: true });
+        planLimits = TIERS[planTier].limits;
+      }
+    }
+    if (planLimits.activeEvents >= 0) {
+      const activeEventCount = events.filter((e) => !e.cancelled && !e.deviceDeletePending).length;
+      const room = Math.max(0, planLimits.activeEvents - activeEventCount);
       if (chosen.length > room) {
         haptics.warning();
         setPaywall(true);
-        setError(t("limit.eventsBody", { n: limits.activeEvents, tier: TIERS[tier].name }));
+        setError(t("limit.eventsBody", { n: planLimits.activeEvents, tier: TIERS[planTier].name }));
         return;
       }
     }

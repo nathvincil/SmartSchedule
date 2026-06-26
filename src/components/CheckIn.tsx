@@ -84,6 +84,7 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
   const undoChangeSet = useStore((s) => s.undoChangeSet);
   const bumpAiAsks = useStore((s) => s.bumpAiAsks);
   const freshUsage = useStore((s) => s.freshUsage);
+  const syncStoreEntitlement = useStore((s) => s.syncStoreEntitlement);
   const limits = TIERS[tier].limits;
   const iso = todayISO();
 
@@ -143,8 +144,14 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
     // ask for a review after the first check-in, then at most weekly (OS-throttled)
     setTimeout(() => { maybeRequestReviewAfterCheckin(); }, 1800);
 
-    if (!limits.aiEdits) { setResult({ reply: t("checkin.thanks") }); setStep(99); return; }
-    if (limits.aiAsksPerMonth >= 0 && freshUsage().aiAsks >= limits.aiAsksPerMonth) { setPaywall(true); setResult({ reply: t("checkin.thanks") }); setStep(99); return; }
+    let planTier = tier;
+    let planLimits = limits;
+    if (!planLimits.aiEdits || (planLimits.aiAsksPerMonth >= 0 && freshUsage().aiAsks >= planLimits.aiAsksPerMonth)) {
+      planTier = await syncStoreEntitlement({ force: true });
+      planLimits = TIERS[planTier].limits;
+    }
+    if (!planLimits.aiEdits) { setResult({ reply: t("checkin.thanks") }); setStep(99); return; }
+    if (planLimits.aiAsksPerMonth >= 0 && freshUsage().aiAsks >= planLimits.aiAsksPerMonth) { setPaywall(true); setResult({ reply: t("checkin.thanks") }); setStep(99); return; }
 
     setBusy(true);
     setStep(99);
@@ -160,8 +167,12 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
       haptics.success();
     } catch (err) {
       if (isQuotaError(err, "planner")) {
-        setPaywall(true);
-        setResult({ reply: t("limit.aiBody", { n: limits.aiAsksPerMonth, tier: TIERS[tier].name }) });
+        const freshTier = await syncStoreEntitlement({ force: true });
+        const freshLimits = TIERS[freshTier].limits;
+        const currentTier = freshTier || planTier;
+        const currentLimits = freshLimits || planLimits;
+        if (currentTier !== "pro") setPaywall(true);
+        setResult({ reply: t("limit.aiBody", { n: currentLimits.aiAsksPerMonth, tier: TIERS[currentTier].name }) });
         haptics.warning();
       } else {
         setResult({ reply: t("checkin.thanks") });

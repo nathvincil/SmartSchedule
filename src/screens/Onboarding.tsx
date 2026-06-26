@@ -962,23 +962,25 @@ function AuthSheet({
 }
 
 function RegionSelector({ value, source, onDetect }: { value: string; source: RegionDetectionSource | "detecting"; onDetect: () => void }) {
-  const detectedLabel = value ? regionLabel(value) : "";
+  const t = useT();
+  const language = useStore((s) => s.language);
+  const detectedLabel = value ? regionLabel(value, language) : "";
   const status =
     source === "detecting"
-      ? { text: "Detecting your region…", spin: true }
+      ? { text: t("region.detecting"), spin: true }
       : source === "location"
-        ? { text: detectedLabel ? `Detected from your location · ${detectedLabel}` : "Detected from your location", spin: false }
+        ? { text: detectedLabel ? t("region.detectedLocation", { region: detectedLabel }) : t("region.fromLocation"), spin: false }
         : source === "locale"
-          ? { text: detectedLabel ? `From your device language · ${detectedLabel}` : "From your device language", spin: false }
+          ? { text: detectedLabel ? t("region.detectedLocale", { region: detectedLabel }) : t("region.fromLocale"), spin: false }
           : null;
   return (
     <div>
-      <span className="block text-[12px] font-bold mb-2" style={{ color: "var(--text-dim)" }}>Region</span>
+      <span className="block text-[12px] font-bold mb-2" style={{ color: "var(--text-dim)" }}>{t("settings.region")}</span>
       <div className="min-h-[50px] rounded-2xl px-4 flex items-center gap-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
         <MapPinned size={18} color="var(--accent-soft)" />
-        <span className="flex-1 min-w-0 text-[14px] font-bold truncate">{detectedLabel || "Not detected"}</span>
+        <span className="flex-1 min-w-0 text-[14px] font-bold truncate">{detectedLabel || t("region.notDetected")}</span>
         <Tap haptic="selection" onClick={onDetect} disabled={source === "detecting"} className="shrink-0 min-h-[34px] px-3 rounded-xl text-[12px] font-bold disabled:opacity-50" style={{ background: "var(--card)" }}>
-          {source === "detecting" ? <Spinner size={12} /> : "Detect"}
+          {source === "detecting" ? <Spinner size={12} /> : t("region.detect")}
         </Tap>
       </div>
       {status && (

@@ -32,8 +32,8 @@ export default function SettingsScreen() {
   const {
     tier, language, themeMode, accent, events, mapsProvider, subscription,
     goals, bottomTabs, userProfile,
-    soundEffectsEnabled,
-    setLanguage, setThemeMode, setAccent, setMapsProvider, setSoundEffectsEnabled, changeInterval, cancelSubscription, freshUsage, setGoals, setTier, setBottomTabs, setUserProfile,
+    soundEffectsEnabled, languageAuto,
+    setLanguage, setLanguageAuto, setThemeMode, setAccent, setMapsProvider, setSoundEffectsEnabled, changeInterval, cancelSubscription, freshUsage, setGoals, setTier, setBottomTabs, setUserProfile,
   } = useStore();
   const usage = freshUsage();
   const limits = TIERS[tier].limits;
@@ -395,7 +395,21 @@ export default function SettingsScreen() {
 
       {/* Language */}
       <Section title={t("settings.language")}>
-        <div className="glass rounded-3xl p-2">
+        <div className="glass rounded-3xl p-2 space-y-1">
+          <Tap haptic="selection" onClick={() => { setLanguageAuto(!languageAuto); haptics.impact("light"); }}
+            className="w-full flex items-center gap-3 px-3 py-3 rounded-2xl" style={{ background: languageAuto ? "color-mix(in srgb, var(--accent) 16%, transparent)" : "transparent" }}>
+            <Globe2 size={18} color={languageAuto ? "var(--accent-soft)" : "var(--text-dim)"} />
+            <span className="flex-1 text-left">
+              <span className="block text-[15px] font-semibold">{t("settings.languageAuto")}</span>
+              <span className="block text-[11.5px] leading-snug" style={{ color: "var(--text-dim)" }}>{t("settings.languageAutoSub")}</span>
+            </span>
+            {languageAuto && (
+              <motion.div initial={{ scale: 0 }} animate={{ scale: 1 }} transition={spring}
+                className="w-6 h-6 rounded-full flex items-center justify-center" style={{ background: "var(--grad)" }}>
+                <Check size={14} color="#fff" strokeWidth={3} />
+              </motion.div>
+            )}
+          </Tap>
           {LANGS.map((l, i) => (
             <div key={l}>
               <Tap haptic="selection" onClick={() => { setLanguage(l as Lang); haptics.impact("light"); }}
@@ -670,6 +684,8 @@ function ProfileField({
 }
 
 function ProfileRegionField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const t = useT();
+  const language = useStore((s) => s.language);
   const [detecting, setDetecting] = useState(false);
   const detect = async () => {
     if (detecting) return;
@@ -688,10 +704,10 @@ function ProfileRegionField({ value, onChange }: { value: string; onChange: (val
         <Globe2 size={16} color="#38bdf8" />
       </span>
       <div className="min-w-0 flex-1">
-        <span className="block text-[13px] font-medium mb-1.5">Region</span>
+        <span className="block text-[13px] font-medium mb-1.5">{t("settings.region")}</span>
         <div className="min-h-[44px] rounded-xl px-3 flex items-center gap-2" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
-          <span className="flex-1 min-w-0 text-[13px] font-semibold truncate">{regionLabel(value)}</span>
-          <Tap haptic="selection" disabled={detecting} onClick={() => void detect()} className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center disabled:opacity-50" style={{ background: "var(--card)" }} ariaLabel="Detect region from current location">
+          <span className="flex-1 min-w-0 text-[13px] font-semibold truncate">{regionLabel(value, language)}</span>
+          <Tap haptic="selection" disabled={detecting} onClick={() => void detect()} className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center disabled:opacity-50" style={{ background: "var(--card)" }} ariaLabel={t("settings.detectRegion")}>
             <RefreshCw size={14} className={detecting ? "animate-spin" : ""} />
           </Tap>
         </div>

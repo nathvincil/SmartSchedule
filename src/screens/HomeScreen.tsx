@@ -1485,6 +1485,7 @@ function CommentsSection() {
   const importJobs = useStore((s) => s.importJobs);
   const bumpAiAsks = useStore((s) => s.bumpAiAsks);
   const freshUsage = useStore((s) => s.freshUsage);
+  const syncStoreEntitlement = useStore((s) => s.syncStoreEntitlement);
   const tier = useStore((s) => s.tier);
   const events = useStore((s) => s.events);
   const goals = useStore((s) => s.goals);
@@ -1501,7 +1502,15 @@ function CommentsSection() {
   const post = () => { const v = text.trim(); if (!v) return; addComment(v, "you"); setText(""); haptics.success(); };
   const askAi = async () => {
     if (busy) return;
-    if (aiLimit >= 0 && freshUsage().aiAsks >= aiLimit) { haptics.warning(); setPaywall(true); return; }
+    let planTier = tier;
+    let planLimits = limits;
+    let planAiLimit = aiLimit;
+    if (planAiLimit >= 0 && freshUsage().aiAsks >= planAiLimit) {
+      planTier = await syncStoreEntitlement({ force: true });
+      planLimits = TIERS[planTier].limits;
+      planAiLimit = planLimits.aiAsksPerMonth;
+    }
+    if (planAiLimit >= 0 && freshUsage().aiAsks >= planAiLimit) { haptics.warning(); setPaywall(true); return; }
     setBusy(true); haptics.impact("medium");
     try {
       const recent = comments.slice(0, 3).map((c) => `${c.author}: ${c.text}`).join("\n");
@@ -1517,7 +1526,7 @@ function CommentsSection() {
               .filter((job) => job.status === "uploading")
               .slice(0, 4)
               .map((job) => ({ id: job.id, label: job.label, category: job.category, createdAt: job.createdAt })),
-            capabilities: { tier, allowEdits: !!limits.aiEdits },
+            capabilities: { tier: planTier, allowEdits: !!planLimits.aiEdits },
             contextWindow: "nearest active schedule items around today, not oldest saved history",
           },
           ...plannerSyncContext(events, calendarSync),
@@ -1529,6 +1538,9 @@ function CommentsSection() {
       addComment(res.reply, "ai"); haptics.success();
     } catch (err) {
       if (isQuotaError(err, "planner")) {
+        const freshTier = await syncStoreEntitlement({ force: true });
+        const freshLimits = TIERS[freshTier].limits;
+        if (freshLimits.aiAsksPerMonth < 0 || freshUsage().aiAsks < freshLimits.aiAsksPerMonth || freshTier === "pro") return;
         haptics.warning();
         setPaywall(true);
       } else {

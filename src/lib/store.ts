@@ -166,6 +166,7 @@ interface State {
   // preferences
   tier: Tier;
   language: Lang;
+  languageAuto: boolean; // when true, follow device locale + detected region
   themeMode: "light" | "dark" | "system";
   accent: Accent;
   mapsProvider: MapsProvider;
@@ -241,11 +242,12 @@ interface State {
   contributeToGoal: (id: string, amount: number) => void;
   setTier: (t: Tier) => void;
   /** Review/promo access grant — unlocks all features for a window, reverting on expiry.
-   *  `kind` distinguishes the review code (which also confers admin powers) from a referral
-   *  reward (Pro features only, NEVER admin). Absent kind = review, preserving old behavior. */
-  promo: { until: number; priorTier: Tier; kind?: "review" | "referral" } | null;
-  applyPromoGrant: (days: number, kind?: "review" | "referral") => void;
+   *  `kind` distinguishes the review code (which also confers admin powers) from referral/beta
+   *  rewards (Pro features only, NEVER admin). Absent kind = review, preserving old behavior. */
+  promo: { until: number; priorTier: Tier; kind?: "review" | "referral" | "beta" } | null;
+  applyPromoGrant: (days: number, kind?: "review" | "referral" | "beta") => void;
   applyStoreEntitlement: (entitlement: StoreEntitlement) => void;
+  syncStoreEntitlement: (opts?: { force?: boolean }) => Promise<Tier>;
   subscribe: (tier: "plus" | "pro", interval: BillingInterval) => void;
   changeInterval: (interval: BillingInterval) => void;
   cancelSubscription: (reason?: string) => void;
@@ -265,6 +267,8 @@ interface State {
   setPendingImportDemo: (v: boolean) => void;
   setBottomTabs: (ids: BottomDockTab[]) => void;
   setLanguage: (l: Lang) => void;
+  setLanguageAuto: (enabled: boolean) => void;
+  syncLanguageFromDevice: (region?: string | null) => void;
   setThemeMode: (m: "light" | "dark" | "system") => void;
   setAccent: (a: Accent) => void;
   setMapsProvider: (m: MapsProvider) => void;
@@ -314,6 +318,7 @@ function sanitizeTodayCards(ids?: string[]): string[] {
   return uniq(ids.filter((id) => (ALL_TODAY_CARDS as readonly string[]).includes(id)));
 }
 const VALID_TIERS = new Set<Tier>(["free", "plus", "pro"]);
+let storeEntitlementSyncInFlight: Promise<Tier> | null = null;
 
 function asArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? value : [];
@@ -558,6 +563,7 @@ export const useStore = create<State>()(
       tier: "free",
       promo: null,
       language: detectLang(),
+      languageAuto: true,
       themeMode: "dark",
       accent: "default",
       mapsProvider: "auto",
@@ -593,8 +599,16 @@ export const useStore = create<State>()(
           goals: normalizeGoals({ ...s.goals, ...goals }),
           ...(persona ? { persona } : {}),
           userProfile: normalizeUserProfile({ ...s.userProfile, ...(profile || {}) }),
+          ...(s.languageAuto ? { language: detectLang(profile?.region || s.userProfile.region) } : {}),
         })),
-      setUserProfile: (profile) => set((s) => ({ userProfile: normalizeUserProfile({ ...s.userProfile, ...profile }) })),
+      setUserProfile: (profile) =>
+        set((s) => {
+          const userProfile = normalizeUserProfile({ ...s.userProfile, ...profile });
+          return {
+            userProfile,
+            ...(s.languageAuto ? { language: detectLang(userProfile.region) } : {}),
+          };
+        }),
       setGoals: (g) => set((s) => ({ goals: { ...s.goals, ...g } })),
       addEvent: (e) => {
         const id = uid();
@@ -970,6 +984,31 @@ export const useStore = create<State>()(
             ...tierStatePatch(effectiveTier, s),
           };
         }),
+      syncStoreEntitlement: async (opts = {}) => {
+        if (storeEntitlementSyncInFlight && !opts.force) return storeEntitlementSyncInFlight;
+        const run = (async () => {
+          try {
+            const { billingMode, currentStoreEntitlement } = await import("./billing");
+            if (billingMode() !== "revenuecat") {
+              get().reconcileBilling();
+              return get().tier;
+            }
+            const ent = await currentStoreEntitlement({ forceRefresh: !!opts.force });
+            if (ent) get().applyStoreEntitlement(ent);
+            get().reconcileBilling();
+            return get().tier;
+          } catch {
+            get().reconcileBilling();
+            return get().tier;
+          }
+        })();
+        storeEntitlementSyncInFlight = run;
+        try {
+          return await run;
+        } finally {
+          if (storeEntitlementSyncInFlight === run) storeEntitlementSyncInFlight = null;
+        }
+      },
       subscribe: (tier, interval) => {
         const startedAt = Date.now();
         const renewsAt = dayjs(startedAt).add(7, "day").valueOf();
@@ -1091,7 +1130,11 @@ export const useStore = create<State>()(
       markFlowSeen: (id) => set((s) => ({ seenFlows: { ...s.seenFlows, [id]: true } })),
       setPendingImportDemo: (v) => set({ pendingImportDemo: !!v }),
       setBottomTabs: (ids) => set({ bottomTabs: sanitizeBottomTabs(ids) }),
-      setLanguage: (l) => set({ language: l }),
+      setLanguage: (l) => set({ language: l, languageAuto: false }),
+      setLanguageAuto: (enabled) =>
+        set((s) => ({ languageAuto: !!enabled, ...(enabled ? { language: detectLang(s.userProfile.region) } : {}) })),
+      syncLanguageFromDevice: (region) =>
+        set((s) => (s.languageAuto ? { language: detectLang(region ?? s.userProfile.region) } : s)),
       setThemeMode: (m) => set({ themeMode: m }),
       setAccent: (a) => set({ accent: a }),
       setMapsProvider: (m) => set({ mapsProvider: m }),
@@ -1312,6 +1355,7 @@ export const useStore = create<State>()(
           courseSources: asArray(p.courseSources ?? current.courseSources),
           courseItems: asArray(p.courseItems ?? current.courseItems),
           tier,
+          languageAuto: typeof p.languageAuto === "boolean" ? p.languageAuto : current.languageAuto,
           userProfile: normalizeUserProfile(preferLiveOnboarding ? current.userProfile : p.userProfile ?? current.userProfile),
           featurePrompts: normalizeFeaturePrompts(p.featurePrompts ?? current.featurePrompts),
           investmentProfile: normalizeInvestmentProfile({ ...DEFAULT_INVESTMENT_PROFILE, ...current.investmentProfile, ...(p.investmentProfile || {}) }),

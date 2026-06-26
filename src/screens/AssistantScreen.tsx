@@ -40,6 +40,7 @@ export default function AssistantScreen({
   const calendarSync = useStore((s) => s.calendarSync);
   const bumpAiAsks = useStore((s) => s.bumpAiAsks);
   const freshUsage = useStore((s) => s.freshUsage);
+  const syncStoreEntitlement = useStore((s) => s.syncStoreEntitlement);
   const applyChanges = useStore((s) => s.applyChanges);
   const undoChangeSet = useStore((s) => s.undoChangeSet);
   const messages = useStore((s) => s.chatMessages);
@@ -182,8 +183,18 @@ export default function AssistantScreen({
     }
 
     // ── Tiered gating: tell them it's a Plus/Pro feature (no planner ask consumed)
-    const deniedGamePlan = isGamePlan && !limits.gamePlan;
-    const deniedEdit = !isGamePlan && wantsEdit(msg) && !limits.aiEdits;
+    let planTier = tier;
+    let planLimits = limits;
+    let planAiLimit = aiLimit;
+    let deniedGamePlan = isGamePlan && !planLimits.gamePlan;
+    let deniedEdit = !isGamePlan && wantsEdit(msg) && !planLimits.aiEdits;
+    if (deniedGamePlan || deniedEdit || (planAiLimit >= 0 && freshUsage().aiAsks >= planAiLimit)) {
+      planTier = await syncStoreEntitlement({ force: true });
+      planLimits = TIERS[planTier].limits;
+      planAiLimit = planLimits.aiAsksPerMonth;
+      deniedGamePlan = isGamePlan && !planLimits.gamePlan;
+      deniedEdit = !isGamePlan && wantsEdit(msg) && !planLimits.aiEdits;
+    }
     if (deniedGamePlan || deniedEdit) {
       const need: "plus" | "pro" = deniedGamePlan ? "pro" : "plus";
       pendingRetry.current = { msg, kind: deniedGamePlan ? "gameplan" : "edit" };
@@ -201,7 +212,7 @@ export default function AssistantScreen({
       return;
     }
 
-    if (aiLimit >= 0 && freshUsage().aiAsks >= aiLimit) { haptics.warning(); setPaywall(tier === "free" ? "plus" : "pro"); return; }
+    if (planAiLimit >= 0 && freshUsage().aiAsks >= planAiLimit) { haptics.warning(); setPaywall(planTier === "free" ? "plus" : "pro"); return; }
 
     haptics.impact("medium");
     // snapshot prior turns for the model BEFORE appending this exchange
@@ -216,6 +227,8 @@ export default function AssistantScreen({
   /** Runs the planner work (gating already passed) and fills in the pending message. */
   const runRequest = async (msg: string, pendingId: string, history: { role: string; text: string }[]) => {
     const { isGamePlan, isRefine } = computeIntent(msg);
+    const requestTier = useStore.getState().tier;
+    const requestLimits = TIERS[requestTier].limits;
     try {
       if (isGamePlan) {
         const syl = matchSyllabus(msg, syllabi);
@@ -254,21 +267,27 @@ export default function AssistantScreen({
               .filter((job) => job.status === "uploading")
               .slice(0, 4)
               .map((job) => ({ id: job.id, label: job.label, category: job.category, createdAt: job.createdAt })),
-            capabilities: { tier, allowEdits: !!limits.aiEdits, gamePlan: !!limits.gamePlan },
+            capabilities: { tier: requestTier, allowEdits: !!requestLimits.aiEdits, gamePlan: !!requestLimits.gamePlan },
             contextWindow: "nearest active schedule items around today, not oldest saved history",
           },
           ...plannerSyncContext(events, calendarSync),
         };
-        const res = await askAssistant(msg, context, history, language, limits.aiEdits);
+        const res = await askAssistant(msg, context, history, language, requestLimits.aiEdits);
         bumpAiAsks();
         finishWithChanges(pendingId, res.reply, res.changes, t("assist.changeLabel"));
       }
       haptics.success();
     } catch (err) {
       if (isQuotaError(err, "planner")) {
+        const freshTier = await syncStoreEntitlement({ force: true });
+        const freshLimits = TIERS[freshTier].limits;
+        if (freshLimits.aiAsksPerMonth < 0 || freshUsage().aiAsks < freshLimits.aiAsksPerMonth) {
+          setMsg(pendingId, { pending: false, text: "Your plan is active. Try that again in a moment while usage catches up." });
+          return;
+        }
         haptics.warning();
-        setPaywall(tier === "free" ? "plus" : "pro");
-        setMsg(pendingId, { pending: false, text: t("limit.aiBody", { n: aiLimit, tier: TIERS[tier].name }) });
+        if (freshTier !== "pro") setPaywall(freshTier === "free" ? "plus" : "pro");
+        setMsg(pendingId, { pending: false, text: t("limit.aiBody", { n: freshLimits.aiAsksPerMonth, tier: TIERS[freshTier].name }) });
       } else {
         haptics.error();
         setMsg(pendingId, { pending: false, text: t("assist.error") });

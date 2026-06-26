@@ -78,7 +78,7 @@ import com.revenuecat.purchases.hybridcommon.syncPurchases as syncPurchasesCommo
 @CapacitorPlugin(name = "Purchases")
 class PurchasesPlugin : Plugin() {
     private val customerInfoListeners = mutableListOf<String>()
-    private val lastSeenCustomerInfo: CustomerInfo? = null
+    private var lastSeenCustomerInfo: CustomerInfo? = null
     private var logHandlerCallbackId: String? = null
 
     companion object {
@@ -121,6 +121,7 @@ class PurchasesPlugin : Plugin() {
             automaticDeviceIdentifierCollectionEnabled = automaticDeviceIdentifierCollectionEnabled,
         )
         Purchases.sharedInstance.updatedCustomerInfoListener = UpdatedCustomerInfoListener { customerInfo ->
+            lastSeenCustomerInfo = customerInfo
             customerInfo.mapAsync { map ->
                 for (callbackId in customerInfoListeners) {
                     bridge.getSavedCall(callbackId)?.resolveWithMap(map)

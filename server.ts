@@ -220,6 +220,7 @@ function rateLimit(opts: { windowMs: number; max: number }) {
 app.use(rateLimit({ windowMs: 60_000, max: 240 }));
 const aiLimit = rateLimit({ windowMs: 60_000, max: 45 });
 const billingLimit = rateLimit({ windowMs: 60_000, max: 20 });
+const betaLimit = rateLimit({ windowMs: 60_000, max: 20 });
 
 const AI_ROUTE_PATHS = ["/api/extract", "/api/extract/jobs", "/api/syllabus", "/api/transcribe", "/api/assistant", "/api/gameplan", "/api/checkin", "/api/diagnose", "/api/recommend", "/api/links"];
 type ServerTier = "free" | "plus" | "pro";
@@ -356,6 +357,29 @@ type ServerEntitlementRecord = {
   lastEventType: string;
   updatedAt: string;
 };
+type AndroidBetaSignupRecord = {
+  id: string;
+  email: string;
+  emailHash: string;
+  playEmail: string;
+  playEmailHash: string;
+  name: string;
+  country: string;
+  device: string;
+  androidVersion: string;
+  testerType: string;
+  notes: string;
+  installHash: string;
+  status: "signed_up" | "claimed";
+  position: number;
+  target: number;
+  proGrantDays: number;
+  claimCodeHash: string;
+  createdAt: string;
+  updatedAt: string;
+  claimedAt?: string;
+  claimedUidHash?: string;
+};
 
 // NB: free uploads was 2/month — so testing (and any real user) hit the cap almost
 // immediately and every further import returned 429 quota_exceeded, which the app
@@ -370,6 +394,7 @@ const SERVER_QUOTAS: Record<ServerTier, Record<QuotaBucket, number>> = {
 const quotaHits = new Map<string, QuotaRecord>();
 const revenueCatTierCache = new Map<string, { tier: ServerTier; expiresAt: number }>();
 const serverEntitlementMemory = new Map<string, ServerEntitlementRecord>();
+const androidBetaMemory = new Map<string, AndroidBetaSignupRecord>();
 const partnerReferralEventMemory = new Map<string, PartnerReferralEventRecord>();
 const partnerAttributionMemory = new Map<string, PartnerAttributionRecord>();
 const partnerLedgerMemory = new Map<string, PartnerLedgerRecord>();
@@ -517,12 +542,46 @@ function normalizeServerTier(raw: string | undefined): ServerTier {
   return raw === "plus" || raw === "pro" ? raw : "free";
 }
 
-function revenueCatEntitlementIsActive(value: any): boolean {
+function higherServerTier(a: ServerTier, b: ServerTier): ServerTier {
+  const rank: Record<ServerTier, number> = { free: 0, plus: 1, pro: 2 };
+  return rank[b] > rank[a] ? b : a;
+}
+
+function revenueCatDateMillis(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  const parsed = Date.parse(String(value || ""));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function revenueCatAccessIsActive(value: any): boolean {
   if (!value || typeof value !== "object") return false;
-  const expires = value.expires_date || value.expiresDate || value.expiration_date;
+  if (value.is_active === true || value.isActive === true) return true;
+  if (value.is_active === false || value.isActive === false) return false;
+  const expires =
+    value.expires_date ||
+    value.expiresDate ||
+    value.expiration_date ||
+    value.expirationDate ||
+    value.expires_at ||
+    value.expiresAt;
   if (!expires) return true;
-  const ts = Date.parse(String(expires));
-  return Number.isFinite(ts) && ts > Date.now();
+  const ts = revenueCatDateMillis(expires);
+  return ts !== null && ts > Date.now();
+}
+
+function revenueCatEntitlementIsActive(value: any): boolean {
+  return revenueCatAccessIsActive(value);
+}
+
+function revenueCatValueProductId(key: string, value: any): string {
+  return cleanPortalText(
+    value?.product_identifier ||
+    value?.productIdentifier ||
+    value?.product_id ||
+    value?.productId ||
+    key,
+    160,
+  );
 }
 
 /** Resolve a signed-in Firebase uid against RevenueCat on the server. RevenueCat
@@ -544,14 +603,24 @@ async function revenueCatTierForAppUserId(appUserId: string): Promise<ServerTier
     }
     if (!response.ok) return null;
     const payload: any = await response.json();
-    const entitlements = payload?.subscriber?.entitlements || {};
+    const subscriber = payload?.subscriber || {};
+    const entitlements = subscriber?.entitlements || {};
     const entries = Object.entries(entitlements);
     const active = (name: string) => entries.some(([key, value]) => key.toLowerCase() === name.toLowerCase() && revenueCatEntitlementIsActive(value));
-    const tier: ServerTier = active(process.env.VITE_RC_ENTITLEMENT_PRO || "Pro")
+    let tier: ServerTier = active(process.env.VITE_RC_ENTITLEMENT_PRO || "Pro")
       ? "pro"
       : active(process.env.VITE_RC_ENTITLEMENT_PLUS || "Plus")
         ? "plus"
         : "free";
+    for (const [key, value] of entries) {
+      if (!revenueCatEntitlementIsActive(value)) continue;
+      tier = higherServerTier(tier, productTier(revenueCatValueProductId(key, value)));
+      if (tier === "free") tier = "plus"; // unknown active entitlement still represents paid access
+    }
+    for (const [key, value] of Object.entries(subscriber?.subscriptions || {})) {
+      if (!revenueCatAccessIsActive(value)) continue;
+      tier = higherServerTier(tier, productTier(revenueCatValueProductId(key, value)));
+    }
     revenueCatTierCache.set(appUserId, { tier, expiresAt: Date.now() + (tier === "free" ? 60_000 : 5 * 60_000) });
     return tier;
   } catch (error: any) {
@@ -780,8 +849,9 @@ function customerHashForAppUser(appUserId: string): string {
 
 function productTier(productId: string): ServerTier {
   const id = productId.toLowerCase();
-  if (id.includes("pro")) return "pro";
-  if (id.includes("plus")) return "plus";
+  const tokens = id.split(/[^a-z0-9]+/).filter(Boolean);
+  if (tokens.includes("pro")) return "pro";
+  if (tokens.includes("plus")) return "plus";
   return "free";
 }
 
@@ -2816,6 +2886,191 @@ function referralInstallHash(req: Request): string {
 function cleanReferralCode(raw: unknown): string {
   return cleanReferralCodeValue(raw, 24);
 }
+
+const ANDROID_BETA_TARGET = Math.max(1, Number(process.env.ANDROID_BETA_TARGET || 12));
+const ANDROID_BETA_PRO_DAYS = Math.max(1, Number(process.env.ANDROID_BETA_PRO_DAYS || 30));
+const ANDROID_BETA_PLAY_LINK = cleanPortalText(process.env.ANDROID_BETA_PLAY_LINK || process.env.GOOGLE_PLAY_BETA_LINK || "", 500);
+const ANDROID_BETA_GROUP_LINK = cleanPortalText(process.env.ANDROID_BETA_GROUP_LINK || process.env.GOOGLE_PLAY_TESTERS_GROUP_LINK || "", 500);
+const ANDROID_BETA_FEEDBACK_LINK = cleanPortalText(process.env.ANDROID_BETA_FEEDBACK_LINK || "", 500);
+function androidBetaCollection() {
+  const fs = quotaStore();
+  return fs ? fs.collection("android_beta_signups") : null;
+}
+function androidBetaMetaCollection() {
+  const fs = quotaStore();
+  return fs ? fs.collection("android_beta_meta") : null;
+}
+function cleanBetaEmail(value: unknown): string {
+  const email = normalizeEmail(value);
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : "";
+}
+function betaEmailHash(email: string): string {
+  return hashId(`android-beta:${email}`);
+}
+function betaSignupId(email: string): string {
+  return `email_${betaEmailHash(email)}`;
+}
+function betaClaimHash(code: string): string {
+  return hashId(`android-beta-claim:${code}`);
+}
+function betaRecordFromDoc(id: string, raw: any): AndroidBetaSignupRecord {
+  return {
+    id,
+    email: cleanBetaEmail(raw?.email),
+    emailHash: cleanPortalText(raw?.emailHash, 80),
+    playEmail: cleanBetaEmail(raw?.playEmail),
+    playEmailHash: cleanPortalText(raw?.playEmailHash, 80),
+    name: cleanPortalText(raw?.name, 120),
+    country: cleanPortalText(raw?.country, 80),
+    device: cleanPortalText(raw?.device, 120),
+    androidVersion: cleanPortalText(raw?.androidVersion, 80),
+    testerType: cleanPortalText(raw?.testerType, 80),
+    notes: cleanPortalText(raw?.notes, 1000),
+    installHash: cleanPortalText(raw?.installHash, 80),
+    status: raw?.status === "claimed" ? "claimed" : "signed_up",
+    position: Math.max(1, Number(raw?.position) || 1),
+    target: Math.max(1, Number(raw?.target) || ANDROID_BETA_TARGET),
+    proGrantDays: Math.max(1, Number(raw?.proGrantDays) || ANDROID_BETA_PRO_DAYS),
+    claimCodeHash: cleanPortalText(raw?.claimCodeHash, 80),
+    createdAt: timestampToIso(raw?.createdAt),
+    updatedAt: timestampToIso(raw?.updatedAt),
+    claimedAt: raw?.claimedAt ? timestampToIso(raw.claimedAt) : undefined,
+    claimedUidHash: cleanPortalText(raw?.claimedUidHash, 80) || undefined,
+  };
+}
+async function findAndroidBetaSignupByEmail(email: string): Promise<AndroidBetaSignupRecord | null> {
+  const clean = cleanBetaEmail(email);
+  if (!clean) return null;
+  const hash = betaEmailHash(clean);
+  const directId = betaSignupId(clean);
+  const col = androidBetaCollection();
+  if (!col) {
+    return androidBetaMemory.get(directId) || [...androidBetaMemory.values()].find((entry) => entry.playEmailHash === hash) || null;
+  }
+  const direct = await col.doc(directId).get();
+  if (direct.exists) return betaRecordFromDoc(direct.id, direct.data());
+  const byPlay = await col.where("playEmailHash", "==", hash).limit(1).get();
+  return byPlay.empty ? null : betaRecordFromDoc(byPlay.docs[0].id, byPlay.docs[0].data());
+}
+function betaLinks() {
+  return {
+    ...(ANDROID_BETA_PLAY_LINK ? { play: ANDROID_BETA_PLAY_LINK } : {}),
+    ...(ANDROID_BETA_GROUP_LINK ? { group: ANDROID_BETA_GROUP_LINK } : {}),
+    ...(ANDROID_BETA_FEEDBACK_LINK ? { feedback: ANDROID_BETA_FEEDBACK_LINK } : {}),
+  };
+}
+
+app.post("/api/beta/android", betaLimit, express.json(), async (req, res) => {
+  const email = cleanBetaEmail(req.body?.email);
+  const playEmail = cleanBetaEmail(req.body?.playEmail || req.body?.googlePlayEmail || email);
+  const name = cleanPortalText(req.body?.name, 120);
+  if (!email || !playEmail || !name) return res.status(400).json({ ok: false, message: "Name, email, and Google Play email are required." });
+  const now = isoNow();
+  const id = betaSignupId(email);
+  const recordBase = {
+    email,
+    emailHash: betaEmailHash(email),
+    playEmail,
+    playEmailHash: betaEmailHash(playEmail),
+    name,
+    country: cleanPortalText(req.body?.country, 80),
+    device: cleanPortalText(req.body?.device, 120),
+    androidVersion: cleanPortalText(req.body?.androidVersion, 80),
+    testerType: cleanPortalText(req.body?.testerType, 80),
+    notes: cleanPortalText(req.body?.notes, 1000),
+    installHash: installHashFromRequest(req),
+    target: ANDROID_BETA_TARGET,
+    proGrantDays: ANDROID_BETA_PRO_DAYS,
+  };
+  const fs = quotaStore();
+  if (!fs) {
+    const existing = androidBetaMemory.get(id);
+    const record: AndroidBetaSignupRecord = existing
+      ? { ...existing, ...recordBase, updatedAt: now }
+      : {
+          id,
+          ...recordBase,
+          status: "signed_up",
+          position: androidBetaMemory.size + 1,
+          claimCodeHash: betaClaimHash(randomBytes(18).toString("base64url")),
+          createdAt: now,
+          updatedAt: now,
+        };
+    androidBetaMemory.set(id, record);
+    return res.json({ ok: true, position: record.position, target: record.target, proGrantDays: record.proGrantDays, status: record.status, links: betaLinks() });
+  }
+  try {
+    const col = fs.collection("android_beta_signups");
+    const metaRef = fs.collection("android_beta_meta").doc("android");
+    const record = await fs.runTransaction(async (tx) => {
+      const ref = col.doc(id);
+      const snap = await tx.get(ref);
+      if (snap.exists) {
+        tx.set(ref, { ...recordBase, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+        return betaRecordFromDoc(ref.id, { ...snap.data(), ...recordBase, updatedAt: now });
+      }
+      const meta = await tx.get(metaRef);
+      const count = Math.max(0, Number(meta.exists ? (meta.data() as any)?.count : 0) || 0);
+      const nextPosition = count + 1;
+      const fresh: AndroidBetaSignupRecord = {
+        id,
+        ...recordBase,
+        status: "signed_up",
+        position: nextPosition,
+        claimCodeHash: betaClaimHash(randomBytes(18).toString("base64url")),
+        createdAt: now,
+        updatedAt: now,
+      };
+      tx.set(ref, { ...fresh, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+      tx.set(metaRef, { count: nextPosition, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      return fresh;
+    });
+    return res.json({ ok: true, position: record.position, target: record.target, proGrantDays: record.proGrantDays, status: record.status, links: betaLinks() });
+  } catch (e: any) {
+    console.error("[android-beta] signup error:", e?.message || e);
+    return res.status(500).json({ ok: false, message: "Couldn't save the beta signup right now." });
+  }
+});
+
+app.post("/api/beta/android/status", betaLimit, express.json(), async (req, res) => {
+  const header = req.get("authorization") || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  if (!token) return res.status(401).json({ ok: false, message: "Sign in to claim the Android beta reward." });
+  try {
+    const verified = await verifyFirebaseIdToken(token);
+    const signup = await findAndroidBetaSignupByEmail(verified.email);
+    if (!signup) return res.json({ ok: true, matched: false, pendingDays: 0, links: betaLinks() });
+    const uidHash = hashId(`firebase:${verified.uid}`);
+    const col = androidBetaCollection();
+    if (!col) {
+      if (signup.claimedAt && signup.claimedUidHash && signup.claimedUidHash !== uidHash) {
+        return res.json({ ok: true, matched: true, pendingDays: 0, alreadyClaimed: true, links: betaLinks() });
+      }
+      if (signup.claimedAt) return res.json({ ok: true, matched: true, pendingDays: 0, alreadyClaimed: true, links: betaLinks() });
+      const claimed = { ...signup, status: "claimed" as const, claimedAt: isoNow(), claimedUidHash: uidHash, updatedAt: isoNow() };
+      androidBetaMemory.set(signup.id, claimed);
+      return res.json({ ok: true, matched: true, pendingDays: signup.proGrantDays, alreadyClaimed: false, links: betaLinks() });
+    }
+    const result = await quotaStore()!.runTransaction(async (tx) => {
+      const ref = col.doc(signup.id);
+      const snap = await tx.get(ref);
+      if (!snap.exists) return { matched: false, pendingDays: 0, alreadyClaimed: false };
+      const current = betaRecordFromDoc(ref.id, snap.data());
+      if (current.claimedAt) return { matched: true, pendingDays: 0, alreadyClaimed: true };
+      tx.set(ref, {
+        status: "claimed",
+        claimedAt: FieldValue.serverTimestamp(),
+        claimedUidHash: uidHash,
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+      return { matched: true, pendingDays: current.proGrantDays, alreadyClaimed: false };
+    });
+    return res.json({ ok: true, ...result, links: betaLinks() });
+  } catch (e: any) {
+    console.error("[android-beta] claim error:", e?.message || e);
+    return res.status(401).json({ ok: false, message: "Could not verify the signed-in beta account." });
+  }
+});
 
 app.post("/api/referral/register", express.json(), async (req, res) => {
   const code = cleanReferralCode(req.body?.code);

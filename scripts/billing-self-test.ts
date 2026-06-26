@@ -10,6 +10,7 @@ const storage = new Map<string, string>();
 (globalThis as any).window = globalThis;
 
 const { useStore } = await import("../src/lib/store");
+const { storeEntitlementFromCustomerInfo } = await import("../src/lib/billing");
 
 function reset() {
   storage.clear();
@@ -18,6 +19,39 @@ function reset() {
 
 reset();
 const future = Date.now() + 7 * 86_400_000;
+const futureIso = new Date(future).toISOString();
+
+const androidActiveProductOnly = storeEntitlementFromCustomerInfo({
+  entitlements: { active: {} },
+  activeSubscriptions: ["fasti_pro_monthly"],
+  allExpirationDates: { fasti_pro_monthly: futureIso },
+  subscriptionsByProductIdentifier: {
+    fasti_pro_monthly: {
+      productIdentifier: "fasti_pro_monthly",
+      expiresDate: futureIso,
+      isActive: true,
+      willRenew: true,
+    },
+  },
+});
+assert.equal(androidActiveProductOnly.tier, "pro", "Android active Play subscriptions should resolve to Pro even if entitlements.active is empty");
+assert.equal(androidActiveProductOnly.productIdentifier, "fasti_pro_monthly", "product fallback should preserve the Play product id");
+assert.equal(androidActiveProductOnly.willRenew, true, "product fallback should preserve renewal status");
+assert.ok((androidActiveProductOnly.renewsAt || 0) >= future - 1000, "product fallback should preserve expiry");
+
+const androidExpiredProductOnly = storeEntitlementFromCustomerInfo({
+  entitlements: { active: {} },
+  subscriptionsByProductIdentifier: {
+    fasti_pro_monthly: {
+      productIdentifier: "fasti_pro_monthly",
+      expiresDate: new Date(Date.now() - 86_400_000).toISOString(),
+      isActive: false,
+      willRenew: false,
+    },
+  },
+});
+assert.equal(androidExpiredProductOnly.tier, "free", "expired Play subscription records must not grant paid access");
+
 useStore.getState().applyStoreEntitlement({
   tier: "plus",
   productIdentifier: "fasti_plus_monthly",

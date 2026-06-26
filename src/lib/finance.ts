@@ -237,15 +237,22 @@ export function expandMoneyEntries(expenses: Expense[], from: dayjs.Dayjs, to: d
 export function resolvePayRegion(region: InvestmentProfile["payRegion"]): Exclude<PayRegion, "auto"> {
   if (region && region !== "auto" && region in PAY_REGION_CUTS) return region;
   try {
-    const langs = typeof navigator !== "undefined" ? [navigator.language, ...(navigator.languages || [])].join(" ").toLowerCase() : "";
+    const rawLocales = typeof navigator !== "undefined" ? [navigator.language, ...(navigator.languages || [])].filter(Boolean) : [];
+    const langs = rawLocales.join(" ").toLowerCase();
     const tz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone.toLowerCase() : "";
+    const regions = rawLocales.map((locale) => {
+      try { return typeof Intl.Locale === "function" ? new Intl.Locale(locale).region?.toLowerCase() || "" : ""; } catch { return ""; }
+    });
     if (langs.includes("fr-ca") || tz.includes("montreal")) return "quebec";
-    if (langs.includes("-ca") || tz.includes("toronto") || tz.includes("vancouver") || tz.includes("halifax") || tz.includes("winnipeg") || tz.includes("edmonton")) return "canada";
-    if (langs.includes("-us") || tz.startsWith("america/")) return "us";
+    if (regions.includes("ca") || tz.includes("toronto") || tz.includes("vancouver") || tz.includes("halifax") || tz.includes("winnipeg") || tz.includes("edmonton")) return "canada";
+    if (
+      regions.includes("us") ||
+      ["new_york", "chicago", "denver", "los_angeles", "phoenix", "anchorage", "honolulu", "detroit"].some((city) => tz.includes(city))
+    ) return "us";
   } catch {
     /* keep default */
   }
-  return "quebec";
+  return "other";
 }
 
 function inRange(d: dayjs.Dayjs, from: dayjs.Dayjs, to: dayjs.Dayjs) {

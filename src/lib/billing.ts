@@ -103,6 +103,8 @@ const ENT_PLUS = env.VITE_RC_ENTITLEMENT_PLUS || "Plus";
 const productId = (tier: "plus" | "pro", interval: BillingInterval) =>
   `fasti_${tier}_${interval === "yearly" ? "yearly" : "monthly"}`;
 
+const TIER_RANK: Record<Tier, number> = { free: 0, plus: 1, pro: 2 };
+
 function keyStatus(key?: string): BillingDiagnostics["keyStatus"] {
   if (!key) return "missing";
   if (/^appl_/.test(key)) return "ios_public";
@@ -209,35 +211,161 @@ function pickPackage(offerings: any, tier: "plus" | "pro", interval: BillingInte
   );
 }
 
-function activeEntitlementFromCustomerInfo(ci: any): { tier: Tier; info?: any } {
-  const active = ci?.entitlements?.active || {};
-  const entries = Object.entries(active);
-  const find = (id: string) => entries.find(([key]) => key.toLowerCase() === id.toLowerCase());
-  const pro = find(ENT_PRO);
-  if (pro) return { tier: "pro", info: pro[1] };
-  const plus = find(ENT_PLUS);
-  if (plus) return { tier: "plus", info: plus[1] };
-  // any other active entitlement at least counts as Plus (single-entitlement setups)
-  return entries.length ? { tier: "plus", info: entries[0][1] } : { tier: "free" };
+function objectEntries(value: any): [string, any][] {
+  if (!value || typeof value !== "object") return [];
+  if (Array.isArray(value)) {
+    return value
+      .map((entry, index) => {
+        if (!entry || typeof entry !== "object") return [String(index), entry] as [string, any];
+        return [String(entry.identifier || entry.productIdentifier || entry.productId || index), entry] as [string, any];
+      });
+  }
+  return Object.entries(value);
+}
+
+function stringArray(value: any): string[] {
+  return Array.isArray(value) ? value.map((v) => String(v || "").trim()).filter(Boolean) : [];
+}
+
+function parseDateMillis(value: any): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  const parsed = Date.parse(String(value || ""));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function tierFromProductIdentifier(productIdentifier?: string | null): Tier | null {
+  const id = String(productIdentifier || "").toLowerCase();
+  if (!id) return null;
+  const tokens = id.split(/[^a-z0-9]+/).filter(Boolean);
+  if (tokens.includes("pro")) return "pro";
+  if (tokens.includes("plus")) return "plus";
+  return null;
+}
+
+function higherTier(a: Tier, b: Tier): Tier {
+  return TIER_RANK[b] > TIER_RANK[a] ? b : a;
+}
+
+function entitlementIdTier(key: string, info: any): Tier | null {
+  const ids = [key, info?.identifier].map((v) => String(v || "").toLowerCase()).filter(Boolean);
+  if (ids.some((id) => id === ENT_PRO.toLowerCase())) return "pro";
+  if (ids.some((id) => id === ENT_PLUS.toLowerCase())) return "plus";
+  return null;
+}
+
+function subscriptionInfoForProduct(ci: any, productIdentifier?: string | null): any | null {
+  const product = String(productIdentifier || "");
+  if (!product) return null;
+  const subs = ci?.subscriptionsByProductIdentifier || ci?.subscriptions_by_product_identifier || ci?.subscriber?.subscriptions;
+  const exact = subs?.[product];
+  if (exact) return exact;
+  const match = objectEntries(subs).find(([key, value]) =>
+    key === product || value?.productIdentifier === product || value?.product_identifier === product || value?.productId === product
+  );
+  return match?.[1] || null;
+}
+
+function expirationForProduct(ci: any, productIdentifier?: string | null): number | null {
+  const product = String(productIdentifier || "");
+  const sub = subscriptionInfoForProduct(ci, product);
+  const allExpirationDates = ci?.allExpirationDates || ci?.all_expiration_dates || {};
+  return (
+    parseDateMillis(sub?.expiresDate) ||
+    parseDateMillis(sub?.expires_date) ||
+    parseDateMillis(sub?.expirationDate) ||
+    parseDateMillis(sub?.expiration_date) ||
+    parseDateMillis(product ? allExpirationDates?.[product] : null) ||
+    parseDateMillis(ci?.latestExpirationDate) ||
+    parseDateMillis(ci?.latest_expiration_date) ||
+    null
+  );
+}
+
+function subscriptionIsActive(ci: any, productIdentifier: string, info?: any): boolean {
+  if (info?.isActive === true) return true;
+  if (info?.is_active === true) return true;
+  if (stringArray(ci?.activeSubscriptions || ci?.active_subscriptions).includes(productIdentifier)) return true;
+  if (info?.isActive === false || info?.is_active === false) return false;
+  const expires = expirationForProduct(ci, productIdentifier);
+  return !!expires && expires > Date.now();
+}
+
+function activeProductResolutionFromCustomerInfo(ci: any): { tier: Tier; info?: any; productIdentifier?: string } {
+  let best: { tier: Tier; info?: any; productIdentifier?: string } = { tier: "free" };
+  const activeProducts = stringArray(ci?.activeSubscriptions || ci?.active_subscriptions);
+  const candidates = new Map<string, any>();
+  for (const product of activeProducts) candidates.set(product, subscriptionInfoForProduct(ci, product) || {});
+  for (const [key, info] of objectEntries(ci?.subscriptionsByProductIdentifier || ci?.subscriptions_by_product_identifier || ci?.subscriber?.subscriptions)) {
+    const product = String(info?.productIdentifier || info?.product_identifier || info?.productId || key || "");
+    if (!product || !subscriptionIsActive(ci, product, info)) continue;
+    candidates.set(product, info);
+  }
+  for (const [productIdentifier, info] of candidates) {
+    const tier = tierFromProductIdentifier(productIdentifier);
+    if (!tier || TIER_RANK[tier] <= TIER_RANK[best.tier]) continue;
+    best = { tier, info, productIdentifier };
+  }
+  return best;
+}
+
+function activeEntitlementFromCustomerInfo(ci: any): { tier: Tier; info?: any; productIdentifier?: string } {
+  const active = objectEntries(ci?.entitlements?.active || ci?.entitlements?.active_entitlements);
+  const activeFromAll = objectEntries(ci?.entitlements?.all).filter(([, info]) => info?.isActive === true || info?.is_active === true);
+  const entries = active.length ? active : activeFromAll;
+  let best: { tier: Tier; info?: any; productIdentifier?: string } = { tier: "free" };
+  for (const [key, info] of entries) {
+    const productIdentifier = info?.productIdentifier || info?.product_identifier || info?.productId || info?.product_id || null;
+    const tier = entitlementIdTier(key, info) || tierFromProductIdentifier(productIdentifier) || "plus";
+    if (TIER_RANK[tier] > TIER_RANK[best.tier]) best = { tier, info, productIdentifier };
+  }
+  const productBest = activeProductResolutionFromCustomerInfo(ci);
+  if (TIER_RANK[productBest.tier] > TIER_RANK[best.tier]) best = productBest;
+  return best;
 }
 
 function tierFromCustomerInfo(ci: any): Tier {
   return activeEntitlementFromCustomerInfo(ci).tier;
 }
 
-function storeEntitlementFromCustomerInfo(ci: any): StoreEntitlement {
+export function storeEntitlementFromCustomerInfo(ci: any): StoreEntitlement {
   const ent = activeEntitlementFromCustomerInfo(ci);
-  const expires = ent.info?.expirationDate || ent.info?.expirationDateMillis || ent.info?.expiresDate;
-  const renewsAt = typeof expires === "number" ? expires : expires ? Date.parse(expires) : null;
+  const productIdentifier =
+    ent.productIdentifier ||
+    ent.info?.productIdentifier ||
+    ent.info?.product_identifier ||
+    ent.info?.productId ||
+    ent.info?.product_id ||
+    null;
+  const subInfo = subscriptionInfoForProduct(ci, productIdentifier);
+  const renewsAt =
+    parseDateMillis(ent.info?.expirationDateMillis) ||
+    parseDateMillis(ent.info?.expiration_date_millis) ||
+    parseDateMillis(ent.info?.expirationDate) ||
+    parseDateMillis(ent.info?.expiration_date) ||
+    parseDateMillis(ent.info?.expiresDate) ||
+    parseDateMillis(ent.info?.expires_date) ||
+    expirationForProduct(ci, productIdentifier);
+  const willRenew =
+    typeof ent.info?.willRenew === "boolean" ? ent.info.willRenew :
+    typeof ent.info?.will_renew === "boolean" ? ent.info.will_renew :
+    typeof subInfo?.willRenew === "boolean" ? subInfo.willRenew :
+    typeof subInfo?.will_renew === "boolean" ? subInfo.will_renew :
+    null;
   // A "free" tier with no readable customerInfo (null/undefined, or no entitlements
-  // object at all) is almost always a transient/lagging read, not a real free account.
-  // A genuine free user has a present customerInfo with an empty entitlements.active.
-  const transientEmpty = ent.tier === "free" && (!ci || !ci.entitlements);
+  // or subscription object at all) is almost always a transient/lagging read, not
+  // a real free account. A genuine free user has a present customerInfo with empty
+  // entitlements.active / activeSubscriptions.
+  const hasReadablePlanShape = !!ci && (
+    !!ci.entitlements ||
+    !!ci.subscriptionsByProductIdentifier ||
+    !!ci.subscriptions_by_product_identifier
+  );
+  const transientEmpty = ent.tier === "free" && !hasReadablePlanShape;
   return {
     tier: ent.tier,
     renewsAt: Number.isFinite(renewsAt) ? renewsAt : null,
-    productIdentifier: ent.info?.productIdentifier || ent.info?.productId || null,
-    willRenew: typeof ent.info?.willRenew === "boolean" ? ent.info.willRenew : null,
+    productIdentifier,
+    willRenew,
     transientEmpty,
   };
 }
@@ -415,11 +543,23 @@ export async function currentEntitlement(): Promise<Tier | null> {
 
 /** Read the full store entitlement shape so the app can keep local subscription
  * state coherent with RevenueCat on launch. */
-export async function currentStoreEntitlement(): Promise<StoreEntitlement | null> {
+async function readCustomerInfo(Purchases: any, forceRefresh = false): Promise<any> {
+  if (forceRefresh && Purchases.invalidateCustomerInfoCache) {
+    try {
+      await withTimeout(Purchases.invalidateCustomerInfoCache(), 5000, "invalidateCustomerInfoCache");
+    } catch {
+      /* best-effort freshness */
+    }
+  }
+  const { customerInfo } = await withTimeout<{ customerInfo: any }>(Purchases.getCustomerInfo(), 10000, "getCustomerInfo");
+  return customerInfo;
+}
+
+export async function currentStoreEntitlement(options: { forceRefresh?: boolean } = {}): Promise<StoreEntitlement | null> {
   const Purchases = (await rc())?.Purchases;
   if (!Purchases) return null;
   try {
-    const { customerInfo } = await withTimeout<{ customerInfo: any }>(Purchases.getCustomerInfo(), 10000, "getCustomerInfo");
+    const customerInfo = await readCustomerInfo(Purchases, !!options.forceRefresh);
     return storeEntitlementFromCustomerInfo(customerInfo);
   } catch {
     return null;

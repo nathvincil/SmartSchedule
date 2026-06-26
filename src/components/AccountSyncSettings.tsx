@@ -61,8 +61,8 @@ export default function AccountSyncSettings() {
                 ? t("sync.missing")
                 : locked
                   ? user
-                    ? "Account connected. Upgrade when you're ready to sync across devices."
-                    : "Sign in now, then upgrade when you want sync across devices."
+                    ? t("sync.connectedUpgrade")
+                    : t("sync.signInUpgrade")
                   : t("sync.realtimeSub")}
             </div>
           </div>
@@ -91,7 +91,7 @@ export default function AccountSyncSettings() {
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <div className="text-[13px] font-semibold">Sync locked</div>
+                      <div className="text-[13px] font-semibold">{t("sync.locked")}</div>
                       <span
                         className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em]"
                         style={{ background: "rgba(255,180,84,0.18)", color: "#ffb454", border: "1px solid rgba(255,180,84,0.35)" }}
@@ -100,7 +100,7 @@ export default function AccountSyncSettings() {
                       </span>
                     </div>
                     <div className="text-[11.5px] mt-1 leading-snug" style={{ color: "var(--text-dim)" }}>
-                      Your account is ready. Sync across devices unlocks with Plus.
+                      {t("sync.lockedSub")}
                     </div>
                   </div>
                 </div>

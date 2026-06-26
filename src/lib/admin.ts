@@ -16,10 +16,10 @@ export function isAdminEmail(email?: string | null): boolean {
  *  for 30 days, capped at 15 redemptions total (enforced server-side). */
 export const REVIEW_PROMO_CODE = "PleaseApproveMyapp2026";
 
-/** Does a promo grant confer admin powers? Only the REVIEW code does — a referral reward
- *  (kind "referral") unlocks Pro features but must never expose admin/debug surfaces. */
-export function promoGrantsAdmin(promo?: { until: number; kind?: "review" | "referral" } | null): boolean {
-  return !!promo && Date.now() < promo.until && promo.kind !== "referral";
+/** Does a promo grant confer admin powers? Only the REVIEW code does — referral/beta rewards
+ *  unlock Pro features but must never expose admin/debug surfaces. */
+export function promoGrantsAdmin(promo?: { until: number; kind?: "review" | "referral" | "beta" } | null): boolean {
+  return !!promo && Date.now() < promo.until && (promo.kind || "review") === "review";
 }
 
 /** Reactive admin access: true when a recognized admin account is signed in, OR an active

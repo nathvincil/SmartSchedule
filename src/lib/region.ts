@@ -1,5 +1,6 @@
 import { reverseGeocodeRegion } from "./maps";
 import { getCurrentLocation } from "./permissions";
+import { translate, type Lang } from "./i18n";
 
 export type RegionDetectionSource = "location" | "locale" | "none";
 
@@ -12,11 +13,18 @@ export function normalizeRegion(value?: string | null): string {
   return (value || "").trim().toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4);
 }
 
-export function regionLabel(region?: string | null): string {
+export function regionLabel(region?: string | null, lang: Lang = "en"): string {
   const code = normalizeRegion(region);
-  if (!code) return "Not detected";
-  if (code === "CA" || code === "CAN") return "Canada";
-  if (code === "US" || code === "USA") return "United States";
+  if (!code) return translate(lang, "region.notDetected");
+  if (code === "CA" || code === "CAN") return translate(lang, "money.region.canada");
+  if (code === "US" || code === "USA") return translate(lang, "money.region.us");
+  try {
+    const regionCode = code.slice(0, 2);
+    const display = new Intl.DisplayNames([lang], { type: "region" }).of(regionCode);
+    if (display) return display;
+  } catch {
+    /* display names unavailable */
+  }
   return code;
 }
 
