@@ -4038,6 +4038,11 @@ Use the diagnostics and any expense records to ground claims about study load, p
 If USER CONTEXT includes plannerState, treat it as the app's live operating snapshot: today's header items, timed blocks, synced calendar ownership, active background imports, capabilities, and inferred user intent. Use it to choose whether to answer, create a reminder, create an all-day item, create a timed block, schedule around synced mirrors, or wait for an import to finish.
 You also have a "financial" object: weekly take-home, expenses, discretionary cash, a paySchedule object when configured (cadence, pay delay, current work period, next payday, expected amount), upcoming paydays (date + amount + covered period), debts (balances, APR, monthly paydown, payoff months), recurring expenses with an afford verdict, and a money health verdict. Use it to answer money questions with real numbers — whether they'll make rent/bills before the next payday, if money is tight in the current pay period, if they can afford a week off work, whether a recurring purchase (coffee, etc.) is affordable today/this week, and concrete suggestions (pick up a shift before the covered period ends, trim a recurring cost, raise a debt payment). Reference actual dollar amounts, paycheck dates, and pay-period windows. Treat every label, course, importLabel and category as meaningful context — they tell you what each item really is.
 
+OUTPUT FORMAT: Respond with ONLY a single JSON object (no markdown, no prose outside it) with exactly these keys:
+- "reply": string, in ${langName(lang)} — a short, honest confirmation of what you did.
+- "changes": array of calendar event changes (as described above), or [] if none.
+- "appChanges": array of app-data changes, or [] if none. Each item: { "domain": one of expense|debt|goal|course|courseItem|courseSource|workProfile|investmentProfile|settings, "op": one of add|edit|delete|set|contribute, "id": string (REQUIRED for edit/delete/contribute — resolved from USER CONTEXT), "data": { the fields, for op "add" }, "patch": { the changed fields, for op "edit" } }. Put numbers as numbers (amount: 30, not "$30") and dates as "YYYY-MM-DD". Emit one fully-populated item per thing the user listed; never an empty item.
+
 USER CONTEXT (JSON):
 ${JSON.stringify(context ?? {}, null, 0)}`;
 
@@ -4047,36 +4052,22 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
     }
     contents.push({ role: "user", parts: [{ text: message }] });
 
-    // The planner needs "thinking" to extract correctly (parse amounts, compute
-    // relative dates over a list) — disabling it returns empty payloads. Instead of
-    // a single 60s attempt that intermittently times out (Vertex latency/cold),
-    // run through generateRobust so a slow/failed attempt is retried within budget;
-    // most calls return in ~10s, and a cold one gets a fast warm retry.
+    // Use free-form JSON (responseMimeType only, NO responseSchema). Constrained
+    // decoding over the large appChange schema for an 11-item list is what made the
+    // call slow and bimodal (10s..86s) and intermittently blow the timeout. The
+    // model reliably returns the JSON shape described under OUTPUT FORMAT, and the
+    // client validates leniently. generateRobust retries once on a transient blip.
     const response = await generateRobust(
       {
         contents,
         config: {
           systemInstruction: sys,
-          temperature: 0.4,
-          // BOUNDED thinking: it needs some reasoning to extract amounts/dates over a
-          // list, but UNBOUNDED dynamic thinking produced an extreme latency tail
-          // (identical request returned in 10s once and timed out at 86s the next).
-          // A fixed budget keeps extraction quality while capping that tail.
-          thinkingConfig: { thinkingBudget: 6144 },
+          temperature: 0.6,
           responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              reply: { type: Type.STRING },
-              changes: { type: Type.ARRAY, items: CHANGE_SCHEMA },
-              appChanges: { type: Type.ARRAY, items: APP_CHANGE_SCHEMA },
-            },
-            required: ["reply"],
-          },
         },
       },
       [MODEL],
-      { attempts: 3, timeoutMs: 28_000 },
+      { attempts: 2, timeoutMs: 40_000 },
     );
 
     const data = safeJsonParse(response.text, { reply: "Sorry, I couldn't think that through.", changes: [], appChanges: [] });
