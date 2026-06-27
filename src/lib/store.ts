@@ -11,6 +11,10 @@ import type {
   LinkKind,
   EventChange,
   ChangeSet,
+  AppChangeSet,
+  AppChangeSnapshot,
+  PlannerAppChange,
+  PlannerAppDomain,
   CheckIn,
   CheckInAnswers,
   ChatMessage,
@@ -29,15 +33,19 @@ import type {
   CourseItem,
   CourseItemStatus,
   CourseComponent,
+  CoursePriority,
   CalMatch,
+  WorkProfile,
 } from "./types";
-import { accentUnlocked, type Tier, type Accent } from "./tiers";
-import { detectLang, type Lang } from "./i18n";
+import { ALL_ACCENTS, TIERS, accentUnlocked, type Tier, type Accent } from "./tiers";
+import { LANGS, detectLang, type Lang } from "./i18n";
 import { DEFAULT_INVESTMENT_PROFILE, clampPayCut, safeNonNegative } from "./finance";
+import { normalizePaySchedule } from "./pay";
 import type { ImportJob, ImportJobMeta, CourseImportJob } from "./importJob";
 import { deriveCourseGroups, inferTerm, pickCourseColor } from "./courseSync";
 import type { StoreEntitlement } from "./billing";
 import type { RetentionProgress } from "./retention";
+import { normalizeHexColor } from "./calendarColors";
 
 const MAX_IMPORT_JOBS = 12;
 const IMPORT_STALE_MS = 10 * 60 * 1000;
@@ -175,6 +183,7 @@ interface State {
   comments: Comment[];
   links: EventLink[];
   history: ChangeSet[];
+  appHistory: AppChangeSet[];
   syllabi: Record<string, string>; // course name (lowercased) → syllabus text
   checkIns: CheckIn[];
   chatMessages: ChatMessage[]; // persisted assistant conversation thread
@@ -284,6 +293,8 @@ interface State {
   closeMaps: () => void;
   applyChanges: (changes: EventChange[], label: string) => ChangeSet;
   undoChangeSet: (id: string) => void;
+  applyAppChanges: (changes: PlannerAppChange[], label: string) => AppChangeSet | null;
+  undoAppChangeSet: (id: string) => void;
   setSyllabus: (course: string, text: string) => void;
   addCheckIn: (date: string, answers: CheckInAnswers) => void;
   addChatMessages: (msgs: ChatMessage[]) => void;
@@ -372,6 +383,636 @@ function sanitizeBottomTabs(ids?: BottomDockTab[] | string[]): BottomDockTab[] {
   const uniqTabs = uniq(out);
   const required = DEFAULT_BOTTOM_TABS.filter((id) => !uniqTabs.includes(id));
   return [...uniqTabs, ...required].slice(0, 5);
+}
+
+const COURSE_PRIORITIES = new Set<CoursePriority>(["low", "normal", "high"]);
+const COURSE_SOURCE_TYPES = new Set<CourseSource["type"]>(["syllabus", "rubric", "schedule", "readingList", "manual"]);
+const COURSE_ITEM_TYPES = new Set<CourseItem["type"]>(["deadline", "exam", "quiz", "lecture", "lab", "officeHours", "reading", "topic", "grading"]);
+const COURSE_ITEM_STATUSES = new Set<CourseItemStatus>(["needsReview", "approved", "dismissed"]);
+const SAFE_THEME_MODES = new Set<State["themeMode"]>(["light", "dark", "system"]);
+const SAFE_MAPS_PROVIDERS = new Set<MapsProvider>(["auto", "apple", "google"]);
+const APP_HISTORY_LIMIT = 20;
+
+function obj(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function payloadFor(change: PlannerAppChange): Record<string, unknown> {
+  return { ...obj(change.data), ...obj(change.patch) };
+}
+
+function textValue(value: unknown, max = 160): string | undefined {
+  const s = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+  return s ? s.slice(0, max) : undefined;
+}
+
+function multilineValue(value: unknown, max = 4000): string | undefined {
+  const s = typeof value === "string" ? value.trim() : "";
+  return s ? s.slice(0, max) : undefined;
+}
+
+function numberValue(value: unknown): number | undefined {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function boolValue(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+function isoDateValue(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const d = dayjs(value);
+  return d.isValid() ? d.format("YYYY-MM-DD") : undefined;
+}
+
+function timeValue(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const match = value.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return undefined;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 23 || m < 0 || m > 59) return undefined;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+function stringArray(value: unknown, max = 20): string[] {
+  return Array.isArray(value)
+    ? value.map((v) => textValue(v, 80)).filter((v): v is string => !!v).slice(0, max)
+    : [];
+}
+
+function sanitizeGoalPatch(raw: Record<string, unknown>): Partial<Goals> {
+  const patch: Partial<Goals> = {};
+  const sleepTarget = numberValue(raw.sleepTarget);
+  if (sleepTarget != null) patch.sleepTarget = roundMoney(safeNonNegative(sleepTarget));
+  const maxWorkHours = numberValue(raw.maxWorkHours);
+  if (maxWorkHours != null) patch.maxWorkHours = roundMoney(safeNonNegative(maxWorkHours));
+  const studyTarget = numberValue(raw.studyTarget);
+  if (studyTarget != null) patch.studyTarget = roundMoney(safeNonNegative(studyTarget));
+  const wage = numberValue(raw.wage);
+  if (wage != null) patch.wage = roundMoney(safeNonNegative(wage));
+  const commuteBuffer = numberValue(raw.commuteBuffer);
+  if (commuteBuffer != null) patch.commuteBuffer = Math.max(0, Math.min(240, Math.round(commuteBuffer)));
+  const commuteMethod = textValue(raw.commuteMethod, 20);
+  if (commuteMethod && ["walk", "bike", "transit", "car", "uber", "lyft"].includes(commuteMethod)) patch.commuteMethod = commuteMethod as Goals["commuteMethod"];
+  return patch;
+}
+
+function cleanCourseCodeValue(value: unknown): string {
+  return (textValue(value, 32) || "").toUpperCase().replace(/\s+/g, " ");
+}
+
+function sanitizeCourseDraft(raw: Record<string, unknown>, fallbackColor: string): Omit<Course, "id" | "createdAt" | "updatedAt"> | null {
+  const code = cleanCourseCodeValue(raw.code ?? raw.courseCode);
+  const explicitName = textValue(raw.name ?? raw.courseName, 120);
+  if (!code && !explicitName) return null;
+  const name = explicitName || code;
+  const priorityRaw = textValue(raw.priority, 16) as CoursePriority | undefined;
+  return {
+    code,
+    name,
+    term: textValue(raw.term, 64) || inferTerm(isoDateValue(raw.date) || dayjs().format("YYYY-MM-DD")),
+    color: normalizeHexColor(raw.color) || fallbackColor,
+    priority: priorityRaw && COURSE_PRIORITIES.has(priorityRaw) ? priorityRaw : "normal",
+    weeklyStudyHours: Math.max(0, Math.min(80, Math.round(numberValue(raw.weeklyStudyHours) ?? 3))),
+    ...(textValue(raw.instructor, 120) ? { instructor: textValue(raw.instructor, 120) } : {}),
+    ...(textValue(raw.location, 180) ? { location: textValue(raw.location, 180) } : {}),
+    ...(boolValue(raw.autoCreated) != null ? { autoCreated: boolValue(raw.autoCreated) } : {}),
+  };
+}
+
+function coursePatch(raw: Record<string, unknown>): Partial<Course> {
+  const patch: Partial<Course> = {};
+  if (Object.prototype.hasOwnProperty.call(raw, "code") || Object.prototype.hasOwnProperty.call(raw, "courseCode")) patch.code = cleanCourseCodeValue(raw.code ?? raw.courseCode);
+  if (Object.prototype.hasOwnProperty.call(raw, "name") || Object.prototype.hasOwnProperty.call(raw, "courseName")) {
+    const name = textValue(raw.name ?? raw.courseName, 120);
+    if (name) patch.name = name;
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, "term")) patch.term = textValue(raw.term, 64) || "";
+  if (Object.prototype.hasOwnProperty.call(raw, "color")) {
+    const color = normalizeHexColor(raw.color);
+    if (color) patch.color = color;
+  }
+  const priority = textValue(raw.priority, 16) as CoursePriority | undefined;
+  if (priority && COURSE_PRIORITIES.has(priority)) patch.priority = priority;
+  if (Object.prototype.hasOwnProperty.call(raw, "weeklyStudyHours")) {
+    const n = numberValue(raw.weeklyStudyHours);
+    if (n != null) patch.weeklyStudyHours = Math.max(0, Math.min(80, Math.round(n)));
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, "instructor")) patch.instructor = textValue(raw.instructor, 120) || undefined;
+  if (Object.prototype.hasOwnProperty.call(raw, "location")) patch.location = textValue(raw.location, 180) || undefined;
+  return patch;
+}
+
+function courseRefMatches(course: Course, raw: Record<string, unknown>): boolean {
+  const id = textValue(raw.courseId ?? raw.id, 80);
+  if (id && course.id === id) return true;
+  const code = cleanCourseCodeValue(raw.courseCode ?? raw.code);
+  if (code && course.code.toUpperCase() === code) return true;
+  const name = textValue(raw.courseName ?? raw.name, 120)?.toLowerCase();
+  return !!name && course.name.toLowerCase() === name;
+}
+
+function ensureCourseForPayload(s: State, raw: Record<string, unknown>, added: AppChangeSnapshot[], summaries: string[]): { state: State; courseId: string | null } {
+  const explicit = textValue(raw.courseId, 80);
+  if (explicit && s.courses.some((c) => c.id === explicit)) return { state: s, courseId: explicit };
+  const existing = s.courses.find((c) => courseRefMatches(c, raw));
+  if (existing) return { state: s, courseId: existing.id };
+  const draft = sanitizeCourseDraft(raw, pickCourseColor(s.courses.length));
+  if (!draft) return { state: s, courseId: null };
+  const id = uid();
+  const now = Date.now();
+  const course: Course = { ...draft, id, createdAt: now, updatedAt: now, autoCreated: raw.autoCreated === false ? false : draft.autoCreated ?? true };
+  added.push({ domain: "course", id, value: course });
+  summaries.push(`Added course: ${course.code || course.name}`);
+  return { state: { ...s, courses: [course, ...s.courses] }, courseId: id };
+}
+
+function sanitizeCourseItemDraft(courseId: string, raw: Record<string, unknown>): Omit<CourseItem, "id" | "createdAt"> | null {
+  const title = textValue(raw.title, 140);
+  if (!title) return null;
+  const typeRaw = textValue(raw.type, 24) as CourseItem["type"] | undefined;
+  const statusRaw = textValue(raw.status, 24) as CourseItemStatus | undefined;
+  const date = isoDateValue(raw.date);
+  const start = timeValue(raw.start);
+  const end = timeValue(raw.end);
+  return {
+    courseId,
+    ...(textValue(raw.sourceId, 80) ? { sourceId: textValue(raw.sourceId, 80) } : {}),
+    type: typeRaw && COURSE_ITEM_TYPES.has(typeRaw) ? typeRaw : "topic",
+    title,
+    ...(date ? { date } : {}),
+    ...(start ? { start } : {}),
+    ...(end && start && end > start ? { end } : {}),
+    ...(textValue(raw.recurrence, 20) ? { recurrence: textValue(raw.recurrence, 20) as CourseItem["recurrence"] } : {}),
+    ...(multilineValue(raw.notes, 1200) ? { notes: multilineValue(raw.notes, 1200) } : {}),
+    confidence: Math.max(0, Math.min(1, numberValue(raw.confidence) ?? 0.8)),
+    status: statusRaw && COURSE_ITEM_STATUSES.has(statusRaw) ? statusRaw : date ? "approved" : "needsReview",
+    ...(Array.isArray(raw.createdEventIds) ? { createdEventIds: stringArray(raw.createdEventIds, 20) } : {}),
+  };
+}
+
+function courseItemPatch(raw: Record<string, unknown>): Partial<CourseItem> {
+  const patch: Partial<CourseItem> = {};
+  const type = textValue(raw.type, 24) as CourseItem["type"] | undefined;
+  if (type && COURSE_ITEM_TYPES.has(type)) patch.type = type;
+  if (Object.prototype.hasOwnProperty.call(raw, "title")) {
+    const title = textValue(raw.title, 140);
+    if (title) patch.title = title;
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, "date")) patch.date = isoDateValue(raw.date);
+  if (Object.prototype.hasOwnProperty.call(raw, "start")) patch.start = timeValue(raw.start);
+  if (Object.prototype.hasOwnProperty.call(raw, "end")) patch.end = timeValue(raw.end);
+  if (Object.prototype.hasOwnProperty.call(raw, "notes")) patch.notes = multilineValue(raw.notes, 1200);
+  const status = textValue(raw.status, 24) as CourseItemStatus | undefined;
+  if (status && COURSE_ITEM_STATUSES.has(status)) patch.status = status;
+  const confidence = numberValue(raw.confidence);
+  if (confidence != null) patch.confidence = Math.max(0, Math.min(1, confidence));
+  return patch;
+}
+
+function sanitizeCourseSourceDraft(courseId: string, raw: Record<string, unknown>): Omit<CourseSource, "id" | "createdAt"> | null {
+  const title = textValue(raw.title ?? raw.fileName, 160);
+  if (!title) return null;
+  const typeRaw = textValue(raw.type, 24) as CourseSource["type"] | undefined;
+  return {
+    courseId,
+    type: typeRaw && COURSE_SOURCE_TYPES.has(typeRaw) ? typeRaw : "manual",
+    title,
+    ...(textValue(raw.fileName, 180) ? { fileName: textValue(raw.fileName, 180) } : {}),
+    ...(multilineValue(raw.rawText, 8000) ? { rawText: multilineValue(raw.rawText, 8000) } : {}),
+  };
+}
+
+function sanitizeUserGoal(raw: Record<string, unknown>): Omit<Goal, "id" | "createdAt"> | null {
+  const title = textValue(raw.title, 120);
+  if (!title) return null;
+  const kind = raw.kind === "event" ? "event" : "money";
+  return {
+    kind,
+    title,
+    emoji: textValue(raw.emoji, 8) || (kind === "money" ? "💰" : "🎯"),
+    ...(numberValue(raw.targetAmount) != null ? { targetAmount: roundMoney(safeNonNegative(numberValue(raw.targetAmount))) } : {}),
+    ...(numberValue(raw.savedAmount) != null ? { savedAmount: roundMoney(safeNonNegative(numberValue(raw.savedAmount))) } : {}),
+    ...(isoDateValue(raw.deadline) ? { deadline: isoDateValue(raw.deadline) } : {}),
+    ...(textValue(raw.destination, 120) ? { destination: textValue(raw.destination, 120) } : {}),
+    ...(isoDateValue(raw.startDate) ? { startDate: isoDateValue(raw.startDate) } : {}),
+    ...(raw.cadence === "daily" || raw.cadence === "weekly" ? { cadence: raw.cadence } : {}),
+  };
+}
+
+function userGoalPatch(raw: Record<string, unknown>): Partial<Goal> {
+  const patch: Partial<Goal> = {};
+  if (raw.kind === "money" || raw.kind === "event") patch.kind = raw.kind;
+  if (Object.prototype.hasOwnProperty.call(raw, "title")) {
+    const title = textValue(raw.title, 120);
+    if (title) patch.title = title;
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, "emoji")) patch.emoji = textValue(raw.emoji, 8) || "🎯";
+  for (const key of ["targetAmount", "savedAmount"] as const) {
+    if (Object.prototype.hasOwnProperty.call(raw, key)) {
+      const n = numberValue(raw[key]);
+      if (n != null) patch[key] = roundMoney(safeNonNegative(n));
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, "deadline")) patch.deadline = isoDateValue(raw.deadline);
+  if (Object.prototype.hasOwnProperty.call(raw, "destination")) patch.destination = textValue(raw.destination, 120);
+  if (Object.prototype.hasOwnProperty.call(raw, "startDate")) patch.startDate = isoDateValue(raw.startDate);
+  if (raw.cadence === "daily" || raw.cadence === "weekly") patch.cadence = raw.cadence;
+  return patch;
+}
+
+function workProfileFromRaw(raw: Record<string, unknown>, index: number, fallbackWage: number): WorkProfile {
+  return {
+    id: textValue(raw.id, 80) || uid(),
+    name: textValue(raw.name, 80) || `Job ${index + 1}`,
+    color: normalizeHexColor(raw.color) || ["#5b8cff", "#34d399", "#f59e0b", "#ff6b9d", "#18e0c8", "#a78bfa"][index % 6],
+    ...(numberValue(raw.wage) != null ? { wage: roundMoney(safeNonNegative(numberValue(raw.wage))) } : { wage: fallbackWage }),
+    sourceLabels: stringArray(raw.sourceLabels, 20),
+    active: boolValue(raw.active) ?? true,
+  };
+}
+
+function investmentPatch(raw: Record<string, unknown>): Partial<InvestmentProfile> {
+  const patch: Partial<InvestmentProfile> = {};
+  for (const key of ["currentWealth", "customPayCutPct", "investPayPct", "investCommissionPct", "annualReturnPct", "years", "monthlyBudget"] as const) {
+    if (Object.prototype.hasOwnProperty.call(raw, key)) {
+      const n = numberValue(raw[key]);
+      if (n != null) patch[key] = roundMoney(safeNonNegative(n)) as never;
+    }
+  }
+  const payRegion = textValue(raw.payRegion, 16) as InvestmentProfile["payRegion"] | undefined;
+  if (payRegion && ["auto", "quebec", "canada", "us", "other"].includes(payRegion)) patch.payRegion = payRegion;
+  if (Array.isArray(raw.payImportLabels)) patch.payImportLabels = stringArray(raw.payImportLabels, 40);
+  if (raw.paySchedule && typeof raw.paySchedule === "object") patch.paySchedule = normalizePaySchedule(raw.paySchedule as InvestmentProfile["paySchedule"]);
+  if (Array.isArray(raw.workProfiles)) {
+    patch.workProfiles = raw.workProfiles
+      .filter((v) => v && typeof v === "object")
+      .map((v, i) => workProfileFromRaw(v as Record<string, unknown>, i, 0));
+  }
+  return patch;
+}
+
+function settingsPatch(s: State, raw: Record<string, unknown>): Partial<State> {
+  const patch: Partial<State> = {};
+  const themeMode = textValue(raw.themeMode, 16) as State["themeMode"] | undefined;
+  if (themeMode && SAFE_THEME_MODES.has(themeMode)) patch.themeMode = themeMode;
+  const accent = textValue(raw.accent, 24) as Accent | undefined;
+  if (accent && (ALL_ACCENTS as readonly string[]).includes(accent) && accentUnlocked(accent, s.tier)) patch.accent = accent;
+  const mapsProvider = textValue(raw.mapsProvider, 16) as MapsProvider | undefined;
+  if (mapsProvider && SAFE_MAPS_PROVIDERS.has(mapsProvider)) patch.mapsProvider = mapsProvider;
+  const sound = boolValue(raw.soundEffectsEnabled);
+  if (sound != null) patch.soundEffectsEnabled = sound;
+  if (Array.isArray(raw.todayCards)) patch.todayCards = sanitizeTodayCards(stringArray(raw.todayCards, ALL_TODAY_CARDS.length));
+  if (Array.isArray(raw.bottomTabs)) patch.bottomTabs = sanitizeBottomTabs(stringArray(raw.bottomTabs, 5));
+  const language = textValue(raw.language, 8) as Lang | undefined;
+  if (language && (LANGS as readonly string[]).includes(language)) patch.language = language;
+  const languageAuto = boolValue(raw.languageAuto);
+  if (languageAuto != null) patch.languageAuto = languageAuto;
+  if (raw.goals && typeof raw.goals === "object") {
+    const goals = sanitizeGoalPatch(raw.goals as Record<string, unknown>);
+    if (Object.keys(goals).length) patch.goals = normalizeGoals({ ...s.goals, ...goals });
+  }
+  if (raw.userProfile && typeof raw.userProfile === "object") patch.userProfile = normalizeUserProfile({ ...s.userProfile, ...(raw.userProfile as Partial<UserProfile>) });
+  if (raw.notifPrefs && typeof raw.notifPrefs === "object") {
+    const p = raw.notifPrefs as Partial<NotifPrefs>;
+    patch.notifPrefs = {
+      ...s.notifPrefs,
+      ...(typeof p.enabled === "boolean" ? { enabled: p.enabled } : {}),
+      ...(typeof p.eventReminders === "boolean" ? { eventReminders: p.eventReminders } : {}),
+      ...(numberValue(p.leadMinutes) != null ? { leadMinutes: Math.max(0, Math.min(1440, Math.round(numberValue(p.leadMinutes)!))) } : {}),
+      ...(typeof p.dailyCheckin === "boolean" ? { dailyCheckin: p.dailyCheckin } : {}),
+      ...(numberValue(p.checkinHour) != null ? { checkinHour: Math.max(0, Math.min(23, Math.round(numberValue(p.checkinHour)!))) } : {}),
+      ...(typeof p.morningSummary === "boolean" ? { morningSummary: p.morningSummary } : {}),
+      ...(numberValue(p.summaryHour) != null ? { summaryHour: Math.max(0, Math.min(23, Math.round(numberValue(p.summaryHour)!))) } : {}),
+      ...(typeof p.predayReminders === "boolean" ? { predayReminders: p.predayReminders } : {}),
+      ...(numberValue(p.predayHour) != null ? { predayHour: Math.max(0, Math.min(23, Math.round(numberValue(p.predayHour)!))) } : {}),
+    };
+  }
+  return patch;
+}
+
+function appSnapshotValue(s: State, domain: PlannerAppDomain, id?: string): unknown {
+  if (domain === "expense") return s.expenses.find((x) => x.id === id);
+  if (domain === "debt") return s.debts.find((x) => x.id === id);
+  if (domain === "goal") return s.userGoals.find((x) => x.id === id);
+  if (domain === "course") {
+    const course = s.courses.find((x) => x.id === id);
+    if (!course) return undefined;
+    return {
+      course,
+      sources: s.courseSources.filter((x) => x.courseId === id),
+      items: s.courseItems.filter((x) => x.courseId === id),
+      events: s.events.filter((x) => x.courseId === id).map((event) => ({ ...event })),
+    };
+  }
+  if (domain === "courseItem") return s.courseItems.find((x) => x.id === id);
+  if (domain === "courseSource") {
+    const source = s.courseSources.find((x) => x.id === id);
+    if (!source) return undefined;
+    return { source, items: s.courseItems.filter((x) => x.sourceId === id) };
+  }
+  if (domain === "investmentProfile" || domain === "workProfile") return s.investmentProfile;
+  return undefined;
+}
+
+function removeAddedSnapshot(s: State, snap: AppChangeSnapshot): State {
+  const id = snap.id;
+  if (!id) return s;
+  if (snap.domain === "expense") return { ...s, expenses: s.expenses.filter((x) => x.id !== id) };
+  if (snap.domain === "debt") return { ...s, debts: s.debts.filter((x) => x.id !== id) };
+  if (snap.domain === "goal") return { ...s, userGoals: s.userGoals.filter((x) => x.id !== id) };
+  if (snap.domain === "course") {
+    return {
+      ...s,
+      courses: s.courses.filter((x) => x.id !== id),
+      courseSources: s.courseSources.filter((x) => x.courseId !== id),
+      courseItems: s.courseItems.filter((x) => x.courseId !== id),
+      events: s.events.map((e) => e.courseId === id ? { ...e, courseId: undefined, courseItemId: undefined, sourceId: undefined, courseComponent: undefined, courseSection: undefined, courseAutoLinkSuppressed: true } : e),
+    };
+  }
+  if (snap.domain === "courseItem") return { ...s, courseItems: s.courseItems.filter((x) => x.id !== id), events: s.events.map((e) => e.courseItemId === id ? { ...e, courseItemId: undefined } : e) };
+  if (snap.domain === "courseSource") return { ...s, courseSources: s.courseSources.filter((x) => x.id !== id), courseItems: s.courseItems.filter((x) => x.sourceId !== id), events: s.events.map((e) => e.sourceId === id ? { ...e, sourceId: undefined, courseItemId: undefined } : e) };
+  if (snap.domain === "workProfile") {
+    return { ...s, investmentProfile: normalizeInvestmentProfile({ ...s.investmentProfile, workProfiles: (s.investmentProfile.workProfiles || []).filter((x) => x.id !== id) }) };
+  }
+  return s;
+}
+
+function restoreSnapshot(s: State, snap: AppChangeSnapshot): State {
+  if (snap.domain === "settings") return { ...s, ...(snap.value as Partial<State>) };
+  if (snap.domain === "investmentProfile" || snap.domain === "workProfile") return { ...s, investmentProfile: normalizeInvestmentProfile(snap.value as InvestmentProfile) };
+  if (snap.domain === "expense" && snap.value) {
+    const value = snap.value as Expense;
+    return { ...s, expenses: s.expenses.some((x) => x.id === value.id) ? s.expenses.map((x) => x.id === value.id ? value : x) : [value, ...s.expenses] };
+  }
+  if (snap.domain === "debt" && snap.value) {
+    const value = snap.value as Debt;
+    return { ...s, debts: s.debts.some((x) => x.id === value.id) ? s.debts.map((x) => x.id === value.id ? value : x) : [value, ...s.debts] };
+  }
+  if (snap.domain === "goal" && snap.value) {
+    const value = snap.value as Goal;
+    return { ...s, userGoals: s.userGoals.some((x) => x.id === value.id) ? s.userGoals.map((x) => x.id === value.id ? value : x) : [value, ...s.userGoals] };
+  }
+  if (snap.domain === "course" && snap.value) {
+    const value = snap.value as { course?: Course; sources?: CourseSource[]; items?: CourseItem[]; events?: SchedEvent[] };
+    if (!value.course) return s;
+    const sourceIds = new Set((value.sources || []).map((x) => x.id));
+    const itemIds = new Set((value.items || []).map((x) => x.id));
+    const eventMap = new Map((value.events || []).map((x) => [x.id, x]));
+    return {
+      ...s,
+      courses: s.courses.some((x) => x.id === value.course!.id) ? s.courses.map((x) => x.id === value.course!.id ? value.course! : x) : [value.course, ...s.courses],
+      courseSources: [...(value.sources || []), ...s.courseSources.filter((x) => !sourceIds.has(x.id))],
+      courseItems: [...(value.items || []), ...s.courseItems.filter((x) => !itemIds.has(x.id))],
+      events: s.events.map((e) => eventMap.get(e.id) || e),
+    };
+  }
+  if (snap.domain === "courseItem" && snap.value) {
+    const value = snap.value as CourseItem;
+    return { ...s, courseItems: s.courseItems.some((x) => x.id === value.id) ? s.courseItems.map((x) => x.id === value.id ? value : x) : [value, ...s.courseItems] };
+  }
+  if (snap.domain === "courseSource" && snap.value) {
+    const value = snap.value as { source?: CourseSource; items?: CourseItem[] };
+    if (!value.source) return s;
+    const itemIds = new Set((value.items || []).map((x) => x.id));
+    return {
+      ...s,
+      courseSources: s.courseSources.some((x) => x.id === value.source!.id) ? s.courseSources.map((x) => x.id === value.source!.id ? value.source! : x) : [value.source, ...s.courseSources],
+      courseItems: [...(value.items || []), ...s.courseItems.filter((x) => !itemIds.has(x.id))],
+    };
+  }
+  return s;
+}
+
+function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppChangeSnapshot[], added: AppChangeSnapshot[], summaries: string[]): State {
+  const raw = payloadFor(change);
+  if (change.domain === "expense") {
+    if (change.op === "add") {
+      const id = uid();
+      const entry = sanitizeExpense({
+        id,
+        title: textValue(raw.title, 120) || (raw.flow === "income" ? "Income" : "Expense"),
+        amount: numberValue(raw.amount) ?? 0,
+        category: String(raw.category || (raw.flow === "income" ? "wage" : "other")) as Expense["category"],
+        date: isoDateValue(raw.date) || dayjs().format("YYYY-MM-DD"),
+        ...(multilineValue(raw.notes, 1000) ? { notes: multilineValue(raw.notes, 1000) } : {}),
+        recurring: String(raw.recurring || "none") as Expense["recurring"],
+        flow: raw.flow === "income" ? "income" : "expense",
+        ...(boolValue(raw.essential) != null ? { essential: boolValue(raw.essential) } : {}),
+      });
+      added.push({ domain: "expense", id, value: entry });
+      summaries.push(`Added ${entry.flow === "income" ? "income" : "expense"}: ${entry.title}`);
+      return { ...s, expenses: [entry, ...s.expenses] };
+    }
+    if ((change.op === "edit" || change.op === "set") && change.id) {
+      const prev = s.expenses.find((x) => x.id === change.id);
+      if (!prev) return s;
+      before.push({ domain: "expense", id: prev.id, value: prev });
+      const patch = Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== undefined));
+      summaries.push(`Updated money entry: ${prev.title}`);
+      return { ...s, expenses: s.expenses.map((x) => x.id === prev.id ? sanitizeExpense({ ...x, ...patch }) : x) };
+    }
+    if (change.op === "delete" && change.id) {
+      const prev = s.expenses.find((x) => x.id === change.id);
+      if (!prev) return s;
+      before.push({ domain: "expense", id: prev.id, value: prev });
+      summaries.push(`Deleted money entry: ${prev.title}`);
+      return { ...s, expenses: s.expenses.filter((x) => x.id !== prev.id) };
+    }
+  }
+  if (change.domain === "debt") {
+    if (change.op === "add") {
+      const id = uid();
+      const now = Date.now();
+      const debt = sanitizeDebt({
+        id,
+        kind: String(raw.kind || "other") as Debt["kind"],
+        name: textValue(raw.name ?? raw.title, 120) || "Debt",
+        balance: numberValue(raw.balance ?? raw.amount) ?? 0,
+        ...(numberValue(raw.apr) != null ? { apr: numberValue(raw.apr) } : {}),
+        ...(numberValue(raw.minPayment) != null ? { minPayment: numberValue(raw.minPayment) } : {}),
+        ...(numberValue(raw.monthlyBudget) != null ? { monthlyBudget: numberValue(raw.monthlyBudget) } : {}),
+        ...(numberValue(raw.dueDay) != null ? { dueDay: Math.max(1, Math.min(31, Math.round(numberValue(raw.dueDay)!))) } : {}),
+        createdAt: now,
+        updatedAt: now,
+      });
+      added.push({ domain: "debt", id, value: debt });
+      summaries.push(`Added debt: ${debt.name}`);
+      return { ...s, debts: [debt, ...s.debts] };
+    }
+    if ((change.op === "edit" || change.op === "set") && change.id) {
+      const prev = s.debts.find((x) => x.id === change.id);
+      if (!prev) return s;
+      before.push({ domain: "debt", id: prev.id, value: prev });
+      summaries.push(`Updated debt: ${prev.name}`);
+      return { ...s, debts: s.debts.map((x) => x.id === prev.id ? sanitizeDebt({ ...x, ...raw, updatedAt: Date.now() }) : x) };
+    }
+    if (change.op === "delete" && change.id) {
+      const prev = s.debts.find((x) => x.id === change.id);
+      if (!prev) return s;
+      before.push({ domain: "debt", id: prev.id, value: prev });
+      summaries.push(`Deleted debt: ${prev.name}`);
+      return { ...s, debts: s.debts.filter((x) => x.id !== prev.id) };
+    }
+  }
+  if (change.domain === "goal") {
+    if (change.op === "add") {
+      const draft = sanitizeUserGoal(raw);
+      if (!draft) return s;
+      const id = uid();
+      const goal = { ...draft, id, createdAt: Date.now() };
+      added.push({ domain: "goal", id, value: goal });
+      summaries.push(`Added goal: ${goal.title}`);
+      return { ...s, userGoals: [goal, ...s.userGoals] };
+    }
+    if ((change.op === "edit" || change.op === "set" || change.op === "contribute") && change.id) {
+      const prev = s.userGoals.find((x) => x.id === change.id);
+      if (!prev) return s;
+      before.push({ domain: "goal", id: prev.id, value: prev });
+      const patch = change.op === "contribute"
+        ? { savedAmount: Math.max(0, (prev.savedAmount || 0) + safeNonNegative(numberValue(raw.amount) ?? 0)) }
+        : userGoalPatch(raw);
+      summaries.push(`Updated goal: ${prev.title}`);
+      return { ...s, userGoals: s.userGoals.map((x) => x.id === prev.id ? { ...x, ...patch } : x) };
+    }
+    if (change.op === "delete" && change.id) {
+      const prev = s.userGoals.find((x) => x.id === change.id);
+      if (!prev) return s;
+      before.push({ domain: "goal", id: prev.id, value: prev });
+      summaries.push(`Deleted goal: ${prev.title}`);
+      return { ...s, userGoals: s.userGoals.filter((x) => x.id !== prev.id) };
+    }
+  }
+  if (change.domain === "course") {
+    if (change.op === "add") {
+      const draft = sanitizeCourseDraft(raw, pickCourseColor(s.courses.length));
+      if (!draft) return s;
+      const id = uid();
+      const now = Date.now();
+      const course = { ...draft, id, createdAt: now, updatedAt: now };
+      added.push({ domain: "course", id, value: course });
+      summaries.push(`Added course: ${course.code || course.name}`);
+      return { ...s, courses: [course, ...s.courses] };
+    }
+    if ((change.op === "edit" || change.op === "set") && change.id) {
+      const prev = s.courses.find((x) => x.id === change.id);
+      if (!prev) return s;
+      const patch = coursePatch(raw);
+      if (!Object.keys(patch).length) return s;
+      before.push({ domain: "course", id: prev.id, value: appSnapshotValue(s, "course", prev.id) });
+      summaries.push(`Updated course: ${prev.code || prev.name}`);
+      return { ...s, courses: s.courses.map((x) => x.id === prev.id ? { ...x, ...patch, updatedAt: Date.now() } : x) };
+    }
+    if (change.op === "delete" && change.id) {
+      const prev = s.courses.find((x) => x.id === change.id);
+      if (!prev) return s;
+      before.push({ domain: "course", id: prev.id, value: appSnapshotValue(s, "course", prev.id) });
+      summaries.push(`Deleted course: ${prev.code || prev.name}`);
+      return removeAddedSnapshot(s, { domain: "course", id: prev.id });
+    }
+  }
+  if (change.domain === "courseItem") {
+    if (change.op === "add") {
+      const ensured = ensureCourseForPayload(s, raw, added, summaries);
+      s = ensured.state;
+      if (!ensured.courseId) return s;
+      const draft = sanitizeCourseItemDraft(ensured.courseId, raw);
+      if (!draft) return s;
+      const id = uid();
+      const item = { ...draft, id, createdAt: Date.now() };
+      added.push({ domain: "courseItem", id, value: item });
+      summaries.push(`Added workspace item: ${item.title}`);
+      return { ...s, courseItems: [item, ...s.courseItems] };
+    }
+    if ((change.op === "edit" || change.op === "set") && change.id) {
+      const prev = s.courseItems.find((x) => x.id === change.id);
+      if (!prev) return s;
+      const patch = courseItemPatch(raw);
+      if (!Object.keys(patch).length) return s;
+      before.push({ domain: "courseItem", id: prev.id, value: prev });
+      summaries.push(`Updated workspace item: ${prev.title}`);
+      return { ...s, courseItems: s.courseItems.map((x) => x.id === prev.id ? { ...x, ...patch } : x) };
+    }
+    if (change.op === "delete" && change.id) {
+      const prev = s.courseItems.find((x) => x.id === change.id);
+      if (!prev) return s;
+      before.push({ domain: "courseItem", id: prev.id, value: prev });
+      summaries.push(`Deleted workspace item: ${prev.title}`);
+      return removeAddedSnapshot(s, { domain: "courseItem", id: prev.id });
+    }
+  }
+  if (change.domain === "courseSource") {
+    if (change.op === "add") {
+      const ensured = ensureCourseForPayload(s, raw, added, summaries);
+      s = ensured.state;
+      if (!ensured.courseId) return s;
+      const draft = sanitizeCourseSourceDraft(ensured.courseId, raw);
+      if (!draft) return s;
+      const id = uid();
+      const source = { ...draft, id, createdAt: Date.now() };
+      added.push({ domain: "courseSource", id, value: source });
+      summaries.push(`Added workspace source: ${source.title}`);
+      return { ...s, courseSources: [source, ...s.courseSources] };
+    }
+    if ((change.op === "edit" || change.op === "set") && change.id) {
+      const prev = s.courseSources.find((x) => x.id === change.id);
+      if (!prev) return s;
+      const patch = sanitizeCourseSourceDraft(prev.courseId, { ...prev, ...raw });
+      if (!patch) return s;
+      before.push({ domain: "courseSource", id: prev.id, value: appSnapshotValue(s, "courseSource", prev.id) });
+      summaries.push(`Updated workspace source: ${prev.title}`);
+      return { ...s, courseSources: s.courseSources.map((x) => x.id === prev.id ? { ...x, ...patch } : x) };
+    }
+    if (change.op === "delete" && change.id) {
+      const prev = s.courseSources.find((x) => x.id === change.id);
+      if (!prev) return s;
+      before.push({ domain: "courseSource", id: prev.id, value: appSnapshotValue(s, "courseSource", prev.id) });
+      summaries.push(`Deleted workspace source: ${prev.title}`);
+      return removeAddedSnapshot(s, { domain: "courseSource", id: prev.id });
+    }
+  }
+  if (change.domain === "investmentProfile") {
+    const patch = investmentPatch(raw);
+    if (!Object.keys(patch).length) return s;
+    before.push({ domain: "investmentProfile", value: s.investmentProfile });
+    summaries.push("Updated money profile");
+    return { ...s, investmentProfile: normalizeInvestmentProfile({ ...s.investmentProfile, ...patch, updatedAt: Date.now() }) };
+  }
+  if (change.domain === "workProfile") {
+    const current = s.investmentProfile.workProfiles || [];
+    before.push({ domain: "investmentProfile", value: s.investmentProfile });
+    if (change.op === "add") {
+      const job = workProfileFromRaw(raw, current.length, s.goals.wage);
+      summaries.push(`Added job profile: ${job.name}`);
+      added.push({ domain: "workProfile", id: job.id, value: job });
+      return { ...s, investmentProfile: normalizeInvestmentProfile({ ...s.investmentProfile, workProfiles: [...current, job], updatedAt: Date.now() }) };
+    }
+    if ((change.op === "edit" || change.op === "set") && change.id) {
+      const prev = current.find((x) => x.id === change.id);
+      if (!prev) return s;
+      const job = { ...prev, ...workProfileFromRaw({ ...prev, ...raw, id: prev.id }, current.indexOf(prev), s.goals.wage) };
+      summaries.push(`Updated job profile: ${prev.name}`);
+      return { ...s, investmentProfile: normalizeInvestmentProfile({ ...s.investmentProfile, workProfiles: current.map((x) => x.id === prev.id ? job : x), updatedAt: Date.now() }) };
+    }
+    if (change.op === "delete" && change.id) {
+      const prev = current.find((x) => x.id === change.id);
+      if (!prev) return s;
+      summaries.push(`Deleted job profile: ${prev.name}`);
+      return { ...s, investmentProfile: normalizeInvestmentProfile({ ...s.investmentProfile, workProfiles: current.filter((x) => x.id !== prev.id), updatedAt: Date.now() }) };
+    }
+  }
+  if (change.domain === "settings") {
+    const patch = settingsPatch(s, raw);
+    if (!Object.keys(patch).length) return s;
+    const beforeValue: Partial<State> = {};
+    for (const key of Object.keys(patch) as (keyof State)[]) (beforeValue as any)[key] = (s as any)[key];
+    before.push({ domain: "settings", value: beforeValue });
+    summaries.push("Updated app settings");
+    return { ...s, ...patch };
+  }
+  return s;
 }
 
 const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "category", "date", "start", "end", "allDay", "reminder", "location", "notes", "cancelled", "priority", "tags", "color", "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates"];
@@ -572,6 +1213,7 @@ export const useStore = create<State>()(
       comments: [],
       links: [],
       history: [],
+      appHistory: [],
       syllabi: {},
       checkIns: [],
       chatMessages: [],
@@ -1218,6 +1860,42 @@ export const useStore = create<State>()(
           }
           return { events, pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events), history: s.history.map((c) => (c.id === id ? { ...c, undone: true } : c)) };
         }),
+      applyAppChanges: (changes, label) => {
+        let created: AppChangeSet | null = null;
+        set((s) => {
+          // Defense-in-depth: non-calendar app mutations are a Pro-only capability.
+          // The server already strips appChanges for non-Pro users; this guards the
+          // store directly so no future/non-server code path can apply them either.
+          if (!TIERS[s.tier]?.limits?.plannerAppEdits) return s;
+          let next = s;
+          const before: AppChangeSnapshot[] = [];
+          const added: AppChangeSnapshot[] = [];
+          const summaries: string[] = [];
+          for (const change of changes) {
+            next = applyPlannerAppChange(next, change, before, added, summaries);
+          }
+          if (!summaries.length) return s;
+          created = {
+            id: uid(),
+            ts: Date.now(),
+            label,
+            summaries: summaries.slice(0, 8),
+            before,
+            added,
+          };
+          return { ...next, appHistory: [created, ...next.appHistory].slice(0, APP_HISTORY_LIMIT) };
+        });
+        return created;
+      },
+      undoAppChangeSet: (id) =>
+        set((s) => {
+          const cs = s.appHistory.find((c) => c.id === id);
+          if (!cs || cs.undone) return s;
+          let next = s;
+          for (const snap of [...cs.added].reverse()) next = removeAddedSnapshot(next, snap);
+          for (const snap of [...cs.before].reverse()) next = restoreSnapshot(next, snap);
+          return { ...next, appHistory: next.appHistory.map((c) => (c.id === id ? { ...c, undone: true } : c)) };
+        }),
       setSyllabus: (course, text) => set((s) => ({ syllabi: { ...s.syllabi, [course.trim().toLowerCase()]: text } })),
       addCheckIn: (date, answers) =>
         set((s) => ({ checkIns: [{ date, ts: Date.now(), answers }, ...s.checkIns.filter((c) => c.date !== date)].slice(0, 60) })),
@@ -1257,6 +1935,7 @@ export const useStore = create<State>()(
           comments: [],
           links: [],
           history: [],
+          appHistory: [],
           syllabi: {},
           checkIns: [],
           chatMessages: [],
@@ -1351,6 +2030,7 @@ export const useStore = create<State>()(
           userGoals: asArray(p.userGoals ?? current.userGoals),
           links,
           history: asArray(p.history ?? current.history),
+          appHistory: asArray<AppChangeSet>(p.appHistory ?? current.appHistory).slice(0, APP_HISTORY_LIMIT),
           courses: asArray(p.courses ?? current.courses),
           courseSources: asArray(p.courseSources ?? current.courseSources),
           courseItems: asArray(p.courseItems ?? current.courseItems),

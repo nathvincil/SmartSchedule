@@ -10,6 +10,7 @@ export interface TierLimits {
   liveTraffic: boolean; // real-time traffic / transit delays & live ETA (Pro)
   accents: boolean; // can change accent theme
   aiEdits: boolean; // Planner can create/edit calendar from chat & check-ins (Plus+)
+  plannerAppEdits: boolean; // Planner can edit non-calendar app domains such as money, workspace, and settings (Pro)
   gamePlan: boolean; // Study planner / game plan (Pro)
   calendarSync: boolean; // two-way device-calendar sync (Plus+)
   cloudSync: boolean; // account backup & cross-device sync (Plus+)
@@ -45,6 +46,7 @@ export const TIERS: Record<Tier, TierInfo> = {
       liveTraffic: false,
       accents: false,
       aiEdits: false,
+      plannerAppEdits: false,
       gamePlan: false,
       calendarSync: false,
       cloudSync: false,
@@ -70,6 +72,7 @@ export const TIERS: Record<Tier, TierInfo> = {
       liveTraffic: true,
       accents: true,
       aiEdits: true,
+      plannerAppEdits: false,
       gamePlan: false,
       calendarSync: true,
       cloudSync: true,
@@ -95,6 +98,7 @@ export const TIERS: Record<Tier, TierInfo> = {
       liveTraffic: true,
       accents: true,
       aiEdits: true,
+      plannerAppEdits: true,
       gamePlan: true,
       calendarSync: true,
       cloudSync: true,

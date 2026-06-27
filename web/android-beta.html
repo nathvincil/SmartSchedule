@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Android beta signup — Fasti</title>
+<meta name="description" content="Join the Fasti Android beta. Sign up with your Google Play email to receive beta access and one free month of Pro after launch." />
+<meta name="robots" content="index, follow" />
+<link rel="canonical" href="https://getfasti.com/android-beta.html" />
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<link rel="stylesheet" href="/styles.css?v=20260626-beta" />
+</head>
+<body class="beta-page">
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="/" aria-label="Fasti home"><img src="/favicon.svg" alt="" width="32" height="32" /> Fasti</a>
+    <button class="menu-toggle" type="button" aria-label="Open menu" aria-controls="primary-nav" aria-expanded="false">
+      <span></span><span></span><span></span>
+    </button>
+    <nav class="nav-links" id="primary-nav" aria-label="Primary">
+      <a href="/#features">Features</a>
+      <a href="/#pricing">Pricing</a>
+      <a href="/creators.html">Creators</a>
+      <a href="/support.html">Support</a>
+      <a class="nav-cta" href="/android-beta.html">Android beta</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="beta-main">
+  <section class="wrap beta-shell">
+    <div class="beta-copy">
+      <p class="kicker">Google Play beta · 12 tester track</p>
+      <h1>Join the Android beta</h1>
+      <p class="sub">Use the same Google Play email you will use in Fasti. When the Play Store track opens, your account keeps its progress and gets 30 days of Pro automatically after sign-in.</p>
+      <div class="beta-visual" aria-hidden="true">
+        <div class="phone phone-sm">
+          <img class="phone-screen" src="/screenshots/landing/today-dashboard.png" alt="" width="660" height="1434" />
+        </div>
+        <div class="beta-status-pill">
+          <strong>30 days Pro</strong>
+          <span>matched to your beta email</span>
+        </div>
+      </div>
+    </div>
+
+    <form class="beta-form" id="android-beta-form">
+      <div class="beta-form-head">
+        <h2>Tester details</h2>
+        <p id="beta-count-hint">Spots are tracked automatically for the Play Console tester requirement.</p>
+      </div>
+
+      <label>
+        <span>Name</span>
+        <input name="name" autocomplete="name" required maxlength="120" />
+      </label>
+      <label>
+        <span>Contact email</span>
+        <input name="email" type="email" autocomplete="email" required maxlength="240" />
+      </label>
+      <label>
+        <span>Google Play email</span>
+        <input name="playEmail" type="email" autocomplete="email" required maxlength="240" />
+      </label>
+
+      <div class="beta-grid">
+        <label>
+          <span>Country / region</span>
+          <input name="country" autocomplete="country-name" maxlength="80" />
+        </label>
+        <label>
+          <span>Android version</span>
+          <input name="androidVersion" inputmode="decimal" maxlength="80" placeholder="14, 15..." />
+        </label>
+      </div>
+
+      <label>
+        <span>Device</span>
+        <input name="device" maxlength="120" placeholder="Pixel, Samsung, OnePlus..." />
+      </label>
+
+      <label>
+        <span>Tester profile</span>
+        <select name="testerType">
+          <option value="student">Student</option>
+          <option value="student-worker">Student with a job</option>
+          <option value="worker">Working professional</option>
+          <option value="parent">Parent / family planner</option>
+          <option value="other">Other</option>
+        </select>
+      </label>
+
+      <label>
+        <span>Anything I should know?</span>
+        <textarea name="notes" rows="3" maxlength="1000" placeholder="Schedule source, school/work setup, device quirks..."></textarea>
+      </label>
+
+      <label class="beta-check">
+        <input name="consent" type="checkbox" required />
+        <span>I agree to receive the Android beta link and understand the Pro month is tied to the email I use to sign in.</span>
+      </label>
+
+      <button class="btn btn-primary" type="submit" id="android-beta-submit">Sign up for beta</button>
+      <p class="beta-result" id="android-beta-result" role="status" aria-live="polite"></p>
+    </form>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap foot-bottom">
+    <span>© <span id="yr"></span> Fasti</span>
+    <span><a href="/privacy.html">Privacy</a> · <a href="/terms.html">Terms</a> · <a href="mailto:support@getfasti.com">support@getfasti.com</a></span>
+  </div>
+</footer>
+
+<script src="/app.js?v=20260607" defer></script>
+<script src="/android-beta.js?v=20260626" defer></script>
+</body>
+</html>

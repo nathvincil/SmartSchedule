@@ -254,12 +254,16 @@ export default function App() {
           return ent;
         };
         if (auth?.currentUser?.uid) await syncRevenueCatIdentity(auth.currentUser.uid);
+        if (auth?.currentUser?.uid) import("./lib/beta").then((m) => m.syncAndroidBetaReward()).catch(() => {});
         await refreshStoreEntitlement(true);
         stopBillingListener = await listenForCustomerInfoUpdates((next) => {
           useStore.getState().applyStoreEntitlement(next);
         });
         stopAuthListener = auth?.onAuthStateChanged((user) => {
-          if (user?.uid) syncRevenueCatIdentity(user.uid).catch(() => {});
+          if (user?.uid) {
+            syncRevenueCatIdentity(user.uid).catch(() => {});
+            import("./lib/beta").then((m) => m.syncAndroidBetaReward()).catch(() => {});
+          }
         }) || null;
         try {
           const { App: CapApp } = await import("@capacitor/app");

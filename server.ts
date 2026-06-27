@@ -2784,6 +2784,127 @@ const CHANGE_SCHEMA = {
   required: ["op"],
 };
 
+const APP_CHANGE_PAYLOAD_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    title: { type: Type.STRING },
+    name: { type: Type.STRING },
+    amount: { type: Type.NUMBER },
+    category: { type: Type.STRING },
+    date: { type: Type.STRING, description: "ISO date YYYY-MM-DD" },
+    start: { type: Type.STRING, description: "24h HH:mm" },
+    end: { type: Type.STRING, description: "24h HH:mm" },
+    notes: { type: Type.STRING },
+    recurring: { type: Type.STRING, description: "none | daily | weekly | biweekly | monthly" },
+    flow: { type: Type.STRING, description: "income | expense" },
+    essential: { type: Type.BOOLEAN },
+    kind: { type: Type.STRING },
+    balance: { type: Type.NUMBER },
+    apr: { type: Type.NUMBER },
+    minPayment: { type: Type.NUMBER },
+    monthlyBudget: { type: Type.NUMBER },
+    dueDay: { type: Type.NUMBER },
+    targetAmount: { type: Type.NUMBER },
+    savedAmount: { type: Type.NUMBER },
+    destination: { type: Type.STRING },
+    deadline: { type: Type.STRING },
+    emoji: { type: Type.STRING },
+    cadence: { type: Type.STRING },
+    code: { type: Type.STRING },
+    courseCode: { type: Type.STRING },
+    courseName: { type: Type.STRING },
+    courseId: { type: Type.STRING },
+    sourceId: { type: Type.STRING },
+    type: { type: Type.STRING },
+    status: { type: Type.STRING },
+    term: { type: Type.STRING },
+    color: { type: Type.STRING },
+    priority: { type: Type.STRING },
+    weeklyStudyHours: { type: Type.NUMBER },
+    instructor: { type: Type.STRING },
+    location: { type: Type.STRING },
+    confidence: { type: Type.NUMBER },
+    fileName: { type: Type.STRING },
+    rawText: { type: Type.STRING },
+    wage: { type: Type.NUMBER },
+    active: { type: Type.BOOLEAN },
+    sourceLabels: { type: Type.ARRAY, items: { type: Type.STRING } },
+    currentWealth: { type: Type.NUMBER },
+    payRegion: { type: Type.STRING },
+    customPayCutPct: { type: Type.NUMBER },
+    payImportLabels: { type: Type.ARRAY, items: { type: Type.STRING } },
+    investPayPct: { type: Type.NUMBER },
+    investCommissionPct: { type: Type.NUMBER },
+    annualReturnPct: { type: Type.NUMBER },
+    years: { type: Type.NUMBER },
+    themeMode: { type: Type.STRING, description: "light | dark | system" },
+    accent: { type: Type.STRING, description: "default | ocean | sunset | forest | rose | mono" },
+    mapsProvider: { type: Type.STRING, description: "auto | apple | google" },
+    soundEffectsEnabled: { type: Type.BOOLEAN },
+    language: { type: Type.STRING, description: "en | es | fr | de | pt" },
+    languageAuto: { type: Type.BOOLEAN },
+    todayCards: { type: Type.ARRAY, items: { type: Type.STRING } },
+    bottomTabs: { type: Type.ARRAY, items: { type: Type.STRING } },
+    goals: {
+      type: Type.OBJECT,
+      properties: {
+        sleepTarget: { type: Type.NUMBER },
+        maxWorkHours: { type: Type.NUMBER },
+        studyTarget: { type: Type.NUMBER },
+        wage: { type: Type.NUMBER },
+        commuteBuffer: { type: Type.NUMBER },
+        commuteMethod: { type: Type.STRING },
+      },
+    },
+    userProfile: {
+      type: Type.OBJECT,
+      properties: {
+        name: { type: Type.STRING },
+        birthday: { type: Type.STRING },
+        region: { type: Type.STRING },
+      },
+    },
+    notifPrefs: {
+      type: Type.OBJECT,
+      properties: {
+        enabled: { type: Type.BOOLEAN },
+        eventReminders: { type: Type.BOOLEAN },
+        leadMinutes: { type: Type.NUMBER },
+        dailyCheckin: { type: Type.BOOLEAN },
+        checkinHour: { type: Type.NUMBER },
+        morningSummary: { type: Type.BOOLEAN },
+        summaryHour: { type: Type.NUMBER },
+        predayReminders: { type: Type.BOOLEAN },
+        predayHour: { type: Type.NUMBER },
+      },
+    },
+    paySchedule: {
+      type: Type.OBJECT,
+      properties: {
+        enabled: { type: Type.BOOLEAN },
+        frequency: { type: Type.STRING },
+        anchorDate: { type: Type.STRING },
+        semiDays: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+        monthlyDay: { type: Type.NUMBER },
+        lagDays: { type: Type.NUMBER },
+      },
+    },
+  },
+};
+
+const APP_CHANGE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    domain: { type: Type.STRING, description: "expense | debt | goal | course | courseItem | courseSource | workProfile | investmentProfile | settings" },
+    op: { type: Type.STRING, description: "add | edit | delete | set | contribute" },
+    id: { type: Type.STRING, description: "existing item id for edit/delete/contribute" },
+    data: APP_CHANGE_PAYLOAD_SCHEMA,
+    patch: APP_CHANGE_PAYLOAD_SCHEMA,
+    reason: { type: Type.STRING },
+  },
+  required: ["domain", "op"],
+};
+
 const PLANNER_SYNC_POLICY = `Calendar sync policy:
 - Events may include origin="device", calendarLinked=true, and deviceDirty flags. origin="device" means the item is a mirror pulled from the user's OS calendar.
 - Treat device-origin events as real busy time when finding free slots, diagnosing load, and avoiding overlaps.
@@ -3875,7 +3996,9 @@ app.post("/api/internal/extract/jobs/:id/run", async (req, res) => {
 // ───────────────────────────────────────── Planner assistant (chat + optional actions)
 app.post("/api/assistant", async (req, res) => {
   try {
-    const { message, context, history, lang, allowEdits } = req.body || {};
+    const { message, context, history, lang, allowEdits, allowAppChanges } = req.body || {};
+    const trustedTier = ((req as any).ssQuota as QuotaChargeMeta | undefined)?.tier || "free";
+    const effectiveAllowAppChanges = !!allowAppChanges && trustedTier === "pro";
     const sys = `You are the Fasti copilot — a sharp, warm, concise schedule strategist. You see the user's upcoming events (each with an "id"), goals, and computed diagnostics.
 ${personaLine(req)}
 Answer in a friendly, confident, plain-spoken way (no markdown headers, keep it short).
@@ -3885,6 +4008,17 @@ ${allowEdits
 - op "add" with an "event"; op "edit" with the target "id" and a "patch" of only the fields that change; op "delete" with "id".
 - Resolve relative dates against today. Avoid clashing with existing events. Keep "reply" a short confirmation of what you changed.`
   : `Do NOT return any changes — answer in words only.`}
+${effectiveAllowAppChanges
+  ? `When the user clearly asks to modify non-calendar app data, return safe app modifications in "appChanges":
+- domain "expense": add/edit/delete income or expenses. Use flow="expense" or flow="income"; categories include food, groceries, coffee, transport, housing, bills, subscription, shopping, entertainment, health, school, fun, other; income categories include wage, tips, bonus, commission, refund, sale, gift, other.
+- domain "debt": add/edit/delete debts (credit_card, line_of_credit, loan, friend, other).
+- domain "goal": add/edit/delete/contribute user goals.
+- domain "course", "courseItem", "courseSource": modify Course Hub / Workspace records. Use existing ids when editing, or courseCode/courseName to attach new items to a course.
+- domain "workProfile" and "investmentProfile": modify job/pay/investment profile fields.
+- domain "settings": only safe preferences: themeMode, accent, mapsProvider, soundEffectsEnabled, language/languageAuto, todayCards, bottomTabs, goals, userProfile, notifPrefs.
+- Keep appChanges minimal and targeted. Use existing ids from USER CONTEXT for edits/deletes. If the user says they spent money, log it as an expense. If they received money, log it as income.`
+  : `Do NOT return appChanges. Non-calendar app modifications (money, workspace, themes, settings, goals, jobs) require a server-verified Pro plan; answer in words only or mention upgrade if the user asked for that action.`}
+Never return actions for subscription, billing, plan tier, purchases, account sign-in/out/deletion, legal terms, privacy policy, support links, data reset, admin access, or anything that changes the user's legal/account relationship. For those, explain briefly that they must use the dedicated Settings/account flow.
 ${APP_EVENT_KIND_POLICY}
 ${FASTI_APP_MODEL_POLICY}
 ${PLANNER_SYNC_POLICY}
@@ -3913,18 +4047,20 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
           properties: {
             reply: { type: Type.STRING },
             changes: { type: Type.ARRAY, items: CHANGE_SCHEMA },
+            appChanges: { type: Type.ARRAY, items: APP_CHANGE_SCHEMA },
           },
           required: ["reply"],
         },
       },
     });
 
-    const data = safeJsonParse(response.text, { reply: "Sorry, I couldn't think that through.", changes: [] });
+    const data = safeJsonParse(response.text, { reply: "Sorry, I couldn't think that through.", changes: [], appChanges: [] });
     if (!allowEdits) data.changes = [];
+    if (!effectiveAllowAppChanges) data.appChanges = [];
     res.json(data);
   } catch (err: any) {
     console.error("[assistant] error:", err?.message || err);
-    res.status(500).json({ reply: "I hit a snag reaching the planning service. Try again in a moment.", actions: [] });
+    res.status(500).json({ reply: "I hit a snag reaching the planning service. Try again in a moment.", changes: [], appChanges: [] });
   }
 });
 

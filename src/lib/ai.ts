@@ -1,4 +1,4 @@
-import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers, CalendarSyncPrefs } from "./types";
+import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers, CalendarSyncPrefs, PlannerAppChange, PlannerAppDomain, PlannerAppOperation } from "./types";
 import { API_BASE, fetchWithTimeout } from "./apiBase";
 import { getNativeBackgroundUpload, NATIVE_UPLOAD_PREFIX } from "./backgroundUpload";
 import { compressImageForUpload } from "./imageCompress";
@@ -64,6 +64,34 @@ export function toEventChange(c: any): EventChange | null {
 
 function mapChanges(raw: any[]): EventChange[] {
   return (raw || []).map(toEventChange).filter(Boolean) as EventChange[];
+}
+
+const APP_DOMAINS = new Set<PlannerAppDomain>(["expense", "debt", "goal", "course", "courseItem", "courseSource", "workProfile", "investmentProfile", "settings"]);
+const APP_OPS = new Set<PlannerAppOperation>(["add", "edit", "delete", "set", "contribute"]);
+
+function plainObject(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+export function toPlannerAppChange(c: any): PlannerAppChange | null {
+  if (!c || typeof c !== "object") return null;
+  const domain = String(c.domain || "");
+  const op = String(c.op || "");
+  if (!APP_DOMAINS.has(domain as PlannerAppDomain) || !APP_OPS.has(op as PlannerAppOperation)) return null;
+  const data = plainObject(c.data);
+  const patch = plainObject(c.patch);
+  return {
+    domain: domain as PlannerAppDomain,
+    op: op as PlannerAppOperation,
+    ...(typeof c.id === "string" && c.id.trim() ? { id: c.id.trim() } : {}),
+    ...(data ? { data } : {}),
+    ...(patch ? { patch } : {}),
+    ...(typeof c.reason === "string" ? { reason: c.reason } : {}),
+  };
+}
+
+function mapAppChanges(raw: any[]): PlannerAppChange[] {
+  return (raw || []).map(toPlannerAppChange).filter(Boolean) as PlannerAppChange[];
 }
 
 export function plannerEventSummary(e: SchedEvent) {
@@ -532,10 +560,11 @@ export async function askAssistant(
   context: unknown,
   history: { role: string; text: string }[],
   lang = "en",
-  allowEdits = false
-): Promise<{ reply: string; changes: EventChange[] }> {
-  const data = await postJSON<{ reply: string; changes?: any[] }>("/api/assistant", { message, context, history, lang, allowEdits });
-  return { reply: data.reply, changes: mapChanges(data.changes || []) };
+  allowEdits = false,
+  allowAppChanges = false
+): Promise<{ reply: string; changes: EventChange[]; appChanges: PlannerAppChange[] }> {
+  const data = await postJSON<{ reply: string; changes?: any[]; appChanges?: any[] }>("/api/assistant", { message, context, history, lang, allowEdits, allowAppChanges });
+  return { reply: data.reply, changes: mapChanges(data.changes || []), appChanges: mapAppChanges(data.appChanges || []) };
 }
 
 export async function generateGamePlan(args: {

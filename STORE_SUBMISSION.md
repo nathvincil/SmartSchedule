@@ -83,6 +83,7 @@ PLAN SMARTER
 • A weekly review that spots overload, missed study, and conflicts
 • Recurring and alternating schedules, reminders, and a focused "today" view
 • A planner you can just talk to: "Am I overbooked?" "Make a study plan for my midterm."
+• Pro planner edits can help update expenses, goals, courses, workspace details, themes, and safe app preferences
 
 WORK & MONEY
 • Track shifts, wages, commission, and expenses
@@ -98,21 +99,40 @@ Subscriptions auto-renew unless cancelled at least 24h before the period ends; m
 ```
 ### What's New (version 1.0)
 ```
-Welcome to Fasti! Snap your schedule, let Fasti organize your week, and keep classes, work, study, and money in one place. We'd love your feedback.
+The planner is now much more capable for Pro users: ask Fasti to help update expenses, goals, courses, workspace details, themes, and safe app preferences. This build also adds safer Pro entitlement checks, protected-account safeguards, and release polish across calendar, money, and course workflows.
 ```
 
 ### App Review notes (paste into "Notes" — this prevents rejections)
 ```
-Fasti turns a screenshot/photo of a class schedule or syllabus into calendar events using AI (Google Cloud Vertex AI via our backend). To test the import feature:
-1. Tap the + (or "Import") → choose "Paste text" and paste:
-   "Calculus II — Monday & Wednesday 10:30-11:45, room MB-2.210. Midterm Friday June 12, 18:00."
-2. Fasti will extract the events; confirm to save them.
+Fasti turns a screenshot, photo, PDF, or pasted timetable/syllabus text into calendar events using AI.
 
-Permissions: Onboarding explains Notifications, Calendar, and Location, then the Continue button presents the native iOS permission prompts. Every permission remains optional and the app is fully usable if declined. Photos/Camera are used only to import a schedule image. Location is used only for maps/commute estimates. Calendar is optional two-way sync. None are required to use the core app.
+How to test core functionality without an account:
+1. Launch the app and continue on the free tier.
+2. Open Import.
+3. Choose Paste text and paste:
+   Calculus II — Monday & Wednesday 10:30-11:45, room MB-2.210. Midterm Friday June 12, 18:00.
+4. Confirm the extracted events and save them.
 
-Account: Sign-in with Apple and Google are OPTIONAL and only used for cloud backup (offered on the first onboarding screen and in Settings). Account deletion is available in-app at Settings → "Delete account & data" — it removes the account (when signed in) and wipes all data; it does not require a website. No login is required to use or test the app.
+Pro planner edits:
+- The planner can propose and apply safe app updates for Pro users, such as adding an expense, creating a course, adding a deadline, updating workspace details, changing themes, or adjusting safe app preferences.
+- The planner cannot change billing, subscriptions, account credentials, legal terms/privacy consent, admin settings, or destructive account/data deletion actions.
+- To test after a sandbox Pro subscription, open Planner and try: "Add a $12 textbook expense for today" or "Create Biology 101 and add a lab report due Friday." Applied planner changes can be undone from the planner chat.
 
-Subscriptions are handled via StoreKit/RevenueCat. Please test with a Sandbox account.
+Permissions:
+- Photos / Camera are only used when the user chooses to import a schedule image.
+- Onboarding explains Notifications, Calendar, and Location, then Continue presents the native iOS permission prompts.
+- Calendar is optional and only used for device-calendar sync.
+- Location is optional and only used for maps / commute estimates.
+- Microphone / speech recognition are optional and only used for voice interaction with the planner.
+
+Account:
+- No login is required to use the core app.
+- Google Sign-In and Sign in with Apple are optional and are only used for account/cloud sync features.
+- Account deletion is available in-app under Settings -> Account sync -> Delete account.
+
+Billing:
+- Subscriptions are handled with StoreKit through RevenueCat.
+- Test with Apple sandbox / TestFlight billing as needed.
 ```
 ### Demo account
 Not required (no login needed to use the app). If asked, note: "No account required."
@@ -136,7 +156,7 @@ Answer **None / No** to everything: Cartoon/Fantasy/Realistic Violence = None; S
 ### Subscription display metadata (per product — set in App Store Connect)
 - **Plus (Monthly)** — Display Name: `Fasti Plus` · Description: `More schedule imports, planner edits, money tools, calendar & cloud sync.`
 - **Plus (Yearly)** — `Fasti Plus (Annual)` · `Everything in Plus, billed yearly — best value.`
-- **Pro (Monthly)** — `Fasti Pro` · `Everything in Plus, plus study game plans, more planner help, and all themes.`
+- **Pro (Monthly)** — `Fasti Pro` · `Everything in Plus, plus app-wide planner edits, study game plans, and all themes.`
 - **Pro (Yearly)** — `Fasti Pro (Annual)` · `Everything in Pro, billed yearly — best value.`
 
 ---

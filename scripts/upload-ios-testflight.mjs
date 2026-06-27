@@ -4,9 +4,15 @@ import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import dotenv from "dotenv";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const ipaPath = path.join(root, "ios", "build", "export", "App.ipa");
+for (const file of [".env", ".env.local", ".env.production", ".env.production.local"]) {
+  const fullPath = path.join(root, file);
+  if (existsSync(fullPath)) dotenv.config({ path: fullPath, override: false });
+}
+
+const ipaPath = process.env.IOS_IPA_PATH || path.join(root, "ios", "build", "export", "App.ipa");
 const apiKey = process.env.APP_STORE_CONNECT_API_KEY || "L6DVJ52H7T";
 const apiIssuer = process.env.APP_STORE_CONNECT_ISSUER_ID || "";
 const p8Path = process.env.APP_STORE_CONNECT_P8_PATH || path.join(root, ".secrets", "app-store-connect", `AuthKey_${apiKey}.p8`);

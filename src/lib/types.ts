@@ -302,6 +302,7 @@ export interface ChatMessage {
   text: string;
   pending?: boolean;
   changeSetId?: string; // preview of changes applied by this message
+  appChangeSetId?: string; // preview of non-calendar app changes applied by this message
   upsell?: "plus" | "pro"; // show an upgrade card for this tier
   upsellAbility?: string; // i18n key of the specific ability the user asked for
 }
@@ -371,6 +372,44 @@ export interface ChangeSet {
   afterByDate: Record<string, SchedEvent[]>;
   before: SchedEvent[]; // snapshots of edited/deleted (for undo)
   addedIds: string[];
+  undone?: boolean;
+}
+
+export type PlannerAppDomain =
+  | "expense"
+  | "debt"
+  | "goal"
+  | "course"
+  | "courseItem"
+  | "courseSource"
+  | "workProfile"
+  | "investmentProfile"
+  | "settings";
+
+export type PlannerAppOperation = "add" | "edit" | "delete" | "set" | "contribute";
+
+export interface PlannerAppChange {
+  domain: PlannerAppDomain;
+  op: PlannerAppOperation;
+  id?: string;
+  data?: Record<string, unknown>;
+  patch?: Record<string, unknown>;
+  reason?: string;
+}
+
+export interface AppChangeSnapshot {
+  domain: PlannerAppDomain;
+  id?: string;
+  value?: unknown;
+}
+
+export interface AppChangeSet {
+  id: string;
+  ts: number;
+  label: string;
+  summaries: string[];
+  before: AppChangeSnapshot[];
+  added: AppChangeSnapshot[];
   undone?: boolean;
 }
 

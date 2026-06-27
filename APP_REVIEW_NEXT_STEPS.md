@@ -1,5 +1,22 @@
 # Fasti App Review Next Steps
 
+## June 2026 build 9 — planner Pro update
+
+This is the next upload after Apple approved build 8.
+
+**Code (ships in build 9):**
+- The planner can now apply safe app updates for Pro users across expenses, debts, goals, courses, course workspace/source items, work profile, investment profile, themes, and safe preferences.
+- App-wide planner edits are Pro-only on both the client and the server. The server strips planner app changes unless the request has a trusted Pro quota/tier.
+- Protected areas remain blocked: billing, subscriptions, account credentials, legal terms/privacy consent, admin settings, and destructive account/data deletion actions.
+- Planner-applied app changes are saved with history and can be undone from the planner chat.
+
+**Metadata to use for this build:**
+- Use the updated `What's New` text and App Review Notes in `STORE_SUBMISSION.md`.
+- Attach uploaded build **1.0 (9)** to the App Store version.
+- Keep the same screenshots unless you want to refresh frame 7 / Planner chat to visually show the stronger Pro planner.
+
+---
+
 ## June 2026 rejection (Submission 2620fedb) — fixes & resubmission
 
 Rejected on 2.3.3, 3.1.2(c), 2.1(a), 5.1.1(iv). All four are resolved.
@@ -19,13 +36,11 @@ Rejected on 2.3.3, 3.1.2(c), 2.1(a), 5.1.1(iv). All four are resolved.
 
 ---
 
-Current status as of 2026-06-17:
+Current status as of 2026-06-26:
 
-- Web deploy is live.
-- iOS release archive succeeded.
-- App Store export succeeded.
-- TestFlight upload succeeded.
-- Delivery UUID: `05001c15-4707-4d07-ad09-0730ee120f99`
+- Build number is bumped to **9** (`CURRENT_PROJECT_VERSION`).
+- Release checks should pass before archive/export/upload.
+- After upload, wait for App Store Connect processing, then attach build **1.0 (9)**.
 
 ## 1. Wait For Build Processing
 
@@ -36,7 +51,7 @@ In App Store Connect:
 3. Wait until the uploaded build finishes processing.
 4. Confirm the build number matches:
    - Version: `1.0`
-   - Build: `3`
+   - Build: `9`
 
 ## 2. Attach The Build
 
@@ -94,6 +109,11 @@ How to test core functionality without an account:
 3. Choose Paste text and paste:
    Calculus II — Monday & Wednesday 10:30-11:45, room MB-2.210. Midterm Friday June 12, 18:00.
 4. Confirm the extracted events and save them.
+
+Pro planner edits:
+- The planner can propose and apply safe app updates for Pro users, such as adding an expense, creating a course, adding a deadline, updating workspace details, changing themes, or adjusting safe app preferences.
+- The planner cannot change billing, subscriptions, account credentials, legal terms/privacy consent, admin settings, or destructive account/data deletion actions.
+- To test after a sandbox Pro subscription, open Planner and try: "Add a $12 textbook expense for today" or "Create Biology 101 and add a lab report due Friday." Applied planner changes can be undone from the planner chat.
 
 Permissions:
 - Photos / Camera are only used when the user chooses to import a schedule image.

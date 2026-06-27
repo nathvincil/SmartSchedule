@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowUp, ClipboardList, GraduationCap, Paperclip, SquarePen, UploadCloud } from "lucide-react";
+import { ArrowUp, Check, ClipboardList, GraduationCap, Paperclip, RotateCcw, SlidersHorizontal, SquarePen, UploadCloud } from "lucide-react";
 import { useStore } from "../lib/store";
 import { computeWeek } from "../lib/diagnostics";
 import { askAssistant, compactPlannerEventContext, generateGamePlan, isQuotaError, plannerSyncContext } from "../lib/ai";
-import type { ChatMessage, EventChange } from "../lib/types";
+import type { AppChangeSet, ChatMessage, EventChange, PlannerAppChange } from "../lib/types";
 import type { BackgroundImportInput } from "../lib/importJob";
 import { Tap, Spinner, spring } from "../components/ui";
 import Paywall from "../components/Paywall";
@@ -32,10 +32,23 @@ export default function AssistantScreen({
   const events = useStore((s) => s.events);
   const expenses = useStore((s) => s.expenses);
   const debts = useStore((s) => s.debts);
+  const userGoals = useStore((s) => s.userGoals);
+  const courses = useStore((s) => s.courses);
+  const courseSources = useStore((s) => s.courseSources);
+  const courseItems = useStore((s) => s.courseItems);
   const goals = useStore((s) => s.goals);
   const investmentProfile = useStore((s) => s.investmentProfile);
+  const userProfile = useStore((s) => s.userProfile);
   const tier = useStore((s) => s.tier);
   const language = useStore((s) => s.language);
+  const languageAuto = useStore((s) => s.languageAuto);
+  const themeMode = useStore((s) => s.themeMode);
+  const accent = useStore((s) => s.accent);
+  const mapsProvider = useStore((s) => s.mapsProvider);
+  const soundEffectsEnabled = useStore((s) => s.soundEffectsEnabled);
+  const todayCards = useStore((s) => s.todayCards);
+  const bottomTabs = useStore((s) => s.bottomTabs);
+  const notifPrefs = useStore((s) => s.notifPrefs);
   const syllabi = useStore((s) => s.syllabi);
   const calendarSync = useStore((s) => s.calendarSync);
   const bumpAiAsks = useStore((s) => s.bumpAiAsks);
@@ -43,6 +56,8 @@ export default function AssistantScreen({
   const syncStoreEntitlement = useStore((s) => s.syncStoreEntitlement);
   const applyChanges = useStore((s) => s.applyChanges);
   const undoChangeSet = useStore((s) => s.undoChangeSet);
+  const applyAppChanges = useStore((s) => s.applyAppChanges);
+  const undoAppChangeSet = useStore((s) => s.undoAppChangeSet);
   const messages = useStore((s) => s.chatMessages);
   const addChatMessages = useStore((s) => s.addChatMessages);
   const updateChatMessage = useStore((s) => s.updateChatMessage);
@@ -78,7 +93,7 @@ export default function AssistantScreen({
   // remember last game plan so "cram in 3 days" etc. refines it
   const lastPlan = useRef<{ courseName?: string; midtermDate?: string; sessions: any[]; csId?: string } | null>(null);
   // a request blocked by tier — auto-fulfilled once the user upgrades
-  const pendingRetry = useRef<{ msg: string; kind: "gameplan" | "edit" } | null>(null);
+  const pendingRetry = useRef<{ msg: string; kind: "gameplan" | "edit" | "app" } | null>(null);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
@@ -168,7 +183,17 @@ export default function AssistantScreen({
   const send = async (text?: string) => {
     const msg = (text ?? input).trim();
     if (!msg || busy) return;
+    if (wantsProtectedAppEdit(msg)) {
+      addChatMessages([
+        { id: rid(), role: "user", text: msg },
+        { id: rid(), role: "assistant", text: t("assist.protected") },
+      ]);
+      setInput("");
+      haptics.warning();
+      return;
+    }
     const { isGamePlan } = computeIntent(msg);
+    const isAppEdit = wantsAppEdit(msg);
     if (plannerImportActive && wantsEdit(msg)) {
       if (liveImportMods >= 2) {
         addChatMessages([
@@ -187,25 +212,27 @@ export default function AssistantScreen({
     let planLimits = limits;
     let planAiLimit = aiLimit;
     let deniedGamePlan = isGamePlan && !planLimits.gamePlan;
+    let deniedAppEdit = !isGamePlan && isAppEdit && !planLimits.plannerAppEdits;
     let deniedEdit = !isGamePlan && wantsEdit(msg) && !planLimits.aiEdits;
-    if (deniedGamePlan || deniedEdit || (planAiLimit >= 0 && freshUsage().aiAsks >= planAiLimit)) {
+    if (deniedGamePlan || deniedAppEdit || deniedEdit || (planAiLimit >= 0 && freshUsage().aiAsks >= planAiLimit)) {
       planTier = await syncStoreEntitlement({ force: true });
       planLimits = TIERS[planTier].limits;
       planAiLimit = planLimits.aiAsksPerMonth;
       deniedGamePlan = isGamePlan && !planLimits.gamePlan;
+      deniedAppEdit = !isGamePlan && isAppEdit && !planLimits.plannerAppEdits;
       deniedEdit = !isGamePlan && wantsEdit(msg) && !planLimits.aiEdits;
     }
-    if (deniedGamePlan || deniedEdit) {
-      const need: "plus" | "pro" = deniedGamePlan ? "pro" : "plus";
-      pendingRetry.current = { msg, kind: deniedGamePlan ? "gameplan" : "edit" };
+    if (deniedGamePlan || deniedAppEdit || deniedEdit) {
+      const need: "plus" | "pro" = deniedGamePlan || deniedAppEdit ? "pro" : "plus";
+      pendingRetry.current = { msg, kind: deniedGamePlan ? "gameplan" : deniedAppEdit ? "app" : "edit" };
       haptics.warning();
       addChatMessages([
         { id: rid(), role: "user", text: msg },
         {
           id: rid(), role: "assistant",
-          text: deniedGamePlan ? t("assist.denyPro") : t("assist.denyPlus"),
+          text: deniedGamePlan ? t("assist.denyPro") : deniedAppEdit ? t("assist.denyAppPro") : t("assist.denyPlus"),
           upsell: need,
-          upsellAbility: deniedGamePlan ? "assist.ability.gamePlan" : "assist.ability.aiEdits",
+          upsellAbility: deniedGamePlan ? "assist.ability.gamePlan" : deniedAppEdit ? "assist.ability.appEdits" : "assist.ability.aiEdits",
         },
       ]);
       setInput("");
@@ -262,19 +289,74 @@ export default function AssistantScreen({
           payProfile: investmentProfile,
           events: compactPlannerEventContext(events, { today: todayISO(), max: 100 }),
           expenses: expenses.slice(0, 80),
+          debts: debts.slice(0, 40),
+          userGoals: userGoals.slice(0, 40),
+          workspace: {
+            courses: courses.slice(0, 40).map((course) => ({
+              id: course.id,
+              code: course.code,
+              name: course.name,
+              term: course.term,
+              color: course.color,
+              priority: course.priority,
+              weeklyStudyHours: course.weeklyStudyHours,
+              instructor: course.instructor || "",
+              location: course.location || "",
+            })),
+            courseItems: courseItems.slice(0, 140).map((item) => ({
+              id: item.id,
+              courseId: item.courseId,
+              sourceId: item.sourceId || "",
+              type: item.type,
+              title: item.title,
+              date: item.date || "",
+              start: item.start || "",
+              end: item.end || "",
+              recurrence: item.recurrence || "none",
+              status: item.status,
+              notes: item.notes || "",
+            })),
+            courseSources: courseSources.slice(0, 40).map((source) => ({
+              id: source.id,
+              courseId: source.courseId,
+              type: source.type,
+              title: source.title,
+              fileName: source.fileName || "",
+              rawTextPreview: (source.rawText || "").slice(0, 500),
+            })),
+          },
+          appPreferences: {
+            userProfile,
+            themeMode,
+            accent,
+            language,
+            languageAuto,
+            mapsProvider,
+            soundEffectsEnabled,
+            todayCards,
+            bottomTabs,
+            notifPrefs,
+          },
           plannerState: {
             activeImports: importJobs
               .filter((job) => job.status === "uploading")
               .slice(0, 4)
               .map((job) => ({ id: job.id, label: job.label, category: job.category, createdAt: job.createdAt })),
-            capabilities: { tier: requestTier, allowEdits: !!requestLimits.aiEdits, gamePlan: !!requestLimits.gamePlan },
+            capabilities: {
+              tier: requestTier,
+              allowEdits: !!requestLimits.aiEdits,
+              gamePlan: !!requestLimits.gamePlan,
+              appEdits: !!requestLimits.plannerAppEdits,
+              safeAppDomains: ["expense", "debt", "goal", "course", "courseItem", "courseSource", "workProfile", "investmentProfile", "settings"],
+              forbiddenDomains: ["billing", "subscription", "tier", "account", "legal", "terms", "privacy", "deleteAccount", "resetData"],
+            },
             contextWindow: "nearest active schedule items around today, not oldest saved history",
           },
           ...plannerSyncContext(events, calendarSync),
         };
-        const res = await askAssistant(msg, context, history, language, requestLimits.aiEdits);
+        const res = await askAssistant(msg, context, history, language, requestLimits.aiEdits, requestLimits.plannerAppEdits);
         bumpAiAsks();
-        finishWithChanges(pendingId, res.reply, res.changes, t("assist.changeLabel"));
+        finishWithChanges(pendingId, res.reply, res.changes, res.appChanges, t("assist.changeLabel"));
       }
       haptics.success();
     } catch (err) {
@@ -301,7 +383,7 @@ export default function AssistantScreen({
   useEffect(() => {
     const pr = pendingRetry.current;
     if (!pr) return;
-    const ok = pr.kind === "gameplan" ? limits.gamePlan : limits.aiEdits;
+    const ok = pr.kind === "gameplan" ? limits.gamePlan : pr.kind === "app" ? limits.plannerAppEdits : limits.aiEdits;
     if (!ok) return;
     pendingRetry.current = null;
     if (aiLimit >= 0 && freshUsage().aiAsks >= aiLimit) {
@@ -317,13 +399,17 @@ export default function AssistantScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tier]);
 
-  const finishWithChanges = (msgId: string, reply: string, changes: EventChange[], label: string) => {
+  const finishWithChanges = (msgId: string, reply: string, changes: EventChange[], appChanges: PlannerAppChange[] = [], label: string) => {
+    const patch: Partial<ChatMessage> = { pending: false, text: reply };
     if (changes.length > 0) {
       const cs = applyChanges(changes, label);
-      setMsg(msgId, { pending: false, text: reply, changeSetId: cs.id });
-    } else {
-      setMsg(msgId, { pending: false, text: reply });
+      patch.changeSetId = cs.id;
     }
+    if (appChanges.length > 0) {
+      const appCs = applyAppChanges(appChanges, t("assist.appChangeLabel"));
+      if (appCs) patch.appChangeSetId = appCs.id;
+    }
+    setMsg(msgId, patch);
   };
 
   return (
@@ -374,7 +460,7 @@ export default function AssistantScreen({
         ) : (
           <div className="space-y-3 pt-2">
             {messages.map((m) => (
-              <Bubble key={m.id} m={m} onRewind={(id) => undoChangeSet(id)} onUpgrade={(tt) => setPaywall(tt)} />
+              <Bubble key={m.id} m={m} onRewind={(id) => undoChangeSet(id)} onAppRewind={(id) => undoAppChangeSet(id)} onUpgrade={(tt) => setPaywall(tt)} />
             ))}
           </div>
         )}
@@ -433,10 +519,11 @@ export default function AssistantScreen({
   );
 }
 
-function Bubble({ m, onRewind, onUpgrade }: { m: ChatMessage; onRewind: (id: string) => void; onUpgrade: (t: "plus" | "pro") => void }) {
+function Bubble({ m, onRewind, onAppRewind, onUpgrade }: { m: ChatMessage; onRewind: (id: string) => void; onAppRewind: (id: string) => void; onUpgrade: (t: "plus" | "pro") => void }) {
   const t = useT();
   const isUser = m.role === "user";
   const changeSet = useStore((s) => (m.changeSetId ? s.history.find((c) => c.id === m.changeSetId) : undefined));
+  const appChangeSet = useStore((s) => (m.appChangeSetId ? s.appHistory.find((c) => c.id === m.appChangeSetId) : undefined));
   return (
     <motion.div initial={{ opacity: 0, y: 12, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={spring}
       className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
@@ -446,6 +533,7 @@ function Bubble({ m, onRewind, onUpgrade }: { m: ChatMessage; onRewind: (id: str
           {m.pending ? <TypingDots /> : <span style={{ whiteSpace: "pre-wrap" }}>{m.text}</span>}
         </div>
         {changeSet && <SchedulePreview changeSet={changeSet} onRewind={() => onRewind(changeSet.id)} />}
+        {appChangeSet && <AppChangePreview changeSet={appChangeSet} onRewind={() => onAppRewind(appChangeSet.id)} />}
         {m.upsell && (
           <UpsellCard
             tier={m.upsell}
@@ -455,6 +543,45 @@ function Bubble({ m, onRewind, onUpgrade }: { m: ChatMessage; onRewind: (id: str
           />
         )}
       </div>
+    </motion.div>
+  );
+}
+
+function AppChangePreview({ changeSet, onRewind }: { changeSet: AppChangeSet; onRewind: () => void }) {
+  const t = useT();
+  const rewound = changeSet.undone;
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={spring}
+      className="glass rounded-2xl p-3.5 mt-2"
+      style={{ borderColor: rewound ? "var(--card-border)" : "color-mix(in srgb, var(--accent) 35%, transparent)" }}
+    >
+      <div className="flex items-center gap-2 mb-2">
+        <div className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}>
+          <SlidersHorizontal size={14} color={rewound ? "var(--text-dim)" : "var(--accent-soft)"} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-[12px] font-semibold truncate" style={{ color: rewound ? "var(--text-dim)" : "var(--text)" }}>
+            {rewound ? t("preview.rewound") : changeSet.label}
+          </div>
+          <div className="text-[11px] truncate" style={{ color: "var(--text-dim)" }}>
+            {changeSet.summaries.slice(0, 3).join(" · ")}
+          </div>
+        </div>
+      </div>
+      {!rewound ? (
+        <Tap haptic="medium" onClick={() => { haptics.warning(); onRewind(); }}
+          className="w-full mt-2 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-[12.5px] font-semibold"
+          style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
+          <RotateCcw size={14} /> {t("preview.rewind")}
+        </Tap>
+      ) : (
+        <div className="w-full mt-2 flex items-center justify-center gap-1.5 py-2.5 text-[12.5px] font-semibold" style={{ color: "#4ade80" }}>
+          <Check size={14} /> {t("preview.reverted")}
+        </div>
+      )}
     </motion.div>
   );
 }
@@ -474,6 +601,16 @@ const rid = () => Math.random().toString(36).slice(2);
 
 function wantsEdit(msg: string): boolean {
   return /\b(add|schedule|create|move|reschedule|delete|remove|change|book|put|ajoute|déplace|supprime|añade|agrega|mueve|elimina|füge|verschieb|lösche|adiciona|move|remarca)\b/i.test(msg);
+}
+
+function wantsAppEdit(msg: string): boolean {
+  const action = /\b(add|create|make|set|change|update|edit|delete|remove|track|log|record|mark|switch|turn on|turn off|ajoute|crée|change|modifie|supprime|agrega|añade|cambia|elimina)\b/i;
+  if (!action.test(msg)) return false;
+  return /\b(expense|expenses|income|spend|spent|cost|rent|bill|bills|debt|loan|credit card|money goal|saving|savings|paycheck|pay day|payday|pay schedule|pay profile|job profile|wage|course|class workspace|workspace|syllabus|deadline|assignment|exam|quiz|theme|accent|dark mode|light mode|color mode|settings|widget|today card|dock|tab|language|maps|notifications?|sound effects?)\b/i.test(msg);
+}
+
+function wantsProtectedAppEdit(msg: string): boolean {
+  return /\b(cancel|change|update|delete|remove|reset|sign|log|upgrade|downgrade|buy|purchase|subscribe)\b.*\b(subscription|billing|plan|tier|purchase|account|terms|privacy|admin)\b|\b(delete account|reset all data|delete all data|erase all data|wipe all data|privacy policy|terms(?: and conditions)?|sign out|sign in|log out|log in)\b/i.test(msg);
 }
 
 function matchSyllabus(msg: string, syllabi: Record<string, string>): string | undefined {
