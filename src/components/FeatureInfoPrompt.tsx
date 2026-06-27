@@ -10,7 +10,15 @@ import { useT } from "../lib/useT";
 const PROMPT_KEY = "pay-invest-v3";
 const REGIONS: PayRegion[] = ["auto", "quebec", "canada", "us", "other"];
 
-export default function FeatureInfoPrompt({ active = false }: { active?: boolean }) {
+export default function FeatureInfoPrompt({
+  active = false,
+  open: requestedOpen = false,
+  onClose,
+}: {
+  active?: boolean;
+  open?: boolean;
+  onClose?: () => void;
+}) {
   const t = useT();
   const onboarded = useStore((s) => s.onboarded);
   const dismissed = useStore((s) => !!s.featurePrompts?.[PROMPT_KEY]);
@@ -19,21 +27,33 @@ export default function FeatureInfoPrompt({ active = false }: { active?: boolean
   const setGoals = useStore((s) => s.setGoals);
   const setInvestmentProfile = useStore((s) => s.setInvestmentProfile);
   const dismissFeaturePrompt = useStore((s) => s.dismissFeaturePrompt);
-  const [open, setOpen] = useState(false);
   const [wage, setWage] = useState(goals.wage);
   const [payPct, setPayPct] = useState(profile.investPayPct);
   const [commissionPct, setCommissionPct] = useState(profile.investCommissionPct);
   const [payRegion, setPayRegion] = useState<PayRegion>(profile.payRegion || "auto");
   const [payCutPct, setPayCutPct] = useState(profile.customPayCutPct ?? PAY_REGION_CUTS[resolvePayRegion(profile.payRegion)]);
   const [years, setYears] = useState(profile.years);
+  const [autoOpen, setAutoOpen] = useState(false);
+  const sheetOpen = requestedOpen || autoOpen;
 
   useEffect(() => {
-    if (active && onboarded && !dismissed) setOpen(true);
+    setAutoOpen(active && onboarded && !dismissed);
   }, [active, dismissed, onboarded]);
 
+  useEffect(() => {
+    if (!sheetOpen) return;
+    setWage(goals.wage);
+    setPayPct(profile.investPayPct);
+    setCommissionPct(profile.investCommissionPct);
+    setPayRegion(profile.payRegion || "auto");
+    setPayCutPct(profile.customPayCutPct ?? PAY_REGION_CUTS[resolvePayRegion(profile.payRegion)]);
+    setYears(profile.years);
+  }, [goals.wage, profile, sheetOpen]);
+
   const close = () => {
-    dismissFeaturePrompt(PROMPT_KEY);
-    setOpen(false);
+    if (autoOpen) dismissFeaturePrompt(PROMPT_KEY);
+    setAutoOpen(false);
+    onClose?.();
   };
 
   const save = () => {
@@ -44,7 +64,7 @@ export default function FeatureInfoPrompt({ active = false }: { active?: boolean
   };
 
   return (
-    <Sheet open={open} onClose={close} title={t("settings.payProfile")}>
+    <Sheet open={sheetOpen} onClose={close} title={t("settings.payProfile")}>
       <div className="space-y-4 pb-2">
         <div className="flex gap-3">
           <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)" }}>

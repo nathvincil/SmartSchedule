@@ -589,7 +589,6 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                 years={investmentProfile.years}
                 locked={!limits.payForecast}
                 onUpgrade={() => { haptics.warning(); setPaywall(true); }}
-                onSettings={() => onNavigate?.("settings")}
               />
             ) : view === "today" ? (
               isToday ? (
@@ -1067,7 +1066,6 @@ function MoneyView({
   years,
   locked,
   onUpgrade,
-  onSettings,
 }: {
   metrics: ReturnType<typeof computeWeek>;
   projection: ReturnType<typeof projectWealth>;
@@ -1076,7 +1074,6 @@ function MoneyView({
   years: number;
   locked: boolean;
   onUpgrade: () => void;
-  onSettings: () => void;
 }) {
   const t = useT();
   const addExpense = useStore((s) => s.addExpense);
@@ -1091,6 +1088,7 @@ function MoneyView({
   const [expenseEditing, setExpenseEditing] = useState<Expense | null>(null);
   const [moneyFilter, setMoneyFilter] = useState<string>("all"); // all | income | expense | <category>
   const [showAllMoney, setShowAllMoney] = useState(false);
+  const [paySettingsOpen, setPaySettingsOpen] = useState(false);
 
   const openExpense = (flow: "income" | "expense", editing: Expense | null) => {
     setExpenseEditing(editing);
@@ -1119,7 +1117,7 @@ function MoneyView({
   return (
     <>
     <MotionStack className="space-y-4">
-      <FeatureInfoPrompt active />
+      <FeatureInfoPrompt active open={paySettingsOpen} onClose={() => setPaySettingsOpen(false)} />
       {!locked && <MoneyHealthCard health={health} />}
       <div className="glass rounded-3xl p-5 grid grid-cols-3 gap-2">
         {locked ? (
@@ -1246,7 +1244,7 @@ function MoneyView({
       ) : (
         <>
           <InvestmentCard projection={projection} years={years} commission={metrics.estCommission} />
-          <Tap haptic="light" onClick={onSettings} className="w-full py-3 rounded-2xl text-[13px] font-semibold" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
+          <Tap haptic="light" onClick={() => setPaySettingsOpen(true)} className="w-full py-3 rounded-2xl text-[13px] font-semibold" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
             {t("invest.adjust")}
           </Tap>
         </>
