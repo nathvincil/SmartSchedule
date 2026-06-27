@@ -79,6 +79,10 @@ export interface StoreEntitlement {
   // listener fired before RevenueCat finished syncing on resume) rather than a real
   // free account. The store must NOT downgrade a subscriber on a transient read.
   transientEmpty?: boolean;
+  // True when this entitlement comes from a deliberate identity change (sign-out or
+  // account switch). The store applies it AUTHORITATIVELY — bypassing the
+  // false-downgrade guards — so a signed-out account's paid access drops immediately.
+  identityReset?: boolean;
 }
 
 export interface StorePlanPrice {
@@ -531,6 +535,35 @@ export async function syncRevenueCatIdentity(appUserID?: string | null): Promise
     _appUserIdCache = { value: nextId, expiresAt: Date.now() + 5 * 60_000 };
   } catch (e: any) {
     console.warn("[billing] identity sync failed:", e?.message || e);
+  }
+}
+
+/** Industry-standard sign-out: revert RevenueCat to a fresh ANONYMOUS customer so
+ * the signed-out account's entitlements no longer apply on this device. Returns the
+ * now-anonymous customer's entitlement (flagged identityReset) so the store can drop
+ * paid access immediately. Note: purchases the user made WHILE signed in stay on
+ * that account (they reappear on the next sign-in / restore), which is correct. */
+export async function revenueCatLogOut(): Promise<StoreEntitlement> {
+  _appUserIdCache = null;
+  const Purchases = (await rc())?.Purchases;
+  if (!Purchases) return { tier: "free", identityReset: true };
+  try {
+    let info: any = null;
+    try {
+      const res = await withTimeout<{ customerInfo: any }>(Purchases.logOut(), 12000, "logOut");
+      info = res?.customerInfo ?? null;
+    } catch (e: any) {
+      // RevenueCat throws if the customer is already anonymous — that's fine, it
+      // means there's no signed-in identity to clear.
+      if (!String(e?.message || e).toLowerCase().includes("anonymous")) throw e;
+    }
+    _appUserIdCache = null;
+    if (!info) info = await readCustomerInfo(Purchases, true);
+    return { ...storeEntitlementFromCustomerInfo(info), identityReset: true };
+  } catch (e: any) {
+    console.warn("[billing] logout failed:", e?.message || e);
+    // Even on failure, force a local downgrade so sign-out ALWAYS drops paid access.
+    return { tier: "free", identityReset: true };
   }
 }
 

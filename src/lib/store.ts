@@ -1744,6 +1744,17 @@ export const useStore = create<State>()(
           const now = Date.now();
           const promoActive = !!s.promo && now < s.promo.until;
           const existingStoreSub = s.subscription?.source === "store" ? s.subscription : null;
+          // Deliberate sign-out / account switch: drop the prior account's paid access
+          // immediately, bypassing the transient/false-downgrade guards below. A paid
+          // identityReset (the now-anonymous customer actually owns a purchase made on
+          // this device) falls through to the normal paid handling.
+          if (entitlement.identityReset && entitlement.tier === "free") {
+            if (promoActive) {
+              const subscription = s.subscription?.source === "promo" ? s.subscription : null;
+              return { tier: "pro", subscription, ...tierStatePatch("pro", s) };
+            }
+            return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
+          }
           if (entitlement.tier === "free") {
             if (promoActive) {
               const subscription =

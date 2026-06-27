@@ -69,6 +69,20 @@ useStore.getState().applyStoreEntitlement({ tier: "free" });
 assert.equal(useStore.getState().tier, "plus", "free store reads must not clear existing store access");
 assert.equal(useStore.getState().subscription?.source, "store", "the store subscription snapshot is preserved");
 
+// Sign-out / account switch: an identity reset MUST drop paid access immediately,
+// bypassing the false-downgrade guard above.
+useStore.getState().applyStoreEntitlement({ tier: "free", identityReset: true });
+assert.equal(useStore.getState().tier, "free", "signing out (identity reset) must drop the account's paid access");
+assert.equal(useStore.getState().subscription, null, "signing out must clear the local subscription snapshot");
+
+// A transient empty read after sign-out must NOT do anything surprising (still free).
+useStore.getState().applyStoreEntitlement({ tier: "free", transientEmpty: true });
+assert.equal(useStore.getState().tier, "free", "transient empty read after sign-out stays free");
+
+// Anonymous purchase made on the device (paid identity reset) is honored.
+useStore.getState().applyStoreEntitlement({ tier: "pro", productIdentifier: "fasti_pro_monthly", renewsAt: future, willRenew: true, identityReset: true });
+assert.equal(useStore.getState().tier, "pro", "an anonymous customer's own purchase still grants access after reset");
+
 reset();
 useStore.getState().applyStoreEntitlement({
   tier: "plus",

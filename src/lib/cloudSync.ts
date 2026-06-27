@@ -219,6 +219,17 @@ export async function signOutCloud() {
     }
   }
   await signOut(auth);
+  // Industry standard: revert RevenueCat to a fresh anonymous customer so the
+  // signed-out account's subscription no longer applies on this device, and
+  // authoritatively drop local paid state (Pro features disappear immediately).
+  try {
+    const [{ revenueCatLogOut }, { useStore }] = await Promise.all([import("./billing"), import("./store")]);
+    const ent = await revenueCatLogOut();
+    useStore.getState().applyStoreEntitlement(ent);
+    useStore.getState().reconcileBilling();
+  } catch {
+    /* sign-out must still succeed even if the billing reset hiccups */
+  }
   emitStatus({ active: false, syncing: false, paused: false, userEmail: undefined, message: "Signed out" });
 }
 
@@ -276,6 +287,14 @@ export async function deleteCloudAccount(): Promise<void> {
     }
     clearSyncMeta();
     pausedForConflict = false;
+    // Deleting the account also reverts RevenueCat to anonymous and drops local
+    // paid state, same as a sign-out.
+    try {
+      const [{ revenueCatLogOut }, { useStore }] = await Promise.all([import("./billing"), import("./store")]);
+      const ent = await revenueCatLogOut();
+      useStore.getState().applyStoreEntitlement(ent);
+      useStore.getState().reconcileBilling();
+    } catch { /* deletion must still complete even if the billing reset hiccups */ }
     emitStatus({ active: false, syncing: false, paused: false, userEmail: undefined, message: "Account deleted" });
   } finally {
     for (const uid of deletingUids) accountDeletesInFlight.delete(uid);
