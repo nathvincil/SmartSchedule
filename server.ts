@@ -4047,28 +4047,49 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
     }
     contents.push({ role: "user", parts: [{ text: message }] });
 
-    const response = await generateContentWithTimeout({
-      model: MODEL,
-      contents,
-      config: {
-        systemInstruction: sys,
-        temperature: 0.6,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            reply: { type: Type.STRING },
-            changes: { type: Type.ARRAY, items: CHANGE_SCHEMA },
-            appChanges: { type: Type.ARRAY, items: APP_CHANGE_SCHEMA },
+    // Disable "thinking": for this structured extraction/chat task it adds large,
+    // variable latency that intermittently blew past the request timeout (60s) and
+    // 500'd the planner. With it off, latency is consistent (~5-10s). generateRobust
+    // retries once on a transient slow/failed attempt so a rare blip never 500s.
+    const response = await generateRobust(
+      {
+        contents,
+        config: {
+          systemInstruction: sys,
+          temperature: 0.6,
+          responseMimeType: "application/json",
+          thinkingConfig: { thinkingBudget: 0 },
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              reply: { type: Type.STRING },
+              changes: { type: Type.ARRAY, items: CHANGE_SCHEMA },
+              appChanges: { type: Type.ARRAY, items: APP_CHANGE_SCHEMA },
+            },
+            required: ["reply"],
           },
-          required: ["reply"],
         },
       },
-    });
+      [MODEL],
+      { attempts: 2, timeoutMs: 26_000 },
+    );
 
     const data = safeJsonParse(response.text, { reply: "Sorry, I couldn't think that through.", changes: [], appChanges: [] });
     if (!allowEdits) data.changes = [];
     if (!effectiveAllowAppChanges) data.appChanges = [];
+    // Drop empty/no-op appChanges the model sometimes emits as stray duplicates
+    // (e.g. an "add" with an all-null payload) so the client doesn't flag a phantom
+    // failure next to the real entry.
+    if (Array.isArray(data.appChanges)) {
+      data.appChanges = data.appChanges.filter((c: any) => {
+        if (!c || typeof c !== "object" || !c.domain || !c.op) return false;
+        if (c.op === "add") {
+          const payload = { ...(c.data || {}), ...(c.patch || {}) };
+          return Object.values(payload).some((v) => v !== null && v !== undefined && v !== "");
+        }
+        return true;
+      });
+    }
     res.json(data);
   } catch (err: any) {
     console.error("[assistant] error:", err?.message || err);
