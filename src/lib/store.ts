@@ -1000,8 +1000,19 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
   }
   if (change.domain === "course") {
     if (change.op === "add") {
+      // Dedupe: if a course with the same code/name already exists, update it
+      // instead of creating a duplicate (the model may emit an explicit course
+      // "add" alongside items that auto-create/link the same course).
+      const existingCourse = s.courses.find((c) => courseRefMatches(c, raw));
+      if (existingCourse) {
+        const patch = coursePatch(raw);
+        if (!Object.keys(patch).length) return s;
+        before.push({ domain: "course", id: existingCourse.id, value: appSnapshotValue(s, "course", existingCourse.id) });
+        summaries.push(`Updated course: ${existingCourse.code || existingCourse.name}`);
+        return { ...s, courses: s.courses.map((x) => x.id === existingCourse.id ? { ...x, ...patch, updatedAt: Date.now() } : x) };
+      }
       const draft = sanitizeCourseDraft(raw, pickCourseColor(s.courses.length));
-      if (!draft) return s;
+      if (!draft) { failures.push(describeFailedChange(change)); return s; }
       const id = uid();
       const now = Date.now();
       const course = { ...draft, id, createdAt: now, updatedAt: now };
