@@ -238,7 +238,7 @@ type TrustedRequestContext = {
   webAccess?: boolean;
 };
 function tierHasWebAccess(tier: ServerTier): boolean {
-  return tier === "plus" || tier === "pro";
+  return tier === "pro";
 }
 type FeedbackEntry = {
   id: string;
@@ -791,7 +791,7 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
   if (token) {
     try {
       const verified = await verifyFirebaseIdToken(token);
-      const debugTier = await debugTierForEmail(verified.email);
+      const debugTier = verified.email ? await debugTierForEmail(verified.email) : null;
       const tier = debugTier || verified.tier || await serverEntitlementTierForAppUserId(verified.uid) || await revenueCatTierForAppUserId(verified.uid) || "free";
       return {
         tier,
@@ -799,7 +799,7 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
         source: "firebase",
         email: verified.email,
         debug: debugTier !== null,
-        webAccess: debugTier !== null || tierHasWebAccess(tier),
+        webAccess: tierHasWebAccess(tier),
       };
     } catch (e: any) {
       console.warn("[auth] ignoring untrusted entitlement token:", e?.message || e);
@@ -1102,7 +1102,7 @@ async function firebaseCerts(): Promise<Record<string, string>> {
   return certs;
 }
 
-async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email: string; name: string; tier: ServerTier | null }> {
+async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email?: string; name: string; tier: ServerTier | null }> {
   const certs = await firebaseCerts();
   const ticket = await oauthClient.verifySignedJwtWithCertsAsync(
     idToken,
@@ -1112,12 +1112,12 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; em
   );
   const payload = ticket.getPayload();
   const email = normalizeEmail(payload?.email);
-  if (!payload?.sub || !email) throw new Error("invalid_firebase_token");
+  if (!payload?.sub) throw new Error("invalid_firebase_token");
   if ((payload as any).email_verified === false) throw new Error("firebase_email_not_verified");
   return {
     uid: payload.sub,
-    email,
-    name: cleanPortalText(payload.name || payload.email, 120) || email,
+    email: email || undefined,
+    name: cleanPortalText(payload.name || payload.email, 120) || email || payload.sub,
     tier: tierFromFirebaseClaims(payload),
   };
 }
@@ -1637,6 +1637,7 @@ async function portalAuthFromRequest(req: Request): Promise<PortalAuth> {
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!token) throw new Error("missing_bearer_token");
   const verified = await verifyFirebaseIdToken(token);
+  if (!verified.email) throw new Error("firebase_email_required");
   const isAdminEmail = CEO_EMAILS.has(verified.email);
   if (isAdminEmail) {
     const profile = await ensureCeoPortalRecord(verified.email, verified.name);
@@ -3221,6 +3222,7 @@ app.post("/api/beta/android/status", betaLimit, express.json(), async (req, res)
   if (!token) return res.status(401).json({ ok: false, message: "Sign in to claim the Android beta reward." });
   try {
     const verified = await verifyFirebaseIdToken(token);
+    if (!verified.email) return res.status(401).json({ ok: false, message: "Sign in with an account email to claim the Android beta reward." });
     const signup = await findAndroidBetaSignupByEmail(verified.email);
     if (!signup) return res.json({ ok: true, matched: false, pendingDays: 0, links: betaLinks() });
     const uidHash = hashId(`firebase:${verified.uid}`);
@@ -3479,7 +3481,7 @@ app.post("/api/billing/debug-tier", billingLimit, async (req, res) => {
       source: "firebase",
       authenticated: true,
       debug: true,
-      webAccess: true,
+      webAccess: tierHasWebAccess(tier),
     });
   } catch (err: any) {
     console.error("[billing] debug tier error:", err?.message || err);
@@ -4178,7 +4180,7 @@ RESOLVING WHICH ITEM (edit/delete/contribute): the user names items, not ids ("d
 - domain "courseItem" (assignments/exams/quizzes/labs/readings): set type (one of: deadline|exam|quiz|lecture|lab|officeHours|reading|topic|grading), title, an absolute ISO date, start/end (HH:mm), recurrence (none|daily|weekly|biweekly|monthly), weight ("20%"). status is ONLY one of needsReview|approved|dismissed — there is NO "done"/"complete" status, so never set status to those. Link with an existing courseId from USER CONTEXT, or courseCode/courseName. If you can't tell which course, ask rather than dropping it.
 - To mark an assignment/quiz/exam as DONE or COMPLETE: it's tracked as a calendar deadline, not a workspace status. Find the matching event in USER CONTEXT events and mark it done with a calendar change ({op:"edit", id:<event id>, patch:{done:true}}). If no matching event exists, tell the user it isn't on their calendar yet rather than changing the workspace item.
 - domain "courseSource": a syllabus/file/manual source for a course (title, type), linked like courseItem.
-- domain "settings": only safe preferences: themeMode, accent, mapsProvider, soundEffectsEnabled, language/languageAuto, todayCards, bottomTabs, goals, userProfile, notifPrefs.
+- domain "settings": only safe preferences: themeMode (light|dark|system), accent, mapsProvider, soundEffectsEnabled, language/languageAuto, todayCards, bottomTabs, userProfile, notifPrefs, and "goals" — a nested object for the user's personal targets: { studyTarget (weekly study hours), sleepTarget (nightly hours), maxWorkHours (weekly), wage (hourly $), commuteBuffer (minutes) }. e.g. "study 20h/week, sleep 8" -> settings edit data:{ goals:{ studyTarget:20, sleepTarget:8 } }.
 RULES: If the user pastes a LIST, emit ONE fully-populated appChange per line — transcribe every amount, date and cadence exactly. Keep "reply" a short, HONEST confirmation of what you actually changed (the app verifies and will flag anything that didn't apply); the data goes in appChanges, not just prose.`
   : `Do NOT return appChanges. Non-calendar app modifications (money, workspace, themes, settings, goals, jobs) require a server-verified Pro plan; answer in words only or mention upgrade if the user asked for that action.`}
 Never return actions for the user's Fasti subscription, billing account, plan tier, purchases, account sign-in/out/deletion, legal terms, privacy policy, support links, data reset, admin access, or anything that changes the user's legal/account relationship. For those, explain briefly that they must use the dedicated Settings/account flow.

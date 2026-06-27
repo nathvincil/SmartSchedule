@@ -576,13 +576,15 @@ function stringArray(value: unknown, max = 20): string[] {
 
 function sanitizeGoalPatch(raw: Record<string, unknown>): Partial<Goals> {
   const patch: Partial<Goals> = {};
-  const sleepTarget = numberValue(raw.sleepTarget);
+  // Accept the common synonyms the model emits for these goals (it doesn't always
+  // use the exact internal field names, e.g. "weeklyStudyHours" for studyTarget).
+  const sleepTarget = numberValue(raw.sleepTarget ?? raw.sleepTargetHours ?? raw.sleepHours ?? raw.sleep);
   if (sleepTarget != null) patch.sleepTarget = roundMoney(safeNonNegative(sleepTarget));
-  const maxWorkHours = numberValue(raw.maxWorkHours);
+  const maxWorkHours = numberValue(raw.maxWorkHours ?? raw.workHours ?? raw.weeklyWorkHours ?? raw.workTarget ?? raw.maxWork);
   if (maxWorkHours != null) patch.maxWorkHours = roundMoney(safeNonNegative(maxWorkHours));
-  const studyTarget = numberValue(raw.studyTarget);
+  const studyTarget = numberValue(raw.studyTarget ?? raw.weeklyStudyHours ?? raw.studyHours ?? raw.studyGoal ?? raw.study);
   if (studyTarget != null) patch.studyTarget = roundMoney(safeNonNegative(studyTarget));
-  const wage = numberValue(raw.wage);
+  const wage = numberValue(raw.wage ?? raw.hourlyWage);
   if (wage != null) patch.wage = roundMoney(safeNonNegative(wage));
   const commuteBuffer = numberValue(raw.commuteBuffer);
   if (commuteBuffer != null) patch.commuteBuffer = Math.max(0, Math.min(240, Math.round(commuteBuffer)));
@@ -805,8 +807,11 @@ function settingsPatch(s: State, raw: Record<string, unknown>): Partial<State> {
   if (language && (LANGS as readonly string[]).includes(language)) patch.language = language;
   const languageAuto = boolValue(raw.languageAuto);
   if (languageAuto != null) patch.languageAuto = languageAuto;
-  if (raw.goals && typeof raw.goals === "object") {
-    const goals = sanitizeGoalPatch(raw.goals as Record<string, unknown>);
+  // Accept goal fields whether the model nests them under "goals" or puts them at
+  // the top level (it does both); sanitizeGoalPatch only picks known goal keys.
+  {
+    const goalSrc = { ...raw, ...(raw.goals && typeof raw.goals === "object" ? raw.goals as Record<string, unknown> : {}) };
+    const goals = sanitizeGoalPatch(goalSrc);
     if (Object.keys(goals).length) patch.goals = normalizeGoals({ ...s.goals, ...goals });
   }
   if (raw.userProfile && typeof raw.userProfile === "object") patch.userProfile = normalizeUserProfile({ ...s.userProfile, ...(raw.userProfile as Partial<UserProfile>) });
