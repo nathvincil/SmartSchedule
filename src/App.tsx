@@ -1,16 +1,18 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import { Capacitor } from "@capacitor/core";
+import type { User } from "firebase/auth";
 import dayjs from "dayjs";
 import "dayjs/locale/de";
 import "dayjs/locale/es";
 import "dayjs/locale/fr";
 import "dayjs/locale/pt";
-import { CalendarPlus, CheckCircle2, House, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { CalendarPlus, CheckCircle2, House, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, LogIn, Lock, RefreshCw, ShieldCheck, type LucideIcon } from "lucide-react";
 import { useStore } from "./lib/store";
 import { useT } from "./lib/useT";
 import { haptics } from "./lib/haptics";
 import { PrimaryButton, Sheet, Spinner, Tap, spring } from "./components/ui";
-import type { BottomDockTab, Recurrence, SchedEvent } from "./lib/types";
+import type { BillingInterval, BottomDockTab, Recurrence, SchedEvent } from "./lib/types";
 import { alignImportDateToPeriod, importRecurrenceEnd, type BackgroundImportInput } from "./lib/importJob";
 import { deleteImportPayload, loadImportPayload, saveImportPayload, type ResumableImportInput } from "./lib/importPayloadStore";
 import { TIERS } from "./lib/tiers";
@@ -40,9 +42,15 @@ import { notifPermission, sendImportDoneNotification } from "./lib/notify";
 import { runBackHandler } from "./lib/backButton";
 import { launchGreeting, launchSubtext } from "./lib/launchGreeting";
 import { rememberPartnerReferralFromUrl } from "./lib/referral";
+import { completeRedirectSignIn, signInWithApple, signInWithGoogle, watchCloudUser } from "./lib/cloudSync";
+import { purchaseTier } from "./lib/billing";
+import { fetchWebBillingStatus } from "./lib/webAccess";
 
 export type Tab = "home" | "calendar" | "assistant" | "import" | "settings" | "courses" | "money";
 type ImportRunInput = ({ source: "file"; file: File } | { source: "text"; text: string } | { source: "server"; serverJobId: string }) & Omit<BackgroundImportInput, "source">;
+const MAX_ENTITLEMENT_RETRY_ATTEMPTS = 3;
+const WEB_APP_REQUIRES_PRO = !Capacitor.isNativePlatform();
+const WEB_PRO_RECHECK_MS = 60_000;
 
 const Onboarding = lazy(() => import("./screens/Onboarding"));
 const HomeScreen = lazy(() => import("./screens/HomeScreen"));
@@ -150,6 +158,188 @@ function AppLoading() {
   );
 }
 
+function applyVerifiedWebPro() {
+  useStore.getState().applyStoreEntitlement({
+    tier: "pro",
+    productIdentifier: "server_verified_web_pro",
+    renewsAt: Date.now() + 32 * 86_400_000,
+    willRenew: null,
+  });
+}
+
+function WebProGate({ onVerified }: { onVerified: (uid: string) => void }) {
+  const t = useT();
+  const [user, setUser] = useState<User | null>(null);
+  const [busy, setBusy] = useState<"apple" | "google" | "check" | "checkout" | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [interval, setIntervalChoice] = useState<BillingInterval>("yearly");
+  const [message, setMessage] = useState("");
+
+  const verifyUser = useCallback(async (nextUser: User | null) => {
+    if (!nextUser) {
+      setChecking(false);
+      setMessage(t("webGate.signInFirst"));
+      return false;
+    }
+    setBusy((current) => current || "check");
+    setChecking(true);
+    setMessage("");
+    try {
+      const status = await fetchWebBillingStatus();
+      if (status.pro) {
+        applyVerifiedWebPro();
+        haptics.success();
+        onVerified(nextUser.uid);
+        return true;
+      }
+      setMessage(status.tier === "plus" ? t("webGate.plusBlocked") : t("webGate.notPro"));
+      return false;
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : t("billing.failed"));
+      return false;
+    } finally {
+      setChecking(false);
+      setBusy((current) => current === "check" ? null : current);
+    }
+  }, [onVerified, t]);
+
+  const verify = useCallback(() => verifyUser(user), [user, verifyUser]);
+
+  useEffect(() => watchCloudUser((next) => {
+    setUser(next);
+    if (next) void verifyUser(next);
+    else {
+      setChecking(false);
+      setMessage(t("webGate.signInFirst"));
+    }
+  }), [t, verifyUser]);
+
+  useEffect(() => {
+    let cancelled = false;
+    completeRedirectSignIn()
+      .then((next) => {
+        if (!cancelled && next) void verifyUser(next);
+      })
+      .catch(() => {
+        if (!cancelled) setChecking(false);
+      });
+    return () => { cancelled = true; };
+  }, [verifyUser]);
+
+  const signIn = async (provider: "apple" | "google") => {
+    if (busy) return;
+    setBusy(provider);
+    setMessage("");
+    try {
+      const next = provider === "apple" ? await signInWithApple() : await signInWithGoogle();
+      setUser(next);
+      await verifyUser(next);
+    } catch (err) {
+      if (err instanceof Error && /redirecting/i.test(err.message)) {
+        setMessage(err.message);
+      } else {
+        setMessage(t("onboard.auth.failed"));
+        haptics.error();
+      }
+    } finally {
+      setBusy(null);
+      setChecking(false);
+    }
+  };
+
+  const startCheckout = async () => {
+    if (busy) return;
+    if (!user) {
+      setMessage(t("webGate.signInFirst"));
+      haptics.warning();
+      return;
+    }
+    setBusy("checkout");
+    setMessage("");
+    try {
+      const res = await purchaseTier("pro", interval);
+      if (res.pendingWeb) {
+        setMessage(t("billing.webPending"));
+      } else if (res.tier === "pro") {
+        applyVerifiedWebPro();
+        haptics.success();
+        onVerified(user.uid);
+      } else if (!res.cancelled) {
+        setMessage(res.error || t("billing.failed"));
+        haptics.error();
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="relative min-h-dvh overflow-hidden px-5 py-8 flex items-center justify-center">
+      <div className="aurora" />
+      <div className="app-texture" aria-hidden="true" />
+      <div className="relative z-10 w-full max-w-[440px]">
+        <div className="flex flex-col items-center text-center mb-7">
+          <div className="w-16 h-16 rounded-[22px] flex items-center justify-center mb-4" style={{ background: "var(--grad)", boxShadow: "0 18px 46px -24px var(--accent)" }}>
+            <ShieldCheck size={28} color="#fff" />
+          </div>
+          <div className="text-[12px] uppercase tracking-[0.18em] font-bold mb-2" style={{ color: "var(--accent-soft)" }}>{t("webGate.kicker")}</div>
+          <h1 className="text-[31px] leading-tight font-bold">{t("webGate.title")}</h1>
+          <p className="text-[14px] leading-relaxed mt-3" style={{ color: "var(--text-dim)" }}>{t("webGate.body")}</p>
+        </div>
+
+        <div className="glass rounded-[28px] p-4 space-y-3">
+          <div className="flex items-center gap-3 rounded-2xl p-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+            <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}>
+              <Lock size={17} color="var(--accent-soft)" />
+            </div>
+            <div className="min-w-0 text-left">
+              <div className="text-[13.5px] font-semibold truncate">{user?.email || t("sync.signedOut")}</div>
+              <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{checking ? t("webGate.checking") : t("webGate.proOnly")}</div>
+            </div>
+          </div>
+
+          {!user && (
+            <div className="space-y-2">
+              <PrimaryButton loading={busy === "apple"} disabled={!!busy} onClick={() => void signIn("apple")}>
+                <span className="inline-flex items-center gap-2"><LogIn size={16} /> {t("sync.signInApple")}</span>
+              </PrimaryButton>
+              <Tap haptic="medium" disabled={!!busy} onClick={() => void signIn("google")}
+                className="w-full py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-2"
+                style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)", opacity: busy ? 0.55 : 1 }}>
+                <LogIn size={16} /> {t("sync.signInGoogle")}
+              </Tap>
+            </div>
+          )}
+
+          {user && (
+            <>
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl" style={{ background: "var(--fill)" }}>
+                {(["yearly", "monthly"] as const).map((iv) => (
+                  <Tap key={iv} haptic="selection" onClick={() => setIntervalChoice(iv)}
+                    className="py-2.5 rounded-xl text-[13px] font-semibold text-center"
+                    style={{ background: interval === iv ? "var(--grad)" : "transparent", color: interval === iv ? "#fff" : "var(--text-dim)" }}>
+                    {t(`billing.${iv}`)}
+                  </Tap>
+                ))}
+              </div>
+              <PrimaryButton loading={busy === "checkout"} disabled={!!busy} onClick={() => void startCheckout()}>
+                <span className="inline-flex items-center gap-2"><ShieldCheck size={16} /> {t("webGate.subscribePro")}</span>
+              </PrimaryButton>
+              <Tap haptic="light" disabled={!!busy} onClick={() => void verify()}
+                className="w-full py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-2"
+                style={{ color: "var(--accent-soft)", opacity: busy ? 0.55 : 1 }}>
+                <RefreshCw size={15} className={busy === "check" ? "animate-spin" : ""} /> {t("webGate.checkAgain")}
+              </Tap>
+            </>
+          )}
+
+          {message && <div className="text-[12px] leading-relaxed text-center" style={{ color: "var(--accent-soft)" }}>{message}</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const onboarded = useStore((s) => s.onboarded);
   const reconcileBilling = useStore((s) => s.reconcileBilling);
@@ -180,6 +370,7 @@ export default function App() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
+  const [webProUserId, setWebProUserId] = useState<string | null>(null);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const runningImportIds = useRef<Set<string>>(new Set());
@@ -189,6 +380,39 @@ export default function App() {
   const backgroundedAtRef = useRef<number | null>(null);
   useThemeController();
   useLocaleController();
+
+  useEffect(() => {
+    if (!WEB_APP_REQUIRES_PRO) return;
+    return watchCloudUser((user) => {
+      setWebProUserId((verifiedUid) => (!user || (verifiedUid && verifiedUid !== user.uid) ? null : verifiedUid));
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!WEB_APP_REQUIRES_PRO || !webProUserId) return;
+    let disposed = false;
+    const verify = async () => {
+      try {
+        const status = await fetchWebBillingStatus();
+        if (disposed) return;
+        if (status.pro) {
+          applyVerifiedWebPro();
+        } else {
+          setWebProUserId(null);
+        }
+      } catch {
+        /* network hiccups should not kick out an already verified Pro session */
+      }
+    };
+    const timer = window.setInterval(verify, WEB_PRO_RECHECK_MS);
+    const onVisible = () => { if (document.visibilityState === "visible") void verify(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [webProUserId]);
 
   useEffect(() => {
     if (useStore.persist.hasHydrated()) {
@@ -475,6 +699,7 @@ export default function App() {
     };
     void (async () => {
       let terminal = false;
+      let retryAfterEntitlementRefresh = false;
       try {
         const startOrResumeJob = async (): Promise<ExtractJob> => {
           throwIfCancelled();
@@ -570,19 +795,31 @@ export default function App() {
         if (isImportCancelledError(err) || isCancelled()) return;
         const source = importSourceForMessage(input, jobSnapshot()?.source);
         const uploadQuotaReached = isQuotaError(err, "uploads") || (err instanceof Error && err.message === "quota_exceeded");
+        if (uploadQuotaReached) {
+          const freshTier = await useStore.getState().syncStoreEntitlement({ force: true });
+          const freshLimits = TIERS[freshTier].limits;
+          const paidTierStillHasLocalRoom = freshTier !== "free" && (freshLimits.uploadsPerMonth < 0 || useStore.getState().freshUsage().uploads < freshLimits.uploadsPerMonth);
+          if (paidTierStillHasLocalRoom && (jobSnapshot()?.attempts || 0) < MAX_ENTITLEMENT_RETRY_ATTEMPTS) {
+            terminal = false;
+            retryAfterEntitlementRefresh = true;
+            updateImportJob(id, { status: "uploading", messageKey: undefined });
+            return;
+          }
+          if (freshTier === "free") setPaywallOpen(true);
+        }
         updateImportJob(id, {
           status: "error",
           messageKey: importErrorMessageKey(err, source),
         });
-        if (uploadQuotaReached) {
-          const freshTier = await useStore.getState().syncStoreEntitlement({ force: true });
-          if (freshTier !== "pro") setPaywallOpen(true);
-        }
         void notifyDone(false);
         haptics.error();
       } finally {
         runningImportIds.current.delete(id);
-        if (terminal || isCancelled()) void deleteImportPayload(id).catch(() => {});
+        if (retryAfterEntitlementRefresh && !isCancelled()) {
+          window.setTimeout(() => runBackgroundImport(id, input), 350);
+        } else if (terminal || isCancelled()) {
+          void deleteImportPayload(id).catch(() => {});
+        }
       }
     })();
   }, [bumpUploads, updateImportJob]);
@@ -703,6 +940,8 @@ export default function App() {
       <main className="relative z-10 h-full" style={{ minHeight: "100dvh" }}>
         {!storeHydrated ? (
           <AppLoading />
+        ) : WEB_APP_REQUIRES_PRO && !webProUserId ? (
+          <WebProGate onVerified={setWebProUserId} />
         ) : !onboarded ? (
           <ErrorBoundary label="onboarding">
             <Suspense fallback={<AppLoading />}>

@@ -2,6 +2,7 @@ import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggest
 import { API_BASE, fetchWithTimeout } from "./apiBase";
 import { getNativeBackgroundUpload, NATIVE_UPLOAD_PREFIX } from "./backgroundUpload";
 import { compressImageForUpload } from "./imageCompress";
+import { mergePlannerAppChangesFromText } from "./plannerAppRepair";
 
 const VALID_CATS = new Set<Category>(["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"]);
 
@@ -564,7 +565,13 @@ export async function askAssistant(
   allowAppChanges = false
 ): Promise<{ reply: string; changes: EventChange[]; appChanges: PlannerAppChange[] }> {
   const data = await postJSON<{ reply: string; changes?: any[]; appChanges?: any[] }>("/api/assistant", { message, context, history, lang, allowEdits, allowAppChanges });
-  return { reply: data.reply, changes: mapChanges(data.changes || []), appChanges: mapAppChanges(data.appChanges || []) };
+  const mappedAppChanges = mapAppChanges(data.appChanges || []);
+  const contextToday = typeof (context as { today?: unknown } | null)?.today === "string" ? String((context as { today: string }).today) : undefined;
+  return {
+    reply: data.reply,
+    changes: mapChanges(data.changes || []),
+    appChanges: allowAppChanges ? mergePlannerAppChangesFromText(message, mappedAppChanges, contextToday) : mappedAppChanges,
+  };
 }
 
 export async function generateGamePlan(args: {

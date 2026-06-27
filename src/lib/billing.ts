@@ -34,10 +34,32 @@ const debugBilling = env.VITE_DEBUG_BILLING === "true";
 
 export type BillingMode = "revenuecat" | "square" | "simulated";
 
+function isLocalWebHost(): boolean {
+  try {
+    const host = typeof window !== "undefined" ? window.location.hostname.trim().toLowerCase().replace(/^\[|\]$/g, "") : "";
+    if (!host) return true;
+    if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+    if (host === "127.0.0.1" || host === "::1" || host === "0.0.0.0") return true;
+    if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    const private172 = host.match(/^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+    return !!private172 && Number(private172[1]) >= 16 && Number(private172[1]) <= 31;
+  } catch {
+    return false;
+  }
+}
+
 export function billingMode(): BillingMode {
   if (rcEnabled) return "revenuecat";
-  if (!native && env.VITE_WEB_BILLING === "square") return "square";
-  return "simulated";
+  if (!native) {
+    // Never let deployed web builds mint local subscriptions. Web access is
+    // server-verified and paid through the real checkout path; simulation is
+    // only for localhost/dev previews.
+    if (env.VITE_WEB_BILLING === "simulated" && (isDevBuild || isLocalWebHost())) return "simulated";
+    return "square";
+  }
+  // Native release builds fail closed if RevenueCat is misconfigured.
+  return isDevBuild ? "simulated" : "revenuecat";
 }
 
 export interface PurchaseResult {
@@ -703,6 +725,20 @@ export async function getBillingDiagnostics(): Promise<BillingDiagnostics> {
   }
 }
 
+async function webCheckoutHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const appKey = (env as any).VITE_APP_API_KEY || "";
+  if (appKey) headers["X-SS-Key"] = appKey;
+  try {
+    const { auth } = await import("./firebase");
+    const token = await auth?.currentUser?.getIdToken?.(false);
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch {
+    /* checkout can still fail cleanly server-side */
+  }
+  return headers;
+}
+
 /** Buy a tier. Returns the resolved entitlement (mobile) or a web-pending flag. */
 export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterval): Promise<PurchaseResult> {
   const mode = billingMode();
@@ -759,16 +795,13 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
   if (mode === "square") {
     try {
       const base = API_BASE;
-      const appKey = (env as any).VITE_APP_API_KEY || "";
       const ctrl = new AbortController();
       const to = setTimeout(() => ctrl.abort(), 20000); // never let checkout hang
       let res: Response;
       try {
         res = await fetch(`${base}/api/billing/checkout`, {
           method: "POST",
-          headers: appKey
-            ? { "Content-Type": "application/json", "X-SS-Key": appKey }
-            : { "Content-Type": "application/json" },
+          headers: await webCheckoutHeaders(),
           body: JSON.stringify({ tier, interval }),
           signal: ctrl.signal,
         });
@@ -780,7 +813,7 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
         window.open(data.url, "_blank");
         return { tier: null, pendingWeb: true };
       }
-      return { tier: null, error: data.error || "Checkout failed" };
+      return { tier: null, error: data.message || data.error || "Checkout failed" };
     } catch (e: any) {
       return { tier: null, error: e?.message || "Checkout failed" };
     }

@@ -21,6 +21,8 @@ import { Storage } from "@google-cloud/storage";
 import { CloudTasksClient } from "@google-cloud/tasks";
 import { OAuth2Client } from "google-auth-library";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { mergePlannerAppChangesFromText } from "./src/lib/plannerAppRepair";
+import type { PlannerAppChange } from "./src/lib/types";
 
 const PORT = Number(process.env.PORT || 8787);
 const PROJECT = process.env.GOOGLE_CLOUD_PROJECT || "ai-studio-applet-webapp-b5618";
@@ -3380,12 +3382,35 @@ app.post("/api/billing/revenuecat/webhook", billingLimit, async (req, res) => {
   }
 });
 
+app.get("/api/billing/status", billingLimit, async (req, res) => {
+  try {
+    const trusted = await trustedRequestContext(req);
+    res.set("Cache-Control", "no-store");
+    res.json({
+      ok: true,
+      tier: trusted.tier,
+      pro: trusted.tier === "pro",
+      source: trusted.source,
+      authenticated: trusted.source === "firebase",
+    });
+  } catch (err: any) {
+    console.error("[billing] status error:", err?.message || err);
+    res.status(503).json({ error: "billing_status_unavailable" });
+  }
+});
+
 app.post("/api/billing/checkout", billingLimit, async (req, res) => {
   try {
     if (!squareWebBillingEnabled()) return res.status(404).json({ error: "web_billing_disabled" });
     const tier = req.body?.tier === "pro" ? "pro" : req.body?.tier === "plus" ? "plus" : null;
     const interval = req.body?.interval === "yearly" ? "yearly" : req.body?.interval === "monthly" ? "monthly" : null;
     if (!tier || !interval) return res.status(400).json({ error: "Choose a valid Fasti plan" });
+    if (tier !== "pro") return res.status(400).json({ error: "web_requires_pro", message: "The web app requires Fasti Pro" });
+
+    const trusted = await trustedRequestContext(req);
+    if (trusted.source !== "firebase") {
+      return res.status(401).json({ error: "sign_in_required", message: "Sign in before starting web checkout" });
+    }
 
     const planId = process.env[`SQUARE_PLAN_${tier.toUpperCase()}_${interval.toUpperCase()}`];
     const client = await squareClient();
@@ -4071,7 +4096,10 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
       { attempts: 2, timeoutMs: 40_000 },
     );
 
-    const data = safeJsonParse(response.text, { reply: "Sorry, I couldn't think that through.", changes: [], appChanges: [] });
+    const data = safeJsonParse<{ reply: string; changes: any[]; appChanges: PlannerAppChange[] }>(
+      response.text,
+      { reply: "Sorry, I couldn't think that through.", changes: [], appChanges: [] },
+    );
     if (!allowEdits) data.changes = [];
     if (!effectiveAllowAppChanges) data.appChanges = [];
     // Drop empty/no-op appChanges the model sometimes emits as stray duplicates
@@ -4095,6 +4123,10 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
         }
         return true;
       });
+    }
+    if (effectiveAllowAppChanges && typeof message === "string") {
+      const today = typeof context?.today === "string" ? context.today : undefined;
+      data.appChanges = mergePlannerAppChangesFromText(message, Array.isArray(data.appChanges) ? data.appChanges : [], today);
     }
     res.json(data);
   } catch (err: any) {

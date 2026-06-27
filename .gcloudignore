@@ -5,7 +5,11 @@ dist
 dist-server
 ios
 android
-src
+src/*
+!src/lib
+src/lib/*
+!src/lib/plannerAppRepair.ts
+!src/lib/types.ts
 public
 *.png
 *.jpg

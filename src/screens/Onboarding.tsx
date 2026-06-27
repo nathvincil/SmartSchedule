@@ -14,7 +14,7 @@ import { PrimaryButton, Sheet, Spinner, Tap, spring } from "../components/ui";
 import { TIERS } from "../lib/tiers";
 import Paywall from "../components/Paywall";
 import { firebaseReady } from "../lib/firebase";
-import { pullCloudState, signInWithApple, signInWithGoogle } from "../lib/cloudSync";
+import { completeRedirectSignIn, pullCloudState, signInWithApple, signInWithGoogle } from "../lib/cloudSync";
 import { checkPermission, requestPermission, type PermKey, type PermState } from "../lib/permissions";
 import { detectRegionFromLocation, defaultRegionFromLocale, regionLabel, type RegionDetectionSource } from "../lib/region";
 
@@ -292,11 +292,37 @@ export default function Onboarding({
       setAuthBusy(null);
     } catch (err) {
       console.error("[onboarding] sign-in failed", err);
+      if (err instanceof Error && /redirecting/i.test(err.message)) {
+        setAuthMsg(err.message);
+        setAuthBusy(null);
+        return;
+      }
       haptics.error();
       setAuthMsg(t("onboard.auth.failed"));
       setAuthBusy(null);
     }
   };
+
+  useEffect(() => {
+    if (!firebaseReady) return;
+    let cancelled = false;
+    completeRedirectSignIn().then(async (user) => {
+      if (!user || cancelled) return;
+      const pulled = await pullCloudState(user);
+      if (cancelled) return;
+      if (pulled && useStore.getState().onboarded) {
+        setAuthOpen(false);
+        return;
+      }
+      setAuthMsg(t("onboard.auth.noData"));
+    }).catch((err) => {
+      console.error("[onboarding] redirect sign-in failed", err);
+      if (!cancelled) setAuthMsg(t("onboard.auth.failed"));
+    }).finally(() => {
+      if (!cancelled) setAuthBusy(null);
+    });
+    return () => { cancelled = true; };
+  }, [t]);
 
 
   const selectedImport = importChoice ? IMPORT_OPTIONS.find((o) => o.key === importChoice) || null : null;

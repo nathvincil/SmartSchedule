@@ -12,6 +12,7 @@ ENV PUPPETEER_SKIP_DOWNLOAD=true
 COPY package*.json ./
 RUN npm ci
 COPY server.ts tsconfig.json ./
+COPY src/lib/plannerAppRepair.ts src/lib/types.ts ./src/lib/
 RUN npx esbuild server.ts \
       --bundle --platform=node --format=esm --target=esnext \
       --packages=external --outfile=dist-server/server.js

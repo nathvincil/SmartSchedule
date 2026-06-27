@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { PlannerAppChange } from "../src/lib/types";
+import { extractMoneyAppChangesFromText, mergePlannerAppChangesFromText } from "../src/lib/plannerAppRepair";
 
 const storage = new Map<string, string>();
 (globalThis as any).localStorage = {
@@ -44,13 +45,47 @@ const promptListChanges: PlannerAppChange[] = [
   data: { title, amount, date, recurring, category, flow: "expense" },
 }));
 
+const pastedPayments = `Add this: Subscriptions / Payments
+Apple Developer: $52.00 - Monthly - due in 4 weeks
+Netflix: $30.00 - Monthly - due tomorrow
+Excess: $5.00 - Monthly - due in 2 days
+Fairstone: $95.00 - Biweekly - due in 13 days
+Amazon: $60.00 - Monthly - due in 2 weeks
+Fairstone2: $300.00 - Monthly - due in 8 days
+Google Play: $35.00 - Monthly - due in 3 weeks
+Disney+: $20.00 - Monthly - due in 3 weeks
+Bell: $320.00 - Monthly - due in 4 weeks
+Transport: $64.00 - Monthly - due in 5 days
+Gym: $40.00 - Monthly - due in 4 weeks`;
+
+const parsedPayments = extractMoneyAppChangesFromText(pastedPayments, "2026-06-27");
+assert.equal(parsedPayments.length, 11, "the pasted subscription/payment prompt should produce one expense per line");
+assert.deepEqual(
+  parsedPayments.map((change) => change.data?.title),
+  promptListChanges.map((change) => change.data?.title),
+  "planner money parser should preserve every merchant title in order",
+);
+assert.deepEqual(
+  parsedPayments.map((change) => [change.data?.amount, change.data?.date, change.data?.recurring, change.data?.category]),
+  promptListChanges.map((change) => [change.data?.amount, change.data?.date, change.data?.recurring, change.data?.category]),
+  "planner money parser should extract amounts, due dates, cadence, and categories",
+);
+
+const repairedPayments = mergePlannerAppChangesFromText(
+  pastedPayments,
+  [{ domain: "expense", op: "add", data: { title: "Apple Developer", recurring: "monthly", category: "subscription" } }],
+  "2026-06-27",
+);
+assert.equal(repairedPayments.length, 11, "a malformed model item should be replaced by deterministic parsed payments");
+assert.equal(repairedPayments.find((change) => change.data?.title === "Apple Developer")?.data?.amount, 52);
+
 reset();
 let blocked = useStore.getState().applyAppChanges(promptListChanges.slice(0, 1), "Planner test");
 assert.equal(blocked.set, null, "planner app mutations must stay Pro-only");
 assert.equal(useStore.getState().expenses.length, 0, "free users must not receive app-wide planner mutations");
 
 setPro();
-const result = useStore.getState().applyAppChanges(promptListChanges, "Planner test");
+const result = useStore.getState().applyAppChanges(parsedPayments, "Planner test");
 assert.ok(result.set, "planner should create an undoable app change set");
 assert.deepEqual(result.failures, [], "well-formed planner money changes should not silently fail");
 assert.equal(useStore.getState().expenses.length, promptListChanges.length, "every pasted payment line should become an expense");
@@ -65,6 +100,10 @@ assert.equal(byTitle.get("Fairstone")?.recurring, "biweekly");
 assert.equal(byTitle.get("Bell")?.amount, 320);
 assert.equal(byTitle.get("Transport")?.category, "transport");
 assert.equal(byTitle.get("Gym")?.category, "health");
+
+useStore.getState().undoAppChangeSet(result.set!.id);
+assert.equal(useStore.getState().expenses.length, 0, "reverting the planner app change set should remove every added expense");
+assert.equal(useStore.getState().appHistory.find((set) => set.id === result.set!.id)?.undone, true, "planner app history should mark reverted changes");
 
 const failed = useStore.getState().applyAppChanges([
   { domain: "expense", op: "add", data: { title: "No amount", category: "other", date: "2026-06-28", flow: "expense" } },

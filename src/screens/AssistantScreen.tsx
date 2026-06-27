@@ -408,10 +408,14 @@ export default function AssistantScreen({
     if (appChanges.length > 0) {
       const { set: appCs, failures } = applyAppChanges(appChanges, t("assist.appChangeLabel"));
       if (appCs) patch.appChangeSetId = appCs.id;
-      // Truth check: if some (or all) changes didn't actually apply, tell the user
-      // instead of letting the model's reply falsely claim success.
-      if (failures.length) {
-        patch.text = `${reply}${reply.trim() ? "\n\n" : ""}Heads up: ${failures.join(" ")}`;
+      if (!appCs) {
+        patch.text = failures.length
+          ? `I couldn't make that change yet.\n\n${failures.join(" ")}`
+          : "I couldn't make that change yet. Check that Pro is active, then try again.";
+        haptics.warning();
+      } else if (failures.length) {
+        const count = appCs.summaries.length;
+        patch.text = `I made ${count} app update${count === 1 ? "" : "s"}, but not everything applied.\n\nHeads up: ${failures.join(" ")}`;
         haptics.warning();
       }
     }

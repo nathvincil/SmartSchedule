@@ -1,5 +1,5 @@
 import { Capacitor } from "@capacitor/core";
-import { GoogleAuthProvider, OAuthProvider, onAuthStateChanged, reauthenticateWithCredential, reauthenticateWithPopup, signInWithCredential, signInWithPopup, signOut, type AuthCredential, type User } from "firebase/auth";
+import { GoogleAuthProvider, OAuthProvider, getRedirectResult, onAuthStateChanged, reauthenticateWithCredential, reauthenticateWithPopup, signInWithCredential, signInWithPopup, signInWithRedirect, signOut, type AuthCredential, type User } from "firebase/auth";
 import { deleteDoc, doc, getDoc, onSnapshot, runTransaction, serverTimestamp, setDoc, type Unsubscribe } from "firebase/firestore";
 import dayjs from "dayjs";
 import { auth, db, firebaseReady } from "./firebase";
@@ -136,6 +136,54 @@ export function watchSyncStatus(cb: (status: CloudSyncStatus) => void) {
   return () => { statusListeners.delete(cb); };
 }
 
+function prefersRedirectAuth(): boolean {
+  if (Capacitor.isNativePlatform()) return false;
+  try {
+    const ua = navigator.userAgent || "";
+    const touch = navigator.maxTouchPoints > 1;
+    return touch && /iPhone|iPad|iPod|Android|Mobile/i.test(ua);
+  } catch {
+    return false;
+  }
+}
+
+function redirectStartedError(): Error {
+  return new Error("Redirecting to sign in...");
+}
+
+function shouldFallbackToRedirect(err: unknown): boolean {
+  const code = typeof err === "object" && err && "code" in err ? String((err as { code?: unknown }).code || "") : "";
+  return code === "auth/popup-blocked" ||
+    code === "auth/popup-closed-by-user" ||
+    code === "auth/cancelled-popup-request" ||
+    code === "auth/operation-not-supported-in-this-environment";
+}
+
+async function signInWithWebProvider(provider: GoogleAuthProvider | OAuthProvider): Promise<User> {
+  if (!auth) throw new Error("Firebase is not configured");
+  if (prefersRedirectAuth()) {
+    await signInWithRedirect(auth, provider);
+    throw redirectStartedError();
+  }
+  try {
+    const result = await signInWithPopup(auth, provider);
+    return result.user;
+  } catch (err) {
+    if (!shouldFallbackToRedirect(err)) throw err;
+    await signInWithRedirect(auth, provider);
+    throw redirectStartedError();
+  }
+}
+
+export async function completeRedirectSignIn(): Promise<User | null> {
+  if (!firebaseReady || !auth || Capacitor.isNativePlatform()) return null;
+  const result = await getRedirectResult(auth).catch((err) => {
+    console.warn("[auth] redirect result failed", err);
+    return null;
+  });
+  return result?.user || auth.currentUser || null;
+}
+
 export async function signInWithGoogle(): Promise<User> {
   if (!firebaseReady || !auth) throw new Error("Firebase is not configured");
   const provider = googleProvider();
@@ -145,8 +193,7 @@ export async function signInWithGoogle(): Promise<User> {
     return result.user;
   }
 
-  const result = await signInWithPopup(auth, provider);
-  return result.user;
+  return signInWithWebProvider(provider);
 }
 
 export async function signInWithApple(): Promise<User> {
@@ -158,8 +205,7 @@ export async function signInWithApple(): Promise<User> {
     return result.user;
   }
 
-  const result = await signInWithPopup(auth, provider);
-  return result.user;
+  return signInWithWebProvider(provider);
 }
 
 export async function signOutCloud() {

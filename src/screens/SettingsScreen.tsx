@@ -54,6 +54,21 @@ export default function SettingsScreen() {
     haptics.warning();
   };
   const storeManagedSubscription = subscription?.source === "store" || billingMode() === "revenuecat";
+  const subscriptionIsPaidStoreAccess = !!subscription && subscription.source === "store" && tier !== "free";
+  const subscriptionHasFutureDate = !!subscription && subscription.renewsAt > Date.now();
+  const subscriptionStatusText = !subscription
+    ? ""
+    : subscription.status === "cancelled" && subscriptionHasFutureDate
+      ? t("billing.cancelsOn", { date: dayjs(subscription.renewsAt).format("MMM D, YYYY") })
+      : subscription.status === "cancelled" && subscriptionIsPaidStoreAccess
+        ? t("billing.storeActive")
+        : subscription.status === "cancelled"
+          ? t("billing.cancelled")
+          : subscriptionHasFutureDate
+            ? t("billing.renews", { date: dayjs(subscription.renewsAt).format("MMM D, YYYY") })
+            : subscriptionIsPaidStoreAccess
+              ? t("billing.storeActive")
+              : t("billing.renews", { date: dayjs(subscription.renewsAt).format("MMM D, YYYY") });
   const openSubscriptionManagement = async () => {
     const opened = await manageSubscription();
     if (!opened) setPaywall(true);
@@ -168,14 +183,7 @@ export default function SettingsScreen() {
                   {t(subscription.interval === "yearly" ? "billing.billedYearly" : "billing.billedMonthly")}
                 </div>
                 <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>
-                  {/* A cancelled sub keeps access until the period ends (any source), so show
-                      the keep-until date. Only show the hard "cancelled/locked" copy once the
-                      period has actually elapsed (rare — reconcile usually clears it by then). */}
-                  {subscription.status === "cancelled" && subscription.renewsAt > Date.now()
-                    ? t("billing.cancelsOn", { date: dayjs(subscription.renewsAt).format("MMM D, YYYY") })
-                    : subscription.status === "cancelled"
-                      ? t("billing.cancelled")
-                    : t("billing.renews", { date: dayjs(subscription.renewsAt).format("MMM D, YYYY") })}
+                  {subscriptionStatusText}
                 </div>
               </div>
               <span className="text-[15px] font-bold">{subscription.interval === "yearly" ? TIERS[subscription.tier].priceYearly : TIERS[subscription.tier].priceMonthly}</span>
