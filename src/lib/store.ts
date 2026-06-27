@@ -46,6 +46,7 @@ import { deriveCourseGroups, inferTerm, pickCourseColor } from "./courseSync";
 import type { StoreEntitlement } from "./billing";
 import type { RetentionProgress } from "./retention";
 import { normalizeHexColor } from "./calendarColors";
+import { wantsPlannerAppMutation } from "./plannerAppRepair";
 
 const MAX_IMPORT_JOBS = 12;
 const IMPORT_STALE_MS = 10 * 60 * 1000;
@@ -54,6 +55,29 @@ const EXPENSE_CATEGORIES = new Set(["food", "groceries", "coffee", "transport", 
 const INCOME_CATEGORIES = new Set(["wage", "tips", "bonus", "commission", "refund", "sale", "gift", "other"]);
 const RECURRING_OPTIONS = new Set(["none", "daily", "weekly", "biweekly", "monthly"]);
 const DEBT_KINDS = new Set(["credit_card", "line_of_credit", "loan", "friend", "other"]);
+
+function sanitizeChatMessages(messages: ChatMessage[]): ChatMessage[] {
+  const settled = asArray<ChatMessage>(messages)
+    .filter((m) => !m.pending && m.text.trim())
+    .slice(-MAX_CHAT_MESSAGES);
+  return settled.map((m, index) => {
+    const previous = settled[index - 1];
+    const unconfirmedAppSuccess =
+      m.role === "assistant" &&
+      !m.changeSetId &&
+      !m.appChangeSetId &&
+      !m.upsell &&
+      previous?.role === "user" &&
+      wantsPlannerAppMutation(previous.text) &&
+      /\b(added|updated|changed|logged|recorded|made|all set|done)\b/i.test(m.text) &&
+      /\b(expense|expenses|subscription|subscriptions|payment|payments|money|workspace|course|courses|theme|settings|app)\b/i.test(m.text);
+    if (!unconfirmedAppSuccess) return m;
+    return {
+      ...m,
+      text: "That previous Planner reply did not include a confirmed app update, so I did not keep it as completed. Send it again and I will only confirm after the app creates the revert card.",
+    };
+  });
+}
 
 function uid() {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
@@ -2113,15 +2137,13 @@ export const useStore = create<State>()(
         // the same pair gets re-flagged as a duplicate to fix again on the next launch.
         const { mapsSheetLocation, retentionLaunchActionId, courseImports, pendingCalMatches, ...rest } = s;
         // only persist settled assistant turns (drop in-flight/empty bubbles, cap length)
-        const chatMessages = rest.chatMessages
-          .filter((m) => !m.pending && m.text.trim())
-          .slice(-MAX_CHAT_MESSAGES);
+        const chatMessages = sanitizeChatMessages(rest.chatMessages);
         return { ...rest, chatMessages } as State;
       },
       // sanitize on load too, so a stream interrupted by app-close never restores a stuck bubble
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<State>;
-        const chatMessages = (p.chatMessages ?? []).filter((m) => !m.pending && m.text.trim());
+        const chatMessages = sanitizeChatMessages(p.chatMessages ?? []);
         const widgetOrder = p.widgetOrder
           ? (p.widgetOrder.includes("health") ? p.widgetOrder : ["health", ...p.widgetOrder])
           : current.widgetOrder;

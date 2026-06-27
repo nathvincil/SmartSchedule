@@ -21,7 +21,7 @@ import { Storage } from "@google-cloud/storage";
 import { CloudTasksClient } from "@google-cloud/tasks";
 import { OAuth2Client } from "google-auth-library";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { mergePlannerAppChangesFromText } from "./src/lib/plannerAppRepair";
+import { extractMoneyAppChangesFromText, mergePlannerAppChangesFromText, wantsPlannerAppMutation } from "./src/lib/plannerAppRepair";
 import type { PlannerAppChange } from "./src/lib/types";
 
 const PORT = Number(process.env.PORT || 8787);
@@ -426,6 +426,11 @@ const CEO_EMAILS = new Set(
     .map((value) => value.trim().toLowerCase())
     .filter(Boolean),
 );
+const DEBUG_PRO_EMAILS = new Set(
+  ["essoussena@gmail.com", ...(process.env.DEBUG_PRO_EMAILS || "").split(",")]
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean),
+);
 const FIREBASE_CERT_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
 let firebaseCertCache: { certs: Record<string, string>; expiresAt: number } | null = null;
 
@@ -737,7 +742,9 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
   if (token) {
     try {
       const verified = await verifyFirebaseIdToken(token);
-      const tier = verified.tier || await serverEntitlementTierForAppUserId(verified.uid) || await revenueCatTierForAppUserId(verified.uid) || "free";
+      const tier = DEBUG_PRO_EMAILS.has(verified.email)
+        ? "pro"
+        : verified.tier || await serverEntitlementTierForAppUserId(verified.uid) || await revenueCatTierForAppUserId(verified.uid) || "free";
       return {
         tier,
         subject: quotaSubjectForRequest(req, verified.uid).subject,
@@ -4021,11 +4028,48 @@ app.post("/api/internal/extract/jobs/:id/run", async (req, res) => {
 });
 
 // ───────────────────────────────────────── Planner assistant (chat + optional actions)
+function appChangeDisplayName(change: PlannerAppChange): string {
+  const payload = change.data || change.patch || {};
+  return cleanPortalText(payload.title ?? payload.name ?? payload.code ?? payload.courseCode ?? change.domain, 80);
+}
+
+function deterministicAppChangeReply(changes: PlannerAppChange[]): string {
+  const expenseAdds = changes.filter((change) => change.domain === "expense" && change.op === "add");
+  const names = changes.map(appChangeDisplayName).filter(Boolean);
+  if (expenseAdds.length === changes.length) {
+    const label = changes.length === 1 ? "expense" : "expenses";
+    return `I've added ${changes.length} ${label}${names.length ? `: ${names.join(", ")}.` : "."}`;
+  }
+  const label = changes.length === 1 ? "app update" : "app updates";
+  return `I've made ${changes.length} ${label}${names.length ? `: ${names.join(", ")}.` : "."}`;
+}
+
+function appMutationUnavailableReply(allowAppChanges: unknown, trustedTier: string): string {
+  if (allowAppChanges) {
+    return trustedTier === "pro"
+      ? "I couldn't make that app update yet. Try again in a moment."
+      : "I can see you asked me to change app data, but this request did not verify an active Pro plan. Open Settings, restore/manage your plan if needed, then try again.";
+  }
+  return "That app-wide control is a Pro feature. Upgrade to Pro and I can edit money, workspace, themes, and settings from Planner.";
+}
+
 app.post("/api/assistant", async (req, res) => {
   try {
     const { message, context, history, lang, allowEdits, allowAppChanges } = req.body || {};
     const trustedTier = ((req as any).ssQuota as QuotaChargeMeta | undefined)?.tier || "free";
     const effectiveAllowAppChanges = !!allowAppChanges && trustedTier === "pro";
+    const messageText = typeof message === "string" ? message : "";
+    const today = typeof context?.today === "string" ? context.today : undefined;
+    const requestedAppMutation = wantsPlannerAppMutation(messageText);
+    if (effectiveAllowAppChanges && messageText) {
+      const deterministicChanges = extractMoneyAppChangesFromText(messageText, today);
+      if (deterministicChanges.length) {
+        return res.json({ reply: deterministicAppChangeReply(deterministicChanges), changes: [], appChanges: deterministicChanges });
+      }
+    }
+    if (!effectiveAllowAppChanges && requestedAppMutation) {
+      return res.json({ reply: appMutationUnavailableReply(allowAppChanges, trustedTier), changes: [], appChanges: [] });
+    }
     const sys = `You are the Fasti copilot — a sharp, warm, concise schedule strategist. You see the user's upcoming events (each with an "id"), goals, and computed diagnostics.
 ${personaLine(req)}
 Answer in a friendly, confident, plain-spoken way (no markdown headers, keep it short).
@@ -4124,9 +4168,11 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
         return true;
       });
     }
-    if (effectiveAllowAppChanges && typeof message === "string") {
-      const today = typeof context?.today === "string" ? context.today : undefined;
-      data.appChanges = mergePlannerAppChangesFromText(message, Array.isArray(data.appChanges) ? data.appChanges : [], today);
+    if (effectiveAllowAppChanges && messageText) {
+      data.appChanges = mergePlannerAppChangesFromText(messageText, Array.isArray(data.appChanges) ? data.appChanges : [], today);
+    }
+    if (requestedAppMutation && (!Array.isArray(data.appChanges) || data.appChanges.length === 0) && (!Array.isArray(data.changes) || data.changes.length === 0)) {
+      data.reply = appMutationUnavailableReply(allowAppChanges, trustedTier);
     }
     res.json(data);
   } catch (err: any) {

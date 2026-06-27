@@ -16,6 +16,7 @@ import { TIERS } from "../lib/tiers";
 import { useT } from "../lib/useT";
 import { summarizeMoney } from "../lib/finance";
 import { upcomingPaydays, debtSummary, affordability, moneyHealth, classifyRecurring, canAfford, financialSnapshot } from "../lib/pay";
+import { wantsPlannerAppMutation } from "../lib/plannerAppRepair";
 
 const SUGGESTION_KEYS = ["assist.s1", "assist.s2", "assist.s3", "assist.s4", "assist.gameplan"];
 const GAMEPLAN_RE = /\b(game ?plan|study plan|plan de estudio|plan d'?[ée]tude|lernplan|plano de estudo|cram|revisi|réviser)\b/i;
@@ -356,7 +357,7 @@ export default function AssistantScreen({
         };
         const res = await askAssistant(msg, context, history, language, requestLimits.aiEdits, requestLimits.plannerAppEdits);
         bumpAiAsks();
-        finishWithChanges(pendingId, res.reply, res.changes, res.appChanges, t("assist.changeLabel"));
+        finishWithChanges(pendingId, msg, res.reply, res.changes, res.appChanges, t("assist.changeLabel"));
       }
       haptics.success();
     } catch (err) {
@@ -399,7 +400,7 @@ export default function AssistantScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tier]);
 
-  const finishWithChanges = (msgId: string, reply: string, changes: EventChange[], appChanges: PlannerAppChange[] = [], label: string) => {
+  const finishWithChanges = (msgId: string, userText: string, reply: string, changes: EventChange[], appChanges: PlannerAppChange[] = [], label: string) => {
     const patch: Partial<ChatMessage> = { pending: false, text: reply };
     if (changes.length > 0) {
       const cs = applyChanges(changes, label);
@@ -418,6 +419,9 @@ export default function AssistantScreen({
         patch.text = `I made ${count} app update${count === 1 ? "" : "s"}, but not everything applied.\n\nHeads up: ${failures.join(" ")}`;
         haptics.warning();
       }
+    } else if (!changes.length && wantsPlannerAppMutation(userText)) {
+      patch.text = "I couldn't make that app change in the app yet. If your Pro plan is active, open Settings and restore/manage your plan, then try again.";
+      haptics.warning();
     }
     setMsg(msgId, patch);
   };

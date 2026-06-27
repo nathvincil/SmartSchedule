@@ -186,6 +186,15 @@ export function extractMoneyAppChangesFromText(message: string, today = dayjs().
   return out;
 }
 
+export function wantsPlannerAppMutation(message: string): boolean {
+  const rawLines = normalizeDashes(String(message || "")).split(/\r?\n/).map(cleanLine).filter(Boolean);
+  if (shouldParseMoneyList(message, rawLines)) return true;
+
+  const action = /\b(add|create|make|set|change|update|edit|delete|remove|track|log|record|mark|switch|turn on|turn off|drop|dropped|spent|put|bump|raise|lower|paid|owe|save|saved|budget|rename|cancel)\b/i;
+  const domain = /\b(expense|expenses|income|spend|spent|cost|rent|bill|bills|debt|loan|credit card|money goal|saving|savings|paycheck|pay ?day|pay schedule|pay profile|payment|payments|recurring|due|job|job profile|salary|wage|course|class|workspace|syllabus|deadline|assignment|homework|exam|midterm|final|quiz|lecture|lab|reading|grade|theme|accent|dark mode|light mode|color mode|settings|widget|today card|dock|tab|language|maps|notifications?|sound effects?|subscription|subscriptions|membership|netflix|spotify|disney|amazon|gym|coffee|groceries)\b/i;
+  return action.test(message) && domain.test(message);
+}
+
 export function mergePlannerAppChangesFromText(message: string, appChanges: PlannerAppChange[], today = dayjs().format("YYYY-MM-DD")): PlannerAppChange[] {
   const parsed = extractMoneyAppChangesFromText(message, today);
   if (!parsed.length) return appChanges;

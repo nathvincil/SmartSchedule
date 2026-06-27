@@ -185,12 +185,16 @@ function WebProGate({ onVerified }: { onVerified: (uid: string) => void }) {
     setChecking(true);
     setMessage("");
     try {
-      const status = await fetchWebBillingStatus();
+      const status = await fetchWebBillingStatus(nextUser);
       if (status.pro) {
         applyVerifiedWebPro();
         haptics.success();
         onVerified(nextUser.uid);
         return true;
+      }
+      if (!status.authenticated) {
+        setMessage(t("webGate.signInFirst"));
+        return false;
       }
       setMessage(status.tier === "plus" ? t("webGate.plusBlocked") : t("webGate.notPro"));
       return false;
@@ -397,7 +401,7 @@ export default function App() {
         if (disposed) return;
         if (status.pro) {
           applyVerifiedWebPro();
-        } else {
+        } else if (status.authenticated) {
           setWebProUserId(null);
         }
       } catch {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { PlannerAppChange } from "../src/lib/types";
-import { extractMoneyAppChangesFromText, mergePlannerAppChangesFromText } from "../src/lib/plannerAppRepair";
+import { extractMoneyAppChangesFromText, mergePlannerAppChangesFromText, wantsPlannerAppMutation } from "../src/lib/plannerAppRepair";
 
 const storage = new Map<string, string>();
 (globalThis as any).localStorage = {
@@ -59,6 +59,8 @@ Transport: $64.00 - Monthly - due in 5 days
 Gym: $40.00 - Monthly - due in 4 weeks`;
 
 const parsedPayments = extractMoneyAppChangesFromText(pastedPayments, "2026-06-27");
+assert.equal(wantsPlannerAppMutation(pastedPayments), true, "pasted payment lists should be treated as app mutations");
+assert.equal(wantsPlannerAppMutation("Can I afford a week off work?"), false, "read-only money questions should not be treated as mutations");
 assert.equal(parsedPayments.length, 11, "the pasted subscription/payment prompt should produce one expense per line");
 assert.deepEqual(
   parsedPayments.map((change) => change.data?.title),
