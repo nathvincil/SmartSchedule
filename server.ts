@@ -4057,7 +4057,12 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
         contents,
         config: {
           systemInstruction: sys,
-          temperature: 0.6,
+          temperature: 0.4,
+          // BOUNDED thinking: it needs some reasoning to extract amounts/dates over a
+          // list, but UNBOUNDED dynamic thinking produced an extreme latency tail
+          // (identical request returned in 10s once and timed out at 86s the next).
+          // A fixed budget keeps extraction quality while capping that tail.
+          thinkingConfig: { thinkingBudget: 6144 },
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
