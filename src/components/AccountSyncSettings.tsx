@@ -7,6 +7,7 @@ import { firebaseReady } from "../lib/firebase";
 import { deleteCloudAccount, pullCloudState, pushLocalState, signInWithApple, signInWithGoogle, signOutCloud, watchCloudUser, watchSyncStatus, type CloudSyncStatus } from "../lib/cloudSync";
 import { useStore } from "../lib/store";
 import { TIERS } from "../lib/tiers";
+import { isOwnerDebugEmail } from "../lib/debugEntitlement";
 import Paywall from "./Paywall";
 import { PrimaryButton, Tap } from "./ui";
 import { useT } from "../lib/useT";
@@ -19,9 +20,9 @@ const appleSignInEnabled =
 export default function AccountSyncSettings() {
   const t = useT();
   const tier = useStore((s) => s.tier);
-  const locked = !TIERS[tier].limits.cloudSync;
   const [paywall, setPaywall] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const locked = !TIERS[tier].limits.cloudSync && !isOwnerDebugEmail(user?.email);
   const [busy, setBusy] = useState<"apple" | "google" | "out" | "push" | "pull" | "delete" | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [message, setMessage] = useState("");

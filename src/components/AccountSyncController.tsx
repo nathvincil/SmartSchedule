@@ -14,6 +14,7 @@ import {
 import { useStore } from "../lib/store";
 import { TIERS } from "../lib/tiers";
 import { haptics } from "../lib/haptics";
+import { isOwnerDebugEmail } from "../lib/debugEntitlement";
 
 export default function AccountSyncController({ onOpenCalendar }: { onOpenCalendar: () => void }) {
   const [user, setUser] = useState<User | null>(null);
@@ -23,7 +24,8 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
   const events = useStore((s) => s.events);
   const deleteEvent = useStore((s) => s.deleteEvent);
   const deleteEventsByImportLabel = useStore((s) => s.deleteEventsByImportLabel);
-  const cloudSync = useStore((s) => TIERS[s.tier].limits.cloudSync);
+  const planCloudSync = useStore((s) => TIERS[s.tier].limits.cloudSync);
+  const cloudSync = planCloudSync || isOwnerDebugEmail(user?.email);
 
   useEffect(() => watchCloudUser(setUser), []);
 

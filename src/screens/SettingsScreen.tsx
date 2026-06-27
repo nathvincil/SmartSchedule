@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { User } from "firebase/auth";
 import { motion } from "motion/react";
 import dayjs from "dayjs";
 import { Sun, Moon, Smartphone, Check, Lock, ChevronRight, RefreshCw, XCircle, Shield, FileText, Info, LifeBuoy, UserX, GraduationCap, WalletCards, Cake, Globe2, ThumbsUp, AlertTriangle, Trash2, Volume2, type LucideIcon } from "lucide-react";
@@ -18,6 +19,7 @@ import { haptics } from "../lib/haptics";
 import { soundFeedback } from "../lib/soundFeedback";
 import { billingMode, getBillingDiagnostics, manageSubscription, type BillingDiagnostics } from "../lib/billing";
 import { deleteCloudAccount, resetLocalAndCloudData, watchCloudUser } from "../lib/cloudSync";
+import { isOwnerDebugEmail, setDebugBillingTier } from "../lib/debugEntitlement";
 import { firebaseReady } from "../lib/firebase";
 import { detectRegionFromLocation, regionLabel } from "../lib/region";
 
@@ -44,7 +46,12 @@ export default function SettingsScreen() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteMsg, setDeleteMsg] = useState("");
-  const [signedIn, setSignedIn] = useState(false);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [debugTierBusy, setDebugTierBusy] = useState<Tier | null>(null);
+  const [debugTierMsg, setDebugTierMsg] = useState("");
+  const signedIn = !!cloudUser;
+  const ownerDebug = isOwnerDebugEmail(cloudUser?.email);
+  const showTierSwitcher = DEBUG_TIERS || ownerDebug;
 
   const fmtLimit = (n: number) => (n < 0 ? t("settings.unlimited") : String(n));
   const confirmCancel = () => {
@@ -102,7 +109,7 @@ export default function SettingsScreen() {
     }
   };
 
-  useEffect(() => watchCloudUser((u) => setSignedIn(!!u)), []);
+  useEffect(() => watchCloudUser(setCloudUser), []);
 
   // Backfill region for users who completed onboarding before automatic
   // detection existed. This never prompts; it uses an existing location grant
@@ -142,6 +149,27 @@ export default function SettingsScreen() {
     const next = bottomTabs.includes(id) ? bottomTabs.filter((tab) => tab !== id) : [...bottomTabs, id];
     setBottomTabs(next);
     haptics.selection();
+  };
+  const switchDebugTier = async (nextTier: Tier) => {
+    if (debugTierBusy) return;
+    setDebugTierMsg("");
+    if (ownerDebug && cloudUser) {
+      setDebugTierBusy(nextTier);
+      try {
+        const status = await setDebugBillingTier(nextTier, cloudUser);
+        setTier(status.tier);
+        setDebugTierMsg(`Server debug tier: ${TIERS[status.tier].name}`);
+        haptics.success();
+      } catch (err) {
+        setDebugTierMsg(err instanceof Error ? err.message : "Could not update debug tier");
+        haptics.error();
+      } finally {
+        setDebugTierBusy(null);
+      }
+      return;
+    }
+    setTier(nextTier);
+    haptics.success();
   };
 
   return (
@@ -228,26 +256,33 @@ export default function SettingsScreen() {
         </div>
       </Section>
 
-      {/* Developer-only tier switcher (hidden unless VITE_DEBUG_TIERS=true or dev build).
-          Lets you jump between Free / Plus / Pro without a real purchase. */}
-      {DEBUG_TIERS && (
-        <Section title="Developer · Tier override">
+      {/* Developer-only tier switcher. In production, only the owner debug account sees
+          the server-backed version; dev builds still get the local override. */}
+      {showTierSwitcher && (
+        <Section title={ownerDebug ? "Owner · Subscription tester" : "Developer · Tier override"}>
           <div className="glass rounded-3xl p-3">
             <div className="flex gap-2">
               {(["free", "plus", "pro"] as Tier[]).map((tt) => {
                 const active = tier === tt;
                 return (
-                  <Tap key={tt} haptic="selection" onClick={() => { setTier(tt); haptics.success(); }}
+                  <Tap key={tt} haptic="selection" disabled={!!debugTierBusy} onClick={() => { void switchDebugTier(tt); }}
                     className="flex-1 py-2.5 rounded-2xl text-[13px] font-semibold capitalize"
-                    style={{ background: active ? "var(--grad)" : "var(--fill)", color: active ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
-                    {TIERS[tt].name}
+                    style={{ background: active ? "var(--grad)" : "var(--fill)", color: active ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)", opacity: debugTierBusy && debugTierBusy !== tt ? 0.55 : 1 }}>
+                    {debugTierBusy === tt ? "Saving..." : TIERS[tt].name}
                   </Tap>
                 );
               })}
             </div>
             <p className="text-[11px] mt-2 px-1" style={{ color: "var(--text-dim)" }}>
-              Debug only — bypasses billing. Hidden in release builds (unset VITE_DEBUG_TIERS).
+              {ownerDebug
+                ? "Saved on the server for this account. Web access and cloud sync stay available while you test Free, Plus, or Pro."
+                : "Debug only — bypasses billing. Hidden in release builds (unset VITE_DEBUG_TIERS)."}
             </p>
+            {debugTierMsg && (
+              <p className="text-[11px] mt-2 px-1" style={{ color: debugTierMsg.includes("Could not") || debugTierMsg.includes("failed") ? "#ff9b9b" : "var(--accent-soft)" }}>
+                {debugTierMsg}
+              </p>
+            )}
           </div>
         </Section>
       )}

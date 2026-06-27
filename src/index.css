@@ -489,6 +489,16 @@ input::-webkit-date-and-time-value {
     color: white;
   }
 
+  html[data-app-surface="web"] .app-web-action.is-danger {
+    background: rgba(255, 80, 80, 0.1);
+    border-color: rgba(255, 107, 107, 0.24);
+    color: #ff6b6b;
+  }
+
+  html[data-app-surface="web"] .app-web-action.is-danger svg {
+    color: #ff6b6b;
+  }
+
   html[data-app-surface="web"] .app-bottom-dock {
     display: none;
   }

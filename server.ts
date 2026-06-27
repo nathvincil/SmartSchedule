@@ -229,7 +229,17 @@ type ServerTier = "free" | "plus" | "pro";
 type QuotaBucket = "uploads" | "planner" | "auto";
 type QuotaRecord = { month: string; uploads: number; planner: number; auto: number };
 type QuotaChargeMeta = { key: string; bucket: QuotaBucket; month: string; tier?: ServerTier; limit?: number };
-type TrustedRequestContext = { tier: ServerTier; subject: string; source: "firebase" | "revenuecat" | "override" | "ip" | "install" };
+type TrustedRequestContext = {
+  tier: ServerTier;
+  subject: string;
+  source: "firebase" | "revenuecat" | "override" | "ip" | "install";
+  email?: string;
+  debug?: boolean;
+  webAccess?: boolean;
+};
+function tierHasWebAccess(tier: ServerTier): boolean {
+  return tier === "plus" || tier === "pro";
+}
 type FeedbackEntry = {
   id: string;
   message: string;
@@ -400,6 +410,7 @@ const androidBetaMemory = new Map<string, AndroidBetaSignupRecord>();
 const partnerReferralEventMemory = new Map<string, PartnerReferralEventRecord>();
 const partnerAttributionMemory = new Map<string, PartnerAttributionRecord>();
 const partnerLedgerMemory = new Map<string, PartnerLedgerRecord>();
+const debugEntitlementMemory = new Map<string, ServerTier>();
 
 // Firestore-backed counters give the quota REAL cross-instance enforcement
 // (the in-memory map is per-instance and resets on cold start). Uses the
@@ -683,6 +694,44 @@ async function saveServerEntitlement(record: ServerEntitlementRecord): Promise<v
   await col.doc(record.id).set(record, { merge: true });
 }
 
+function debugEntitlementCollection() {
+  const fs = quotaStore();
+  return fs ? fs.collection("debug_entitlements") : null;
+}
+
+function debugEntitlementDocId(email: string): string {
+  return `email_${hashId(normalizeEmail(email))}`;
+}
+
+async function debugTierForEmail(email: string): Promise<ServerTier | null> {
+  const clean = normalizeEmail(email);
+  if (!DEBUG_PRO_EMAILS.has(clean)) return null;
+  const id = debugEntitlementDocId(clean);
+  const col = debugEntitlementCollection();
+  if (!col) return debugEntitlementMemory.get(id) || "pro";
+  try {
+    const snap = await col.doc(id).get();
+    return snap.exists ? normalizeServerTier(snap.data()?.tier) : "pro";
+  } catch (e: any) {
+    console.warn("[billing] debug entitlement lookup failed:", e?.message || e);
+    return "pro";
+  }
+}
+
+async function saveDebugTierForEmail(email: string, tier: ServerTier): Promise<void> {
+  const clean = normalizeEmail(email);
+  if (!DEBUG_PRO_EMAILS.has(clean)) throw new Error("debug_entitlement_forbidden");
+  const id = debugEntitlementDocId(clean);
+  debugEntitlementMemory.set(id, tier);
+  const col = debugEntitlementCollection();
+  if (!col) return;
+  await col.doc(id).set({
+    email: clean,
+    tier,
+    updatedAt: FieldValue.serverTimestamp(),
+  }, { merge: true });
+}
+
 function safeSecretEqual(actual: unknown, expected: string): boolean {
   const left = Buffer.from(String(actual ?? ""));
   const right = Buffer.from(expected);
@@ -742,13 +791,15 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
   if (token) {
     try {
       const verified = await verifyFirebaseIdToken(token);
-      const tier = DEBUG_PRO_EMAILS.has(verified.email)
-        ? "pro"
-        : verified.tier || await serverEntitlementTierForAppUserId(verified.uid) || await revenueCatTierForAppUserId(verified.uid) || "free";
+      const debugTier = await debugTierForEmail(verified.email);
+      const tier = debugTier || verified.tier || await serverEntitlementTierForAppUserId(verified.uid) || await revenueCatTierForAppUserId(verified.uid) || "free";
       return {
         tier,
         subject: quotaSubjectForRequest(req, verified.uid).subject,
         source: "firebase",
+        email: verified.email,
+        debug: debugTier !== null,
+        webAccess: debugTier !== null || tierHasWebAccess(tier),
       };
     } catch (e: any) {
       console.warn("[auth] ignoring untrusted entitlement token:", e?.message || e);
@@ -3392,6 +3443,7 @@ app.post("/api/billing/revenuecat/webhook", billingLimit, async (req, res) => {
 app.get("/api/billing/status", billingLimit, async (req, res) => {
   try {
     const trusted = await trustedRequestContext(req);
+    const webAccess = trusted.webAccess === true || tierHasWebAccess(trusted.tier);
     res.set("Cache-Control", "no-store");
     res.json({
       ok: true,
@@ -3399,10 +3451,39 @@ app.get("/api/billing/status", billingLimit, async (req, res) => {
       pro: trusted.tier === "pro",
       source: trusted.source,
       authenticated: trusted.source === "firebase",
+      debug: trusted.debug === true,
+      webAccess,
     });
   } catch (err: any) {
     console.error("[billing] status error:", err?.message || err);
     res.status(503).json({ error: "billing_status_unavailable" });
+  }
+});
+
+app.post("/api/billing/debug-tier", billingLimit, async (req, res) => {
+  try {
+    const trusted = await trustedRequestContext(req);
+    if (trusted.source !== "firebase" || !trusted.email) {
+      return res.status(401).json({ error: "sign_in_required", message: "Sign in before changing the debug tier" });
+    }
+    if (!DEBUG_PRO_EMAILS.has(trusted.email)) {
+      return res.status(403).json({ error: "debug_tier_forbidden" });
+    }
+    const tier = normalizeServerTier(req.body?.tier);
+    await saveDebugTierForEmail(trusted.email, tier);
+    res.set("Cache-Control", "no-store");
+    return res.json({
+      ok: true,
+      tier,
+      pro: tier === "pro",
+      source: "firebase",
+      authenticated: true,
+      debug: true,
+      webAccess: true,
+    });
+  } catch (err: any) {
+    console.error("[billing] debug tier error:", err?.message || err);
+    return res.status(500).json({ error: "debug_tier_failed" });
   }
 });
 
