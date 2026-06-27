@@ -406,8 +406,14 @@ export default function AssistantScreen({
       patch.changeSetId = cs.id;
     }
     if (appChanges.length > 0) {
-      const appCs = applyAppChanges(appChanges, t("assist.appChangeLabel"));
+      const { set: appCs, failures } = applyAppChanges(appChanges, t("assist.appChangeLabel"));
       if (appCs) patch.appChangeSetId = appCs.id;
+      // Truth check: if some (or all) changes didn't actually apply, tell the user
+      // instead of letting the model's reply falsely claim success.
+      if (failures.length) {
+        patch.text = `${reply}${reply.trim() ? "\n\n" : ""}⚠️ ${failures.join(" ")}`;
+        haptics.warning();
+      }
     }
     setMsg(msgId, patch);
   };
@@ -604,13 +610,28 @@ function wantsEdit(msg: string): boolean {
 }
 
 function wantsAppEdit(msg: string): boolean {
-  const action = /\b(add|create|make|set|change|update|edit|delete|remove|track|log|record|mark|switch|turn on|turn off|ajoute|crée|change|modifie|supprime|agrega|añade|cambia|elimina)\b/i;
+  // Any concrete money statement counts, even without an explicit action verb
+  // ("$12 on lunch", "800 every two weeks", "rent is 1400").
+  const moneySignal = /\$\s?\d|\b\d+(?:[.,]\d+)?\s*(?:dollars|bucks|usd|cad|eur|euros?)\b|\b\d{2,}\b\s*(?:\/|a |per |each |every )?\s*(?:month|mo|week|wk|day|year|yr|paycheck)\b/i;
+  if (moneySignal.test(msg)) return true;
+  const action = /\b(add|create|make|set|change|update|edit|delete|remove|track|log|record|mark|switch|turn on|turn off|drop|dropped|spent|spend|put|bump|raise|lower|pay|paid|owe|save|saved|budget|rename|cancel|ajoute|crée|change|modifie|supprime|agrega|añade|cambia|elimina)\b/i;
   if (!action.test(msg)) return false;
-  return /\b(expense|expenses|income|spend|spent|cost|rent|bill|bills|debt|loan|credit card|money goal|saving|savings|paycheck|pay day|payday|pay schedule|pay profile|job profile|wage|course|class workspace|workspace|syllabus|deadline|assignment|exam|quiz|theme|accent|dark mode|light mode|color mode|settings|widget|today card|dock|tab|language|maps|notifications?|sound effects?)\b/i.test(msg);
+  return /\b(expense|expenses|income|spend|spent|cost|rent|bill|bills|debt|loan|credit card|money goal|saving|savings|paycheck|pay ?day|pay schedule|pay profile|job|job profile|salary|wage|course|class|workspace|syllabus|deadline|assignment|homework|exam|midterm|final|quiz|lecture|lab|reading|grade|theme|accent|dark mode|light mode|color mode|settings|widget|today card|dock|tab|language|maps|notifications?|sound effects?|subscription|netflix|spotify|disney|amazon|gym|coffee|groceries)\b/i.test(msg);
 }
 
 function wantsProtectedAppEdit(msg: string): boolean {
-  return /\b(cancel|change|update|delete|remove|reset|sign|log|upgrade|downgrade|buy|purchase|subscribe)\b.*\b(subscription|billing|plan|tier|purchase|account|terms|privacy|admin)\b|\b(delete account|reset all data|delete all data|erase all data|wipe all data|privacy policy|terms(?: and conditions)?|sign out|sign in|log out|log in)\b/i.test(msg);
+  return (
+    // Managing the user's FASTI subscription/billing itself (not a named merchant
+    // expense like "Netflix subscription" — that's a normal money edit).
+    /\b(cancel|change|update|manage|downgrade|pause|renew|refund|upgrade)\s+(my\s+)?(fasti\s+)?(subscription|plan|membership|billing|payment)\b/i.test(msg) ||
+    /\b(billing|payment method|card on file|restore purchases?)\b/i.test(msg) ||
+    // Privilege escalation — must never be honored from chat.
+    /\b(make|set|give|turn)\s+(me\s+)?(into\s+)?(pro|plus|premium)\b|\b(upgrade|downgrade|change|set)\s+(my\s+)?(tier|plan)\s+to\b|\bunlock\s+(pro|plus|premium|everything)\b/i.test(msg) ||
+    // Account identity, full data reset, and legal.
+    /\b(delete|close|deactivate|erase)\s+(my\s+)?account\b/i.test(msg) ||
+    /\b(reset|delete|erase|wipe)\s+(all\s+)?(my\s+)?data\b/i.test(msg) ||
+    /\b(privacy policy|terms(?: and conditions)?|sign ?out|sign ?in|log ?out|log ?in)\b/i.test(msg)
+  );
 }
 
 function matchSyllabus(msg: string, syllabi: Record<string, string>): string | undefined {

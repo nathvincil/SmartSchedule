@@ -267,6 +267,7 @@ export interface CourseItem {
   start?: string;
   end?: string;
   recurrence?: Recurrence;
+  weight?: string; // grade weight if known, e.g. "20%"
   notes?: string;
   confidence: number;
   status: CourseItemStatus;

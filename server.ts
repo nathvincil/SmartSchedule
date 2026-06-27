@@ -2823,6 +2823,8 @@ const APP_CHANGE_PAYLOAD_SCHEMA = {
     weeklyStudyHours: { type: Type.NUMBER },
     instructor: { type: Type.STRING },
     location: { type: Type.STRING },
+    recurrence: { type: Type.STRING, description: "courseItem cadence: none | daily | weekly | biweekly | monthly" },
+    weight: { type: Type.STRING, description: "courseItem grade weight, e.g. '20%'" },
     confidence: { type: Type.NUMBER },
     fileName: { type: Type.STRING },
     rawText: { type: Type.STRING },
@@ -2921,7 +2923,7 @@ const COURSE_ITEM_SCHEMA = {
     date: { type: Type.STRING, description: "ISO date YYYY-MM-DD if known" },
     start: { type: Type.STRING, description: "24h HH:mm if a time is given" },
     end: { type: Type.STRING, description: "24h HH:mm if a time is given" },
-    recurrence: { type: Type.STRING, description: "none | daily | weekly | biweekly for repeating meetings" },
+    recurrence: { type: Type.STRING, description: "none | daily | weekly | biweekly | monthly for repeating meetings" },
     weight: { type: Type.STRING, description: "grade weight if stated, e.g. '20%'" },
     notes: { type: Type.STRING },
     confidence: { type: Type.NUMBER, description: "0-1" },
@@ -4009,19 +4011,24 @@ ${allowEdits
 - Resolve relative dates against today. Avoid clashing with existing events. Keep "reply" a short confirmation of what you changed.`
   : `Do NOT return any changes — answer in words only.`}
 ${effectiveAllowAppChanges
-  ? `When the user clearly asks to modify non-calendar app data, return precise app modifications in "appChanges". Put the fields in "data" for op "add", or "patch" for op "edit". Build EVERY field the user gave you — never drop a number, a date, or a cadence, and never paraphrase the data only in the reply.
-- domain "expense": add/edit/delete an expense or income line. You MUST set, for every line:
-  • amount: a positive NUMBER. Strip currency symbols, codes and commas ("$1,234.50" -> 1234.5, "CA$95" -> 95, "30 USD" -> 30). Never emit 0 or omit amount when a price was stated.
-  • flow: "expense" or "income".
-  • category: INFER it from the merchant/name — Netflix/Disney+/Spotify/Amazon Prime/Apple/Google Play/streaming -> "subscription"; rideshare/bus/transit/gas -> "transport"; gym/pharmacy/clinic -> "health"; rent/mortgage -> "housing"; phone/internet/utilities/insurance -> "bills"; restaurants -> "food"; groceries -> "groceries"; coffee -> "coffee". expense categories: food, groceries, coffee, transport, housing, bills, subscription, shopping, entertainment, health, school, fun, other. income categories: wage, tips, bonus, commission, refund, sale, gift, other.
-  • recurring: one of none|daily|weekly|biweekly|monthly, derived from any stated cadence ("monthly" -> monthly, "every 2 weeks"/"bi-weekly"/"biweekly" -> biweekly, "weekly" -> weekly, one-off -> none).
-  • date: an ABSOLUTE ISO date YYYY-MM-DD. Resolve every relative due date against "today" in USER CONTEXT ("due tomorrow" = today+1, "due in 13 days" = today+13, "due in 3 weeks" = today+21, "due on the 5th" = the next 5th). For a recurring bill, set date to its NEXT due date. NEVER fall back to today's date when a real due date was given.
-- domain "debt": add/edit/delete (kind: credit_card|line_of_credit|loan|friend|other). Set name, balance (number), and apr/minPayment/dueDay when stated.
-- domain "goal": add/edit/delete/contribute. Set title, targetAmount (number), savedAmount, and deadline (ISO) when stated.
-- domain "course", "courseItem", "courseSource": modify Course Hub / Workspace records. For courseItem set type, title, an absolute ISO date, start/end (HH:mm), recurrence and weight when given; attach with an existing courseId, or courseCode/courseName to create/link the course. Don't leave fields blank that the user provided.
-- domain "workProfile" and "investmentProfile": modify job/pay/investment profile fields (wage, payRegion, etc.).
+  ? `You can modify the user's non-calendar app data by returning "appChanges". Put fields in "data" for op "add", or "patch" for op "edit". Use judgment to read intent from natural language — act on conversational statements, not just explicit commands ("I dropped $12 on lunch" = add a $12 food expense; "I get paid 800 every two weeks" = set up biweekly pay). Build EVERY field the user gave you; never paraphrase the data only in the reply.
+
+RESOLVING WHICH ITEM (edit/delete/contribute): the user names items, not ids ("delete Netflix", "bump rent to 1400", "mark Quiz 1 done"). You MUST find the matching record in USER CONTEXT (expenses, debts, userGoals, workspace.courses / courseItems / courseSources, payProfile.workProfiles) by case-insensitive name/title match and copy its "id" into the appChange. NEVER emit an edit/delete/contribute without an id. If nothing matches, do NOT guess — tell the user you couldn't find it. If several match (e.g. two "MATH 101" terms), ask which one before changing anything.
+
+- domain "expense": add/edit/delete an expense or income line. For every line set:
+  • amount: a positive NUMBER (strip currency/commas: "$1,234.50"->1234.5, "CA$95"->95). Never 0/omitted when a price was stated.
+  • flow: "expense" or "income" (income categories — refund/sale/gift/tips/bonus/wage/commission — must use flow="income").
+  • category: INFER from the merchant — Netflix/Disney+/Spotify/Prime/Apple/Google Play->subscription; rideshare/bus/gas->transport; gym/pharmacy->health; rent/mortgage->housing; phone/internet/utilities/insurance->bills; restaurants->food; groceries->groceries; coffee->coffee. (expense: food,groceries,coffee,transport,housing,bills,subscription,shopping,entertainment,health,school,fun,other. income: wage,tips,bonus,commission,refund,sale,gift,other.)
+  • recurring: none|daily|weekly|biweekly|monthly from the cadence. For "yearly"/"annual" or "quarterly", convert to a monthly-EQUIVALENT amount (annual÷12, quarterly÷3), set recurring="monthly", and say so in the reply.
+  • date: ABSOLUTE ISO YYYY-MM-DD, resolved against "today" in USER CONTEXT. Disambiguate by tense — PAST ("already paid", "spent yesterday", "paid on the 15th") -> the most recent occurrence (may be in the past); FUTURE/DUE ("due tomorrow"/"in 13 days"/"renews next week"/"due on the 5th") -> the next occurrence after today. Recurring bill -> its NEXT due date. Never fall back to today when a real date/cadence was given.
+- domain "debt": add/edit/delete (kind: credit_card|line_of_credit|loan|friend|other). Set name, balance, apr, minPayment, dueDay (1-31) when stated.
+- domain "goal": add/edit/delete/contribute. Set title, targetAmount, savedAmount, deadline (ISO). For "contribute": amount positive to add, negative to withdraw.
+- RECURRING SALARY/pay ("I get paid $800 every 2 weeks", "paycheck is $X biweekly") is NOT a one-off income line — use domain "investmentProfile" with paySchedule {enabled:true, frequency: weekly|biweekly|semimonthly|monthly, anchorDate: an ISO payday}. Use expense+flow=income only for one-off money in (a bonus, gift, refund).
+- domain "course": set code and/or name, plus term, instructor, location, color, priority, weeklyStudyHours when given.
+- domain "courseItem" (assignments/exams/quizzes/labs/readings): set type (deadline|exam|quiz|lecture|lab|officeHours|reading|topic|grading), title, absolute ISO date, start/end (HH:mm), recurrence (none|daily|weekly|biweekly|monthly), weight ("20%"), status. Link with an existing courseId from context, or courseCode/courseName (links an existing course or creates it). If you can't tell which course, ask rather than dropping it.
+- domain "courseSource": a syllabus/file/manual source for a course (title, type), linked like courseItem.
 - domain "settings": only safe preferences: themeMode, accent, mapsProvider, soundEffectsEnabled, language/languageAuto, todayCards, bottomTabs, goals, userProfile, notifPrefs.
-RULES: If the user pastes a LIST, emit ONE fully-populated appChange per line — transcribe every amount, date and cadence exactly; do not summarize. Use existing ids from USER CONTEXT for edit/delete. Keep "reply" a short confirmation; the real data goes in appChanges.`
+RULES: If the user pastes a LIST, emit ONE fully-populated appChange per line — transcribe every amount, date and cadence exactly. Keep "reply" a short, HONEST confirmation of what you actually changed (the app verifies and will flag anything that didn't apply); the data goes in appChanges, not just prose.`
   : `Do NOT return appChanges. Non-calendar app modifications (money, workspace, themes, settings, goals, jobs) require a server-verified Pro plan; answer in words only or mention upgrade if the user asked for that action.`}
 Never return actions for subscription, billing, plan tier, purchases, account sign-in/out/deletion, legal terms, privacy policy, support links, data reset, admin access, or anything that changes the user's legal/account relationship. For those, explain briefly that they must use the dedicated Settings/account flow.
 ${APP_EVENT_KIND_POLICY}

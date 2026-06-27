@@ -293,7 +293,7 @@ interface State {
   closeMaps: () => void;
   applyChanges: (changes: EventChange[], label: string) => ChangeSet;
   undoChangeSet: (id: string) => void;
-  applyAppChanges: (changes: PlannerAppChange[], label: string) => AppChangeSet | null;
+  applyAppChanges: (changes: PlannerAppChange[], label: string) => { set: AppChangeSet | null; failures: string[] };
   undoAppChangeSet: (id: string) => void;
   setSyllabus: (course: string, text: string) => void;
   addCheckIn: (date: string, answers: CheckInAnswers) => void;
@@ -401,6 +401,73 @@ function payloadFor(change: PlannerAppChange): Record<string, unknown> {
   return { ...obj(change.data), ...obj(change.patch) };
 }
 
+type SimpleRecurrence = "none" | "daily" | "weekly" | "biweekly" | "monthly";
+function recurrenceValue(value: unknown): SimpleRecurrence | undefined {
+  const r = textValue(value, 20)?.toLowerCase();
+  return r && RECURRING_OPTIONS.has(r) ? (r as SimpleRecurrence) : undefined;
+}
+
+/** Validated patch for an EXISTING expense — so an edit never resets amount/date to
+ * 0/today just because the model sent a currency string or a relative date phrase. */
+function expensePatch(raw: Record<string, unknown>): Partial<Expense> {
+  const patch: Partial<Expense> = {};
+  const title = textValue(raw.title, 120);
+  if (title) patch.title = title;
+  const amount = numberValue(raw.amount);
+  if (amount != null) patch.amount = roundMoney(safeNonNegative(amount));
+  if (raw.category != null) patch.category = String(raw.category) as Expense["category"];
+  const date = isoDateValue(raw.date);
+  if (date) patch.date = date;
+  const recurring = recurrenceValue(raw.recurring);
+  if (recurring) patch.recurring = recurring;
+  const notes = multilineValue(raw.notes, 1000);
+  if (notes) patch.notes = notes;
+  if (raw.flow != null) patch.flow = raw.flow === "income" ? "income" : "expense";
+  const essential = boolValue(raw.essential);
+  if (essential != null) patch.essential = essential;
+  return patch;
+}
+
+/** Validated patch for an EXISTING debt (numbers may arrive as currency strings). */
+function debtPatch(raw: Record<string, unknown>): Partial<Debt> {
+  const patch: Partial<Debt> = {};
+  const name = textValue(raw.name ?? raw.title, 120);
+  if (name) patch.name = name;
+  if (raw.kind != null) patch.kind = String(raw.kind) as Debt["kind"];
+  const balance = numberValue(raw.balance ?? raw.amount);
+  if (balance != null) patch.balance = balance;
+  const apr = numberValue(raw.apr);
+  if (apr != null) patch.apr = apr;
+  const minPayment = numberValue(raw.minPayment);
+  if (minPayment != null) patch.minPayment = minPayment;
+  const monthlyBudget = numberValue(raw.monthlyBudget);
+  if (monthlyBudget != null) patch.monthlyBudget = monthlyBudget;
+  const dueDay = numberValue(raw.dueDay);
+  if (dueDay != null) patch.dueDay = dueDay <= 0 ? 31 : Math.max(1, Math.min(31, Math.round(dueDay)));
+  return patch;
+}
+
+const APP_DOMAIN_LABELS: Record<PlannerAppDomain, string> = {
+  expense: "money entry",
+  debt: "debt",
+  goal: "goal",
+  course: "course",
+  courseItem: "workspace item",
+  courseSource: "workspace source",
+  workProfile: "job profile",
+  investmentProfile: "money profile",
+  settings: "setting",
+};
+
+/** Human-readable reason for a change that produced no effect (so the planner can
+ * tell the user the truth instead of falsely claiming success). */
+function describeFailedChange(change: PlannerAppChange): string {
+  const label = APP_DOMAIN_LABELS[change.domain] || "item";
+  if (change.op === "delete") return `I couldn't find that ${label} to delete.`;
+  if (change.op === "edit" || change.op === "set" || change.op === "contribute") return `I couldn't find that ${label} to update.`;
+  return `I couldn't add that ${label} — some required details were missing.`;
+}
+
 function textValue(value: unknown, max = 160): string | undefined {
   const s = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
   return s ? s.slice(0, max) : undefined;
@@ -445,6 +512,17 @@ function isoDateValue(value: unknown): string | undefined {
   if (rel) {
     const unit = rel[2].startsWith("week") ? "week" : rel[2].startsWith("month") ? "month" : "day";
     return dayjs().add(Number(rel[1]), unit).format("YYYY-MM-DD");
+  }
+  // "on the 5th" / "the 15th" / "31st" -> the NEXT occurrence of that day-of-month,
+  // clamped to the month length (so "the 31st" in Feb lands on the 28th/29th).
+  const dom = lower.match(/^(?:on\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)?$|^(?:on\s+)?(\d{1,2})(?:st|nd|rd|th)$/);
+  if (dom) {
+    const day = Number(dom[1] || dom[2]);
+    if (day >= 1 && day <= 31) {
+      const base = dayjs();
+      const target = base.date() > day ? base.add(1, "month") : base;
+      return target.date(Math.min(day, target.daysInMonth())).format("YYYY-MM-DD");
+    }
   }
   const d = dayjs(raw);
   return d.isValid() ? d.format("YYYY-MM-DD") : undefined;
@@ -569,7 +647,8 @@ function sanitizeCourseItemDraft(courseId: string, raw: Record<string, unknown>)
     ...(date ? { date } : {}),
     ...(start ? { start } : {}),
     ...(end && start && end > start ? { end } : {}),
-    ...(textValue(raw.recurrence, 20) ? { recurrence: textValue(raw.recurrence, 20) as CourseItem["recurrence"] } : {}),
+    ...(recurrenceValue(raw.recurrence) ? { recurrence: recurrenceValue(raw.recurrence) } : {}),
+    ...(textValue(raw.weight, 20) ? { weight: textValue(raw.weight, 20) } : {}),
     ...(multilineValue(raw.notes, 1200) ? { notes: multilineValue(raw.notes, 1200) } : {}),
     confidence: Math.max(0, Math.min(1, numberValue(raw.confidence) ?? 0.8)),
     status: statusRaw && COURSE_ITEM_STATUSES.has(statusRaw) ? statusRaw : date ? "approved" : "needsReview",
@@ -588,6 +667,8 @@ function courseItemPatch(raw: Record<string, unknown>): Partial<CourseItem> {
   if (Object.prototype.hasOwnProperty.call(raw, "date")) patch.date = isoDateValue(raw.date);
   if (Object.prototype.hasOwnProperty.call(raw, "start")) patch.start = timeValue(raw.start);
   if (Object.prototype.hasOwnProperty.call(raw, "end")) patch.end = timeValue(raw.end);
+  if (Object.prototype.hasOwnProperty.call(raw, "recurrence")) patch.recurrence = recurrenceValue(raw.recurrence);
+  if (Object.prototype.hasOwnProperty.call(raw, "weight")) { const w = textValue(raw.weight, 20); if (w) patch.weight = w; }
   if (Object.prototype.hasOwnProperty.call(raw, "notes")) patch.notes = multilineValue(raw.notes, 1200);
   const status = textValue(raw.status, 24) as CourseItemStatus | undefined;
   if (status && COURSE_ITEM_STATUSES.has(status)) patch.status = status;
@@ -810,19 +891,24 @@ function restoreSnapshot(s: State, snap: AppChangeSnapshot): State {
   return s;
 }
 
-function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppChangeSnapshot[], added: AppChangeSnapshot[], summaries: string[]): State {
+function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppChangeSnapshot[], added: AppChangeSnapshot[], summaries: string[], failures: string[]): State {
   const raw = payloadFor(change);
   if (change.domain === "expense") {
     if (change.op === "add") {
+      const amount = roundMoney(safeNonNegative(numberValue(raw.amount) ?? 0));
+      if (amount <= 0) {
+        failures.push(`I couldn't log "${textValue(raw.title, 60) || "that"}" — no amount was given.`);
+        return s;
+      }
       const id = uid();
       const entry = sanitizeExpense({
         id,
         title: textValue(raw.title, 120) || (raw.flow === "income" ? "Income" : "Expense"),
-        amount: numberValue(raw.amount) ?? 0,
+        amount,
         category: String(raw.category || (raw.flow === "income" ? "wage" : "other")) as Expense["category"],
         date: isoDateValue(raw.date) || dayjs().format("YYYY-MM-DD"),
         ...(multilineValue(raw.notes, 1000) ? { notes: multilineValue(raw.notes, 1000) } : {}),
-        recurring: String(raw.recurring || "none") as Expense["recurring"],
+        recurring: recurrenceValue(raw.recurring) || "none",
         flow: raw.flow === "income" ? "income" : "expense",
         ...(boolValue(raw.essential) != null ? { essential: boolValue(raw.essential) } : {}),
       });
@@ -832,15 +918,16 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
     }
     if ((change.op === "edit" || change.op === "set") && change.id) {
       const prev = s.expenses.find((x) => x.id === change.id);
-      if (!prev) return s;
+      if (!prev) { failures.push(describeFailedChange(change)); return s; }
+      const patch = expensePatch(raw);
+      if (!Object.keys(patch).length) return s;
       before.push({ domain: "expense", id: prev.id, value: prev });
-      const patch = Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== undefined));
       summaries.push(`Updated money entry: ${prev.title}`);
       return { ...s, expenses: s.expenses.map((x) => x.id === prev.id ? sanitizeExpense({ ...x, ...patch }) : x) };
     }
     if (change.op === "delete" && change.id) {
       const prev = s.expenses.find((x) => x.id === change.id);
-      if (!prev) return s;
+      if (!prev) { failures.push(describeFailedChange(change)); return s; }
       before.push({ domain: "expense", id: prev.id, value: prev });
       summaries.push(`Deleted money entry: ${prev.title}`);
       return { ...s, expenses: s.expenses.filter((x) => x.id !== prev.id) };
@@ -868,10 +955,12 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
     }
     if ((change.op === "edit" || change.op === "set") && change.id) {
       const prev = s.debts.find((x) => x.id === change.id);
-      if (!prev) return s;
+      if (!prev) { failures.push(describeFailedChange(change)); return s; }
+      const patch = debtPatch(raw);
+      if (!Object.keys(patch).length) return s;
       before.push({ domain: "debt", id: prev.id, value: prev });
       summaries.push(`Updated debt: ${prev.name}`);
-      return { ...s, debts: s.debts.map((x) => x.id === prev.id ? sanitizeDebt({ ...x, ...raw, updatedAt: Date.now() }) : x) };
+      return { ...s, debts: s.debts.map((x) => x.id === prev.id ? sanitizeDebt({ ...x, ...patch, updatedAt: Date.now() }) : x) };
     }
     if (change.op === "delete" && change.id) {
       const prev = s.debts.find((x) => x.id === change.id);
@@ -896,7 +985,7 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
       if (!prev) return s;
       before.push({ domain: "goal", id: prev.id, value: prev });
       const patch = change.op === "contribute"
-        ? { savedAmount: Math.max(0, (prev.savedAmount || 0) + safeNonNegative(numberValue(raw.amount) ?? 0)) }
+        ? { savedAmount: Math.max(0, (prev.savedAmount || 0) + (numberValue(raw.amount) ?? 0)) }
         : userGoalPatch(raw);
       summaries.push(`Updated goal: ${prev.title}`);
       return { ...s, userGoals: s.userGoals.map((x) => x.id === prev.id ? { ...x, ...patch } : x) };
@@ -1886,6 +1975,7 @@ export const useStore = create<State>()(
         }),
       applyAppChanges: (changes, label) => {
         let created: AppChangeSet | null = null;
+        const failures: string[] = [];
         set((s) => {
           // Defense-in-depth: non-calendar app mutations are a Pro-only capability.
           // The server already strips appChanges for non-Pro users; this guards the
@@ -1896,20 +1986,29 @@ export const useStore = create<State>()(
           const added: AppChangeSnapshot[] = [];
           const summaries: string[] = [];
           for (const change of changes) {
-            next = applyPlannerAppChange(next, change, before, added, summaries);
+            const prev = next;
+            const sBefore = summaries.length;
+            const fBefore = failures.length;
+            next = applyPlannerAppChange(next, change, before, added, summaries, failures);
+            // Central silent-failure detection: a change that neither mutated state nor
+            // recorded a summary/failure had no effect — surface it so the planner can
+            // tell the truth instead of falsely claiming success.
+            if (next === prev && summaries.length === sBefore && failures.length === fBefore) {
+              failures.push(describeFailedChange(change));
+            }
           }
           if (!summaries.length) return s;
           created = {
             id: uid(),
             ts: Date.now(),
             label,
-            summaries: summaries.slice(0, 8),
+            summaries: summaries.slice(0, 50),
             before,
             added,
           };
           return { ...next, appHistory: [created, ...next.appHistory].slice(0, APP_HISTORY_LIMIT) };
         });
-        return created;
+        return { set: created, failures };
       },
       undoAppChangeSet: (id) =>
         set((s) => {
