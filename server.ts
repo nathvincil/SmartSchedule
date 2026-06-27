@@ -4079,6 +4079,15 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
     if (Array.isArray(data.appChanges)) {
       data.appChanges = data.appChanges.filter((c: any) => {
         if (!c || typeof c !== "object" || !c.domain || !c.op) return false;
+        // Normalize the display-name field: the model may emit "name" or "title"
+        // for an item; the client reads "title" for most domains and "name" for
+        // debt/job. Mirror them so neither client version mislabels the entry.
+        for (const bag of [c.data, c.patch]) {
+          if (bag && typeof bag === "object") {
+            if (bag.title && !bag.name) bag.name = bag.title;
+            if (bag.name && !bag.title) bag.title = bag.name;
+          }
+        }
         if (c.op === "add") {
           const payload = { ...(c.data || {}), ...(c.patch || {}) };
           return Object.values(payload).some((v) => v !== null && v !== undefined && v !== "");

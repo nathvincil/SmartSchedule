@@ -411,7 +411,7 @@ function recurrenceValue(value: unknown): SimpleRecurrence | undefined {
  * 0/today just because the model sent a currency string or a relative date phrase. */
 function expensePatch(raw: Record<string, unknown>): Partial<Expense> {
   const patch: Partial<Expense> = {};
-  const title = textValue(raw.title, 120);
+  const title = textValue(raw.title ?? raw.name, 120);
   if (title) patch.title = title;
   const amount = numberValue(raw.amount);
   if (amount != null) patch.amount = roundMoney(safeNonNegative(amount));
@@ -897,13 +897,13 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
     if (change.op === "add") {
       const amount = roundMoney(safeNonNegative(numberValue(raw.amount) ?? 0));
       if (amount <= 0) {
-        failures.push(`I couldn't log "${textValue(raw.title, 60) || "that"}" — no amount was given.`);
+        failures.push(`I couldn't log "${textValue(raw.title ?? raw.name, 60) || "that"}" — no amount was given.`);
         return s;
       }
       const id = uid();
       const entry = sanitizeExpense({
         id,
-        title: textValue(raw.title, 120) || (raw.flow === "income" ? "Income" : "Expense"),
+        title: textValue(raw.title ?? raw.name, 120) || (raw.flow === "income" ? "Income" : "Expense"),
         amount,
         category: String(raw.category || (raw.flow === "income" ? "wage" : "other")) as Expense["category"],
         date: isoDateValue(raw.date) || dayjs().format("YYYY-MM-DD"),
