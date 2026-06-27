@@ -61,7 +61,7 @@ export default function MoneyScreen() {
   );
 
   return (
-    <div className="px-5 space-y-5">
+    <div className="app-page app-page-wide space-y-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-[26px] font-bold tracking-tight">{t("money.title")}</h1>

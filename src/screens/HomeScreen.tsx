@@ -498,7 +498,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   };
 
   return (
-    <div className="px-5 min-w-0 overflow-x-hidden pb-4">
+    <div className="app-page app-page-home min-w-0 overflow-x-hidden pb-4">
       {/* Header sits in its own stacking layer above the swipeable content. */}
       <div className="relative z-20 mb-4 space-y-3">
       <div className="flex items-start justify-between gap-3 min-w-0">

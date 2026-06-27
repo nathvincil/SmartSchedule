@@ -1,8 +1,8 @@
 # Fasti App Review Next Steps
 
-## June 2026 build 9 — planner Pro update
+## June 2026 version 1.1 build 9 — planner Pro update
 
-This is the next upload after Apple approved build 8.
+This is the next public version after Apple approved build 8 / version 1.0.
 
 **Code (ships in build 9):**
 - The planner can now apply safe app updates for Pro users across expenses, debts, goals, courses, course workspace/source items, work profile, investment profile, themes, and safe preferences.
@@ -12,7 +12,7 @@ This is the next upload after Apple approved build 8.
 
 **Metadata to use for this build:**
 - Use the updated `What's New` text and App Review Notes in `STORE_SUBMISSION.md`.
-- Attach uploaded build **1.0 (9)** to the App Store version.
+- Attach uploaded build **1.1 (9)** to the App Store version.
 - Keep the same screenshots unless you want to refresh frame 7 / Planner chat to visually show the stronger Pro planner.
 
 ---
@@ -36,11 +36,15 @@ Rejected on 2.3.3, 3.1.2(c), 2.1(a), 5.1.1(iv). All four are resolved.
 
 ---
 
-Current status as of 2026-06-26:
+Current status as of 2026-06-27:
 
-- Build number is bumped to **9** (`CURRENT_PROJECT_VERSION`).
-- Release checks should pass before archive/export/upload.
-- After upload, wait for App Store Connect processing, then attach build **1.0 (9)**.
+- Marketing version is bumped to **1.1** (`MARKETING_VERSION`) and build number is bumped to **9** (`CURRENT_PROJECT_VERSION`).
+- Release checks passed.
+- iOS release archive succeeded.
+- App Store export succeeded.
+- TestFlight/App Store Connect upload succeeded.
+- Delivery UUID: `12e55881-22c4-49e0-90c1-61d9fc4b55a5`
+- Wait for App Store Connect processing, then attach build **1.1 (9)**.
 
 ## 1. Wait For Build Processing
 
@@ -50,7 +54,7 @@ In App Store Connect:
 2. Open the TestFlight or App Store version area.
 3. Wait until the uploaded build finishes processing.
 4. Confirm the build number matches:
-   - Version: `1.0`
+   - Version: `1.1`
    - Build: `9`
 
 ## 2. Attach The Build

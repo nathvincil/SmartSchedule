@@ -420,7 +420,7 @@ export default function AssistantScreen({
       className="fixed inset-0 z-10 flex flex-col"
       style={{ paddingTop: "calc(var(--safe-top) + 10px)" }}
     >
-      <div className="px-5 flex items-center gap-2 mb-3 shrink-0">
+      <div className="app-fixed-page flex items-center gap-2 mb-3 shrink-0">
         <div className="w-9 h-9 rounded-2xl flex items-center justify-center" style={{ background: "var(--grad)" }}>
           <ClipboardList size={18} color="#fff" />
         </div>
@@ -436,7 +436,7 @@ export default function AssistantScreen({
         )}
       </div>
 
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-5 pb-4">
+      <div ref={scrollRef} className="app-fixed-page flex-1 min-h-0 overflow-y-auto no-scrollbar pb-4">
         {messages.length === 0 ? (
           <div className="pt-6">
             <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} transition={spring} className="text-center mb-6">
@@ -467,7 +467,7 @@ export default function AssistantScreen({
       </div>
 
       <div
-        className="px-4 pt-2 shrink-0"
+        className="app-fixed-page pt-2 shrink-0"
         style={{ paddingBottom: keyboardOpen ? "calc(var(--safe-bottom) + 10px)" : "calc(var(--safe-bottom) + 100px)" }}
       >
         <div data-tour="tour-assistant-composer" className="glass rounded-[24px] flex items-end gap-2 p-2 pl-3">

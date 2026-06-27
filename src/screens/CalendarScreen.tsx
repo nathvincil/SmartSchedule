@@ -407,7 +407,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
   };
 
   return (
-    <div className="px-5">
+    <div className="app-page app-page-wide">
       {/* Header in its own stacking layer above the content, with a soft backing —
           a dragged event card can never paint over it. */}
       <div className="relative" style={{ zIndex: 20 }}>

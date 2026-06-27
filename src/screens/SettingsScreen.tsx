@@ -130,7 +130,7 @@ export default function SettingsScreen() {
   };
 
   return (
-    <div className="px-5">
+    <div className="app-page app-page-wide">
       <div className="mb-6">
         <h1 className="text-[28px] font-bold tracking-tight leading-none">{t("settings.title")}</h1>
         <p className="text-[13px] mt-1.5" style={{ color: "var(--text-dim)" }}>{t("settings.subtitle")}</p>

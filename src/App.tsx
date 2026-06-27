@@ -708,7 +708,7 @@ export default function App() {
               <div
                 className="app-main-scroll h-full overflow-y-auto no-scrollbar"
                 style={{
-                  paddingTop: "calc(var(--safe-top) + 8px)",
+                  paddingTop: "calc(var(--safe-top) + var(--page-top-pad))",
                   paddingBottom: "var(--app-page-bottom)",
                   minHeight: "100dvh",
                   overflowX: "hidden",
@@ -990,7 +990,7 @@ function BottomDock({
 
   return (
     <div
-      className="app-bottom-dock fixed left-0 right-0 bottom-0 z-30 mx-auto px-4"
+      className="app-bottom-dock fixed left-0 right-0 bottom-0 z-30 mx-auto"
       style={{
         maxWidth: "var(--dock-max)",
         paddingBottom: "var(--dock-bottom-offset)",
@@ -1025,7 +1025,7 @@ function BottomDock({
               transition={spring}
               className="fixed glass-chrome rounded-[22px] p-2 w-60 overflow-y-auto no-scrollbar"
               style={{
-                right: "max(16px, calc((100vw - var(--dock-max)) / 2 + 16px))",
+                right: "var(--dock-menu-right)",
                 bottom: "var(--dock-menu-bottom)",
                 zIndex: 33,
                 maxHeight: "min(70dvh, 430px)",

@@ -10,13 +10,23 @@
   --grad: linear-gradient(135deg, var(--accent), var(--accent-2));
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
   --app-shell-max: 540px;
+  --app-page-inline: 20px;
+  --app-content-max: 100%;
+  --app-content-wide-max: 100%;
+  --app-content-home-max: 100%;
+  --page-top-pad: 8px;
   --app-page-bottom: calc(var(--safe-bottom) + 168px);
   --dock-max: 640px;
+  --dock-side-pad: 16px;
   --dock-tab-h: 50px;
   --dock-action: 58px;
   --dock-bottom-offset: calc(var(--safe-bottom) + 10px);
   --dock-menu-bottom: calc(var(--safe-bottom) + 96px);
+  --dock-menu-right: max(var(--dock-side-pad), calc((100vw - var(--dock-max)) / 2 + var(--dock-side-pad)));
+  --sheet-max: 540px;
 }
 [data-accent="sunset"] { --accent: #ff7a45; --accent-2: #ff4d8d; --accent-soft: #ffb08a; }
 [data-accent="ocean"]  { --accent: #3b82f6; --accent-2: #22d3ee; --accent-soft: #93c5fd; }
@@ -273,28 +283,110 @@ input::-webkit-date-and-time-value {
   box-sizing: border-box;
 }
 
+.app-main-scroll {
+  padding-left: max(var(--app-page-inline), var(--safe-left));
+  padding-right: max(var(--app-page-inline), var(--safe-right));
+}
+
+.app-page {
+  width: 100%;
+  max-width: var(--app-content-max);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.app-page-wide {
+  max-width: var(--app-content-wide-max);
+}
+
+.app-page-home {
+  max-width: var(--app-content-home-max);
+}
+
+.app-fixed-page {
+  width: 100%;
+  max-width: calc(var(--app-content-wide-max) + (2 * var(--app-page-inline)));
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: max(var(--app-page-inline), var(--safe-left));
+  padding-right: max(var(--app-page-inline), var(--safe-right));
+}
+
+.app-bottom-dock {
+  width: 100%;
+  max-width: var(--dock-max);
+  padding-left: max(var(--dock-side-pad), var(--safe-left));
+  padding-right: max(var(--dock-side-pad), var(--safe-right));
+  box-sizing: border-box;
+}
+
 .app-bottom-tab {
   height: var(--dock-tab-h);
 }
 
+@media (min-width: 700px) {
+  :root {
+    --app-shell-max: min(100vw, 900px);
+    --app-page-inline: 28px;
+    --app-content-max: 760px;
+    --app-content-wide-max: 860px;
+    --app-content-home-max: 780px;
+    --page-top-pad: 18px;
+    --app-page-bottom: calc(var(--safe-bottom) + 126px);
+    --dock-max: min(100vw, 820px);
+    --dock-side-pad: 20px;
+    --dock-tab-h: 56px;
+    --dock-action: 64px;
+    --dock-bottom-offset: calc(var(--safe-bottom) + 18px);
+    --dock-menu-bottom: calc(var(--safe-bottom) + 112px);
+    --sheet-max: 640px;
+  }
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --app-shell-max: min(100vw, 1120px);
+    --app-content-max: 880px;
+    --app-content-wide-max: 1040px;
+    --app-content-home-max: 920px;
+    --app-page-inline: 32px;
+    --app-page-bottom: calc(var(--safe-bottom) + 132px);
+    --dock-max: min(100vw, 880px);
+    --dock-side-pad: 22px;
+    --dock-tab-h: 58px;
+    --dock-action: 66px;
+    --dock-bottom-offset: calc(var(--safe-bottom) + 20px);
+    --dock-menu-bottom: calc(var(--safe-bottom) + 118px);
+    --sheet-max: 700px;
+  }
+}
+
 @media (orientation: landscape) {
   :root {
-    --app-shell-max: min(100vw, 980px);
+    --app-shell-max: min(100vw, 1120px);
+    --app-page-inline: 24px;
+    --app-content-max: 820px;
+    --app-content-wide-max: 1040px;
+    --app-content-home-max: 900px;
+    --page-top-pad: 10px;
     --app-page-bottom: calc(var(--safe-bottom) + 92px);
-    --dock-max: min(100vw, 820px);
-  }
-
-  .app-main-scroll {
-    padding-left: max(16px, env(safe-area-inset-left));
-    padding-right: max(16px, env(safe-area-inset-right));
+    --dock-max: min(100vw, 880px);
+    --dock-side-pad: 18px;
+    --sheet-max: 700px;
   }
 }
 
 @media (orientation: landscape) and (max-height: 540px) {
   :root {
     --app-shell-max: min(100vw, 920px);
+    --app-page-inline: 12px;
+    --app-content-max: 760px;
+    --app-content-wide-max: 900px;
+    --app-content-home-max: 820px;
+    --page-top-pad: 6px;
     --app-page-bottom: calc(var(--safe-bottom) + 88px);
     --dock-max: min(100vw, 760px);
+    --dock-side-pad: 12px;
     --dock-tab-h: 42px;
     --dock-action: 48px;
     --dock-bottom-offset: calc(var(--safe-bottom) + 6px);
@@ -310,11 +402,6 @@ input::-webkit-date-and-time-value {
 
   .app-sheet-content {
     max-height: min(72dvh, calc(100dvh - var(--safe-top) - var(--safe-bottom) - 58px)) !important;
-  }
-
-  .app-main-scroll {
-    padding-left: max(12px, env(safe-area-inset-left));
-    padding-right: max(12px, env(safe-area-inset-right));
   }
 }
 

@@ -381,7 +381,7 @@ export default function ImportScreen({
   };
 
   return (
-    <div className="px-5">
+    <div className="app-page app-page-wide">
       <h1 className="text-[26px] font-bold tracking-tight mb-1">{t("import.title")}</h1>
       <p className="text-[14px] mb-5" style={{ color: "var(--text-dim)" }}>{t("import.sub")}</p>
       <input

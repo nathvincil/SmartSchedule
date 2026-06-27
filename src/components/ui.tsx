@@ -270,7 +270,7 @@ export function Sheet({
             tabIndex={-1}
             className="app-sheet fixed left-0 right-0 bottom-0 mx-auto glass-chrome rounded-t-[28px] overflow-hidden max-w-[100vw]"
             style={{
-              maxWidth: "min(540px, 100vw)",
+              maxWidth: "min(var(--sheet-max), calc(100vw - var(--safe-left) - var(--safe-right)))",
               width: "100%",
               zIndex: 80,
               boxSizing: "border-box",

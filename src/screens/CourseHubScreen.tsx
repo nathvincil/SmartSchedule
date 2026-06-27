@@ -510,7 +510,7 @@ export default function CourseHubScreen() {
 
   if (selectedCourse) {
     return (
-      <div className="px-5 space-y-5">
+      <div className="app-page app-page-wide space-y-5">
         <div className="flex items-center gap-3">
           <Tap haptic="light" onClick={() => setSelectedCourseId(null)} className="w-10 h-10 rounded-full glass flex items-center justify-center shrink-0">
             <ArrowLeft size={18} />
@@ -749,7 +749,7 @@ export default function CourseHubScreen() {
   }
 
   return (
-    <div className="px-5 space-y-5">
+    <div className="app-page app-page-wide space-y-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-[26px] font-bold tracking-tight">Workspace</h1>

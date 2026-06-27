@@ -97,7 +97,7 @@ Free to start. Upgrade to Plus or Pro for more imports, planner help, and study 
 
 Subscriptions auto-renew unless cancelled at least 24h before the period ends; manage in your App Store settings. Terms: https://getfasti.com/terms · Privacy: https://getfasti.com/privacy
 ```
-### What's New (version 1.0)
+### What's New (version 1.1)
 ```
 The planner is now much more capable for Pro users: ask Fasti to help update expenses, goals, courses, workspace details, themes, and safe app preferences. This build also adds safer Pro entitlement checks, protected-account safeguards, and release polish across calendar, money, and course workflows.
 ```
