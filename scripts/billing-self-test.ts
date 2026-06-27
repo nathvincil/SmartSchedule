@@ -66,8 +66,8 @@ useStore.getState().reconcileBilling();
 assert.equal(useStore.getState().tier, "plus", "reconcile should not downgrade a cancelled store subscription before period end");
 
 useStore.getState().applyStoreEntitlement({ tier: "free" });
-assert.equal(useStore.getState().tier, "free", "free restore should clear stale store access");
-assert.equal(useStore.getState().subscription, null);
+assert.equal(useStore.getState().tier, "plus", "free store reads must not clear existing store access");
+assert.equal(useStore.getState().subscription?.source, "store", "the store subscription snapshot is preserved");
 
 reset();
 useStore.getState().applyStoreEntitlement({
@@ -115,7 +115,8 @@ useStore.getState().applyStoreEntitlement({ tier: "free" });
 assert.equal(useStore.getState().tier, "pro", "an empty 'free' read must not downgrade an active, unexpired subscription");
 assert.equal(useStore.getState().subscription?.tier, "pro", "the active subscription is preserved through a transient free read");
 
-// But once that subscription is cancelled, an explicit free read clears the stale access.
+// Even after the user turns off renewal, a free read can be stale/noisy while the
+// store-owned paid-through period is still locally known.
 useStore.getState().cancelSubscription();
 useStore.getState().applyStoreEntitlement({
   tier: "pro",
@@ -124,7 +125,8 @@ useStore.getState().applyStoreEntitlement({
   willRenew: false,
 });
 useStore.getState().applyStoreEntitlement({ tier: "free" });
-assert.equal(useStore.getState().tier, "free", "free read clears a cancelled (lapsing) subscription");
+assert.equal(useStore.getState().tier, "pro", "free read must not clear a cancelled store subscription that is still locally known");
+assert.equal(useStore.getState().subscription?.source, "store", "cancelled store snapshot survives a free read");
 
 // Regression: a TRANSIENT empty read (no readable customerInfo — the RC listener fired
 // on resume before sync finished) must never touch state, even for a cancelled sub. This
@@ -147,12 +149,13 @@ useStore.setState((state) => ({ subscription: state.subscription ? { ...state.su
 useStore.getState().reconcileBilling();
 assert.equal(useStore.getState().tier, "plus", "active store subscription survives a stale local renewal date");
 useStore.getState().applyStoreEntitlement({ tier: "free" });
-assert.equal(useStore.getState().tier, "free", "an explicit store free read revokes an expired local entitlement");
+assert.equal(useStore.getState().tier, "plus", "an explicit store free read does not revoke a locally known store entitlement");
 
 // Regression (the core "loses plan after minutes/hours" bug): a CANCELLED store sub
 // (auto-renew off, or sandbox/Play-test willRenew=false) whose cached renewsAt has gone
 // stale while suspended must NOT be revoked by reconcileBilling from the local clock.
-// Only an authoritative RevenueCat free read may end a store plan.
+// A free RevenueCat read is not authoritative enough to erase locally known store
+// access; the next positive store entitlement may replace it.
 reset();
 useStore.getState().applyStoreEntitlement({ tier: "pro", productIdentifier: "fasti_pro_monthly", renewsAt: future, willRenew: false });
 assert.equal(useStore.getState().subscription?.status, "cancelled", "willRenew=false marks the store sub cancelled");
@@ -161,7 +164,7 @@ useStore.getState().reconcileBilling();
 assert.equal(useStore.getState().tier, "pro", "reconcile must NOT downgrade a cancelled STORE sub from a stale local renewsAt");
 assert.ok(useStore.getState().subscription, "the store subscription record is preserved for the next RC read");
 useStore.getState().applyStoreEntitlement({ tier: "free" });
-assert.equal(useStore.getState().tier, "free", "an explicit RC free read still ends the cancelled store plan");
+assert.equal(useStore.getState().tier, "pro", "an explicit RC free read still cannot erase a locally known store plan");
 
 // A cancelled SIMULATED sub (web/debug, not store-owned) DOES still expire at renewsAt —
 // reconcile owns its lifecycle since there is no store to consult.

@@ -1697,10 +1697,11 @@ export const useStore = create<State>()(
         set((s) => {
           const now = Date.now();
           const promoActive = !!s.promo && now < s.promo.until;
+          const existingStoreSub = s.subscription?.source === "store" ? s.subscription : null;
           if (entitlement.tier === "free") {
             if (promoActive) {
               const subscription =
-                s.subscription?.source === "debug" || s.subscription?.source === "promo" ? s.subscription : null;
+                s.subscription?.source === "debug" || s.subscription?.source === "promo" || s.subscription?.source === "store" ? s.subscription : null;
               return { tier: "pro", subscription, ...tierStatePatch("pro", s) };
             }
             // A "free" reading that came from a missing/lagging customerInfo (the listener
@@ -1710,11 +1711,18 @@ export const useStore = create<State>()(
             // and expiry is owned by renewsAt in reconcileBilling. This is the core cause of
             // testers losing their plan after a few minutes/hours out of the app.
             if (entitlement.transientEmpty) return s;
-            // An *explicit* free read (customerInfo present, no active entitlements) must
-            // still NOT revoke an ACTIVE, unexpired subscription — that's the lingering
-            // customerInfo-lag bug. A *cancelled* sub, by contrast, is intentionally cleared
-            // by an explicit free read (the user let it lapse / a restore found nothing);
-            // its in-period access is owned by reconcileBilling via renewsAt.
+            // App Store / RevenueCat can also send a present-but-empty free read during an
+            // identity bounce, cache refresh, or sandbox renewal. If this device already
+            // has a store-backed plan, keep it; only a positive store entitlement may
+            // replace the local store snapshot. This favors preserving paid access over a
+            // false downgrade in production.
+            if (existingStoreSub && (existingStoreSub.status === "active" || existingStoreSub.status === "cancelled")) {
+              const tier = normalizeTier(existingStoreSub.tier);
+              return { tier, subscription: existingStoreSub, ...tierStatePatch(tier, s) };
+            }
+            // A free read may still come from web/debug subscriptions, so keep the older
+            // local guard for active non-store plans and clear only when no paid access is
+            // locally known.
             const localActive =
               !!s.subscription &&
               s.subscription.status === "active" &&
@@ -1723,7 +1731,6 @@ export const useStore = create<State>()(
             return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
           }
           const product = entitlement.productIdentifier?.toLowerCase() || "";
-          const existingStoreSub = s.subscription?.source === "store" ? s.subscription : null;
           const interval: BillingInterval =
             product.includes("year") || product.includes("annual") ? "yearly" : existingStoreSub?.interval || s.subscription?.interval || "monthly";
           const startedAt = existingStoreSub?.tier === entitlement.tier ? existingStoreSub.startedAt : now;

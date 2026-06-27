@@ -348,7 +348,7 @@ export default function AssistantScreen({
               gamePlan: !!requestLimits.gamePlan,
               appEdits: !!requestLimits.plannerAppEdits,
               safeAppDomains: ["expense", "debt", "goal", "course", "courseItem", "courseSource", "workProfile", "investmentProfile", "settings"],
-              forbiddenDomains: ["billing", "subscription", "tier", "account", "legal", "terms", "privacy", "deleteAccount", "resetData"],
+              forbiddenDomains: ["billing", "fastiSubscription", "tier", "account", "legal", "terms", "privacy", "deleteAccount", "resetData"],
             },
             contextWindow: "nearest active schedule items around today, not oldest saved history",
           },
@@ -411,7 +411,7 @@ export default function AssistantScreen({
       // Truth check: if some (or all) changes didn't actually apply, tell the user
       // instead of letting the model's reply falsely claim success.
       if (failures.length) {
-        patch.text = `${reply}${reply.trim() ? "\n\n" : ""}⚠️ ${failures.join(" ")}`;
+        patch.text = `${reply}${reply.trim() ? "\n\n" : ""}Heads up: ${failures.join(" ")}`;
         haptics.warning();
       }
     }
@@ -616,7 +616,7 @@ function wantsAppEdit(msg: string): boolean {
   if (moneySignal.test(msg)) return true;
   const action = /\b(add|create|make|set|change|update|edit|delete|remove|track|log|record|mark|switch|turn on|turn off|drop|dropped|spent|spend|put|bump|raise|lower|pay|paid|owe|save|saved|budget|rename|cancel|ajoute|crée|change|modifie|supprime|agrega|añade|cambia|elimina)\b/i;
   if (!action.test(msg)) return false;
-  return /\b(expense|expenses|income|spend|spent|cost|rent|bill|bills|debt|loan|credit card|money goal|saving|savings|paycheck|pay ?day|pay schedule|pay profile|job|job profile|salary|wage|course|class|workspace|syllabus|deadline|assignment|homework|exam|midterm|final|quiz|lecture|lab|reading|grade|theme|accent|dark mode|light mode|color mode|settings|widget|today card|dock|tab|language|maps|notifications?|sound effects?|subscription|netflix|spotify|disney|amazon|gym|coffee|groceries)\b/i.test(msg);
+  return /\b(expense|expenses|income|spend|spent|cost|rent|bill|bills|debt|loan|credit card|money goal|saving|savings|paycheck|pay ?day|pay schedule|pay profile|payment|payments|recurring|due|job|job profile|salary|wage|course|class|workspace|syllabus|deadline|assignment|homework|exam|midterm|final|quiz|lecture|lab|reading|grade|theme|accent|dark mode|light mode|color mode|settings|widget|today card|dock|tab|language|maps|notifications?|sound effects?|subscription|subscriptions|membership|netflix|spotify|disney|amazon|gym|coffee|groceries)\b/i.test(msg);
 }
 
 function wantsProtectedAppEdit(msg: string): boolean {

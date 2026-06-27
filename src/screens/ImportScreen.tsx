@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import dayjs from "dayjs";
-import { ImagePlus, FileText, Check, X, Lock, Tag, Trash2, BellOff, CheckCircle2, AlertCircle, Repeat, Plus, ClipboardPaste, CalendarRange } from "lucide-react";
+import { ImagePlus, FileText, Check, X, Lock, Tag, Trash2, BellOff, CheckCircle2, AlertCircle, Repeat, Plus, ClipboardPaste, CalendarRange, Search, ChevronDown, ChevronUp } from "lucide-react";
 import { useStore } from "../lib/store";
 import { CATEGORY_META } from "../lib/theme";
 import { fmtTime } from "../lib/date";
@@ -100,6 +100,8 @@ export default function ImportScreen({
   const [editingAddedId, setEditingAddedId] = useState<string | null>(null);
   const [deletePromptJobId, setDeletePromptJobId] = useState<string | null>(null);
   const [alternateContext, setAlternateContext] = useState<{ parent: ImportJob; variation: "b" | "c" } | null>(null);
+  const [importHistoryExpanded, setImportHistoryExpanded] = useState(false);
+  const [importSearch, setImportSearch] = useState("");
 
   const uploadBlockedFor = (planLimits = limits) => planLimits.uploadsPerMonth >= 0 && freshUsage().uploads >= planLimits.uploadsPerMonth;
   const uploadBlocked = () => uploadBlockedFor();
@@ -123,6 +125,15 @@ export default function ImportScreen({
   const deletePromptEvents = deletePromptJob
     ? events.filter((e) => e.importJobId === deletePromptJob.id || (!e.importJobId && e.importLabel === deletePromptJob.label))
     : [];
+  const importSearchTerm = importSearch.trim().toLowerCase();
+  const importHistoryHasOverflow = importJobs.length > 5;
+  const searchedImportJobs = importSearchTerm ? importJobs.filter((j) => importJobMatches(j, importSearchTerm)) : importJobs;
+  const visibleImportJobs = importHistoryExpanded ? searchedImportJobs : importJobs.slice(0, 5);
+  const hiddenImportCount = Math.max(0, importJobs.length - 5);
+
+  useEffect(() => {
+    if (!importHistoryExpanded && importSearch) setImportSearch("");
+  }, [importHistoryExpanded, importSearch]);
 
   useEffect(() => {
     if (category !== "school" && kind === "syllabus") setKind("schedule");
@@ -429,10 +440,35 @@ export default function ImportScreen({
           {/* pending & recent imports */}
           {mode === "choose" && importJobs.length > 0 && (
             <div className="mb-5">
-              <div className="text-[11px] uppercase tracking-wide font-semibold mb-2 px-1" style={{ color: "var(--text-dim)" }}>{t("import.recent")}</div>
+              <div className="flex items-center justify-between gap-3 mb-2 px-1">
+                <div className="text-[11px] uppercase tracking-wide font-semibold" style={{ color: "var(--text-dim)" }}>{t("import.recent")}</div>
+                {importHistoryHasOverflow && (
+                  <Tap
+                    haptic="selection"
+                    onClick={() => setImportHistoryExpanded((v) => !v)}
+                    className="shrink-0 px-2.5 py-1.5 rounded-full text-[11.5px] font-bold inline-flex items-center gap-1"
+                    style={{ background: "var(--fill)", color: "var(--accent-soft)", border: "1px solid var(--card-border)" }}
+                  >
+                    {importHistoryExpanded ? t("import.showLess") : t("import.showMore", { n: hiddenImportCount })}
+                    {importHistoryExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                  </Tap>
+                )}
+              </div>
+              {importHistoryExpanded && importHistoryHasOverflow && (
+                <label className="mb-2.5 flex items-center gap-2 rounded-2xl px-3 py-2.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                  <Search size={15} color="var(--text-dim)" />
+                  <input
+                    value={importSearch}
+                    onChange={(e) => setImportSearch(e.target.value)}
+                    placeholder={t("import.searchPh")}
+                    className="min-w-0 flex-1 bg-transparent outline-none text-[13px]"
+                    style={{ color: "var(--text)" }}
+                  />
+                </label>
+              )}
               <div className="space-y-2.5">
                 <AnimatePresence initial={false}>
-                  {importJobs.map((j) => (
+                  {visibleImportJobs.map((j) => (
                     <ImportJobRow
                       key={j.id}
                       job={j}
@@ -447,6 +483,11 @@ export default function ImportScreen({
                     />
                   ))}
                 </AnimatePresence>
+                {importHistoryExpanded && searchedImportJobs.length === 0 && (
+                  <div className="rounded-2xl px-3 py-4 text-center text-[13px]" style={{ background: "var(--fill)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+                    {t("import.noMatches")}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -586,6 +627,18 @@ export default function ImportScreen({
       />
     </div>
   );
+}
+
+function importJobMatches(job: ImportJob, term: string): boolean {
+  return [
+    job.label,
+    job.status,
+    job.category,
+    job.kind,
+    job.recurrence,
+    job.variation,
+    job.messageKey,
+  ].some((value) => String(value || "").toLowerCase().includes(term));
 }
 
 /** A single pending/recent import in the list, with accept / deactivate / delete. */

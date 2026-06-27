@@ -54,12 +54,18 @@ const CourseHubScreen = lazy(() => import("./screens/CourseHubScreen"));
 const MoneyScreen = lazy(() => import("./screens/MoneyScreen"));
 
 const TABS: { key: Tab; icon: LucideIcon; labelKey?: string; label?: string }[] = [
-  { key: "home", icon: House, labelKey: "nav.today" },
-  { key: "calendar", icon: CalendarDays, labelKey: "nav.calendar" },
-  { key: "courses", icon: GraduationCap, labelKey: "nav.courses" },
-  { key: "money", icon: WalletCards, labelKey: "money.title" },
-  { key: "assistant", icon: ClipboardList, labelKey: "nav.planner" },
+  { key: "home", icon: House, labelKey: "nav.today", label: "Today" },
+  { key: "calendar", icon: CalendarDays, labelKey: "nav.calendar", label: "Calendar" },
+  { key: "courses", icon: GraduationCap, labelKey: "nav.courses", label: "Workspace" },
+  { key: "money", icon: WalletCards, labelKey: "money.title", label: "Money" },
+  { key: "assistant", icon: ClipboardList, labelKey: "nav.planner", label: "Planner" },
 ];
+
+type TranslateFn = (key: string, vars?: Record<string, string | number>) => string;
+function tabDisplayLabel(item: (typeof TABS)[number], t: TranslateFn): string {
+  const translated = item.labelKey ? t(item.labelKey) : "";
+  return translated && translated !== item.labelKey ? translated : item.label || item.key;
+}
 
 const VALID_IMPORT_RECURRENCES = new Set<Recurrence>(["none", "daily", "weekly", "biweekly", "monthly", "yearly"]);
 function normalizeImportDate(raw?: string | null): string | null {
@@ -942,7 +948,7 @@ function BottomDock({
     { key: "import", label: t("nav.import"), icon: Upload, onClick: () => setTab("import") },
     ...hiddenPrimary.map((item) => ({
       key: item.key,
-      label: item.labelKey ? t(item.labelKey) : item.label || item.key,
+      label: tabDisplayLabel(item, t),
       icon: item.icon,
       onClick: () => setTab(item.key),
     })),
@@ -1069,7 +1075,7 @@ function BottomDock({
         >
           {visibleTabs.map(({ key, icon: Icon, labelKey, label }) => {
             const active = tab === key;
-            const displayLabel = labelKey ? t(labelKey) : label || key;
+            const displayLabel = tabDisplayLabel({ key, icon: Icon, labelKey, label }, t);
             return (
               <Tap
                 key={key}
