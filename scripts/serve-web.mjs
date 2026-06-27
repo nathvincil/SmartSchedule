@@ -31,6 +31,7 @@ async function resolve(urlPath) {
   if (p.endsWith("/")) p += "index.html";
   const rel = normalize(p).replace(/^(\.\.[/\\])+/, "").replace(/^[/\\]+/, "");
   const candidates = [join(ROOT, rel)];
+  if (rel === "app" || rel.startsWith("app/")) candidates.push(join(ROOT, "app", "index.html"));
   if (!extname(rel)) candidates.push(join(ROOT, rel + ".html"));
   for (const file of candidates) {
     try {

@@ -8,6 +8,10 @@
     "public": "web",
     "cleanUrls": true,
     "trailingSlash": false,
+    "rewrites": [
+      { "source": "/app", "destination": "/app/index.html" },
+      { "source": "/app/**", "destination": "/app/index.html" }
+    ],
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
     "headers": [
       {

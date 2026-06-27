@@ -423,7 +423,7 @@ export default function AssistantScreen({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.2 }}
-      className="fixed inset-0 z-10 flex flex-col"
+      className="app-assistant-shell fixed inset-0 z-10 flex flex-col"
       style={{ paddingTop: "calc(var(--safe-top) + 10px)" }}
     >
       <div className="app-fixed-page flex items-center gap-2 mb-3 shrink-0">

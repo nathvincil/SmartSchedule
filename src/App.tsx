@@ -710,7 +710,31 @@ export default function App() {
             </Suspense>
           </ErrorBoundary>
         ) : (
-          <div className="h-full">
+          <div className="app-web-shell h-full">
+            <DesktopSidebar
+              tab={tab}
+              setTab={(next) => {
+                setActionMenuOpen(false);
+                setTab(next);
+              }}
+              onAdd={() => {
+                setActionMenuOpen(false);
+                setEditorOpen(true);
+              }}
+              onAddGoal={() => {
+                setActionMenuOpen(false);
+                setGoalOpen(true);
+              }}
+              onImport={() => {
+                setActionMenuOpen(false);
+                setTab("import");
+              }}
+              onSettings={() => {
+                setActionMenuOpen(false);
+                setTab("settings");
+              }}
+            />
+            <div className="app-web-stage relative h-full min-w-0">
               <div
                 className="app-main-scroll h-full overflow-y-auto no-scrollbar"
                 style={{
@@ -823,6 +847,7 @@ export default function App() {
                   </motion.div>
                 )}
               </AnimatePresence>
+            </div>
           </div>
         )}
         <GlobalMapsSheet />
@@ -873,7 +898,7 @@ function BackgroundImportIndicator({ onOpen }: { onOpen: () => void }) {
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 6, scale: 0.94 }}
       transition={spring}
-      className="fixed z-40 left-0 right-0 px-4 pointer-events-none"
+      className="app-background-import fixed z-40 left-0 right-0 px-4 pointer-events-none"
       style={{ bottom: "calc(var(--safe-bottom) + 118px)" }}
     >
       <div
@@ -913,6 +938,77 @@ function BackgroundImportIndicator({ onOpen }: { onOpen: () => void }) {
         </button>
       </div>
     </motion.div>
+  );
+}
+
+function DesktopSidebar({
+  tab,
+  setTab,
+  onAdd,
+  onAddGoal,
+  onImport,
+  onSettings,
+}: {
+  tab: Tab;
+  setTab: (t: Tab) => void;
+  onAdd: () => void;
+  onAddGoal: () => void;
+  onImport: () => void;
+  onSettings: () => void;
+}) {
+  const t = useT();
+  const navItems = TABS;
+  const actions = [
+    { key: "add", label: t("add.event"), icon: CalendarPlus, onClick: onAdd, primary: true },
+    { key: "import", label: t("nav.import"), icon: Upload, onClick: onImport },
+    { key: "goal", label: t("add.goal"), icon: Target, onClick: onAddGoal },
+    { key: "settings", label: t("nav.settings"), icon: SlidersHorizontal, onClick: onSettings },
+  ];
+
+  return (
+    <aside className="app-web-sidebar glass-chrome" aria-label="Fasti web navigation">
+      <a className="app-web-brand" href="/" aria-label="Fasti website">
+        <img src="/favicon.svg" alt="" />
+        <span>
+          <strong>Fasti</strong>
+          <small>Web app</small>
+        </span>
+      </a>
+
+      <nav className="app-web-nav" aria-label="Primary">
+        {navItems.map((item) => {
+          const active = tab === item.key;
+          const label = tabDisplayLabel(item, t);
+          const Icon = item.icon;
+          return (
+            <Tap
+              key={item.key}
+              haptic="selection"
+              onClick={() => setTab(item.key)}
+              aria-current={active ? "page" : undefined}
+              className={`app-web-nav-item ${active ? "is-active" : ""}`}
+            >
+              <Icon size={18} />
+              <span>{label}</span>
+            </Tap>
+          );
+        })}
+      </nav>
+
+      <div className="app-web-actions">
+        {actions.map(({ key, label, icon: Icon, onClick, primary }) => (
+          <Tap
+            key={key}
+            haptic={primary ? "medium" : "light"}
+            onClick={onClick}
+            className={`app-web-action ${primary ? "is-primary" : ""}`}
+          >
+            <Icon size={16} />
+            <span>{label}</span>
+          </Tap>
+        ))}
+      </div>
+    </aside>
   );
 }
 

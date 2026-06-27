@@ -12,6 +12,8 @@
     "release:check:android": "node scripts/release-preflight.mjs --platform=android",
     "release:build": "npm run release:check && npm run build",
     "release:build:vite": "npm run release:check && npm run build:vite",
+    "webapp:build": "FASTI_BUILD_OUT_DIR=web/app FASTI_ASSET_BASE=/app/assets FASTI_BASE_URL=/app/ node scripts/build-capacitor-app.mjs",
+    "web:deploy": "npm run webapp:build && firebase deploy --only hosting",
     "ai:test": "tsx scripts/ai-self-test.ts",
     "i18n:test": "tsx scripts/i18n-self-test.ts",
     "billing:test": "tsx scripts/billing-self-test.ts",

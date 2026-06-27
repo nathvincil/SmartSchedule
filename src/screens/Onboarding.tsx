@@ -503,7 +503,7 @@ export default function Onboarding({
 
   return (
     <div
-      className="relative flex flex-col px-6 overflow-y-auto overflow-x-hidden no-scrollbar"
+      className="onboarding-shell relative flex flex-col px-6 overflow-y-auto overflow-x-hidden no-scrollbar"
       style={{ height: "100dvh", paddingTop: "calc(var(--safe-top) + 36px)", paddingBottom: "calc(var(--safe-bottom) + 20px)" }}
     >
       <ScheduleBackdrop step={step} active={!!firstImportJob} />

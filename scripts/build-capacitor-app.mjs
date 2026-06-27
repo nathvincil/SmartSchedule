@@ -9,7 +9,10 @@ import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const dist = path.join(root, "dist");
+const outDir = process.env.FASTI_BUILD_OUT_DIR || "dist";
+const assetBase = (process.env.FASTI_ASSET_BASE || "/assets").replace(/\/$/, "");
+const baseUrl = process.env.FASTI_BASE_URL || "/";
+const dist = path.resolve(root, outDir);
 const assets = path.join(dist, "assets");
 
 async function exists(target) {
@@ -35,7 +38,7 @@ async function loadEnv(mode = "production") {
   }
   return {
     ...Object.fromEntries(Object.entries(env).filter(([key]) => key.startsWith("VITE_"))),
-    BASE_URL: "/",
+    BASE_URL: baseUrl,
     MODE: mode,
     DEV: false,
     PROD: true,
@@ -81,7 +84,7 @@ async function buildJs(env) {
     entryNames: "index-[hash]",
     chunkNames: "chunk-[hash]",
     assetNames: "asset-[hash]",
-    publicPath: "/assets",
+    publicPath: assetBase,
     sourcemap: false,
     minify: true,
     metafile: true,
@@ -115,8 +118,8 @@ async function buildJs(env) {
 async function writeHtml(jsFile, cssFile) {
   const original = await readFile(path.join(root, "index.html"), "utf8");
   const html = original
-    .replace(/\s*<script type="module" src="\/src\/main\.tsx"><\/script>\s*/, `\n    <script type="module" src="/assets/${jsFile}"></script>\n`)
-    .replace("</head>", `    <link rel="stylesheet" href="/assets/${cssFile}" />\n  </head>`);
+    .replace(/\s*<script type="module" src="\/src\/main\.tsx"><\/script>\s*/, `\n    <script type="module" src="${assetBase}/${jsFile}"></script>\n`)
+    .replace("</head>", `    <link rel="stylesheet" href="${assetBase}/${cssFile}" />\n  </head>`);
   await writeFile(path.join(dist, "index.html"), html);
 }
 
@@ -130,7 +133,7 @@ async function main() {
   await writeHtml(jsFile, cssFile);
 
   const files = await readdir(assets);
-  console.log(`[build] wrote dist with ${files.length} assets`);
+  console.log(`[build] wrote ${outDir} with ${files.length} assets`);
 }
 
 main().catch((error) => {

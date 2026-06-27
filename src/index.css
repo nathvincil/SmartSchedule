@@ -27,6 +27,12 @@
   --dock-menu-bottom: calc(var(--safe-bottom) + 96px);
   --dock-menu-right: max(var(--dock-side-pad), calc((100vw - var(--dock-max)) / 2 + var(--dock-side-pad)));
   --sheet-max: 540px;
+  --app-desktop-max: 1440px;
+  --app-desktop-pad: 18px;
+  --app-desktop-gap: 18px;
+  --app-desktop-rail: 244px;
+  --app-desktop-side: max(var(--app-desktop-pad), calc((100vw - var(--app-desktop-max)) / 2 + var(--app-desktop-pad)));
+  --app-desktop-content-left: calc(var(--app-desktop-side) + var(--app-desktop-rail) + var(--app-desktop-gap));
 }
 [data-accent="sunset"] { --accent: #ff7a45; --accent-2: #ff4d8d; --accent-soft: #ffb08a; }
 [data-accent="ocean"]  { --accent: #3b82f6; --accent-2: #22d3ee; --accent-soft: #93c5fd; }
@@ -107,6 +113,16 @@ body {
   position: relative;
   height: 100dvh;
   overflow: hidden;
+}
+
+.app-web-sidebar {
+  display: none;
+}
+
+.onboarding-shell {
+  width: 100%;
+  margin-left: auto;
+  margin-right: auto;
 }
 
 button,
@@ -322,6 +338,179 @@ input::-webkit-date-and-time-value {
 
 .app-bottom-tab {
   height: var(--dock-tab-h);
+}
+
+@media (min-width: 1100px) {
+  html[data-app-surface="web"] {
+    --app-shell-max: 100vw;
+    --app-page-inline: 36px;
+    --app-content-max: 980px;
+    --app-content-wide-max: 1120px;
+    --app-content-home-max: 1080px;
+    --page-top-pad: 22px;
+    --app-page-bottom: 42px;
+    --dock-menu-right: var(--app-desktop-side);
+    --sheet-max: 720px;
+  }
+
+  html[data-app-surface="web"] #root {
+    max-width: none;
+  }
+
+  html[data-app-surface="web"] .app-web-shell {
+    display: grid;
+    grid-template-columns: var(--app-desktop-rail) minmax(0, 1fr);
+    gap: var(--app-desktop-gap);
+    width: min(100vw, var(--app-desktop-max));
+    height: 100dvh;
+    margin: 0 auto;
+    padding: var(--app-desktop-pad);
+  }
+
+  html[data-app-surface="web"] .onboarding-shell {
+    max-width: 560px;
+    padding-left: 28px;
+    padding-right: 28px;
+  }
+
+  html[data-app-surface="web"] .app-web-stage {
+    min-height: 0;
+    overflow: hidden;
+    border-left: 1px solid color-mix(in srgb, var(--card-border) 72%, transparent);
+  }
+
+  html[data-app-surface="web"] .app-web-sidebar {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-radius: 28px;
+    padding: 16px;
+    overflow: hidden;
+    box-shadow: 0 28px 80px -48px rgba(0, 0, 0, 0.9);
+  }
+
+  html[data-app-surface="web"] .app-web-brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 48px;
+    padding: 4px 4px 14px;
+    color: var(--text);
+  }
+
+  html[data-app-surface="web"] .app-web-brand img {
+    width: 38px;
+    height: 38px;
+    border-radius: 13px;
+    box-shadow: 0 14px 34px -20px color-mix(in srgb, var(--accent) 80%, transparent);
+  }
+
+  html[data-app-surface="web"] .app-web-brand span {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  html[data-app-surface="web"] .app-web-brand strong {
+    font-size: 18px;
+    line-height: 1;
+  }
+
+  html[data-app-surface="web"] .app-web-brand small {
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+
+  html[data-app-surface="web"] .app-web-nav {
+    display: grid;
+    gap: 6px;
+    padding-top: 10px;
+    border-top: 1px solid var(--card-border);
+  }
+
+  html[data-app-surface="web"] .app-web-nav-item,
+  html[data-app-surface="web"] .app-web-action {
+    width: 100%;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    border-radius: 16px;
+    padding: 0 12px;
+    text-align: left;
+    color: var(--text-dim);
+  }
+
+  html[data-app-surface="web"] .app-web-nav-item span,
+  html[data-app-surface="web"] .app-web-action span {
+    min-width: 0;
+    font-size: 13.5px;
+    font-weight: 700;
+    line-height: 1.1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  html[data-app-surface="web"] .app-web-nav-item.is-active {
+    background: color-mix(in srgb, var(--accent) 17%, transparent);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
+  }
+
+  html[data-app-surface="web"] .app-web-nav-item.is-active svg,
+  html[data-app-surface="web"] .app-web-action svg {
+    color: var(--accent-soft);
+  }
+
+  html[data-app-surface="web"] .app-web-actions {
+    margin-top: auto;
+    display: grid;
+    gap: 7px;
+    padding-top: 14px;
+    border-top: 1px solid var(--card-border);
+  }
+
+  html[data-app-surface="web"] .app-web-action {
+    background: var(--fill);
+    border: 1px solid var(--card-border);
+    color: var(--text);
+  }
+
+  html[data-app-surface="web"] .app-web-action.is-primary {
+    min-height: 48px;
+    background: var(--grad);
+    border-color: transparent;
+    color: white;
+    box-shadow: 0 18px 42px -24px color-mix(in srgb, var(--accent) 80%, transparent);
+  }
+
+  html[data-app-surface="web"] .app-web-action.is-primary svg {
+    color: white;
+  }
+
+  html[data-app-surface="web"] .app-bottom-dock {
+    display: none;
+  }
+
+  html[data-app-surface="web"] .app-background-import {
+    left: var(--app-desktop-content-left);
+    right: var(--app-desktop-side);
+    bottom: 28px !important;
+  }
+
+  html[data-app-surface="web"] .app-assistant-shell {
+    top: var(--app-desktop-pad) !important;
+    right: var(--app-desktop-side) !important;
+    bottom: var(--app-desktop-pad) !important;
+    left: var(--app-desktop-content-left) !important;
+    padding-top: var(--page-top-pad) !important;
+    border-left: 1px solid color-mix(in srgb, var(--card-border) 72%, transparent);
+  }
+
+  html[data-app-surface="web"] .app-assistant-shell .app-fixed-page {
+    max-width: var(--app-content-wide-max);
+  }
 }
 
 @media (min-width: 700px) {

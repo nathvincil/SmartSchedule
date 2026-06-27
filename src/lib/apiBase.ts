@@ -7,7 +7,7 @@ const PROD_API_BASE = "https://smartschedule-api-896231089376.us-central1.run.ap
  * Resolve the API origin every network call uses.
  *
  * - If VITE_API_BASE is baked in (the normal production build), use it.
- * - Otherwise, on a native build, HARD fall back to production. A native build must
+ * - Otherwise, on a native or production web build, HARD fall back to production. A native build must
  *   never use a relative path: `fetch("/api/…")` resolves against the webview origin
  *   (`capacitor://localhost` / `https://localhost`), which has no server — that's the
  *   "server offline / uploads forever" failure when an env wasn't baked in. There is
@@ -23,6 +23,7 @@ function resolveApiBase(): string {
   } catch {
     /* Capacitor unavailable → treat as web */
   }
+  if (env.PROD) return PROD_API_BASE;
   return "";
 }
 

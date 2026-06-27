@@ -168,6 +168,7 @@ body.nav-open .menu-toggle span:nth-child(3) { transform: translateY(-6px) rotat
 .btn-ghost { background: var(--fill); color: var(--text); border: 1px solid var(--card-border); }
 .btn-ghost:hover { transform: translateY(-2px); background: var(--fill-2); }
 .btn[aria-busy="true"], .btn:disabled { opacity: .72; cursor: wait; transform: none; }
+.webapp-cta { min-height: 56px; border-radius: 16px; padding-inline: 24px; }
 
 /* store badge */
 .badge { position: relative; display: inline-flex; align-items: center; gap: 10px; background: #050507; border: 1px solid #26262f; color: #fff; padding: 11px 20px 11px 16px; border-radius: 16px; transition: transform .15s, border-color .2s, box-shadow .2s; overflow: hidden; }
@@ -1210,6 +1211,11 @@ details {
 
   .badge {
     max-width: none;
+  }
+
+  .webapp-cta {
+    width: 100%;
+    max-width: 280px;
   }
 
   .hero-facts {
