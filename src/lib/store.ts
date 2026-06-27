@@ -407,6 +407,12 @@ function recurrenceValue(value: unknown): SimpleRecurrence | undefined {
   return r && RECURRING_OPTIONS.has(r) ? (r as SimpleRecurrence) : undefined;
 }
 
+/** Grade weight may arrive as a string ("20%") or a bare number (20 -> "20%"). */
+function weightText(value: unknown): string | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return `${value}%`;
+  return textValue(value, 20);
+}
+
 /** Validated patch for an EXISTING expense — so an edit never resets amount/date to
  * 0/today just because the model sent a currency string or a relative date phrase. */
 function expensePatch(raw: Record<string, unknown>): Partial<Expense> {
@@ -648,7 +654,7 @@ function sanitizeCourseItemDraft(courseId: string, raw: Record<string, unknown>)
     ...(start ? { start } : {}),
     ...(end && start && end > start ? { end } : {}),
     ...(recurrenceValue(raw.recurrence) ? { recurrence: recurrenceValue(raw.recurrence) } : {}),
-    ...(textValue(raw.weight, 20) ? { weight: textValue(raw.weight, 20) } : {}),
+    ...(weightText(raw.weight) ? { weight: weightText(raw.weight) } : {}),
     ...(multilineValue(raw.notes, 1200) ? { notes: multilineValue(raw.notes, 1200) } : {}),
     confidence: Math.max(0, Math.min(1, numberValue(raw.confidence) ?? 0.8)),
     status: statusRaw && COURSE_ITEM_STATUSES.has(statusRaw) ? statusRaw : date ? "approved" : "needsReview",
@@ -668,7 +674,7 @@ function courseItemPatch(raw: Record<string, unknown>): Partial<CourseItem> {
   if (Object.prototype.hasOwnProperty.call(raw, "start")) patch.start = timeValue(raw.start);
   if (Object.prototype.hasOwnProperty.call(raw, "end")) patch.end = timeValue(raw.end);
   if (Object.prototype.hasOwnProperty.call(raw, "recurrence")) patch.recurrence = recurrenceValue(raw.recurrence);
-  if (Object.prototype.hasOwnProperty.call(raw, "weight")) { const w = textValue(raw.weight, 20); if (w) patch.weight = w; }
+  if (Object.prototype.hasOwnProperty.call(raw, "weight")) { const w = weightText(raw.weight); if (w) patch.weight = w; }
   if (Object.prototype.hasOwnProperty.call(raw, "notes")) patch.notes = multilineValue(raw.notes, 1200);
   const status = textValue(raw.status, 24) as CourseItemStatus | undefined;
   if (status && COURSE_ITEM_STATUSES.has(status)) patch.status = status;
