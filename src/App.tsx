@@ -261,7 +261,14 @@ export default function App() {
         });
         stopAuthListener = auth?.onAuthStateChanged((user) => {
           if (user?.uid) {
-            syncRevenueCatIdentity(user.uid).catch(() => {});
+            // Connecting an account re-aliases the RevenueCat identity to this user,
+            // whose paid entitlement may differ from the anonymous/device one we read
+            // at launch. Re-read the entitlement AFTER the identity sync so the tier
+            // actually follows the account (mirrors the launch path above). Without
+            // this, a Pro user who signs in after launch stays stuck on free.
+            syncRevenueCatIdentity(user.uid)
+              .then(() => refreshStoreEntitlement(true))
+              .catch(() => {});
             import("./lib/beta").then((m) => m.syncAndroidBetaReward()).catch(() => {});
           }
         }) || null;
