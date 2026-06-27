@@ -412,6 +412,16 @@ function multilineValue(value: unknown, max = 4000): string | undefined {
 }
 
 function numberValue(value: unknown): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (typeof value === "string") {
+    // Tolerate model-emitted money strings like "$1,234.50", "CA$95", "30 USD",
+    // "-$5" — strip everything that isn't a digit, dot or leading minus so an
+    // amount never silently collapses to 0.
+    const cleaned = value.replace(/[^0-9.\-]/g, "");
+    if (!cleaned || cleaned === "-" || cleaned === "." || cleaned === "-.") return undefined;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : undefined;
+  }
   const n = Number(value);
   return Number.isFinite(n) ? n : undefined;
 }
@@ -422,7 +432,21 @@ function boolValue(value: unknown): boolean | undefined {
 
 function isoDateValue(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
-  const d = dayjs(value);
+  const raw = value.trim();
+  if (!raw) return undefined;
+  // Defense-in-depth: the model is instructed to send absolute ISO dates, but
+  // tolerate the common relative phrases too so a due date never silently
+  // collapses to "today".
+  const lower = raw.toLowerCase().replace(/^due\s+/, "");
+  if (lower === "today") return dayjs().format("YYYY-MM-DD");
+  if (lower === "tomorrow") return dayjs().add(1, "day").format("YYYY-MM-DD");
+  if (lower === "yesterday") return dayjs().subtract(1, "day").format("YYYY-MM-DD");
+  const rel = lower.match(/^in\s+(\d{1,4})\s+(day|days|week|weeks|month|months)\b/);
+  if (rel) {
+    const unit = rel[2].startsWith("week") ? "week" : rel[2].startsWith("month") ? "month" : "day";
+    return dayjs().add(Number(rel[1]), unit).format("YYYY-MM-DD");
+  }
+  const d = dayjs(raw);
   return d.isValid() ? d.format("YYYY-MM-DD") : undefined;
 }
 

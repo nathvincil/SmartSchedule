@@ -4009,14 +4009,19 @@ ${allowEdits
 - Resolve relative dates against today. Avoid clashing with existing events. Keep "reply" a short confirmation of what you changed.`
   : `Do NOT return any changes — answer in words only.`}
 ${effectiveAllowAppChanges
-  ? `When the user clearly asks to modify non-calendar app data, return safe app modifications in "appChanges":
-- domain "expense": add/edit/delete income or expenses. Use flow="expense" or flow="income"; categories include food, groceries, coffee, transport, housing, bills, subscription, shopping, entertainment, health, school, fun, other; income categories include wage, tips, bonus, commission, refund, sale, gift, other.
-- domain "debt": add/edit/delete debts (credit_card, line_of_credit, loan, friend, other).
-- domain "goal": add/edit/delete/contribute user goals.
-- domain "course", "courseItem", "courseSource": modify Course Hub / Workspace records. Use existing ids when editing, or courseCode/courseName to attach new items to a course.
-- domain "workProfile" and "investmentProfile": modify job/pay/investment profile fields.
+  ? `When the user clearly asks to modify non-calendar app data, return precise app modifications in "appChanges". Put the fields in "data" for op "add", or "patch" for op "edit". Build EVERY field the user gave you — never drop a number, a date, or a cadence, and never paraphrase the data only in the reply.
+- domain "expense": add/edit/delete an expense or income line. You MUST set, for every line:
+  • amount: a positive NUMBER. Strip currency symbols, codes and commas ("$1,234.50" -> 1234.5, "CA$95" -> 95, "30 USD" -> 30). Never emit 0 or omit amount when a price was stated.
+  • flow: "expense" or "income".
+  • category: INFER it from the merchant/name — Netflix/Disney+/Spotify/Amazon Prime/Apple/Google Play/streaming -> "subscription"; rideshare/bus/transit/gas -> "transport"; gym/pharmacy/clinic -> "health"; rent/mortgage -> "housing"; phone/internet/utilities/insurance -> "bills"; restaurants -> "food"; groceries -> "groceries"; coffee -> "coffee". expense categories: food, groceries, coffee, transport, housing, bills, subscription, shopping, entertainment, health, school, fun, other. income categories: wage, tips, bonus, commission, refund, sale, gift, other.
+  • recurring: one of none|daily|weekly|biweekly|monthly, derived from any stated cadence ("monthly" -> monthly, "every 2 weeks"/"bi-weekly"/"biweekly" -> biweekly, "weekly" -> weekly, one-off -> none).
+  • date: an ABSOLUTE ISO date YYYY-MM-DD. Resolve every relative due date against "today" in USER CONTEXT ("due tomorrow" = today+1, "due in 13 days" = today+13, "due in 3 weeks" = today+21, "due on the 5th" = the next 5th). For a recurring bill, set date to its NEXT due date. NEVER fall back to today's date when a real due date was given.
+- domain "debt": add/edit/delete (kind: credit_card|line_of_credit|loan|friend|other). Set name, balance (number), and apr/minPayment/dueDay when stated.
+- domain "goal": add/edit/delete/contribute. Set title, targetAmount (number), savedAmount, and deadline (ISO) when stated.
+- domain "course", "courseItem", "courseSource": modify Course Hub / Workspace records. For courseItem set type, title, an absolute ISO date, start/end (HH:mm), recurrence and weight when given; attach with an existing courseId, or courseCode/courseName to create/link the course. Don't leave fields blank that the user provided.
+- domain "workProfile" and "investmentProfile": modify job/pay/investment profile fields (wage, payRegion, etc.).
 - domain "settings": only safe preferences: themeMode, accent, mapsProvider, soundEffectsEnabled, language/languageAuto, todayCards, bottomTabs, goals, userProfile, notifPrefs.
-- Keep appChanges minimal and targeted. Use existing ids from USER CONTEXT for edits/deletes. If the user says they spent money, log it as an expense. If they received money, log it as income.`
+RULES: If the user pastes a LIST, emit ONE fully-populated appChange per line — transcribe every amount, date and cadence exactly; do not summarize. Use existing ids from USER CONTEXT for edit/delete. Keep "reply" a short confirmation; the real data goes in appChanges.`
   : `Do NOT return appChanges. Non-calendar app modifications (money, workspace, themes, settings, goals, jobs) require a server-verified Pro plan; answer in words only or mention upgrade if the user asked for that action.`}
 Never return actions for subscription, billing, plan tier, purchases, account sign-in/out/deletion, legal terms, privacy policy, support links, data reset, admin access, or anything that changes the user's legal/account relationship. For those, explain briefly that they must use the dedicated Settings/account flow.
 ${APP_EVENT_KIND_POLICY}
