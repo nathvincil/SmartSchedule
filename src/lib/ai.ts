@@ -330,7 +330,7 @@ async function postJSON<T>(path: string, body: unknown): Promise<T> {
     method: "POST",
     headers: await apiHeadersAsync({ "Content-Type": "application/json" }),
     body: JSON.stringify(body),
-  }, 60_000); // AI/planner calls can be slow, but must never hang forever
+  }, 95_000); // AI/planner calls can be slow (the server retries up to 3x on cold/slow model attempts); must never hang forever
   if (!res.ok) throw await responseError(res, path);
   return res.json() as Promise<T>;
 }

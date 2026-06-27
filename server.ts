@@ -4047,10 +4047,11 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
     }
     contents.push({ role: "user", parts: [{ text: message }] });
 
-    // Disable "thinking": for this structured extraction/chat task it adds large,
-    // variable latency that intermittently blew past the request timeout (60s) and
-    // 500'd the planner. With it off, latency is consistent (~5-10s). generateRobust
-    // retries once on a transient slow/failed attempt so a rare blip never 500s.
+    // The planner needs "thinking" to extract correctly (parse amounts, compute
+    // relative dates over a list) — disabling it returns empty payloads. Instead of
+    // a single 60s attempt that intermittently times out (Vertex latency/cold),
+    // run through generateRobust so a slow/failed attempt is retried within budget;
+    // most calls return in ~10s, and a cold one gets a fast warm retry.
     const response = await generateRobust(
       {
         contents,
@@ -4058,7 +4059,6 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
           systemInstruction: sys,
           temperature: 0.6,
           responseMimeType: "application/json",
-          thinkingConfig: { thinkingBudget: 0 },
           responseSchema: {
             type: Type.OBJECT,
             properties: {
@@ -4071,7 +4071,7 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
         },
       },
       [MODEL],
-      { attempts: 2, timeoutMs: 26_000 },
+      { attempts: 3, timeoutMs: 28_000 },
     );
 
     const data = safeJsonParse(response.text, { reply: "Sorry, I couldn't think that through.", changes: [], appChanges: [] });
