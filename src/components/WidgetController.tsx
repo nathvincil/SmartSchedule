@@ -13,7 +13,7 @@ import { exportWidgetSnapshot } from "../lib/widgetBridge";
 export default function WidgetController() {
   const sig = useStore((s) =>
     s.events
-      .map((e) => `${e.id}:${e.title}:${e.date}:${e.start}:${e.end}:${e.allDay ? 1 : 0}:${e.cancelled ? 1 : 0}:${(e.doneDates || []).length}:${e.done ? 1 : 0}`)
+      .map((e) => `${e.id}:${e.title}:${e.date}:${e.start}:${e.end}:${e.allDay ? 1 : 0}:${e.cancelled ? 1 : 0}:${(e.doneDates || []).length}:${(e.undoneDates || []).length}:${e.done ? 1 : 0}`)
       .join("|"),
   );
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);

@@ -15,6 +15,7 @@ import { useT } from "../lib/useT";
 import { CommuteMethodMark, RIDESHARE_METHODS, STANDARD_COMMUTE_METHODS } from "./CommuteMethodMark";
 import { isPayEvent } from "../lib/finance";
 import { IOS_CALENDAR_COLOR_PALETTE } from "../lib/calendarColors";
+import { detachRecurringOccurrencePatch, recurringOccurrenceDonePatch, recurringSeriesDonePatch } from "../lib/recurrenceScope";
 
 const CATS = Object.keys(CATEGORY_META) as Category[];
 const RECUR: Recurrence[] = ["none", "daily", "weekly", "biweekly", "monthly"];
@@ -26,10 +27,6 @@ const PRIORITIES: { value: EventPriority; key: string; tone: string }[] = [
 ];
 const EVENT_COLORS = IOS_CALENDAR_COLOR_PALETTE.map((entry) => entry.color);
 const taskId = () => Math.random().toString(36).slice(2, 9);
-
-function uniqDates(dates: (string | undefined)[]): string[] {
-  return [...new Set(dates.filter(Boolean) as string[])].sort();
-}
 
 export default function EventEditor({
   open,
@@ -221,10 +218,7 @@ export default function EventEditor({
     if (!myId || !wasRecurringEvent) return false;
     const base = allEvents.find((x) => x.id === myId);
     if (!base) return false;
-    const next = new Set(base.doneDates || []);
-    if (e.done) next.add(occurrenceDate);
-    else next.delete(occurrenceDate);
-    updateEvent(myId, { doneDates: [...next].sort() });
+    updateEvent(myId, recurringOccurrenceDonePatch(base, occurrenceDate, !!e.done));
     return true;
   };
 
@@ -269,14 +263,8 @@ export default function EventEditor({
       setConflictPrompt(true);
       return;
     }
-    if (onlyRecurringDoneChanged) {
-      haptics.success();
-      toggleRecurringDoneForOccurrence();
-      onClose();
-      return;
-    }
-    // editing a time on a recurring or grouped event → ask how widely to apply it
-    if (recurringScopedChanged || groupScopeAvailable) {
+    // recurring / grouped edits need a scope, including completion changes.
+    if (recurringScopedChanged || groupScopeAvailable || onlyRecurringDoneChanged) {
       haptics.warning();
       setScopePrompt(true);
       return;
@@ -334,13 +322,22 @@ export default function EventEditor({
   const addTask = () => setE((p) => ({ ...p, tasks: [...(p.tasks || []), { id: taskId(), text: "", done: false }] }));
   const patchTask = (id: string, patch: Partial<EventTask>) => setE((p) => ({
     ...p,
-    tasks: (p.tasks || []).map((task) => (task.id === id ? { ...task, ...patch } : task)).filter((task) => task.text.trim() || !patch.text),
+    tasks: (p.tasks || [])
+      .map((task) => (task.id === id ? { ...task, ...patch } : task))
+      .filter((task) => task.text.trim() || !Object.prototype.hasOwnProperty.call(patch, "text")),
   }));
   const removeTask = (id: string) => setE((p) => ({ ...p, tasks: (p.tasks || []).filter((task) => task.id !== id) }));
 
   /** Apply the edit at the chosen scope: just this date, the whole series, or every meeting in the group. */
   const applyScope = (scope: "this" | "series" | "group") => {
     if (scope === "this" && wasRecurringEvent && myId) {
+      if (onlyRecurringDoneChanged) {
+        toggleRecurringDoneForOccurrence();
+        haptics.success();
+        setScopePrompt(false);
+        onClose();
+        return;
+      }
       // detach this single occurrence as a one-off carrying the edit; exclude its date from the series
       const {
         recurrence: _r,
@@ -348,6 +345,7 @@ export default function EventEditor({
         recurrenceStepDays: _rs,
         exDates: _x,
         doneDates: _doneDates,
+        undoneDates: _undoneDates,
         deviceSyncIds: _deviceSyncIds,
         extId: _extId,
         deviceDirty: _deviceDirty,
@@ -361,10 +359,7 @@ export default function EventEditor({
       } = e as Omit<SchedEvent, "id"> & { exDates?: string[] };
       addEvent({ ...rest, recurrence: "none" });
       const base = allEvents.find((x) => x.id === myId);
-      updateEvent(myId, {
-        exDates: uniqDates([...(base?.exDates || []), initial!.date!]),
-        doneDates: uniqDates((base?.doneDates || []).filter((date) => date !== initial!.date)),
-      });
+      updateEvent(myId, detachRecurringOccurrencePatch(base || {}, initial!.date!));
     } else if (scope === "group") {
       // save THIS event with the new values, then copy the new start/end onto
       // every sibling meeting so they all match the time you just entered.
@@ -373,8 +368,13 @@ export default function EventEditor({
       for (const sib of groupSiblings) {
         updateEvent(sib.id, { start: e.start, end: e.end });
       }
+    } else if (scope === "series" && onlyRecurringDoneChanged && myId) {
+      updateEvent(myId, recurringSeriesDonePatch(!!e.done));
     } else {
-      onSave(savePayload(e)); // "series" (recurring) or "only this event" (non-recurring)
+      const payload = doneChanged
+        ? { ...savePayload(e), ...recurringSeriesDonePatch(!!e.done) }
+        : savePayload(e);
+      onSave(payload); // "series" (recurring) or "only this event" (non-recurring)
     }
     haptics.success();
     setScopePrompt(false);
@@ -384,10 +384,7 @@ export default function EventEditor({
   const deleteThisOccurrence = () => {
     if (!myId || !wasRecurringEvent) return;
     const base = allEvents.find((x) => x.id === myId);
-    updateEvent(myId, {
-      exDates: uniqDates([...(base?.exDates || []), occurrenceDate]),
-      doneDates: uniqDates((base?.doneDates || []).filter((date) => date !== occurrenceDate)),
-    });
+    updateEvent(myId, detachRecurringOccurrencePatch(base || {}, occurrenceDate));
     haptics.warning();
     setDeleteScopePrompt(false);
     onClose();

@@ -2,7 +2,7 @@ import dayjs from "dayjs";
 import type { SchedEvent, Expense, MoneyPeriod, InvestmentProfile } from "./types";
 import { expandEvents } from "./date";
 import { commissionForEvent, expandMoneyEntries, grossPayForEvent, hourlyPayForEvent, isPayEvent, safeNonNegative, summarizeMoney } from "./finance";
-import { payScheduleRangeForPeriod } from "./pay";
+import { payFrequencyToMoneyPeriod, payScheduleRangeForPeriod } from "./pay";
 
 export function periodRange(period: MoneyPeriod, anchor = dayjs(), profile?: InvestmentProfile): { start: dayjs.Dayjs; end: dayjs.Dayjs; payDate?: string } {
   const scheduled = profile ? payScheduleRangeForPeriod(period, profile, anchor) : null;
@@ -40,6 +40,21 @@ export interface PeriodMoney {
   net: number;
   cutPct: number;
   items: MoneyItem[];
+}
+
+export function preferredMoneyPeriod(profile: InvestmentProfile): MoneyPeriod {
+  return profile.paySchedule?.enabled ? payFrequencyToMoneyPeriod(profile.paySchedule.frequency) : "weekly";
+}
+
+export function currentPeriodMoney(
+  events: SchedEvent[],
+  expenses: Expense[],
+  wage: number,
+  profile: InvestmentProfile,
+  anchor = dayjs()
+): { period: MoneyPeriod; money: PeriodMoney } {
+  const period = preferredMoneyPeriod(profile);
+  return { period, money: periodMoney(events, expenses, wage, profile, period, anchor) };
 }
 
 export function periodMoney(

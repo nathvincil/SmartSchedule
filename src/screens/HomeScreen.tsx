@@ -5,14 +5,14 @@ import dayjs from "dayjs";
 import {
   Activity, AlertTriangle, Moon, BookOpen, DollarSign, Car, CloudRain, CheckCircle2, ClipboardCheck, RefreshCw, Plus, Lock,
   MapPinned, Send, Trash2, MessageCircle, Scale, Target, Backpack,
-  TrendingUp, CalendarDays, Receipt, Wallet, Minus, Coins, ChevronLeft, ChevronRight,
+  TrendingUp, CalendarDays, Wallet, ChevronLeft, ChevronRight,
   X, BellRing, ArrowLeftRight, Sun, Bell, Check,
 } from "lucide-react";
 import { useStore } from "../lib/store";
 import { computeWeek } from "../lib/diagnostics";
 import { diagnoseWeek, getRecommendations, askAssistant, compactPlannerEventContext, isQuotaError, plannerSyncContext } from "../lib/ai";
 import { suggestStops, type StopSuggestion } from "../lib/stops";
-import type { Diagnosis, DiagnosisInsight, SchedEvent, Recommendation, Expense, ExpenseCategory } from "../lib/types";
+import type { Diagnosis, DiagnosisInsight, SchedEvent, Recommendation, Expense, ExpenseCategory, Goal } from "../lib/types";
 import { CATEGORY_META, categoryMeta } from "../lib/theme";
 import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, overlapMinutes, isTimedEvent } from "../lib/date";
 import { compareEventTimes } from "../lib/eventSanitize";
@@ -28,6 +28,8 @@ import { DailyHeader } from "../components/YearWrapped";
 import CommuteCheck from "../components/CommuteCheck";
 import GoalsSection from "../components/GoalsSection";
 import ExpenseSheet from "../components/ExpenseSheet";
+import GoalEditor from "../components/GoalEditor";
+import MoneyCalendar from "../components/MoneyCalendar";
 import TodayCustomizer from "../components/TodayCustomizer";
 import FeatureInfoPrompt from "../components/FeatureInfoPrompt";
 import WeatherChip from "../components/WeatherChip";
@@ -36,10 +38,12 @@ import { todayISO } from "../lib/date";
 import { forgettability, PREDAY_REMINDER_THRESHOLD } from "../lib/reminderScore";
 import { haptics } from "../lib/haptics";
 import { projectWealth, summarizeMoney } from "../lib/finance";
-import { upcomingPaydays, debtSummary, affordability, moneyHealth, classifyRecurring, canAfford } from "../lib/pay";
+import { currentPeriodMoney, type PeriodMoney } from "../lib/money";
+import { upcomingPaydays, debtSummary, affordability, moneyHealth } from "../lib/pay";
 import { MoneyHealthCard, PaydaysCard, DebtsCard } from "../components/MoneyExtras";
 import { buildFirstWeekLoop, computeWeekHealth, streakInfo, type FirstWeekAction, type FirstWeekLoop } from "../lib/retention";
 import { notifPermission } from "../lib/notify";
+import { buildWeeklyReviewDiagnosis, semanticScheduleSignature } from "../lib/weeklyReview";
 
 const ICON: Record<DiagnosisInsight["icon"], typeof AlertTriangle> = {
   alert: AlertTriangle, sleep: Moon, study: BookOpen, pay: DollarSign,
@@ -62,14 +66,7 @@ function hashText(value: string): string {
 }
 
 function eventSignature(events: SchedEvent[]): string {
-  return events
-    .map((e) => [
-      e.id, e.title, e.category, e.date, e.start, e.end, e.recurrence || "",
-      e.location || "", (e.notes || "").slice(0, 160), e.cancelled ? "1" : "0",
-      e.origin || "", e.extId || "", Object.keys(e.deviceSyncIds || {}).sort().join(","), e.deviceDirty ? "1" : "0",
-    ].join("~"))
-    .sort()
-    .join("|");
+  return semanticScheduleSignature(events);
 }
 
 function aiCacheKey(kind: string, events: SchedEvent[], language: string, extra = ""): string {
@@ -195,6 +192,10 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     [metrics.estHourlyPay, metrics.estCommission, investmentProfile]
   );
   const moneySummary = useMemo(() => summarizeMoney(metrics.estPay, expenses, investmentProfile, events, goals.wage), [events, expenses, goals.wage, investmentProfile, metrics.estPay]);
+  const headlineMoney = useMemo(
+    () => currentPeriodMoney(events, expenses, goals.wage, investmentProfile, dayjs()).money,
+    [events, expenses, goals.wage, investmentProfile]
+  );
   const weekHealth = useMemo(() => {
     const now = dayjs();
     const expanded = expandEvents(events, now.startOf("day"), now.add(7, "day").endOf("day")).filter((e) => !e.cancelled);
@@ -227,14 +228,19 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
 
   const [diag, setDiag] = useState<Diagnosis | null>(null);
   const [loading, setLoading] = useState(false);
+  const liveDiag = useMemo(
+    () => buildWeeklyReviewDiagnosis({ events, goals, metrics, anchor: weekAnchor, now: dayjs() }),
+    [events, goals, metrics, weekAnchor]
+  );
+  const reviewDiag = diag || liveDiag;
   const diagCacheKey = useMemo(
     () => aiCacheKey(
       "diagnosis",
       events,
       language,
-      `${weekAnchor.format("YYYY-MM-DD")}:${goals.sleepTarget}:${goals.studyTarget}:${goals.maxWorkHours}:${goals.commuteBuffer}:${goals.wage}:${calendarSync.enabled}:${calendarSync.auto}:${calendarSync.lastSync ?? ""}`,
+      `${weekAnchor.format("YYYY-MM-DD")}:${goals.sleepTarget}:${goals.studyTarget}:${goals.maxWorkHours}:${goals.commuteBuffer}:${goals.wage}:${calendarSync.enabled}:${calendarSync.auto}`,
     ),
-    [calendarSync.auto, calendarSync.enabled, calendarSync.lastSync, events, goals.commuteBuffer, goals.maxWorkHours, goals.sleepTarget, goals.studyTarget, goals.wage, language, weekAnchor]
+    [calendarSync.auto, calendarSync.enabled, events, goals.commuteBuffer, goals.maxWorkHours, goals.sleepTarget, goals.studyTarget, goals.wage, language, weekAnchor]
   );
 
   // Guards that keep the weekly review from flickering or looping the (paid) analysis:
@@ -272,10 +278,9 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     }
   };
 
-  // When the schedule changes: swap in a cached result instantly if we have one, otherwise KEEP
-  // the current card visible and debounce a refresh. We never blank an existing diagnosis on a
-  // key change — that was the source of the disappear/reappear flicker when a sync briefly
-  // perturbed the events list.
+  // When the meaningful schedule changes, swap in a cached AI result if we have one. The live
+  // review itself is local and deterministic, so syncing, laggy token refreshes, and calendar
+  // acknowledgements can never trigger surprise AI spend or blank the card.
   useEffect(() => {
     if (!events.length) {
       setDiag(null);
@@ -288,9 +293,8 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       lastRunKey.current = diagCacheKey;
       return;
     }
-    if (lastRunKey.current === diagCacheKey) return; // already analyzed/attempted this exact state
-    const id = window.setTimeout(() => { void runDiagnosis(); }, 1500); // let sync churn settle
-    return () => window.clearTimeout(id);
+    setDiag(null);
+    lastRunKey.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [diagCacheKey, events.length]);
 
@@ -479,7 +483,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       case "commute":
         return <CommuteCheck upcoming={upcoming} activeIndex={upNextIndex} />;
       case "money":
-        return <MoneyTodayCard summary={moneySummary} onOpen={() => setView("money")} />;
+        return <MoneyTodayCard money={headlineMoney} onOpen={() => setView("money")} />;
       case "weekhealth":
         return <WeekHealthCard health={weekHealth} onOpen={() => setView("week")} />;
       case "pay":
@@ -491,7 +495,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       case "goals":
         return <GoalsSection filter="event" title={t("goal.journeys")} />;
       case "review":
-        return <DiagnosisCard diag={diag} loading={loading} />;
+        return <DiagnosisCard diag={reviewDiag} loading={loading} />;
       default:
         return null;
     }
@@ -585,10 +589,11 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                 metrics={metrics}
                 projection={projection}
                 summary={moneySummary}
-                expenses={expenses}
+                headline={headlineMoney}
                 years={investmentProfile.years}
                 locked={!limits.payForecast}
                 onUpgrade={() => { haptics.warning(); setPaywall(true); }}
+                onEditShift={setEditingEvent}
               />
             ) : view === "today" ? (
               isToday ? (
@@ -642,7 +647,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                   <Stat label={t("home.workHours")} value={metrics.workHours} suffix="h" color="#18e0c8" />
                   <Stat label={t("home.weekLoad")} value={metrics.weeklyLoad} suffix="h" color="#ffb454" />
                 </div>
-                {periodOffset === 0 && <DiagnosisCard diag={diag} loading={loading} />}
+                {periodOffset === 0 && <DiagnosisCard diag={reviewDiag} loading={loading} />}
                 <WeekBars metrics={metrics} onPick={(d) => { setDayDetail(d); haptics.impact("light"); }} />
                 {periodOffset === 0 && <CommentsSection />}
               </MotionStack>
@@ -971,20 +976,20 @@ function TodayCardLabel({ icon: Icon, text, color }: { icon: typeof Activity; te
   );
 }
 
-function MoneyTodayCard({ summary, onOpen }: { summary: ReturnType<typeof summarizeMoney>; onOpen: () => void }) {
+function MoneyTodayCard({ money, onOpen }: { money: PeriodMoney; onOpen: () => void }) {
   const t = useT();
-  const net = Math.round(summary.netWeeklyCash);
+  const net = Math.round(money.net);
   return (
     <TodayCardFrame onClick={onOpen}>
       <TodayCardLabel icon={Wallet} text={t("money.title")} />
       <div className="flex items-end gap-5 mt-2">
         <div>
           <div className="text-[11px]" style={{ color: "var(--text-dim)" }}>{t("money.takeHome")}</div>
-          <div className="text-[20px] font-bold tabular-nums" style={{ color: "#4ade80" }}>${Math.round(summary.estimatedTakeHomePay)}</div>
+          <div className="text-[20px] font-bold tabular-nums" style={{ color: "#4ade80" }}>${Math.round(money.takeHome)}</div>
         </div>
         <div>
           <div className="text-[11px]" style={{ color: "var(--text-dim)" }}>{t("money.expenses")}</div>
-          <div className="text-[20px] font-bold tabular-nums" style={{ color: "#ff6b6b" }}>${Math.round(summary.weeklyExpenses)}</div>
+          <div className="text-[20px] font-bold tabular-nums" style={{ color: "#ff6b6b" }}>${Math.round(money.expenses)}</div>
         </div>
         <div className="ml-auto text-right">
           <div className="text-[11px]" style={{ color: "var(--text-dim)" }}>{t("money.net")}</div>
@@ -1062,18 +1067,20 @@ function MoneyView({
   metrics,
   projection,
   summary,
-  expenses,
+  headline,
   years,
   locked,
   onUpgrade,
+  onEditShift,
 }: {
   metrics: ReturnType<typeof computeWeek>;
   projection: ReturnType<typeof projectWealth>;
   summary: ReturnType<typeof summarizeMoney>;
-  expenses: Expense[];
+  headline: PeriodMoney;
   years: number;
   locked: boolean;
   onUpgrade: () => void;
+  onEditShift: (event: SchedEvent) => void;
 }) {
   const t = useT();
   const addExpense = useStore((s) => s.addExpense);
@@ -1086,8 +1093,8 @@ function MoneyView({
   const [expenseOpen, setExpenseOpen] = useState(false);
   const [expenseFlow, setExpenseFlow] = useState<"income" | "expense">("expense");
   const [expenseEditing, setExpenseEditing] = useState<Expense | null>(null);
-  const [moneyFilter, setMoneyFilter] = useState<string>("all"); // all | income | expense | <category>
-  const [showAllMoney, setShowAllMoney] = useState(false);
+  const [goalOpen, setGoalOpen] = useState(false);
+  const [goalEditing, setGoalEditing] = useState<Goal | null>(null);
   const [paySettingsOpen, setPaySettingsOpen] = useState(false);
 
   const openExpense = (flow: "income" | "expense", editing: Expense | null) => {
@@ -1095,15 +1102,6 @@ function MoneyView({
     setExpenseFlow(editing?.flow || flow);
     setExpenseOpen(true);
   };
-  const presentCats = useMemo(() => Array.from(new Set(expenses.map((e) => e.category))), [expenses]);
-  const filteredMoney = useMemo(() => {
-    const list = [...expenses].sort((a, b) => b.date.localeCompare(a.date));
-    if (moneyFilter === "all") return list;
-    if (moneyFilter === "income" || moneyFilter === "expense") return list.filter((e) => (e.flow || "expense") === moneyFilter);
-    return list.filter((e) => e.category === moneyFilter);
-  }, [expenses, moneyFilter]);
-  const totalIncome = useMemo(() => expenses.filter((e) => e.flow === "income").reduce((s, e) => s + e.amount, 0), [expenses]);
-  const totalExpense = useMemo(() => expenses.filter((e) => (e.flow || "expense") === "expense").reduce((s, e) => s + e.amount, 0), [expenses]);
 
   const dsum = useMemo(() => debtSummary(debts), [debts]);
   const aff = useMemo(() => affordability(summary, dsum.monthlyToward), [summary, dsum.monthlyToward]);
@@ -1126,16 +1124,39 @@ function MoneyView({
             <span className="text-xs mt-0.5" style={{ color: "var(--text-dim)" }}>{t("home.estPay")}</span>
           </Tap>
         ) : (
-        <Stat label={t("money.takeHome")} value={Math.round(summary.estimatedTakeHomePay)} suffix="$" color="#4ade80" />
+        <Stat label={t("money.takeHome")} value={Math.round(headline.takeHome)} suffix="$" color="#4ade80" />
         )}
-        <Stat label={t("money.expenses")} value={Math.round(summary.weeklyExpenses)} suffix="$" color="#ff6b6b" />
-        <Stat label={t("money.net")} value={Math.round(summary.netWeeklyCash)} suffix="$" color="var(--accent-soft)" />
+        <Stat label={t("money.expenses")} value={Math.round(headline.expenses)} suffix="$" color="#ff6b6b" />
+        <Stat label={t("money.net")} value={Math.round(headline.net)} suffix="$" color="var(--accent-soft)" />
       </div>
 
       {!locked && <PaydaysCard paydays={paydays} schedule={profile.paySchedule} />}
       {!locked && <DebtsCard debts={debts} summary={dsum} />}
+      <MoneyCalendar
+        locked={locked}
+        onUpgrade={onUpgrade}
+        onEditShift={(id) => {
+          const event = events.find((x) => x.id === id);
+          if (event) onEditShift(event);
+        }}
+        onEditExpense={(id) => {
+          const expense = useStore.getState().expenses.find((x) => x.id === id);
+          if (!expense) return;
+          openExpense(expense.flow || "expense", expense);
+        }}
+        onAddExpense={() => openExpense("expense", null)}
+        onAddIncome={() => openExpense("income", null)}
+        onEditGoal={(goal) => {
+          setGoalEditing(goal);
+          setGoalOpen(true);
+        }}
+        onAddGoal={() => {
+          setGoalEditing(null);
+          setGoalOpen(true);
+        }}
+      />
       <div className="glass rounded-3xl p-4">
-        <div className="mb-4 rounded-2xl p-3 flex items-center justify-between gap-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+        <div className="rounded-2xl p-3 flex items-center justify-between gap-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
           <div>
             <div className="text-[12px] font-semibold">{t("money.payCut")}</div>
             <div className="text-[11px] mt-0.5" style={{ color: "var(--text-dim)" }}>
@@ -1144,98 +1165,6 @@ function MoneyView({
           </div>
           <div className="text-[20px] font-bold tabular-nums" style={{ color: "var(--accent-soft)" }}>~{takeHomeRate}%</div>
         </div>
-        <div className="flex items-center justify-between gap-3 mb-3">
-          <div className="flex items-center gap-2">
-            <Receipt size={16} color="var(--accent-soft)" />
-            <div className="text-[14px] font-bold">{t("money.title")}</div>
-          </div>
-          <div className="flex gap-2">
-            <Tap haptic="light" onClick={() => openExpense("income", null)} className="flex items-center gap-1 px-3 py-2 rounded-xl text-[12px] font-semibold" style={{ background: "var(--fill)", color: "#4ade80", border: "1px solid var(--card-border)" }}>
-              <Plus size={13} /> {t("money.income")}
-            </Tap>
-            <Tap haptic="light" onClick={() => openExpense("expense", null)} className="flex items-center gap-1 px-3 py-2 rounded-xl text-[12px] font-semibold text-white" style={{ background: "var(--grad)" }}>
-              <Minus size={13} /> {t("money.expense")}
-            </Tap>
-          </div>
-        </div>
-
-        {expenses.length === 0 ? (
-          <p className="text-[12px]" style={{ color: "var(--text-dim)" }}>{t("money.noExpenses")}</p>
-        ) : (
-          <>
-            {/* totals */}
-            <div className="grid grid-cols-2 gap-2 mb-3">
-              <div className="rounded-2xl p-2.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
-                <div className="text-[15px] font-bold tabular-nums" style={{ color: "#4ade80" }}>+${Math.round(totalIncome)}</div>
-                <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: "var(--text-dim)" }}>{t("money.income")}</div>
-              </div>
-              <div className="rounded-2xl p-2.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
-                <div className="text-[15px] font-bold tabular-nums" style={{ color: "#ff6b6b" }}>−${Math.round(totalExpense)}</div>
-                <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: "var(--text-dim)" }}>{t("money.expenses")}</div>
-              </div>
-            </div>
-            {/* filter chips — flow + categories */}
-            <div className="flex gap-1.5 mb-2.5 overflow-x-auto no-scrollbar -mx-1 px-1">
-              {(["all", "income", "expense"] as const).map((f) => (
-                <Tap key={f} haptic="selection" onClick={() => { setMoneyFilter(f); setShowAllMoney(false); }} className="px-3 py-1 rounded-full text-[11.5px] font-semibold whitespace-nowrap shrink-0" style={{ background: moneyFilter === f ? "var(--grad)" : "var(--fill)", color: moneyFilter === f ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
-                  {t(f === "all" ? "money.filterAll" : f === "income" ? "money.income" : "money.expenses")}
-                </Tap>
-              ))}
-              {presentCats.map((c) => {
-                const ns = expenses.find((e) => e.category === c)?.flow === "income" ? "money.inc" : "money.cat";
-                return (
-                  <Tap key={c} haptic="selection" onClick={() => { setMoneyFilter(c); setShowAllMoney(false); }} className="px-3 py-1 rounded-full text-[11.5px] font-semibold whitespace-nowrap shrink-0" style={{ background: moneyFilter === c ? "var(--grad)" : "var(--fill)", color: moneyFilter === c ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
-                    {t(`${ns}.${c}`)}
-                  </Tap>
-                );
-              })}
-            </div>
-            <div className="space-y-2">
-              {(showAllMoney ? filteredMoney : filteredMoney.slice(0, 6)).map((e) => {
-                const inc = e.flow === "income";
-                const insight = classifyRecurring(e.title);
-                const cadence: "daily" | "weekly" | "monthly" | null =
-                  e.recurring && e.recurring !== "none" ? (e.recurring === "daily" ? "daily" : e.recurring === "biweekly" ? "weekly" : e.recurring) : insight?.cadence ?? null;
-                const verdict = !inc && cadence ? canAfford(e.amount, cadence, aff) : null;
-                const vColor = verdict === "yes" ? "#4ade80" : verdict === "tight" ? "#ffb454" : "#ff6b6b";
-                return (
-                <div
-                  key={e.id}
-                  onClick={() => openExpense(inc ? "income" : "expense", e)}
-                  onKeyDown={(ev) => {
-                    if (ev.target !== ev.currentTarget) return;
-                    if (ev.key !== "Enter" && ev.key !== " ") return;
-                    ev.preventDefault();
-                    openExpense(inc ? "income" : "expense", e);
-                  }}
-                  role="button"
-                  tabIndex={0}
-                  className="flex items-center gap-3 rounded-2xl p-3 cursor-pointer"
-                  style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}
-                >
-                  {inc ? <Coins size={15} color="#4ade80" /> : <Wallet size={15} color="var(--accent-soft)" />}
-                  <div className="flex-1 min-w-0">
-                    <div className="text-[13px] font-semibold truncate">{e.title}{insight && <span className="ml-1.5 text-[10px] font-semibold" style={{ color: "var(--accent-soft)" }}>· {insight.type}</span>}</div>
-                    <div className="text-[11px] flex items-center gap-1.5" style={{ color: "var(--text-dim)" }}>
-                      <span>{dayjs(e.date).format("MMM D")}{cadence ? ` · ${t(`pay.cadence.${cadence}`)}` : ` · ${t(`${inc ? "money.inc" : "money.cat"}.${e.category}`)}`}</span>
-                      {verdict && <span className="px-1.5 py-0.5 rounded font-bold text-[9.5px]" style={{ background: `color-mix(in srgb, ${vColor} 16%, transparent)`, color: vColor }}>{t(`afford.${verdict}`)}</span>}
-                    </div>
-                  </div>
-                  <div className="text-[13px] font-bold tabular-nums" style={{ color: inc ? "#4ade80" : "#ff6b6b" }}>{inc ? "+" : "−"}${Math.round(e.amount)}</div>
-                  <span onClick={(ev) => ev.stopPropagation()}>
-                    <Tap haptic="heavy" onClick={() => deleteExpense(e.id)} className="p-1"><Trash2 size={14} color="#ff6b6b" /></Tap>
-                  </span>
-                </div>
-                );
-              })}
-              {filteredMoney.length > 6 && (
-                <Tap haptic="light" onClick={() => setShowAllMoney((v) => !v)} className="w-full py-2 text-center text-[12px] font-semibold" style={{ color: "var(--accent-soft)" }}>
-                  {showAllMoney ? t("money.showLess") : t("money.showMore", { n: filteredMoney.length - 6 })}
-                </Tap>
-              )}
-            </div>
-          </>
-        )}
       </div>
       {locked ? (
         <Tap haptic="light" onClick={onUpgrade} className="w-full py-3 rounded-2xl text-[13px] font-semibold text-white" style={{ background: "var(--grad)" }}>
@@ -1253,6 +1182,7 @@ function MoneyView({
     <ExpenseSheet open={expenseOpen} onClose={() => { setExpenseOpen(false); setExpenseEditing(null); }} initial={expenseEditing} initialFlow={expenseFlow}
       onSave={(e) => { if (expenseEditing) updateExpense(expenseEditing.id, e); else addExpense(e); haptics.success(); }}
       onDelete={expenseEditing ? () => { deleteExpense(expenseEditing.id); haptics.warning(); } : undefined} />
+    <GoalEditor open={goalOpen} onClose={() => { setGoalOpen(false); setGoalEditing(null); }} initial={goalEditing} />
     </>
   );
 }
@@ -1323,9 +1253,9 @@ function RollingCard({ onAdd }: { onAdd: (e: Omit<SchedEvent, "id">) => void }) 
       "recommendations",
       events,
       language,
-      `${goals.sleepTarget}:${goals.studyTarget}:${goals.maxWorkHours}:${goals.commuteBuffer}:${goals.wage}:${investmentProfile.updatedAt || 0}:${calendarSync.enabled}:${calendarSync.auto}:${calendarSync.lastSync ?? ""}`,
+      `${goals.sleepTarget}:${goals.studyTarget}:${goals.maxWorkHours}:${goals.commuteBuffer}:${goals.wage}:${investmentProfile.updatedAt || 0}:${calendarSync.enabled}:${calendarSync.auto}`,
     ),
-    [calendarSync.auto, calendarSync.enabled, calendarSync.lastSync, events, goals.commuteBuffer, goals.maxWorkHours, goals.sleepTarget, goals.studyTarget, goals.wage, investmentProfile.updatedAt, language]
+    [calendarSync.auto, calendarSync.enabled, events, goals.commuteBuffer, goals.maxWorkHours, goals.sleepTarget, goals.studyTarget, goals.wage, investmentProfile.updatedAt, language]
   );
 
   const [recs, setRecs] = useState<Recommendation[]>([]);

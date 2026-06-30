@@ -9,8 +9,9 @@ import {
   projectWealth,
   summarizeMoney,
 } from "../src/lib/finance";
-import { periodMoney } from "../src/lib/money";
+import { currentPeriodMoney, periodMoney } from "../src/lib/money";
 import { affordability, canAfford, debtSummary, normalizePaySchedule, upcomingPaydays } from "../src/lib/pay";
+import { extractMoneyAppChangesFromText } from "../src/lib/plannerAppRepair";
 import type { Debt, Expense, InvestmentProfile, SchedEvent } from "../src/lib/types";
 
 const baseProfile: InvestmentProfile = { ...DEFAULT_INVESTMENT_PROFILE };
@@ -225,5 +226,57 @@ assert.equal(debts.monthlyToward, 50, "monthly paydown should use the larger val
 
 const aff = affordability({ ...learned, estimatedTakeHomePay: 70, weeklyExpenses: 0 }, 0);
 assert.equal(canAfford(140, "biweekly", aff), "tight", "biweekly affordability should spread the amount across 14 days");
+
+const pastedPayments = `Add this: Subscriptions / Payments
+Apple Developer: $52.00 - Monthly - due in 4 weeks
+Netflix: $30.00 - Monthly - due tomorrow
+Excess: $5.00 - Monthly - due in 2 days
+Fairstone: $95.00 - Biweekly - due in 13 days
+Amazon: $60.00 - Monthly - due in 2 weeks
+Fairstone2: $300.00 - Monthly - due in 8 days
+Google Play: $35.00 - Monthly - due in 3 weeks
+Disney+: $20.00 - Monthly - due in 3 weeks
+Bell: $320.00 - Monthly - due in 4 weeks
+Transport: $64.00 - Monthly - due in 5 days
+Gym: $40.00 - Monthly - due in 4 weeks`;
+
+const paymentExpenses = extractMoneyAppChangesFromText(pastedPayments, "2026-06-27").map((change, idx) => (
+  expense({ id: `payment-${idx}`, ...(change.data as Partial<Expense>) })
+));
+assert.equal(paymentExpenses.length, 11, "the pasted payment prompt should create one expense per listed payment");
+assert.equal(
+  periodMoney([], paymentExpenses, 0, baseProfile, "weekly", date("2026-06-30")).expenses,
+  99,
+  "weekly money totals should include the next due Netflix, Excess, and Transport occurrences",
+);
+assert.equal(
+  periodMoney([], paymentExpenses, 0, baseProfile, "monthly", date("2026-07-15")).expenses,
+  1116,
+  "monthly money totals should include all recurring payment occurrences in July, including both biweekly Fairstone payments",
+);
+
+const sharedWeekly = currentPeriodMoney([], paymentExpenses, 0, baseProfile, date("2026-06-30"));
+assert.equal(sharedWeekly.period, "weekly", "default headline money period should be weekly");
+assert.equal(sharedWeekly.money.expenses, 99, "Today and Money headline helpers should use the same weekly total");
+
+const monthlyProfile: InvestmentProfile = {
+  ...baseProfile,
+  paySchedule: { enabled: true, frequency: "monthly", anchorDate: "2026-07-31", semiDays: [15, 31], monthlyDay: 31, lagDays: 0 },
+};
+const sharedMonthly = currentPeriodMoney([], paymentExpenses, 0, monthlyProfile, date("2026-07-15"));
+assert.equal(sharedMonthly.period, "monthly", "pay-schedule users should see their configured cadence as the headline period");
+assert.equal(sharedMonthly.money.expenses, 1116, "shared headline helper should preserve the monthly payment total");
+
+const biweeklyProfile: InvestmentProfile = {
+  ...baseProfile,
+  paySchedule: { enabled: true, frequency: "biweekly", anchorDate: "2026-07-03", semiDays: [15, 31], monthlyDay: 31, lagDays: 7 },
+};
+const sharedBiweekly = currentPeriodMoney([], paymentExpenses, 0, biweeklyProfile, date("2026-06-27"));
+assert.equal(sharedBiweekly.period, "biweekly", "Today and Money should use the active biweekly pay-period when pay schedule is biweekly");
+assert.equal(
+  sharedBiweekly.money.expenses,
+  494,
+  "active biweekly pay-period expenses should include due payments between Jun 27 and Jul 10 instead of showing $0",
+);
 
 console.log("Money self-test passed");

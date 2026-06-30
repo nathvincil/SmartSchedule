@@ -97,6 +97,25 @@ function isDeviceMirror(e: SchedEvent): boolean {
   return e.origin === "device" || e.importLabel === "Device calendar";
 }
 
+function isUserAuthoredStandaloneReminder(e: SchedEvent): boolean {
+  return !!e.reminder && isHandAuthored(e);
+}
+
+/** A record the user created by hand: no device-calendar provenance and no machine origin
+ *  (import job, import batch label, course, or course-item generation). Two of these must
+ *  never be fuzzy-collapsed — that silently deletes a real, distinct task/event the user
+ *  added (e.g. two "Take medication" reminders, or "Lunch" then "Lunch with Sam"). */
+function isHandAuthored(e: SchedEvent): boolean {
+  return !isDeviceMirror(e) &&
+    !hasOwnDeviceIdentity(e) &&
+    !e.importJobId &&
+    !e.importLabel &&
+    !e.courseId &&
+    !e.courseItemId &&
+    !e.sourceId &&
+    !e.seriesKey;
+}
+
 function isLikelyAllDayTimedCalendarTwin(a: SchedEvent, b: SchedEvent, titleScore: number): boolean {
   const aAllDay = isFullDayShape(a);
   const bAllDay = isFullDayShape(b);
@@ -123,6 +142,15 @@ export function isDuplicateLikeEvent(a: SchedEvent, b: SchedEvent): boolean {
   if (a.date !== b.date) return false;
   if (hasDifferentCourseIdentity(a, b)) return false;
 
+  // Both sides typed by hand: NEVER auto-merge them. Two hand-created records that happen to
+  // share a title/time are routinely distinct and intentional (two "Take medication" reminders,
+  // two "Project Alpha" work blocks, "Lunch" then "Lunch with Sam"). Collapsing them silently
+  // deletes one on the next cloud push, pull, or app restart (each runs repairEventCollection) —
+  // the reported "task disappears depending on which device I'm on" bug. A visible duplicate the
+  // user can delete is strictly safer than silent loss. Imported / course / device-calendar
+  // events still fuzzy-dedupe below so re-imports and calendar adoption keep collapsing.
+  if (isHandAuthored(a) && isHandAuthored(b)) return false;
+
   const titleScore = eventTitleSimilarity(a.title, b.title);
   if (titleScore < 0.82) return false;
 
@@ -134,6 +162,7 @@ export function isDuplicateLikeEvent(a: SchedEvent, b: SchedEvent): boolean {
   }
 
   if (a.reminder || b.reminder) {
+    if (isUserAuthoredStandaloneReminder(a) && isUserAuthoredStandaloneReminder(b)) return false;
     return !!a.reminder === !!b.reminder && Math.abs(minOf(a.start) - minOf(b.start)) <= 15 && titleScore >= 0.9;
   }
 
@@ -263,6 +292,7 @@ export function mergeDuplicateEventPair(a: SchedEvent, b: SchedEvent): { event: 
     cancelled: !!primary.cancelled && !!secondary.cancelled,
     done: !!primary.done || !!secondary.done || undefined,
     doneDates: uniqueStrings(primary.doneDates, secondary.doneDates),
+    undoneDates: uniqueStrings(primary.undoneDates, secondary.undoneDates),
     exDates: uniqueStrings(primary.exDates, secondary.exDates),
     tasks: mergeTasks(primary.tasks, secondary.tasks),
     location: primary.location?.trim() || secondary.location?.trim() || undefined,

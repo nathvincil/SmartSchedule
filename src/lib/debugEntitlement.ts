@@ -30,11 +30,11 @@ export function isOwnerDebugEmail(email: unknown): boolean {
   return OWNER_DEBUG_EMAILS.has(normalizeEmail(email));
 }
 
-export async function authHeaderForUser(user?: BillingStatusUser | null): Promise<Record<string, string>> {
+export async function authHeaderForUser(user?: BillingStatusUser | null, forceRefresh = false): Promise<Record<string, string>> {
   if (!user?.getIdToken) return {};
   try {
     const token = await Promise.race([
-      user.getIdToken(false),
+      user.getIdToken(forceRefresh),
       new Promise<string>((_, reject) => globalThis.setTimeout(() => reject(new Error("auth token timeout")), 8_000)),
     ]);
     return token ? { Authorization: `Bearer ${token}` } : {};

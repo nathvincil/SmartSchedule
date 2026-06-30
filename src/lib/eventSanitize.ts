@@ -37,6 +37,24 @@ export function looksLikeAllDayRange(start?: string | null, end?: string | null)
 }
 
 /** Ensure imported / AI-extracted drafts have valid date + time fields before entering the store. */
+export function sanitizeEventTasks(tasks?: SchedEvent["tasks"]): SchedEvent["tasks"] | undefined {
+  if (!Array.isArray(tasks)) return undefined;
+  const seen = new Set<string>();
+  const out: NonNullable<SchedEvent["tasks"]> = [];
+  for (const task of tasks) {
+    const text = typeof task?.text === "string" ? task.text.trim() : "";
+    if (!text) continue;
+    const rawId = typeof task.id === "string" ? task.id.trim() : "";
+    const baseId = rawId || `task-${out.length}-${text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "item"}`;
+    let id = baseId;
+    let suffix = 2;
+    while (seen.has(id)) id = `${baseId}-${suffix++}`;
+    seen.add(id);
+    out.push({ id, text, done: !!task.done });
+  }
+  return out.length ? out : undefined;
+}
+
 export function sanitizeEventDraft<T extends Partial<SchedEvent>>(e: T): Omit<SchedEvent, "id"> {
   const date = normalizeDateValue(e.date);
   const reminder = !!e.reminder;
@@ -46,6 +64,7 @@ export function sanitizeEventDraft<T extends Partial<SchedEvent>>(e: T): Omit<Sc
   if (reminder) end = end || start;
   else if (!end || toMin(end) <= toMin(start)) end = fromMin(toMin(start) + 60);
   const title = (e.title || "").trim() || "Untitled";
+  const tasks = sanitizeEventTasks(e.tasks);
   return {
     ...e,
     title,
@@ -55,6 +74,7 @@ export function sanitizeEventDraft<T extends Partial<SchedEvent>>(e: T): Omit<Sc
     allDay,
     reminder,
     category: e.category || "other",
+    tasks,
   } as Omit<SchedEvent, "id">;
 }
 
@@ -171,6 +191,23 @@ function uniqueStrings(a?: string[], b?: string[]): string[] | undefined {
   return values.length ? values : undefined;
 }
 
+function mergeEventTasks(a?: SchedEvent["tasks"], b?: SchedEvent["tasks"]): SchedEvent["tasks"] | undefined {
+  const byId = new Map<string, NonNullable<SchedEvent["tasks"]>[number]>();
+  const byText = new Map<string, string>();
+  for (const task of [...(a || []), ...(b || [])]) {
+    const text = task.text.trim();
+    if (!text) continue;
+    const textKey = text.toLowerCase().replace(/\s+/g, " ");
+    const existingId = task.id ? task.id : byText.get(textKey);
+    const existing = existingId ? byId.get(existingId) : undefined;
+    const id = existing?.id || task.id || textKey;
+    byText.set(textKey, id);
+    byId.set(id, existing ? { ...existing, text: existing.text || text, done: existing.done || task.done } : { ...task, text, id });
+  }
+  const tasks = [...byId.values()];
+  return tasks.length ? tasks : undefined;
+}
+
 function mergeSameIdEventPair(primary: SchedEvent, secondary: SchedEvent): SchedEvent {
   const deviceSyncIds = { ...(secondary.deviceSyncIds || {}), ...(primary.deviceSyncIds || {}) };
   const merged = {
@@ -185,8 +222,9 @@ function mergeSameIdEventPair(primary: SchedEvent, secondary: SchedEvent): Sched
     deviceRemoteModifiedAt: Math.max(primary.deviceRemoteModifiedAt || 0, secondary.deviceRemoteModifiedAt || 0) || undefined,
     deviceSyncBaseline: primary.deviceSyncBaseline || secondary.deviceSyncBaseline,
     doneDates: uniqueStrings(primary.doneDates, secondary.doneDates),
+    undoneDates: uniqueStrings(primary.undoneDates, secondary.undoneDates),
     exDates: uniqueStrings(primary.exDates, secondary.exDates),
-    tasks: primary.tasks?.length ? primary.tasks : secondary.tasks,
+    tasks: mergeEventTasks(primary.tasks, secondary.tasks),
     location: primary.location?.trim() || secondary.location?.trim() || undefined,
     notes: primary.notes?.trim() || secondary.notes?.trim() || undefined,
   };

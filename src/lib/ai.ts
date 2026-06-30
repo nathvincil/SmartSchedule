@@ -114,6 +114,7 @@ export function plannerEventSummary(e: SchedEvent) {
     cancelled: !!e.cancelled,
     done: !!e.done,
     doneDates: e.doneDates || [],
+    undoneDates: e.undoneDates || [],
     tasks: (e.tasks || []).map((task) => ({ text: task.text, done: !!task.done })).slice(0, 8),
     location: e.location || "",
     notes: e.notes || "",
@@ -563,14 +564,15 @@ export async function askAssistant(
   lang = "en",
   allowEdits = false,
   allowAppChanges = false
-): Promise<{ reply: string; changes: EventChange[]; appChanges: PlannerAppChange[] }> {
-  const data = await postJSON<{ reply: string; changes?: any[]; appChanges?: any[] }>("/api/assistant", { message, context, history, lang, allowEdits, allowAppChanges });
+): Promise<{ reply: string; changes: EventChange[]; appChanges: PlannerAppChange[]; fallback?: boolean }> {
+  const data = await postJSON<{ reply: string; changes?: any[]; appChanges?: any[]; fallback?: boolean }>("/api/assistant", { message, context, history, lang, allowEdits, allowAppChanges });
   const mappedAppChanges = mapAppChanges(data.appChanges || []);
   const contextToday = typeof (context as { today?: unknown } | null)?.today === "string" ? String((context as { today: string }).today) : undefined;
   return {
     reply: data.reply,
     changes: mapChanges(data.changes || []),
     appChanges: allowAppChanges ? mergePlannerAppChangesFromText(message, mappedAppChanges, contextToday) : mappedAppChanges,
+    fallback: data.fallback === true,
   };
 }
 

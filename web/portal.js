@@ -8,7 +8,8 @@ import {
   setPersistence, browserLocalPersistence,
 } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-auth.js";
 
-const API_BASE = "https://smartschedule-api-896231089376.us-central1.run.app";
+const PROD_API_BASE = "https://smartschedule-api-896231089376.us-central1.run.app";
+const API_BASE = ["localhost", "127.0.0.1", "::1"].includes(location.hostname) ? "http://localhost:8787" : PROD_API_BASE;
 const GOOGLE_CLIENT_ID = "896231089376-kbu7qoocgfc2m2ugvb9e64oh7spdp7gh.apps.googleusercontent.com";
 const DEFAULT_AUTH_DOMAIN = "ai-studio-applet-webapp-b5618.firebaseapp.com";
 const firebaseConfig = {
@@ -44,6 +45,7 @@ const views = ["view-signin", "view-loading", "view-noaccess", "view-dash"];
 const showView = (id) => views.forEach((v) => $(v).classList.toggle("hidden", v !== id));
 
 let session = null; // { email, displayName, role, isAdmin, hasAccess, profile }
+let analyticsRefreshTimer = null;
 
 async function api(path, opts = {}) {
   const user = auth.currentUser;
@@ -156,7 +158,7 @@ onAuthStateChanged(auth, async (user) => {
 // ── dashboard shell + tabs ─────────────────────────────────────────────────────
 function renderDashboard() {
   const tabs = [{ id: "overview", label: "Overview" }];
-  if (session.isAdmin && requestedRole === "admin") tabs.push({ id: "partners", label: "Partners" }, { id: "feedback", label: "Feedback" });
+  if (session.isAdmin && requestedRole === "admin") tabs.push({ id: "partners", label: "Partners" }, { id: "analytics", label: "Analytics" }, { id: "feedback", label: "Feedback" });
   $("tabs").innerHTML = tabs.map((t, i) => `<div class="tab${i === 0 ? " active" : ""}" data-tab="${t.id}">${t.label}</div>`).join("");
   $("tabs").querySelectorAll(".tab").forEach((el) => el.addEventListener("click", () => switchTab(el.dataset.tab)));
   showView("view-dash");
@@ -165,9 +167,11 @@ function renderDashboard() {
 
 function switchTab(id) {
   $("tabs").querySelectorAll(".tab").forEach((el) => el.classList.toggle("active", el.dataset.tab === id));
-  ["overview", "partners", "feedback"].forEach((t) => $(`tab-${t}`).classList.toggle("hidden", t !== id));
+  ["overview", "partners", "analytics", "feedback"].forEach((t) => $(`tab-${t}`).classList.toggle("hidden", t !== id));
+  if (id !== "analytics") stopAnalyticsAutoRefresh();
   if (id === "overview") loadOverview();
   if (id === "partners") loadPartners();
+  if (id === "analytics") loadAnalytics();
   if (id === "feedback") loadFeedback();
 }
 
@@ -291,6 +295,216 @@ async function savePartner() {
     $("p-msg").textContent = e?.message || "Save failed.";
   } finally {
     $("p-save").disabled = false;
+  }
+}
+
+// ── admin: product analytics ──────────────────────────────────────────────────
+function bars(items = []) {
+  const max = Math.max(1, ...items.map((item) => Number(item.count) || 0));
+  return `<div class="bar-list">${items.map((item) => {
+    const width = Math.max(3, Math.round(((Number(item.count) || 0) / max) * 100));
+    return `<div class="bar-row">
+      <div class="bar-label" title="${esc(item.label)}">${esc(item.label)}</div>
+      <div class="bar-track"><div class="bar-fill" style="width:${width}%"></div></div>
+      <div class="muted" style="text-align:right">${num(item.count)}</div>
+    </div>`;
+  }).join("") || `<div class="empty">No data yet.</div>`}</div>`;
+}
+
+function lineChart(series = []) {
+  const w = 760, h = 220, pad = 28;
+  const max = Math.max(1, ...series.flatMap((row) => [row.events || 0, row.users || 0, row.sessions || 0]));
+  const point = (row, i, key) => {
+    const x = pad + (series.length <= 1 ? 0 : i * (w - pad * 2) / (series.length - 1));
+    const y = h - pad - ((Number(row[key]) || 0) / max) * (h - pad * 2);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  };
+  const poly = (key) => series.map((row, i) => point(row, i, key)).join(" ");
+  const start = series[0]?.date || "";
+  const end = series.at(-1)?.date || "";
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Analytics trend chart">
+    <line x1="${pad}" y1="${h - pad}" x2="${w - pad}" y2="${h - pad}" stroke="var(--card-border)" />
+    <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${h - pad}" stroke="var(--card-border)" />
+    <text class="chart-label" x="${pad}" y="${h - 6}">${esc(start)}</text>
+    <text class="chart-label" x="${w - pad}" y="${h - 6}" text-anchor="end">${esc(end)}</text>
+    <text class="chart-label" x="${pad}" y="16">${num(max)}</text>
+    <polyline fill="none" stroke="#7c6cff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="${poly("events")}" />
+    <polyline fill="none" stroke="#18c8d8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="${poly("users")}" />
+    <polyline fill="none" stroke="#34d399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity=".78" points="${poly("sessions")}" />
+  </svg>
+  <div class="row muted" style="font-size:12px"><span style="color:#9b8cff">Events</span><span style="color:#18c8d8">Users</span><span style="color:#34d399">Sessions</span></div>`;
+}
+
+function retentionCell(point) {
+  if (!point?.mature || point.rate == null) return `<span class="ret-cell ret-pending">maturing</span>`;
+  const cls = point.rate >= 35 ? "ret-strong" : point.rate >= 15 ? "ret-mid" : "ret-low";
+  return `<span class="ret-cell ${cls}">${num(point.rate)}%</span><div class="muted" style="font-size:11px">${num(point.users)} users</div>`;
+}
+
+function retentionTable(retention) {
+  const cohorts = retention?.cohorts || [];
+  const summary = retention?.summary || {};
+  return `<table class="retention-table">
+    <thead><tr><th>Cohort</th><th>New users</th><th>D1</th><th>D7</th><th>D14</th><th>D30</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><strong>Weighted average</strong><div class="muted" style="font-size:11.5px">Mature cohorts only</div></td>
+        <td>—</td>
+        <td>${retentionCell(summary.d1)}</td>
+        <td>${retentionCell(summary.d7)}</td>
+        <td>${retentionCell(summary.d14)}</td>
+        <td>${retentionCell(summary.d30)}</td>
+      </tr>
+      ${cohorts.map((c) => `<tr>
+        <td><strong>${esc(c.cohortDate)}</strong></td>
+        <td>${num(c.users)}</td>
+        <td>${retentionCell(c.d1)}</td>
+        <td>${retentionCell(c.d7)}</td>
+        <td>${retentionCell(c.d14)}</td>
+        <td>${retentionCell(c.d30)}</td>
+      </tr>`).join("") || `<tr><td colspan="6" class="empty">No cohorts yet.</td></tr>`}
+    </tbody>
+  </table>`;
+}
+
+function stopAnalyticsAutoRefresh() {
+  if (!analyticsRefreshTimer) return;
+  clearInterval(analyticsRefreshTimer);
+  analyticsRefreshTimer = null;
+}
+
+function startAnalyticsAutoRefresh() {
+  stopAnalyticsAutoRefresh();
+  analyticsRefreshTimer = setInterval(() => {
+    if (!$("tab-analytics")?.classList.contains("hidden")) loadAnalytics({ quiet: true });
+  }, 30_000);
+}
+
+async function loadAnalytics(opts = {}) {
+  const host = $("tab-analytics");
+  const currentDays = $("a-days")?.value || "30";
+  if (!opts.quiet) host.innerHTML = `<div class="card"><div class="spinner"></div></div>`;
+  try {
+    const { dashboard } = await api(`/api/portal/admin/analytics?days=${encodeURIComponent(currentDays)}`);
+    const o = dashboard.overview || {};
+    const b = dashboard.breakdowns || {};
+    const users = dashboard.users || [];
+    const recent = dashboard.recent || [];
+    const updated = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    host.innerHTML = `
+      <div class="toolbar">
+        <div>
+          <h2 style="margin:0">Product analytics</h2>
+          <div class="muted" style="font-size:13px">Usage, clicks, retention cohorts, locations, and strategy questions.</div>
+        </div>
+        <div class="row">
+          <span class="muted" style="font-size:12.5px">Auto-refresh 30s · updated ${esc(updated)}</span>
+          <select id="a-days" aria-label="Analytics range">
+            ${[7, 14, 30, 60, 90, 180].map((d) => `<option value="${d}"${String(d) === String(dashboard.rangeDays) ? " selected" : ""}>${d} days</option>`).join("")}
+          </select>
+          <button id="a-refresh" class="btn ghost sm">Refresh</button>
+        </div>
+      </div>
+      <div class="grid cols" style="margin-bottom:14px">
+        ${stat(num(o.users), "Users")}
+        ${stat(num(o.sessions), "Sessions")}
+        ${stat(num(o.events), "Tracked events")}
+        ${stat(num(o.clicks), "Clicks")}
+        ${stat(num(o.activeToday), "Active today")}
+        ${stat(num(o.active7d), "Active 7d")}
+        ${stat(num(o.knownUsers), "Known users")}
+        ${stat(num(o.avgEventsPerSession), "Events / session")}
+      </div>
+      <div class="split" style="margin-bottom:14px">
+        <div class="card">
+          <h2>Daily trend</h2>
+          ${lineChart(dashboard.series || [])}
+        </div>
+        <div class="card ai-box">
+          <h2>Ask AI about strategy</h2>
+          <div class="muted" style="font-size:12.5px">Ask about growth, retention, popular features, weak spots, or what to build next.</div>
+          <textarea id="a-question" placeholder="Example: What should I improve next based on usage?"></textarea>
+          <div class="row">
+            <button id="a-ask" class="btn sm">Ask AI</button>
+            <button class="btn ghost sm" data-aq="Which features should I double down on this week?">Feature bets</button>
+            <button class="btn ghost sm" data-aq="Where are users dropping off or showing weak engagement?">Drop-off</button>
+          </div>
+          <div id="a-answer" class="answer"></div>
+        </div>
+      </div>
+      <div class="card" style="margin-bottom:14px">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <h2 style="margin:0">Retention cohorts</h2>
+            <div class="muted" style="font-size:12.5px">Users grouped by first seen date. D1/D7/D14/D30 show who returned on that exact day.</div>
+          </div>
+          <div class="row muted" style="font-size:12px"><span class="ret-cell ret-strong">strong</span><span class="ret-cell ret-mid">ok</span><span class="ret-cell ret-low">weak</span></div>
+        </div>
+        <div style="overflow:auto;margin-top:12px">${retentionTable(dashboard.retention)}</div>
+      </div>
+      <div class="mini-grid" style="margin-bottom:14px">
+        <div class="card"><h2>Most-used features</h2>${bars(b.features)}</div>
+        <div class="card"><h2>Top screens</h2>${bars(b.screens)}</div>
+        <div class="card"><h2>Top clicks</h2>${bars(b.clicks)}</div>
+        <div class="card"><h2>Where users are</h2>${bars(b.countries?.length ? b.countries : b.timezones)}</div>
+        <div class="card"><h2>Platforms</h2>${bars(b.platforms)}</div>
+        <div class="card"><h2>Paths</h2>${bars(b.paths)}</div>
+      </div>
+      <div class="card" style="margin-bottom:14px">
+        <h2>Users</h2>
+        ${users.length ? `<table>
+          <thead><tr><th>User</th><th>Last seen</th><th>Sessions</th><th>Events</th><th>Clicks</th><th>Top feature</th><th>Where</th><th>Platform</th></tr></thead>
+          <tbody>${users.map((u) => `<tr>
+            <td><strong>${esc(u.email || "Anonymous")}</strong><div class="muted" style="font-size:11.5px">${esc(u.anonymous ? u.id : "signed in")}</div></td>
+            <td>${u.lastSeen ? esc(new Date(u.lastSeen).toLocaleString()) : "—"}</td>
+            <td>${num(u.sessions)}</td>
+            <td>${num(u.events)}</td>
+            <td>${num(u.clicks)}</td>
+            <td>${esc(u.topFeature || "—")}</td>
+            <td>${esc([u.country, u.timezone].filter(Boolean).join(" · ") || "—")}</td>
+            <td>${esc(u.platform || "—")}</td>
+          </tr>`).join("")}</tbody>
+        </table>` : `<div class="empty">No users tracked yet. Open the app once after deploying the tracker.</div>`}
+      </div>
+      <div class="card">
+        <h2>Recent events</h2>
+        <div class="event-list">${recent.map((e) => `<div class="event-row">
+          <div class="muted">${e.createdAt ? esc(new Date(e.createdAt).toLocaleString()) : ""}</div>
+          <div class="event-main">
+            <strong>${esc(e.name || "event")} ${e.target ? `· ${esc(e.target)}` : ""}</strong>
+            <span class="muted">${esc([e.email || "anonymous", e.screen, e.feature, e.country || e.timezone, e.platform].filter(Boolean).join(" · "))}</span>
+          </div>
+        </div>`).join("") || `<div class="empty">No recent events.</div>`}</div>
+      </div>`;
+    $("a-days").addEventListener("change", loadAnalytics);
+    $("a-refresh").addEventListener("click", loadAnalytics);
+    $("a-ask").addEventListener("click", runAnalyticsAI);
+    host.querySelectorAll("[data-aq]").forEach((button) => button.addEventListener("click", () => {
+      $("a-question").value = button.dataset.aq || "";
+      runAnalyticsAI();
+    }));
+    startAnalyticsAutoRefresh();
+  } catch (e) {
+    host.innerHTML = `<div class="card err">${esc(e?.message || "Could not load analytics.")}</div>`;
+  }
+}
+
+async function runAnalyticsAI() {
+  const question = $("a-question").value.trim();
+  const out = $("a-answer");
+  if (!question) { out.innerHTML = `<div class="err">Ask a question first.</div>`; return; }
+  $("a-ask").disabled = true;
+  out.innerHTML = `<div class="spinner"></div>`;
+  try {
+    const r = await api("/api/portal/admin/analytics/ask", {
+      method: "POST",
+      body: JSON.stringify({ question, days: Number($("a-days")?.value) || 30 }),
+    });
+    out.innerHTML = `<pre>${esc(r.answer || "No answer returned.")}</pre>`;
+  } catch (e) {
+    out.innerHTML = `<div class="err">${esc(e?.message || "AI request failed.")}</div>`;
+  } finally {
+    $("a-ask").disabled = false;
   }
 }
 

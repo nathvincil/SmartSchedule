@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import type { MutableRefObject, PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent } from "react";
 import { AnimatePresence, motion, useMotionValue } from "motion/react";
 import dayjs from "dayjs";
-import { ChevronLeft, ChevronRight, Check, ArrowLeftRight, Trash2, CheckSquare, Repeat, AlertTriangle, Tag, DollarSign, CalendarDays, Pencil, Plus, Layers } from "lucide-react";
+import { ChevronLeft, ChevronRight, Check, ArrowLeftRight, Trash2, CheckSquare, Repeat, AlertTriangle, Tag, DollarSign, CalendarDays, CalendarClock, Pencil, Plus, Layers, Maximize2, Minimize2, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
 import { CATEGORY_META } from "../lib/theme";
 import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, shiftTime, overlapMinutes, isTimedEvent } from "../lib/date";
@@ -22,6 +22,7 @@ import WeatherChip from "../components/WeatherChip";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
 import { specialDayLabel } from "../lib/launchGreeting";
+import { detachRecurringOccurrencePatch, recurringOccurrenceDonePatch, recurringSeriesDonePatch } from "../lib/recurrenceScope";
 
 const isRecurring = (e?: SchedEvent | null) => !!e && !!e.recurrence && e.recurrence !== "none";
 const overlaps = (aS: string, aE: string, bS: string, bE: string) => toMin(aS) < toMin(bE) && toMin(bS) < toMin(aE);
@@ -32,10 +33,6 @@ type PendingBulkPatch = { events: SchedEvent[]; patch: Partial<SchedEvent> };
 const HOLD_TO_DRAG_MS = 650;
 const HOLD_CANCEL_PX = 20;
 
-function uniqDates(dates: (string | undefined)[]): string[] {
-  return [...new Set(dates.filter(Boolean) as string[])].sort();
-}
-
 function detachOccurrenceDraft(ev: SchedEvent, patch: Partial<SchedEvent> = {}): Omit<SchedEvent, "id"> {
   const {
     id: _id,
@@ -44,6 +41,7 @@ function detachOccurrenceDraft(ev: SchedEvent, patch: Partial<SchedEvent> = {}):
     recurrenceStepDays: _recurrenceStepDays,
     exDates: _exDates,
     doneDates: _doneDates,
+    undoneDates: _undoneDates,
     deviceSyncIds: _deviceSyncIds,
     extId: _extId,
     deviceDirty: _deviceDirty,
@@ -86,6 +84,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
 
   const [selected, setSelected] = useState(dayjs().format("YYYY-MM-DD"));
   const [view, setView] = useState<CalendarView>("day");
+  const [monthExpanded, setMonthExpanded] = useState(false);
   const [editing, setEditing] = useState<SchedEvent | null>(null);
   const [detailEvent, setDetailEvent] = useState<SchedEvent | null>(null);
   const [fixPair, setFixPair] = useState<{ first: SchedEvent; second: SchedEvent } | null>(null);
@@ -165,10 +164,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
   const excludeOccurrence = (ev: SchedEvent) => {
     const base = rawEvents.find((x) => x.id === ev.id);
     if (!base) return;
-    updateEvent(base.id, {
-      exDates: uniqDates([...(base.exDates || []), ev.date]),
-      doneDates: uniqDates((base.doneDates || []).filter((date) => date !== ev.date)),
-    });
+    updateEvent(base.id, detachRecurringOccurrencePatch(base, ev.date));
   };
 
   const updateOccurrenceOrSeries = (ev: SchedEvent, patch: Partial<SchedEvent>, scope: "this" | "all") => {
@@ -499,7 +495,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
           </motion.div>
         ) : (
           <motion.div key="month" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18 }}>
-            <MonthOverview days={monthDays} currentMonth={selectedDay.month()} eventsByDay={eventsByDay} selected={selected} userProfile={userProfile} onOpenDay={openDay} />
+            <MonthOverview days={monthDays} currentMonth={selectedDay.month()} eventsByDay={eventsByDay} selected={selected} expanded={monthExpanded} userProfile={userProfile} onExpandedChange={setMonthExpanded} onOpenDay={openDay} onOpenEvent={setDetailEvent} />
           </motion.div>
         )}
       </AnimatePresence>
@@ -872,6 +868,7 @@ function CalendarEventCard({
   const dragY = useMotionValue(0);
   const [holdProgress, setHoldProgress] = useState(0);
   const [dragActive, setDragActive] = useState(false);
+  const [doneScopePrompt, setDoneScopePrompt] = useState(false);
   const cardEl = useRef<HTMLDivElement | null>(null);
   const suppressClick = useRef(false);
   const hold = useRef<{
@@ -1116,7 +1113,20 @@ function CalendarEventCard({
     moveHoldPoint(touch.clientX, touch.clientY, ev);
   };
 
+  const applyDoneScope = (scope: "this" | "series") => {
+    const nextDone = !event.done;
+    const master = series || event;
+    if (scope === "this") {
+      updateEvent(event.id, recurringOccurrenceDonePatch(master, event.date, nextDone));
+    } else {
+      updateEvent(event.id, recurringSeriesDonePatch(nextDone));
+    }
+    setDoneScopePrompt(false);
+    haptics.success();
+  };
+
   return (
+    <>
     <motion.div
       key={event.id + event.date}
       data-event-card-id={event.id}
@@ -1199,20 +1209,14 @@ function CalendarEventCard({
           onPointerDown={(ev) => ev.stopPropagation()}
           onClick={(ev) => {
             ev.stopPropagation();
-            // Recurring event: mark only THIS occurrence done (per-date set on the series).
-            // One-off event: simple toggle.
             const recurs = event.recurrence && event.recurrence !== "none";
             if (recurs) {
-              const occurrence = event.date;
-              const master = series || event;
-              const next = new Set(master.doneDates || []);
-              if (next.has(occurrence)) next.delete(occurrence);
-              else next.add(occurrence);
-              updateEvent(event.id, { doneDates: [...next] });
+              haptics.warning();
+              setDoneScopePrompt(true);
             } else {
               updateEvent(event.id, { done: !event.done });
+              haptics.selection();
             }
-            haptics.selection();
           }}
           className="w-8 h-8 rounded-xl shrink-0 flex items-center justify-center self-center"
           style={{ background: event.done ? "rgba(52,211,153,0.16)" : "var(--fill)", border: event.done ? "1px solid rgba(52,211,153,0.42)" : "1px solid var(--card-border)", color: event.done ? "#34d399" : "var(--text-dim)" }}
@@ -1229,6 +1233,44 @@ function CalendarEventCard({
         )}
       </AnimatePresence>
     </motion.div>
+    <Sheet open={doneScopePrompt} onClose={() => setDoneScopePrompt(false)} title={t("recur.title")}>
+      <p className="text-[13px] mb-4" style={{ color: "var(--text-dim)" }}>{t("recur.sub")}</p>
+      <div className="space-y-2.5 pb-1">
+        <CalendarDoneScopeOption icon={CalendarClock} title={t("recur.thisOnly")} sub={t("recur.thisSub")} onClick={() => applyDoneScope("this")} />
+        <CalendarDoneScopeOption icon={Repeat} title={t("recur.all")} sub={t("recur.allSub")} grad onClick={() => applyDoneScope("series")} />
+        <Tap haptic="light" onClick={() => setDoneScopePrompt(false)} className="w-full py-3 rounded-2xl text-[13px] font-semibold text-center" style={{ color: "var(--text-dim)" }}>
+          {t("common.cancel")}
+        </Tap>
+      </div>
+    </Sheet>
+    </>
+  );
+}
+
+function CalendarDoneScopeOption({
+  icon: Icon,
+  title,
+  sub,
+  onClick,
+  grad,
+}: {
+  icon: LucideIcon;
+  title: string;
+  sub: string;
+  onClick: () => void;
+  grad?: boolean;
+}) {
+  return (
+    <Tap haptic="medium" onClick={onClick} className="w-full rounded-2xl p-3.5 flex items-center gap-3 text-left"
+      style={{ background: grad ? "var(--grad)" : "var(--fill)", color: grad ? "#fff" : "var(--text)", border: "1px solid var(--card-border)" }}>
+      <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: grad ? "rgba(255,255,255,0.18)" : "var(--fill-2)" }}>
+        <Icon size={18} color={grad ? "#fff" : "var(--accent-soft)"} />
+      </div>
+      <div className="min-w-0">
+        <div className="text-[13.5px] font-semibold">{title}</div>
+        <div className="text-[12px] leading-snug" style={{ color: grad ? "rgba(255,255,255,0.74)" : "var(--text-dim)" }}>{sub}</div>
+      </div>
+    </Tap>
   );
 }
 
@@ -1345,24 +1387,70 @@ function MonthOverview({
   currentMonth,
   eventsByDay,
   selected,
+  expanded,
   userProfile,
+  onExpandedChange,
   onOpenDay,
+  onOpenEvent,
 }: {
   days: dayjs.Dayjs[];
   currentMonth: number;
   eventsByDay: Record<string, SchedEvent[]>;
   selected: string;
+  expanded: boolean;
   userProfile?: UserProfile;
+  onExpandedChange: (expanded: boolean) => void;
   onOpenDay: (iso: string) => void;
+  onOpenEvent: (event: SchedEvent) => void;
 }) {
+  const t = useT();
+  const gridId = "calendar-month-grid";
+  const totalMonthEvents = days.reduce((sum, d) => {
+    if (d.month() !== currentMonth) return sum;
+    return sum + (eventsByDay[d.format("YYYY-MM-DD")]?.length || 0);
+  }, 0);
+  const toggleLabel = expanded ? t("cal.compactMonth") : t("cal.expandMonth");
+  const weekdays = Array.from({ length: 7 }, (_, i) => dayjs().startOf("week").add(i, "day"));
+
   return (
-    <div>
-      <div className="grid grid-cols-7 gap-1.5 mb-2">
-        {Array.from({ length: 7 }, (_, i) => dayjs().startOf("week").add(i, "day")).map((d) => (
-          <div key={d.format("dd")} className="text-center text-[10px] font-semibold" style={{ color: "var(--text-dim)" }}>{d.format("dd")[0]}</div>
+    <motion.div layout className="month-calendar-shell">
+      <motion.div layout className="mb-3 flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-[11px] font-bold uppercase" style={{ color: "var(--text-dim)" }}>{t("cal.month")}</div>
+          <div className="text-[13px] font-semibold truncate" style={{ color: "var(--text)" }}>
+            {totalMonthEvents} {t(totalMonthEvents === 1 ? "cal.event" : "cal.events")}
+          </div>
+        </div>
+        <Tap
+          haptic="selection"
+          ariaLabel={toggleLabel}
+          ariaPressed={expanded}
+          ariaExpanded={expanded}
+          ariaControls={gridId}
+          onClick={() => onExpandedChange(!expanded)}
+          className="h-10 rounded-full pl-3 pr-3.5 flex items-center justify-center gap-2 shrink-0 font-semibold text-[12px] overflow-hidden"
+          style={{
+            background: expanded ? "var(--grad)" : "var(--fill)",
+            color: expanded ? "#fff" : "var(--text)",
+            border: expanded ? "1px solid transparent" : "1px solid var(--card-border)",
+            boxShadow: expanded ? "0 14px 32px -22px color-mix(in srgb, var(--accent) 85%, transparent)" : "none",
+          }}
+        >
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.span key={expanded ? "min" : "max"} initial={{ opacity: 0, rotate: -45, scale: 0.72 }} animate={{ opacity: 1, rotate: 0, scale: 1 }} exit={{ opacity: 0, rotate: 45, scale: 0.72 }} transition={spring} className="flex">
+              {expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} color="var(--accent-soft)" />}
+            </motion.span>
+          </AnimatePresence>
+          <span className="max-w-[86px] truncate">{expanded ? t("cal.compact") : t("cal.expand")}</span>
+        </Tap>
+      </motion.div>
+
+      <motion.div layout className={`grid grid-cols-7 ${expanded ? "gap-2 mb-2" : "gap-1.5 mb-2"}`}>
+        {weekdays.map((d) => (
+          <div key={d.format("dd")} className={`text-center font-semibold ${expanded ? "text-[11px]" : "text-[10px]"}`} style={{ color: "var(--text-dim)" }}>{expanded ? d.format("ddd") : d.format("dd")[0]}</div>
         ))}
-      </div>
-      <div className="grid grid-cols-7 gap-1.5">
+      </motion.div>
+      <motion.div layout id={gridId} role="grid" className={`calendar-month-grid grid grid-cols-7 ${expanded ? "is-expanded gap-2" : "gap-1.5"}`}>
         {days.map((d) => {
           const iso = d.format("YYYY-MM-DD");
           const evs = eventsByDay[iso] || [];
@@ -1371,30 +1459,185 @@ function MonthOverview({
           const isSel = iso === selected;
           const special = specialDayLabel(userProfile, d);
           return (
-            <Tap key={iso} haptic="selection" onClick={() => onOpenDay(iso)} className="min-h-[82px] rounded-2xl p-1.5 text-left relative overflow-hidden" style={{ background: isSel ? "color-mix(in srgb, var(--accent) 18%, transparent)" : "var(--fill)", border: isSel ? "1px solid color-mix(in srgb, var(--accent) 55%, transparent)" : "1px solid var(--card-border)", opacity: inMonth ? 1 : 0.38 }}>
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[12px] font-bold tabular-nums" style={{ color: isToday ? "var(--accent-soft)" : "var(--text)" }}>{d.format("D")}</span>
-                {evs.length > 0 && <span className="text-[9px] font-bold" style={{ color: "var(--accent-soft)" }}>{evs.length}</span>}
-              </div>
-              {special && (
-                <div className="mt-1 truncate rounded-md px-1 py-0.5 text-[8.5px] font-bold leading-none"
-                  style={{ background: "color-mix(in srgb, var(--accent) 13%, transparent)", color: "var(--accent-soft)" }}>
-                  {special}
-                </div>
-              )}
-              <div className="mt-1">
-                <WeatherChip dateISO={iso} variant="mini" interactive={false} />
-              </div>
-              <div className="mt-2 space-y-1">
-                {evs.slice(0, 3).map((e) => {
-                  const m = CATEGORY_META[e.category];
-                  return <div key={e.id + e.date} className="h-1.5 rounded-full" style={{ background: e.color || m.color, opacity: e.done ? 0.42 : 0.9 }} />;
-                })}
-              </div>
-            </Tap>
+            <MonthDayCell
+              key={iso}
+              day={d}
+              iso={iso}
+              events={evs}
+              inMonth={inMonth}
+              isToday={isToday}
+              isSelected={isSel}
+              special={special}
+              expanded={expanded}
+              onOpenDay={onOpenDay}
+              onOpenEvent={onOpenEvent}
+            />
           );
         })}
+      </motion.div>
+    </motion.div>
+  );
+}
+
+function MonthDayCell({
+  day,
+  iso,
+  events,
+  inMonth,
+  isToday,
+  isSelected,
+  special,
+  expanded,
+  onOpenDay,
+  onOpenEvent,
+}: {
+  day: dayjs.Dayjs;
+  iso: string;
+  events: SchedEvent[];
+  inMonth: boolean;
+  isToday: boolean;
+  isSelected: boolean;
+  special?: string | null;
+  expanded: boolean;
+  onOpenDay: (iso: string) => void;
+  onOpenEvent: (event: SchedEvent) => void;
+}) {
+  const t = useT();
+  const openDay = () => {
+    haptics.selection();
+    onOpenDay(iso);
+  };
+  const onKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    ev.preventDefault();
+    openDay();
+  };
+  const visibleEvents = expanded ? events.slice(0, 4) : events.slice(0, 3);
+  const hiddenCount = events.length - visibleEvents.length;
+
+  return (
+    <motion.div
+      layout
+      role="gridcell"
+      tabIndex={0}
+      aria-label={`${day.format("MMMM D")}, ${events.length} ${t(events.length === 1 ? "cal.event" : "cal.events")}`}
+      aria-selected={isSelected}
+      onClick={openDay}
+      onKeyDown={onKeyDown}
+      whileHover={{ y: -1 }}
+      whileTap={{ scale: 0.985 }}
+      transition={spring}
+      className={`calendar-month-cell rounded-2xl text-left relative overflow-hidden outline-none cursor-pointer select-none ${expanded ? "p-2" : "p-1.5"}`}
+      style={{
+        background: isSelected ? "color-mix(in srgb, var(--accent) 18%, transparent)" : expanded ? "color-mix(in srgb, var(--fill) 82%, transparent)" : "var(--fill)",
+        border: isSelected ? "1px solid color-mix(in srgb, var(--accent) 55%, transparent)" : "1px solid var(--card-border)",
+        opacity: inMonth ? 1 : 0.38,
+        boxShadow: expanded && isSelected ? "inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent)" : "none",
+      }}
+    >
+      {isSelected && <motion.div layoutId="month-selected-glow" className="absolute inset-x-1 top-1 h-8 rounded-xl pointer-events-none" style={{ background: "linear-gradient(180deg, color-mix(in srgb, var(--accent) 18%, transparent), transparent)" }} transition={spring} />}
+      <div className="relative z-10 flex items-start justify-between gap-1.5">
+        <div className="min-w-0 flex items-center gap-1.5">
+          <span
+            className={`${expanded ? "min-w-6 h-6 px-1.5" : "text-[12px]"} rounded-full flex items-center justify-center font-bold tabular-nums`}
+            style={{
+              color: isSelected ? "#fff" : isToday ? "var(--accent-soft)" : "var(--text)",
+              background: expanded && isSelected ? "var(--grad)" : expanded && isToday ? "color-mix(in srgb, var(--accent) 16%, transparent)" : "transparent",
+            }}
+          >
+            {day.format("D")}
+          </span>
+          {expanded && special && (
+            <span className="min-w-0 truncate rounded-md px-1.5 py-0.5 text-[9px] font-bold leading-none"
+              style={{ background: "color-mix(in srgb, var(--accent) 13%, transparent)", color: "var(--accent-soft)" }}>
+              {special}
+            </span>
+          )}
+        </div>
+        {expanded ? (
+          <WeatherChip dateISO={iso} variant="mini" interactive={false} />
+        ) : (
+          events.length > 0 && <span className="text-[9px] font-bold" style={{ color: "var(--accent-soft)" }}>{events.length}</span>
+        )}
       </div>
-    </div>
+
+      {!expanded && special && (
+        <div className="relative z-10 mt-1 truncate rounded-md px-1 py-0.5 text-[8.5px] font-bold leading-none"
+          style={{ background: "color-mix(in srgb, var(--accent) 13%, transparent)", color: "var(--accent-soft)" }}>
+          {special}
+        </div>
+      )}
+      {!expanded && (
+        <div className="relative z-10 mt-1">
+          <WeatherChip dateISO={iso} variant="mini" interactive={false} />
+        </div>
+      )}
+
+      <div className={`relative z-10 ${expanded ? "mt-2 space-y-1" : "mt-2 space-y-1"}`}>
+        <AnimatePresence initial={false}>
+          {expanded ? visibleEvents.map((event) => (
+            <MonthEventPill key={event.id + event.date} event={event} onOpen={onOpenEvent} />
+          )) : visibleEvents.map((event) => {
+            const m = CATEGORY_META[event.category];
+            return (
+              <motion.div
+                key={event.id + event.date}
+                layout
+                initial={{ scaleX: 0, opacity: 0 }}
+                animate={{ scaleX: 1, opacity: event.done ? 0.42 : 0.9 }}
+                exit={{ scaleX: 0, opacity: 0 }}
+                className="h-1.5 rounded-full origin-left"
+                style={{ background: event.color || m.color }}
+                transition={spring}
+              />
+            );
+          })}
+        </AnimatePresence>
+        {hiddenCount > 0 && (
+          <motion.div layout className={`${expanded ? "px-1.5 pt-0.5 text-[10px]" : "text-[9px]"} font-bold truncate`} style={{ color: "var(--accent-soft)" }}>
+            {t("cal.moreEvents", { n: hiddenCount })}
+          </motion.div>
+        )}
+      </div>
+    </motion.div>
+  );
+}
+
+function MonthEventPill({ event, onOpen }: { event: SchedEvent; onOpen: (event: SchedEvent) => void }) {
+  const t = useT();
+  const m = CATEGORY_META[event.category] || CATEGORY_META.other;
+  const eventColor = event.color || m.color;
+  const fullTimeLabel = event.allDay ? t("overlap.allDay") : fmtTime(event.start);
+  const timeLabel = event.allDay ? fullTimeLabel : fullTimeLabel.replace(":00", "").replace(" AM", "a").replace(" PM", "p");
+
+  return (
+    <motion.button
+      type="button"
+      aria-label={`${fullTimeLabel} ${event.title}`}
+      layout
+      initial={{ opacity: 0, y: -4, scale: 0.98 }}
+      animate={{ opacity: event.done ? 0.62 : 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: -4, scale: 0.98 }}
+      whileHover={{ x: 1 }}
+      whileTap={{ scale: 0.97 }}
+      transition={spring}
+      onClick={(ev) => {
+        ev.stopPropagation();
+        haptics.impact("light");
+        onOpen(event);
+      }}
+      onKeyDown={(ev) => ev.stopPropagation()}
+      className="month-event-pill w-full min-w-0 flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-left"
+      style={{
+        background: `color-mix(in srgb, ${eventColor} 18%, transparent)`,
+        border: `1px solid color-mix(in srgb, ${eventColor} 30%, transparent)`,
+        color: "var(--text)",
+      }}
+    >
+      <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: eventColor, boxShadow: `0 0 10px ${eventColor}` }} />
+      <span className="shrink-0 text-[9.5px] font-black tabular-nums leading-none" style={{ color: eventColor }}>{timeLabel}</span>
+      <span className="min-w-0 flex-1 truncate text-[10.5px] font-semibold leading-none" style={{ textDecoration: event.cancelled || event.done ? "line-through" : "none" }}>{event.title}</span>
+      {isRecurring(event) && <Repeat size={9} color="var(--text-dim)" className="shrink-0" />}
+    </motion.button>
   );
 }

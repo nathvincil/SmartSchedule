@@ -20,13 +20,29 @@ const appleSignInEnabled =
 export default function AccountSyncSettings() {
   const t = useT();
   const tier = useStore((s) => s.tier);
+  const knownStoreCloudSync = useStore((s) =>
+    !!s.subscription &&
+    s.subscription.source === "store" &&
+    (s.subscription.status === "active" || s.subscription.status === "cancelled")
+  );
   const [paywall, setPaywall] = useState(false);
   const [user, setUser] = useState<User | null>(null);
-  const locked = !TIERS[tier].limits.cloudSync && !isOwnerDebugEmail(user?.email);
+  const locked = !TIERS[tier].limits.cloudSync && !knownStoreCloudSync && !isOwnerDebugEmail(user?.email);
   const [busy, setBusy] = useState<"apple" | "google" | "out" | "push" | "pull" | "delete" | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [message, setMessage] = useState("");
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>({ active: false, syncing: false, paused: false });
+  const syncConflict = syncStatus.paused && syncStatus.message === "Sync conflict";
+  const syncAttention = syncConflict || !!syncStatus.error;
+  const syncTitle = syncConflict ? t("sync.conflict") : syncStatus.error ? t("sync.error") : syncStatus.syncing ? t("sync.syncing") : t("sync.realtime");
+  const syncSubtitle = syncConflict
+    ? t("sync.conflictSub")
+    : syncStatus.error
+      ? syncStatus.error
+      : syncStatus.lastSyncedAt
+        ? t("sync.lastSynced", { when: dayjs(syncStatus.lastSyncedAt).format("MMM D, h:mm A") })
+        : t("sync.waiting");
+  const visibleMessage = syncConflict && /sync conflict|cloud changed/i.test(message) ? "" : message;
 
   useEffect(() => watchCloudUser(setUser), []);
   useEffect(() => watchSyncStatus(setSyncStatus), []);
@@ -118,21 +134,21 @@ export default function AccountSyncSettings() {
               </>
             ) : (
               <>
-                <div className="rounded-2xl p-3 flex items-center gap-3" style={{ background: syncStatus.paused ? "rgba(255,180,84,0.12)" : "var(--fill)", border: `1px solid ${syncStatus.paused ? "rgba(255,180,84,0.35)" : "var(--card-border)"}` }}>
+                <div className="rounded-2xl p-3 flex items-center gap-3" style={{ background: syncAttention ? "rgba(255,180,84,0.12)" : "var(--fill)", border: `1px solid ${syncAttention ? "rgba(255,180,84,0.35)" : "var(--card-border)"}` }}>
                   <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}>
-                    {syncStatus.paused ? <AlertTriangle size={15} color="#ffb454" /> : <RefreshCw size={15} color="var(--accent-soft)" className={syncStatus.syncing ? "animate-spin" : ""} />}
+                    {syncAttention ? <AlertTriangle size={15} color="#ffb454" /> : <RefreshCw size={15} color="var(--accent-soft)" className={syncStatus.syncing ? "animate-spin" : ""} />}
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div className="text-[13px] font-semibold">{syncStatus.paused ? t("sync.conflict") : syncStatus.syncing ? t("sync.syncing") : t("sync.realtime")}</div>
+                    <div className="text-[13px] font-semibold">{syncTitle}</div>
                     <div className="text-[11.5px] truncate" style={{ color: "var(--text-dim)" }}>
-                      {syncStatus.lastSyncedAt ? t("sync.lastSynced", { when: dayjs(syncStatus.lastSyncedAt).format("MMM D, h:mm A") }) : t("sync.waiting")}
+                      {syncSubtitle}
                     </div>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
-                  <Tap haptic="medium" disabled={!!busy} onClick={() => run("push", () => pushLocalState(user), t("sync.pushed"))}
-                    className="py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)", opacity: busy ? 0.6 : 1 }}>
+                  <Tap haptic="medium" disabled={!!busy || syncConflict} onClick={() => run("push", () => pushLocalState(user), t("sync.pushed"))}
+                    className="py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)", opacity: busy || syncConflict ? 0.6 : 1 }}>
                     <Upload size={14} /> {t("sync.syncNow")}
                   </Tap>
                   <Tap haptic="medium" disabled={!!busy} onClick={() => run("pull", () => pullCloudState(user), t("sync.pulled"))}
@@ -174,7 +190,7 @@ export default function AccountSyncSettings() {
           </>
         )}
 
-        {(message || syncStatus.error) && <div className="text-[11.5px] text-center" style={{ color: syncStatus.error ? "#ff9b9b" : "var(--text-dim)" }}>{syncStatus.error || message}</div>}
+        {visibleMessage && <div className="text-[11.5px] text-center" style={{ color: "var(--text-dim)" }}>{visibleMessage}</div>}
       </div>
       <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" />
     </div>

@@ -122,6 +122,10 @@ const statusListeners = new Set<(status: CloudSyncStatus) => void>();
 let memorySyncMeta: SyncMeta | null = null;
 let memoryDeviceId = "";
 
+export function isCloudSyncConflictError(err: unknown): boolean {
+  return err instanceof Error && /cloud changed on another device/i.test(err.message);
+}
+
 export function watchCloudUser(cb: (user: User | null) => void) {
   if (!auth) {
     cb(null);
@@ -154,9 +158,23 @@ function redirectStartedError(): Error {
 function shouldFallbackToRedirect(err: unknown): boolean {
   const code = typeof err === "object" && err && "code" in err ? String((err as { code?: unknown }).code || "") : "";
   return code === "auth/popup-blocked" ||
-    code === "auth/popup-closed-by-user" ||
     code === "auth/cancelled-popup-request" ||
     code === "auth/operation-not-supported-in-this-environment";
+}
+
+export function authErrorMessage(err: unknown): string {
+  const code = typeof err === "object" && err && "code" in err ? String((err as { code?: unknown }).code || "") : "";
+  if (/redirecting/i.test(err instanceof Error ? err.message : "")) return "Redirecting to sign in...";
+  if (code === "auth/unauthorized-domain") {
+    return "This domain is not authorized for sign-in yet. Add both getfasti.com and www.getfasti.com in Firebase Authentication > Settings > Authorized domains.";
+  }
+  if (code === "auth/operation-not-allowed") return "This sign-in provider is not enabled in Firebase Authentication.";
+  if (code === "auth/popup-closed-by-user") return "Sign-in was closed before it finished.";
+  if (code === "auth/popup-blocked") return "The sign-in popup was blocked. Allow popups for this site, then try again.";
+  if (code === "auth/network-request-failed") return "Network connection failed during sign-in. Check your connection and try again.";
+  if (code === "auth/account-exists-with-different-credential") return "This email already uses a different sign-in method. Try the same Apple or Google account you used in the app.";
+  if (code === "auth/invalid-credential") return "That sign-in credential was rejected. Try again with the same account you used in the app.";
+  return err instanceof Error && err.message ? err.message : "Sign-in didn't complete. Please try again.";
 }
 
 async function signInWithWebProvider(provider: GoogleAuthProvider | OAuthProvider): Promise<User> {
@@ -177,10 +195,7 @@ async function signInWithWebProvider(provider: GoogleAuthProvider | OAuthProvide
 
 export async function completeRedirectSignIn(): Promise<User | null> {
   if (!firebaseReady || !auth || Capacitor.isNativePlatform()) return null;
-  const result = await getRedirectResult(auth).catch((err) => {
-    console.warn("[auth] redirect result failed", err);
-    return null;
-  });
+  const result = await getRedirectResult(auth);
   return result?.user || auth.currentUser || null;
 }
 
@@ -383,14 +398,25 @@ export function startRealtimeSync(
   const deviceId = getDeviceId();
   let ready = false;
   let debounce: ReturnType<typeof setTimeout> | null = null;
+  pausedForConflict = false;
 
   emitStatus({ active: true, syncing: true, paused: false, userEmail: user.email || user.displayName || undefined, error: undefined });
+
+  const surfaceCurrentConflict = async (): Promise<boolean> => {
+    const conflict = await loadCurrentSyncConflict(user);
+    if (!conflict) return false;
+    handlers.onConflict(conflict);
+    return true;
+  };
 
   const schedulePushIfChanged = () => {
     if (debounce) clearTimeout(debounce);
     debounce = setTimeout(() => {
       debounce = null;
-      void pushIfChanged(user).catch((err) => emitStatus({ syncing: false, error: err instanceof Error ? err.message : "Sync failed" }));
+      void pushIfChanged(user).catch(async (err) => {
+        if (isCloudSyncConflictError(err) && await surfaceCurrentConflict().catch(() => false)) return;
+        emitStatus({ syncing: false, error: err instanceof Error ? err.message : "Sync failed" });
+      });
     }, CLOUD_PUSH_QUIET_MS);
   };
 
@@ -449,7 +475,34 @@ export function startRealtimeSync(
           schedulePushIfChanged();
           return;
         }
-        if (!meta.lastSyncedHash || (localChanged && remoteChanged)) {
+        // First contact on a device with no agreed baseline (fresh sign-in, reinstall, or
+        // cleared storage — even our own prior writes look foreign once the deviceId is
+        // regenerated). There is nothing to arbitrate against, so this is NOT a real conflict:
+        // auto-merge the UNION of local and remote and push it, instead of opening a
+        // non-dismissable conflict sheet that froze every future push until the user manually
+        // resolved it (the "fresh device never syncs / data disappears" bug). mergeRecords
+        // unions by id and honors tombstones from both sides, so no local record is lost and
+        // nothing the user deleted is resurrected. We apply with the REMOTE hash as the baseline
+        // so the device stays "dirty" until the merged push actually lands — a write racing in
+        // before our push then surfaces as a normal conflict rather than silently dropping our
+        // local-only records.
+        if (!meta.lastSyncedHash && !(localChanged && remoteChanged)) {
+          ready = true;
+          pausedForConflict = false;
+          const mergedPayload = mergePayloads(localPayload, data.payload);
+          applyPayloadUnsafe(mergedPayload, data.revision, remoteHash);
+          try {
+            await pushLocalStateUnsafe(user, data.revision);
+          } catch {
+            // Cloud advanced between this snapshot and our push — let the next snapshot
+            // reconcile via a debounced retry rather than stalling the pipeline.
+            schedulePushIfChanged();
+          }
+          const bootstrapConflicts = findScheduleConflicts(payloadEvents(mergedPayload));
+          if (bootstrapConflicts.length) handlers.onScheduleConflicts?.(bootstrapConflicts);
+          return;
+        }
+        if (localChanged && remoteChanged) {
           ready = true;
           pausedForConflict = true;
           const mergedPayload = mergePayloads(localPayload, data.payload);
@@ -477,7 +530,16 @@ export function startRealtimeSync(
   );
 
   return () => {
-    if (debounce) clearTimeout(debounce);
+    // Flush a queued push instead of dropping it: a change made within the debounce window
+    // (user added a task, then the listener tore down because the app backgrounded or the
+    // entitlement effect re-ran) would otherwise never reach the cloud. pushIfChanged is
+    // hash-deduped, so this no-ops when nothing actually changed, and it bails on a real
+    // conflict rather than overwriting.
+    if (debounce) {
+      clearTimeout(debounce);
+      debounce = null;
+      if (!pausedForConflict) void pushIfChanged(user).catch(() => {});
+    }
     unsubscribeStore();
     unsubscribeDoc();
     emitStatus({ active: false, syncing: false, paused: false });
@@ -561,6 +623,44 @@ export async function pullCloudState(user: User): Promise<boolean> {
     if (!snap.exists() || !data?.payload || !data.revision) return false;
     applyPayloadUnsafe(data.payload, data.revision, hashPayload(data.payload));
     return true;
+  });
+}
+
+export async function loadCurrentSyncConflict(user: User): Promise<SyncConflict | null> {
+  return runSyncTransaction("cloud:load-conflict", async () => {
+    if (!db) throw new Error("Cloud sync is not configured");
+    const snap = await getDoc(syncRef(user));
+    const data = snap.data() as CloudDoc | undefined;
+    if (!snap.exists() || !data?.payload || !data.revision) {
+      pausedForConflict = false;
+      emitStatus({ active: true, syncing: false, paused: false, message: undefined, error: undefined });
+      return null;
+    }
+
+    const remoteHash = hashPayload(data.payload);
+    const localPayload = currentSyncPayload();
+    const localHash = hashPayload(localPayload);
+    if (localHash === remoteHash) {
+      setSyncMetaFromPayload(data.payload, data.revision, remoteHash);
+      pausedForConflict = false;
+      emitStatus({ active: true, syncing: false, paused: false, lastSyncedAt: Date.now(), message: "Synced", error: undefined });
+      return null;
+    }
+
+    pausedForConflict = true;
+    const mergedPayload = mergePayloads(localPayload, data.payload);
+    const conflict: SyncConflict = {
+      remotePayload: data.payload,
+      remoteRevision: data.revision,
+      remoteDeviceId: data.deviceId,
+      remoteUpdatedAt: data.clientUpdatedAt,
+      localPayload,
+      localHash,
+      remoteHash,
+      conflicts: findScheduleConflicts(payloadEvents(mergedPayload)),
+    };
+    emitStatus({ active: true, syncing: false, paused: true, message: "Sync conflict", error: undefined });
+    return conflict;
   });
 }
 
@@ -847,6 +947,12 @@ function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
     writeMergedPersistedStore(parsed.state, parsed.version ?? 0);
     const nextHash = hash ?? hashPayload(payload);
     setSyncMeta({ ...getSyncMeta(), lastAppliedRevision: revision, lastSyncedHash: nextHash, lastSyncedAt: Date.now(), deletedRecords: parsed.deleted, recordKeys: cloudRecordKeys });
+    // A successful apply means this device has reconciled with the cloud, so any prior
+    // conflict pause is resolved. Clearing it here re-arms the store-subscription push path
+    // that is gated on pausedForConflict — without this, a pause set by a failed nudge-push
+    // (or a resolution that errored) would silently freeze all future pushes for the session
+    // even after a clean snapshot reconciled the state.
+    pausedForConflict = false;
     emitStatus({ active: true, syncing: false, paused: false, lastSyncedAt: Date.now(), message: "Synced", error: undefined });
   } finally {
     queueMicrotask(() => { muted = false; });
@@ -872,7 +978,7 @@ function mergePayloads(localPayload: string, remotePayload: string) {
   const merged: SyncState = { ...remote, ...local };
 
   merged.goals = { ...(remote.goals as object | undefined), ...(local.goals as object | undefined) };
-  merged.investmentProfile = { ...(remote.investmentProfile as object | undefined), ...(local.investmentProfile as object | undefined) };
+  merged.investmentProfile = mergeInvestmentProfiles(remote.investmentProfile, local.investmentProfile);
   merged.featurePrompts = { ...(remote.featurePrompts as object | undefined), ...(local.featurePrompts as object | undefined) };
   merged.syllabi = { ...(remote.syllabi as object | undefined), ...(local.syllabi as object | undefined) };
 
@@ -887,6 +993,49 @@ function mergePayloads(localPayload: string, remotePayload: string) {
     if (Array.isArray(merged.links)) merged.links = rewireEventLinks(merged.links as EventLink[], repaired);
   }
   return JSON.stringify({ state: merged, deleted, version: 0 });
+}
+
+/** Merge two investmentProfile objects WITHOUT the old whole-object last-writer-wins, which
+ *  silently destroyed money/workspace edits made on the other device (added jobs, a changed pay
+ *  schedule, budgets). Scalar / nested-object fields follow the object with the newer updatedAt;
+ *  workProfiles[] are UNION-merged by id so neither device's job is lost. The only residual risk
+ *  is a job deleted on one device reappearing if the other device was offline with a stale copy —
+ *  an accepted, far-rarer outcome than losing a job the user just created. */
+function mergeInvestmentProfiles(remoteValue: unknown, localValue: unknown): unknown {
+  const remote = remoteValue && typeof remoteValue === "object" ? (remoteValue as Record<string, unknown>) : undefined;
+  const local = localValue && typeof localValue === "object" ? (localValue as Record<string, unknown>) : undefined;
+  if (!remote) return local;
+  if (!local) return remote;
+  const remoteAt = typeof remote.updatedAt === "number" ? remote.updatedAt : 0;
+  const localAt = typeof local.updatedAt === "number" ? local.updatedAt : 0;
+  const localNewer = localAt >= remoteAt;
+  const base: Record<string, unknown> = localNewer ? { ...remote, ...local } : { ...local, ...remote };
+  const workProfiles = unionWorkProfiles(remote.workProfiles, local.workProfiles, localNewer);
+  if (workProfiles) base.workProfiles = workProfiles;
+  else delete base.workProfiles;
+  return base;
+}
+
+/** Union two workProfiles arrays by id, preserving first-seen order; the newer side wins on a
+ *  shared id. Anonymous (id-less) entries are never collapsed. */
+function unionWorkProfiles(remoteValue: unknown, localValue: unknown, localNewer: boolean): unknown[] | undefined {
+  const remote = Array.isArray(remoteValue) ? remoteValue : [];
+  const local = Array.isArray(localValue) ? localValue : [];
+  if (!remote.length && !local.length) return undefined;
+  const first = localNewer ? remote : local;
+  const second = localNewer ? local : remote;
+  const byKey = new Map<string, unknown>();
+  const orderedKeys: string[] = [];
+  let anon = 0;
+  const stash = (item: unknown) => {
+    const id = item && typeof item === "object" ? (item as Record<string, unknown>).id : undefined;
+    const key = typeof id === "string" && id ? `id:${id}` : `anon:${anon++}`;
+    if (!byKey.has(key)) orderedKeys.push(key);
+    byKey.set(key, item);
+  };
+  for (const item of first) stash(item);
+  for (const item of second) stash(item);
+  return orderedKeys.map((key) => byKey.get(key));
 }
 
 function mergeRecords(remoteValue: unknown, localValue: unknown, deleted?: Record<string, number>) {

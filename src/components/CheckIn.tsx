@@ -15,6 +15,7 @@ import Paywall from "./Paywall";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
 import { maybeRequestReviewAfterCheckin } from "../lib/review";
+import { recurringOccurrenceDonePatch } from "../lib/recurrenceScope";
 
 /** The card shown on Today that opens the end-of-day reflection.
  *  `forceShow` keeps it visible even when not "due" (e.g. as a swipe pane next to
@@ -121,17 +122,12 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
       rescheduleMissedTo: rescheduleMissed ? rescheduleDate : undefined,
     };
     for (const e of todays) {
-      // For recurring series, write per-date to doneDates so other occurrences stay
-      // unaffected — toggling the series's `done` field would mark every Mon/Wed copy
-      // of a class as done from a single check-in.
+      // Check-in is about today only, so recurring series receive a per-date override.
       const recurs = e.recurrence && e.recurrence !== "none";
       const isDone = doneIds.has(e.id);
       if (recurs) {
         const series = events.find((x) => x.id === e.id) || e;
-        const set = new Set(series.doneDates || []);
-        if (isDone) set.add(e.date);
-        else set.delete(e.date);
-        updateEvent(e.id, { doneDates: [...set] });
+        updateEvent(e.id, recurringOccurrenceDonePatch(series, e.date, isDone));
       } else if (isDone) {
         updateEvent(e.id, { done: true });
       } else {

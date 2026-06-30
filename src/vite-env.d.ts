@@ -19,6 +19,7 @@ interface ImportMetaEnv {
   readonly VITE_DEBUG_TIERS?: string;
   readonly VITE_DEBUG_BILLING?: string;
   readonly VITE_WEB_BILLING?: string;
+  readonly VITE_WEB_APP_REQUIRES_CLOUD_SYNC?: string;
   readonly VITE_ENABLE_APPLE_SIGN_IN?: string;
 }
 

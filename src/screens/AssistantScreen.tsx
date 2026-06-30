@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { ArrowUp, Check, ClipboardList, GraduationCap, Paperclip, RotateCcw, SlidersHorizontal, SquarePen, UploadCloud } from "lucide-react";
 import { useStore } from "../lib/store";
 import { computeWeek } from "../lib/diagnostics";
-import { askAssistant, compactPlannerEventContext, generateGamePlan, isQuotaError, plannerSyncContext } from "../lib/ai";
+import { ApiError, askAssistant, compactPlannerEventContext, generateGamePlan, isQuotaError, plannerSyncContext } from "../lib/ai";
 import type { AppChangeSet, ChatMessage, EventChange, PlannerAppChange } from "../lib/types";
 import type { BackgroundImportInput } from "../lib/importJob";
 import { Tap, Spinner, spring } from "../components/ui";
@@ -356,7 +356,7 @@ export default function AssistantScreen({
           ...plannerSyncContext(events, calendarSync),
         };
         const res = await askAssistant(msg, context, history, language, requestLimits.aiEdits, requestLimits.plannerAppEdits);
-        bumpAiAsks();
+        if (!res.fallback) bumpAiAsks();
         finishWithChanges(pendingId, msg, res.reply, res.changes, res.appChanges, t("assist.changeLabel"));
       }
       haptics.success();
@@ -373,7 +373,8 @@ export default function AssistantScreen({
         setMsg(pendingId, { pending: false, text: t("limit.aiBody", { n: freshLimits.aiAsksPerMonth, tier: TIERS[freshTier].name }) });
       } else {
         haptics.error();
-        setMsg(pendingId, { pending: false, text: t("assist.error") });
+        const configError = err instanceof ApiError && (err.status === 401 || err.code === "unauthorized" || err.code === "api_key_not_configured");
+        setMsg(pendingId, { pending: false, text: configError ? t("assist.configError") : t("assist.error") });
       }
     } finally {
       setBusy(false);

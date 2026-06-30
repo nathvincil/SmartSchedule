@@ -11,6 +11,7 @@ const storage = new Map<string, string>();
 
 const { useStore } = await import("../src/lib/store");
 const { storeEntitlementFromCustomerInfo } = await import("../src/lib/billing");
+const { shouldFailClosedForAccountBilling, shouldPreserveLocalEntitlementWhileIdentityPending } = await import("../src/lib/accountBilling");
 
 function reset() {
   storage.clear();
@@ -20,6 +21,15 @@ function reset() {
 reset();
 const future = Date.now() + 7 * 86_400_000;
 const futureIso = new Date(future).toISOString();
+
+assert.equal(shouldFailClosedForAccountBilling("revenuecat", "synced"), false, "confirmed RevenueCat identity can read account entitlements");
+assert.equal(shouldFailClosedForAccountBilling("revenuecat", "failed"), false, "native RevenueCat identity failure must not destructively downgrade local store access");
+assert.equal(shouldFailClosedForAccountBilling("revenuecat", "unavailable"), false, "native RevenueCat unavailable must leave local store access intact while it retries");
+assert.equal(shouldFailClosedForAccountBilling("square", "unavailable"), false, "web billing does not depend on native RevenueCat identity");
+assert.equal(shouldFailClosedForAccountBilling("simulated", "unavailable"), false, "simulated billing should not lock local dev");
+assert.equal(shouldPreserveLocalEntitlementWhileIdentityPending("revenuecat", "failed"), true, "RevenueCat identity failure keeps local entitlement while the store retries");
+assert.equal(shouldPreserveLocalEntitlementWhileIdentityPending("revenuecat", "unavailable"), true, "RevenueCat unavailable keeps local entitlement while the store retries");
+assert.equal(shouldPreserveLocalEntitlementWhileIdentityPending("revenuecat", "synced"), false, "confirmed identity should read the real account entitlement");
 
 const androidActiveProductOnly = storeEntitlementFromCustomerInfo({
   entitlements: { active: {} },

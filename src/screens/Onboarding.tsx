@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import dayjs from "dayjs";
+import type { User } from "firebase/auth";
 import { Activity, AlertCircle, Bell, BellRing, Briefcase, CalendarDays, Check, CheckCircle2, Clipboard, Clock, Cloud, CloudSun, ExternalLink, FileCheck2, FileText, GraduationCap, ListChecks, MapPinned, Navigation, Route, ScanLine, ShieldCheck, Upload, WalletCards } from "lucide-react";
 import { useStore } from "../lib/store";
 import { LIFE_AREAS } from "../lib/theme";
@@ -14,7 +15,8 @@ import { PrimaryButton, Sheet, Spinner, Tap, spring } from "../components/ui";
 import { TIERS } from "../lib/tiers";
 import Paywall from "../components/Paywall";
 import { firebaseReady } from "../lib/firebase";
-import { completeRedirectSignIn, pullCloudState, signInWithApple, signInWithGoogle } from "../lib/cloudSync";
+import { syncAccountBillingIdentity } from "../lib/accountBilling";
+import { authErrorMessage, completeRedirectSignIn, pullCloudState, signInWithApple, signInWithGoogle, signOutCloud } from "../lib/cloudSync";
 import { checkPermission, requestPermission, type PermKey, type PermState } from "../lib/permissions";
 import { detectRegionFromLocation, defaultRegionFromLocale, regionLabel, type RegionDetectionSource } from "../lib/region";
 
@@ -266,19 +268,20 @@ export default function Onboarding({
   }, []);
   const [trialOpen, setTrialOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
-  const [authBusy, setAuthBusy] = useState<null | "apple" | "google">(null);
+  const [authBusy, setAuthBusy] = useState<null | "apple" | "google" | "restore" | "signout">(null);
   const [authMsg, setAuthMsg] = useState("");
+  const [authRestoreUser, setAuthRestoreUser] = useState<User | null>(null);
+  const [authRestoreFailed, setAuthRestoreFailed] = useState(false);
 
   // Let returning users sign in up front and restore their account instead of
   // re-doing onboarding. If the cloud copy was already onboarded, pulling it flips
   // `onboarded` true and App swaps straight into the app — no further steps needed.
-  const signInExisting = async (provider: "apple" | "google") => {
-    if (authBusy) return;
-    setAuthBusy(provider);
-    setAuthMsg("");
-    haptics.impact("medium");
+  const restoreExistingUser = useCallback(async (user: User, source: "direct" | "redirect" | "retry") => {
+    setAuthRestoreUser(user);
+    setAuthRestoreFailed(false);
+    if (source === "redirect") setAuthOpen(true);
+    const billing = await syncAccountBillingIdentity(user).catch(() => null);
     try {
-      const user = provider === "apple" ? await signInWithApple() : await signInWithGoogle();
       const pulled = await pullCloudState(user);
       haptics.success();
       if (pulled && useStore.getState().onboarded) {
@@ -288,8 +291,25 @@ export default function Onboarding({
       }
       // Signed in, but nothing to restore yet (new account). Keep going — their setup
       // now syncs to this account automatically.
-      setAuthMsg(t("onboard.auth.noData"));
+      setAuthMsg(billing?.ok === false ? t("onboard.auth.billingCheckFailed") : t("onboard.auth.noData"));
+    } catch (err) {
+      console.error(`[onboarding] ${source} cloud restore failed`, err);
+      haptics.warning();
+      setAuthRestoreFailed(true);
+      setAuthMsg(t("onboard.auth.restoreFailed"));
+    } finally {
       setAuthBusy(null);
+    }
+  }, [t]);
+
+  const signInExisting = async (provider: "apple" | "google") => {
+    if (authBusy) return;
+    setAuthBusy(provider);
+    setAuthMsg("");
+    haptics.impact("medium");
+    try {
+      const user = provider === "apple" ? await signInWithApple() : await signInWithGoogle();
+      await restoreExistingUser(user, "direct");
     } catch (err) {
       console.error("[onboarding] sign-in failed", err);
       if (err instanceof Error && /redirecting/i.test(err.message)) {
@@ -298,7 +318,26 @@ export default function Onboarding({
         return;
       }
       haptics.error();
-      setAuthMsg(t("onboard.auth.failed"));
+      setAuthMsg(authErrorMessage(err));
+      setAuthBusy(null);
+    }
+  };
+
+  const signOutRestoredAccount = async () => {
+    if (authBusy) return;
+    setAuthBusy("signout");
+    try {
+      await signOutCloud();
+      setAuthRestoreUser(null);
+      setAuthRestoreFailed(false);
+      setAuthMsg("");
+      setAuthOpen(false);
+      haptics.success();
+    } catch (err) {
+      console.error("[onboarding] sign-out after restore failure failed", err);
+      setAuthMsg(t("sync.error"));
+      haptics.error();
+    } finally {
       setAuthBusy(null);
     }
   };
@@ -308,16 +347,10 @@ export default function Onboarding({
     let cancelled = false;
     completeRedirectSignIn().then(async (user) => {
       if (!user || cancelled) return;
-      const pulled = await pullCloudState(user);
-      if (cancelled) return;
-      if (pulled && useStore.getState().onboarded) {
-        setAuthOpen(false);
-        return;
-      }
-      setAuthMsg(t("onboard.auth.noData"));
+      await restoreExistingUser(user, "redirect");
     }).catch((err) => {
       console.error("[onboarding] redirect sign-in failed", err);
-      if (!cancelled) setAuthMsg(t("onboard.auth.failed"));
+      if (!cancelled) setAuthMsg(authErrorMessage(err));
     }).finally(() => {
       if (!cancelled) setAuthBusy(null);
     });
@@ -935,7 +968,19 @@ export default function Onboarding({
         msg={authMsg}
         onApple={() => signInExisting("apple")}
         onGoogle={() => signInExisting("google")}
-        onClose={() => { if (!authBusy) { setAuthOpen(false); setAuthMsg(""); } }}
+        onRetry={authRestoreFailed && authRestoreUser ? () => { setAuthBusy("restore"); setAuthMsg(""); void restoreExistingUser(authRestoreUser, "retry"); } : undefined}
+        onSignOut={authRestoreFailed ? signOutRestoredAccount : undefined}
+        onClose={() => {
+          if (authBusy) return;
+          if (authRestoreFailed) {
+            haptics.warning();
+            setAuthMsg(t("onboard.auth.restoreRequired"));
+            return;
+          }
+          setAuthOpen(false);
+          setAuthMsg("");
+          setAuthRestoreFailed(false);
+        }}
       />
       <Paywall open={trialOpen} onClose={finishAfterTrialOffer} highlight="plus" />
     </div>
@@ -948,13 +993,17 @@ function AuthSheet({
   msg,
   onApple,
   onGoogle,
+  onRetry,
+  onSignOut,
   onClose,
 }: {
   open: boolean;
-  busy: null | "apple" | "google";
+  busy: null | "apple" | "google" | "restore" | "signout";
   msg: string;
   onApple: () => void;
   onGoogle: () => void;
+  onRetry?: () => void;
+  onSignOut?: () => void;
   onClose: () => void;
 }) {
   const t = useT();
@@ -980,6 +1029,28 @@ function AuthSheet({
         >
           {busy === "google" ? <Spinner /> : t("sync.signInGoogle")}
         </Tap>
+        {onRetry && (
+          <Tap
+            haptic="light"
+            disabled={!!busy}
+            onClick={onRetry}
+            className="w-full min-h-[44px] rounded-2xl flex items-center justify-center text-[13px] font-bold disabled:opacity-50"
+            style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}
+          >
+            {busy === "restore" ? <Spinner size={14} /> : t("onboard.auth.retryRestore")}
+          </Tap>
+        )}
+        {onSignOut && (
+          <Tap
+            haptic="heavy"
+            disabled={!!busy}
+            onClick={onSignOut}
+            className="w-full min-h-[44px] rounded-2xl flex items-center justify-center text-[13px] font-bold disabled:opacity-50"
+            style={{ background: "rgba(255,80,80,0.1)", color: "#ff7a7a" }}
+          >
+            {busy === "signout" ? <Spinner size={14} /> : t("onboard.auth.signOutStartOver")}
+          </Tap>
+        )}
       </div>
       {msg && <p className="text-center text-[12.5px] mt-4 leading-snug" style={{ color: "var(--accent-soft)" }}>{msg}</p>}
       <p className="text-center text-[11.5px] mt-4" style={{ color: "var(--text-dim)" }}>{t("onboard.auth.privacy")}</p>

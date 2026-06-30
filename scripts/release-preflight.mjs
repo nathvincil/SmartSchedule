@@ -124,10 +124,11 @@ async function main() {
 
   const appKey = envValue(env, "APP_API_KEY");
   const viteAppKey = envValue(env, "VITE_APP_API_KEY");
-  if (!appKey || !viteAppKey) {
-    errors.push("Missing shared app/API key (`APP_API_KEY` on the server and matching `VITE_APP_API_KEY` in the app build).");
-  } else if (isWeakSecret(appKey, 32) || isWeakSecret(viteAppKey, 32)) {
-    errors.push("`APP_API_KEY` / `VITE_APP_API_KEY` must be a high-entropy secret-like value (32+ chars, not a placeholder).");
+  const effectiveViteAppKey = viteAppKey || appKey;
+  if (!appKey || !effectiveViteAppKey) {
+    errors.push("Missing shared app/API key (`APP_API_KEY` on the server and `VITE_APP_API_KEY` in the app build, or APP_API_KEY so the build can mirror it).");
+  } else if (isWeakSecret(appKey, 32) || isWeakSecret(effectiveViteAppKey, 32)) {
+    errors.push("`APP_API_KEY` / effective `VITE_APP_API_KEY` must be a high-entropy secret-like value (32+ chars, not a placeholder).");
   }
   if (appKey && viteAppKey && appKey !== viteAppKey) {
     errors.push("`APP_API_KEY` and `VITE_APP_API_KEY` differ; the app build will be rejected by the API.");
@@ -227,6 +228,32 @@ async function main() {
   ].filter((pattern) => pattern.test(userFacingCopy));
   if ((checkIos || checkAndroid) && nativeUnsafeCopy.length) {
     errors.push("User-facing i18n still contains local/dev-server import copy; native release messages must be production-safe.");
+  }
+
+  const firebaseJsonPath = path.join(root, "firebase.json");
+  if (await exists(firebaseJsonPath)) {
+    const firebaseJson = JSON.parse(await readFile(firebaseJsonPath, "utf8"));
+    const hostingHeaders = Array.isArray(firebaseJson?.hosting?.headers) ? firebaseJson.hosting.headers : [];
+    const cspHeader = hostingHeaders
+      .flatMap((entry) => Array.isArray(entry?.headers) ? entry.headers : [])
+      .find((header) => String(header?.key || "").toLowerCase() === "content-security-policy");
+    const csp = String(cspHeader?.value || "");
+    const requiredWebConnect = [
+      "https://identitytoolkit.googleapis.com",
+      "https://securetoken.googleapis.com",
+      "https://*.googleapis.com",
+      "https://api.open-meteo.com",
+      "https://geocoding-api.open-meteo.com",
+      "https://*.firebaseio.com",
+      "wss://*.firebaseio.com",
+    ];
+    for (const endpoint of requiredWebConnect) {
+      if (!csp.includes(endpoint)) {
+        errors.push(`Hosting CSP connect-src is missing \`${endpoint}\`; web auth/cloud sync can appear offline.`);
+      }
+    }
+  } else {
+    errors.push("Missing `firebase.json`.");
   }
 
   const iosFirebasePath = path.join(root, "ios", "App", "App", "GoogleService-Info.plist");

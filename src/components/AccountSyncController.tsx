@@ -4,6 +4,8 @@ import dayjs from "dayjs";
 import { AlertTriangle, Check, Cloud, GitMerge, Smartphone, Trash2 } from "lucide-react";
 import { Sheet, Tap, PrimaryButton } from "./ui";
 import {
+  isCloudSyncConflictError,
+  loadCurrentSyncConflict,
   pushIfChanged,
   resolveSyncConflict,
   startRealtimeSync,
@@ -25,7 +27,12 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
   const deleteEvent = useStore((s) => s.deleteEvent);
   const deleteEventsByImportLabel = useStore((s) => s.deleteEventsByImportLabel);
   const planCloudSync = useStore((s) => TIERS[s.tier].limits.cloudSync);
-  const cloudSync = planCloudSync || isOwnerDebugEmail(user?.email);
+  const knownStoreCloudSync = useStore((s) =>
+    !!s.subscription &&
+    s.subscription.source === "store" &&
+    (s.subscription.status === "active" || s.subscription.status === "cancelled")
+  );
+  const cloudSync = planCloudSync || knownStoreCloudSync || isOwnerDebugEmail(user?.email);
 
   useEffect(() => watchCloudUser(setUser), []);
 
@@ -38,27 +45,36 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
     });
   }, [user, cloudSync]);
 
-  // Sync the moment the app returns to the foreground. The realtime listener already
-  // pushes on every change and pulls remote changes live, but a change made right before
-  // the OS suspended the webview can have its debounced push cancelled — this nudge
-  // catches it. pushIfChanged is hash-deduped, so it no-ops when nothing actually changed
-  // (no infinite syncing).
+  // Flush pending changes on BOTH transitions. On resume we catch a debounced push that was
+  // cancelled while suspended; on SUSPEND (visibility→hidden / app→inactive) we flush the
+  // change the user just made before the OS freezes the webview — the common "add a task, then
+  // immediately background the app" pattern, where the 6.5s debounce would otherwise drop the
+  // write and it never reaches the cloud. pushIfChanged is hash-deduped (no-ops when nothing
+  // changed) and bails on a real conflict, so firing it on every transition is safe.
   useEffect(() => {
     if (!user || !cloudSync) return;
     let disposed = false;
     let removeApp: (() => void) | null = null;
-    const nudge = () => { void pushIfChanged(user).catch(() => {}); };
-    const onVisible = () => { if (document.visibilityState === "visible") nudge(); };
-    document.addEventListener("visibilitychange", onVisible);
+    const surfaceConflict = async () => {
+      const next = await loadCurrentSyncConflict(user).catch(() => null);
+      if (next && !disposed) setConflict(next);
+    };
+    const nudge = () => {
+      void pushIfChanged(user).catch((err) => {
+        if (isCloudSyncConflictError(err)) void surfaceConflict();
+      });
+    };
+    const onVisibilityChange = () => { nudge(); };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     import("@capacitor/app")
       .then(async ({ App }) => {
-        const sub = await App.addListener("appStateChange", ({ isActive }) => { if (isActive) nudge(); });
+        const sub = await App.addListener("appStateChange", () => { nudge(); });
         if (disposed) sub.remove(); else removeApp = () => { void sub.remove(); };
       })
       .catch(() => {});
     return () => {
       disposed = true;
-      document.removeEventListener("visibilitychange", onVisible);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       removeApp?.();
     };
   }, [user, cloudSync]);

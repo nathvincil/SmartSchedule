@@ -1,7 +1,7 @@
 import { apiHeadersAsync } from "./ai";
 import { API_BASE, fetchWithTimeout } from "./apiBase";
 import { authHeaderForUser, type BillingStatusUser } from "./debugEntitlement";
-import { TIERS, type Tier } from "./tiers";
+import type { Tier } from "./tiers";
 
 export type WebBillingStatus = {
   tier: Tier;
@@ -12,14 +12,18 @@ export type WebBillingStatus = {
   webAccess?: boolean;
 };
 
+export type WebBillingStatusOptions = {
+  forceRefresh?: boolean;
+};
+
 function tierFromStatus(value: unknown): Tier {
   return value === "plus" || value === "pro" ? value : "free";
 }
 
-export async function fetchWebBillingStatus(user?: BillingStatusUser | null): Promise<WebBillingStatus> {
+export async function fetchWebBillingStatus(user?: BillingStatusUser | null, options: WebBillingStatusOptions = {}): Promise<WebBillingStatus> {
   const headers = {
     ...await apiHeadersAsync(),
-    ...await authHeaderForUser(user),
+    ...await authHeaderForUser(user, !!options.forceRefresh),
   };
   const res = await fetchWithTimeout(`${API_BASE}/api/billing/status`, {
     headers,
@@ -34,6 +38,6 @@ export async function fetchWebBillingStatus(user?: BillingStatusUser | null): Pr
     source: typeof data?.source === "string" ? data.source : undefined,
     authenticated: !!data?.authenticated,
     debug: data?.debug === true,
-    webAccess: data?.webAccess === true || TIERS[tier].limits.cloudSync,
+    webAccess: data?.webAccess === true,
   };
 }

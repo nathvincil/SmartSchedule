@@ -35,7 +35,9 @@ async function loadEnv(mode = "production") {
   }
   for (const [key, value] of Object.entries(process.env)) {
     if (key.startsWith("VITE_")) env[key] = value;
+    if (key === "APP_API_KEY" && !env.VITE_APP_API_KEY) env.VITE_APP_API_KEY = value;
   }
+  if (!env.VITE_APP_API_KEY && env.APP_API_KEY) env.VITE_APP_API_KEY = env.APP_API_KEY;
   return {
     ...Object.fromEntries(Object.entries(env).filter(([key]) => key.startsWith("VITE_"))),
     BASE_URL: baseUrl,

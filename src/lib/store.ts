@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import dayjs from "dayjs";
-import { sanitizeEventDraft, repairEventCollection, type EventRepairResult } from "./eventSanitize";
+import { sanitizeEventDraft, sanitizeEventTasks, repairEventCollection, type EventRepairResult } from "./eventSanitize";
 import type {
   SchedEvent,
   Goals,
@@ -1200,7 +1200,11 @@ function applyEventPatch(event: SchedEvent, patch: Partial<SchedEvent>): SchedEv
     : marksUserMutation
       ? (event.deviceLocalRevision || 0) + 1
       : event.deviceLocalRevision;
-  return { ...event, ...patch, deviceDirty, deviceLocalEditAt, deviceLocalRevision };
+  const merged = { ...event, ...patch, deviceDirty, deviceLocalEditAt, deviceLocalRevision };
+  const tasks = sanitizeEventTasks(merged.tasks);
+  if (tasks) return { ...merged, tasks };
+  const { tasks: _tasks, ...rest } = merged;
+  return rest as SchedEvent;
 }
 
 function entitlementPatch(tier: Tier, accent: Accent): Partial<State> {

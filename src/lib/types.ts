@@ -65,6 +65,8 @@ export interface SchedEvent {
   // a single day done writes to this set rather than the series-wide `done` field, so
   // every other occurrence stays open.
   doneDates?: string[];
+  // Per-occurrence "not done" exceptions when the whole recurring series is marked done.
+  undoneDates?: string[];
   tasks?: EventTask[]; // small checklist inside the event
   image?: string; // optional user-attached photo (downscaled data URL)
   importJobId?: string; // import job that created this event; label fallback exists for older data

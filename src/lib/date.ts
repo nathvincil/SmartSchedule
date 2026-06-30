@@ -1,5 +1,6 @@
 import dayjs from "dayjs";
 import type { SchedEvent } from "./types";
+import { recurringOccurrenceDone } from "./recurrenceScope";
 
 export const todayISO = () => dayjs().format("YYYY-MM-DD");
 
@@ -155,13 +156,7 @@ export function conflictsFor(
 
 export function expandEvents(events: SchedEvent[], from: dayjs.Dayjs, to: dayjs.Dayjs): SchedEvent[] {
   const out: SchedEvent[] = [];
-  // Pull `done` from the per-date overrides for recurring occurrences, NOT the series.
-  // The series-level `done` is only meaningful for one-off events; using it for
-  // recurring events would mark every occurrence as done from a single tap.
-  const occurrenceDone = (e: SchedEvent, iso: string): boolean => {
-    if (!e.recurrence || e.recurrence === "none") return !!e.done;
-    return (e.doneDates || []).includes(iso);
-  };
+  const occurrenceDone = (e: SchedEvent, iso: string): boolean => recurringOccurrenceDone(e, iso);
   for (const e of events) {
     if (!e?.date) continue;
     const base = dayjs(e.date);

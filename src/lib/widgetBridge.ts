@@ -52,7 +52,6 @@ function todaysTimedEvents(events: SchedEvent[]): SchedEvent[] {
 }
 
 function isDone(e: SchedEvent): boolean {
-  if (e.recurrence && e.recurrence !== "none") return (e.doneDates || []).includes(e.date);
   return !!e.done;
 }
 

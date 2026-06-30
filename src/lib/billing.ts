@@ -120,6 +120,8 @@ export interface BillingDiagnostics {
   error?: string;
 }
 
+export type RevenueCatIdentitySyncResult = "synced" | "unavailable" | "failed";
+
 // Entitlement identifiers as named in the RevenueCat dashboard. Defaults match
 // RevenueCat's own casing ("Plus"/"Pro"); override via env if you named them
 // differently. Matching is case-insensitive so "plus"/"Plus" both work.
@@ -517,24 +519,26 @@ function isProductUnavailableError(e: any): boolean {
 
 /** Keep RevenueCat's customer identity aligned with the signed-in Firebase user
  * so restore / cross-device subscription state is predictable. */
-export async function syncRevenueCatIdentity(appUserID?: string | null): Promise<void> {
+export async function syncRevenueCatIdentity(appUserID?: string | null): Promise<RevenueCatIdentitySyncResult> {
   const Purchases = (await rc())?.Purchases;
-  if (!Purchases) return;
+  if (!Purchases) return "unavailable";
   const nextId = appUserID?.trim() || null;
   // Firebase restores its persisted session asynchronously. During that short
   // window currentUser/onAuthStateChanged can be null even though the same user
   // will be restored a moment later. Logging RevenueCat out here creates a new
   // anonymous customer and makes the paid entitlement appear to disappear.
   // Keep the current store identity unless we have a concrete user to log in.
-  if (!nextId) return;
+  if (!nextId) return "unavailable";
   try {
     const currentId = (await withTimeout<{ appUserID: string }>(Purchases.getAppUserID(), 8000, "getAppUserID"))?.appUserID || null;
     if (currentId !== nextId) {
       await withTimeout(Purchases.logIn({ appUserID: nextId }), 12000, "logIn");
     }
     _appUserIdCache = { value: nextId, expiresAt: Date.now() + 5 * 60_000 };
+    return "synced";
   } catch (e: any) {
     console.warn("[billing] identity sync failed:", e?.message || e);
+    return "failed";
   }
 }
 

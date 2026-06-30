@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { CalMatch, Debt, SchedEvent } from "../src/lib/types";
+import type { CalMatch, Debt, Expense, Goal, SchedEvent } from "../src/lib/types";
 
 const storage = new Map<string, string>();
 (globalThis as any).localStorage = {
@@ -42,6 +42,31 @@ function debt(id: string, patch: Partial<Debt> = {}): Debt {
     balance: 500,
     createdAt: 1,
     updatedAt: 1,
+    ...patch,
+  };
+}
+
+function expense(id: string, patch: Partial<Expense> = {}): Expense {
+  return {
+    id,
+    title: "Groceries",
+    amount: 42,
+    category: "groceries",
+    date: "2026-06-20",
+    flow: "expense",
+    ...patch,
+  };
+}
+
+function goal(id: string, patch: Partial<Goal> = {}): Goal {
+  return {
+    id,
+    kind: "money",
+    title: "Emergency fund",
+    emoji: "$",
+    createdAt: 1,
+    targetAmount: 1000,
+    savedAmount: 100,
     ...patch,
   };
 }
@@ -97,6 +122,135 @@ async function testDebtSyncsButEntitlementsDoNot() {
   assert.equal((parsed.state.debts as Debt[]).length, 1, "debts should be part of the cloud payload");
   assert.equal("tier" in parsed.state, false, "entitlement tier must never sync");
   assert.equal("subscription" in parsed.state, false, "subscription state must never sync");
+}
+
+async function testEventMoneyAndWorkspacePayloadCoverage() {
+  resetStore({
+    events: [event("event-rich", {
+      title: "Client shift",
+      category: "work",
+      color: "#ff3b30",
+      priority: "urgent",
+      tags: ["client", "paid"],
+      reminderLeadMinutes: 30,
+      payRate: 24,
+      commission: 12,
+      actualPayReceived: 180,
+      workProfileId: "job-1",
+      tasks: [
+        { id: "task-1", text: "Bring form", done: false },
+        { id: "task-2", text: "Send invoice", done: true },
+      ],
+    })],
+    expenses: [expense("expense-1")],
+    debts: [debt("debt-1")],
+    userGoals: [goal("goal-1")],
+    courses: [{ id: "course-1", code: "COEN 311", name: "Algorithms", term: "Summer", color: "#5b8cff", priority: "normal", weeklyStudyHours: 3, createdAt: 1, updatedAt: 2 }],
+    courseSources: [{ id: "source-1", courseId: "course-1", type: "syllabus", title: "Syllabus", rawText: "Week 1", createdAt: 1 }],
+    courseItems: [{ id: "item-1", courseId: "course-1", sourceId: "source-1", type: "deadline", title: "Assignment 1", date: "2026-06-21", confidence: 0.9, status: "approved", createdEventIds: ["event-rich"], createdAt: 1 }],
+    syllabi: { "coen 311": "grading scheme" },
+    investmentProfile: {
+      currentWealth: 250,
+      investPayPct: 10,
+      investCommissionPct: 25,
+      annualReturnPct: 7,
+      years: 5,
+      workProfiles: [{ id: "job-1", name: "Cafe", color: "#34d399", wage: 24, sourceLabels: ["Client shift"], active: true }],
+      paySchedule: { enabled: true, frequency: "biweekly", anchorDate: "2026-06-19", semiDays: [15, 31], monthlyDay: 31, lagDays: 0 },
+      updatedAt: 9,
+    },
+    featurePrompts: { "money-tour": true },
+  } as any);
+
+  const parsed = sync.parsePayload(sync.currentSyncPayload());
+  const syncedEvent = (parsed.state.events as SchedEvent[]).find((item) => item.id === "event-rich");
+
+  assert.equal(syncedEvent?.tasks?.length, 2, "event checklist tasks should sync with the event");
+  assert.equal(syncedEvent?.priority, "urgent", "event priority should sync");
+  assert.equal(syncedEvent?.color, "#ff3b30", "event color should sync");
+  assert.equal(syncedEvent?.workProfileId, "job-1", "event money/work profile link should sync");
+  assert.equal((parsed.state.expenses as Expense[]).length, 1, "expenses should sync");
+  assert.equal((parsed.state.userGoals as Goal[]).length, 1, "money goals should sync");
+  assert.equal((parsed.state.courses as any[]).length, 1, "courses/workspace records should sync");
+  assert.equal((parsed.state.courseSources as any[]).length, 1, "workspace sources should sync");
+  assert.equal((parsed.state.courseItems as any[]).length, 1, "workspace items should sync");
+  assert.equal((parsed.state.syllabi as Record<string, string>)["coen 311"], "grading scheme", "syllabus text should sync");
+  assert.equal((parsed.state.investmentProfile as any).workProfiles[0].id, "job-1", "work profiles should sync inside the money profile");
+  assert.equal((parsed.state.featurePrompts as Record<string, boolean>)["money-tour"], true, "feature prompt state should sync");
+}
+
+async function testDuplicateSameIdRepairKeepsAllTasks() {
+  resetStore({
+    events: [
+      event("same", { tasks: [{ id: "task-a", text: "Bring form", done: false }] }),
+      event("same", { tasks: [{ id: "task-b", text: "Send invoice", done: true }] }),
+    ],
+  });
+
+  const parsed = sync.parsePayload(sync.currentSyncPayload());
+  const repaired = (parsed.state.events as SchedEvent[]).find((item) => item.id === "same");
+  assert.deepEqual(
+    (repaired?.tasks || []).map((task) => task.text).sort(),
+    ["Bring form", "Send invoice"],
+    "same-id event repair should merge checklist tasks instead of dropping one side",
+  );
+}
+
+async function testEventTasksSaveCleanlyThroughStore() {
+  resetStore();
+  const { id: _draftId, ...draft } = event("draft", {
+    title: "Project block",
+    tasks: [
+      { id: "task-a", text: "  Bring form  ", done: false },
+      { id: "task-empty", text: "   ", done: true },
+      { id: "", text: "Send invoice", done: true },
+    ],
+  });
+
+  const id = useStore.getState().addEvent(draft);
+  let saved = useStore.getState().events.find((item) => item.id === id);
+  assert.deepEqual(
+    (saved?.tasks || []).map((task) => ({ text: task.text, done: task.done })),
+    [
+      { text: "Bring form", done: false },
+      { text: "Send invoice", done: true },
+    ],
+    "adding an event should trim tasks and drop empty task rows",
+  );
+
+  useStore.getState().updateEvent(id, {
+    tasks: [
+      ...(saved?.tasks || []),
+      { id: "task-b", text: "  Pack laptop ", done: false },
+      { id: "task-blank-2", text: "", done: false },
+    ],
+  });
+  saved = useStore.getState().events.find((item) => item.id === id);
+  assert.deepEqual(
+    (saved?.tasks || []).map((task) => task.text),
+    ["Bring form", "Send invoice", "Pack laptop"],
+    "updating an event should save only non-empty checklist tasks",
+  );
+
+  const parsed = sync.parsePayload(sync.currentSyncPayload());
+  const synced = (parsed.state.events as SchedEvent[]).find((item) => item.id === id);
+  assert.deepEqual(
+    (synced?.tasks || []).map((task) => task.text),
+    ["Bring form", "Send invoice", "Pack laptop"],
+    "clean saved tasks should be the exact tasks sent to cloud sync",
+  );
+}
+
+async function testDistinctUserRemindersDoNotMergeAway() {
+  const remote = payload({ events: [event("reminder-a", { title: "Call bank", category: "personal", reminder: true, start: "09:00", end: "09:00" })] });
+  const local = payload({ events: [event("reminder-b", { title: "Call bank", category: "personal", reminder: true, start: "09:00", end: "09:00" })] });
+
+  const merged = sync.parsePayload(sync.mergePayloads(local, remote));
+  assert.deepEqual(
+    (merged.state.events as SchedEvent[]).map((item) => item.id).sort(),
+    ["reminder-a", "reminder-b"],
+    "two user-created reminders can share title/time without one disappearing as a duplicate",
+  );
 }
 
 async function testRemoteDeleteOfLinkedEventBecomesNativeTombstone() {
@@ -228,7 +382,62 @@ async function testResetHelperSurvivesStorageWriteFailure() {
   }
 }
 
+async function testDistinctUserTimedEventsDoNotMergeAway() {
+  // Two hand-created timed events that share a title/time are distinct (e.g. two back-to-back
+  // "Project Alpha" work blocks) and must BOTH survive a merge — the protection now covers timed
+  // and all-day events, not only reminders.
+  const remote = payload({ events: [event("timed-a", { title: "Project Alpha", category: "project", start: "09:00", end: "10:00" })] });
+  const local = payload({ events: [event("timed-b", { title: "Project Alpha", category: "project", start: "09:00", end: "10:00" })] });
+
+  const merged = sync.parsePayload(sync.mergePayloads(local, remote));
+  assert.deepEqual(
+    (merged.state.events as SchedEvent[]).map((item) => item.id).sort(),
+    ["timed-a", "timed-b"],
+    "two hand-created timed events sharing title/time must both survive (no fuzzy collapse)",
+  );
+}
+
+async function testInvestmentProfileMergeUnionsJobsAndKeepsNewerFields() {
+  // Money/workspace: merging two devices' investmentProfile must UNION the work profiles (so a
+  // job added on either device is never dropped) and take scalar fields from the newer device —
+  // replacing the old whole-object last-writer-wins that silently destroyed the other device's
+  // jobs / pay schedule / budget.
+  const remoteProfile = {
+    currentWealth: 1000, monthlyBudget: 500, investPayPct: 10, investCommissionPct: 0,
+    annualReturnPct: 6, years: 10, updatedAt: 100,
+    workProfiles: [
+      { id: "job-1", name: "Cafe", color: "#34d399", wage: 18, active: true },
+      { id: "job-3", name: "Tutoring", color: "#f59e0b", wage: 40, active: true },
+    ],
+  };
+  const localProfile = {
+    currentWealth: 2000, monthlyBudget: 700, investPayPct: 10, investCommissionPct: 0,
+    annualReturnPct: 6, years: 10, updatedAt: 200,
+    workProfiles: [
+      { id: "job-1", name: "Cafe", color: "#34d399", wage: 25, active: true },
+      { id: "job-2", name: "Lab TA", color: "#60a5fa", wage: 30, active: true },
+    ],
+  };
+
+  const merged = sync.parsePayload(sync.mergePayloads(payload({ investmentProfile: localProfile }), payload({ investmentProfile: remoteProfile })));
+  const profile = merged.state.investmentProfile as any;
+  assert.deepEqual(
+    (profile.workProfiles as any[]).map((j) => j.id).sort(),
+    ["job-1", "job-2", "job-3"],
+    "merging money profiles must union work profiles from both devices, not drop one",
+  );
+  assert.equal((profile.workProfiles as any[]).find((j) => j.id === "job-1").wage, 25, "the newer device wins on a shared job id");
+  assert.equal(profile.currentWealth, 2000, "newer money profile wins on scalar fields (current wealth)");
+  assert.equal(profile.monthlyBudget, 700, "newer money profile wins on the monthly budget");
+}
+
 await testDebtSyncsButEntitlementsDoNot();
+await testEventMoneyAndWorkspacePayloadCoverage();
+await testDuplicateSameIdRepairKeepsAllTasks();
+await testEventTasksSaveCleanlyThroughStore();
+await testDistinctUserRemindersDoNotMergeAway();
+await testDistinctUserTimedEventsDoNotMergeAway();
+await testInvestmentProfileMergeUnionsJobsAndKeepsNewerFields();
 await testRemoteDeleteOfLinkedEventBecomesNativeTombstone();
 await testMergeDoesNotResurrectDeletedRecords();
 await testApplyPreservesLocalDeviceDirtyLinkage();

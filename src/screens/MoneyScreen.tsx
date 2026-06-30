@@ -4,8 +4,8 @@ import { Banknote, BriefcaseBusiness, CalendarClock, Check, LineChart, Plus, Rec
 import { useStore } from "../lib/store";
 import type { Expense, Goal, SchedEvent, WorkProfile } from "../lib/types";
 import { PAY_REGION_CUTS, payImportLabelCounts, projectWealth, resolvePayRegion } from "../lib/finance";
-import { periodMoney } from "../lib/money";
-import { payFrequencyToMoneyPeriod, upcomingPaydays } from "../lib/pay";
+import { currentPeriodMoney, periodMoney } from "../lib/money";
+import { upcomingPaydays } from "../lib/pay";
 import { CATEGORY_META } from "../lib/theme";
 import { TIERS } from "../lib/tiers";
 import { PrimaryButton, Tap } from "../components/ui";
@@ -41,10 +41,9 @@ export default function MoneyScreen() {
   const [goalOpen, setGoalOpen] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
 
-  const headlinePeriod = investmentProfile.paySchedule?.enabled ? payFrequencyToMoneyPeriod(investmentProfile.paySchedule.frequency) : "weekly";
   const headline = useMemo(
-    () => periodMoney(events, expenses, goals.wage, investmentProfile, headlinePeriod, dayjs()),
-    [events, expenses, goals.wage, investmentProfile, headlinePeriod]
+    () => currentPeriodMoney(events, expenses, goals.wage, investmentProfile, dayjs()).money,
+    [events, expenses, goals.wage, investmentProfile]
   );
   const weekly = useMemo(
     () => periodMoney(events, expenses, goals.wage, investmentProfile, "weekly", dayjs()),

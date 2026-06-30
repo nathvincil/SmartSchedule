@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Pencil, MapPin, Navigation, Clock, FileText, Repeat, Lock, Check, ListChecks } from "lucide-react";
+import { Pencil, MapPin, Navigation, Clock, FileText, Repeat, Lock, Check, ListChecks, CalendarClock, type LucideIcon } from "lucide-react";
 import dayjs from "dayjs";
 import { Sheet, PrimaryButton, Tap } from "./ui";
 import Paywall from "./Paywall";
@@ -16,6 +16,7 @@ import { useStore } from "../lib/store";
 import { TIERS } from "../lib/tiers";
 import { haptics } from "../lib/haptics";
 import { useT } from "../lib/useT";
+import { recurringOccurrenceDonePatch, recurringSeriesDonePatch } from "../lib/recurrenceScope";
 
 /** Read-only summary card for an event. Edit opens the full editor. */
 export default function EventDetailSheet({
@@ -44,6 +45,7 @@ export default function EventDetailSheet({
   const [dist, setDist] = useState<number | null>(null);
   const [live, setLive] = useState<LiveCommute | null>(null);
   const [paywall, setPaywall] = useState(false);
+  const [doneScopePrompt, setDoneScopePrompt] = useState(false);
 
   const open = !!event;
   const loc = event?.location?.trim();
@@ -75,6 +77,10 @@ export default function EventDetailSheet({
     return () => { cancelled = true; };
   }, [open, hasLiveTraffic, geo, userCoords, event?.commuteMethod, goals.commuteMethod]);
 
+  useEffect(() => {
+    if (!open) setDoneScopePrompt(false);
+  }, [open]);
+
   if (!event) return <Sheet open={false} onClose={onClose} title=""><div /></Sheet>;
 
   const m = CATEGORY_META[event.category] || CATEGORY_META.other;
@@ -88,6 +94,17 @@ export default function EventDetailSheet({
   const recurs = event.recurrence && event.recurrence !== "none";
   const allDay = !!event.allDay && !event.reminder;
   const reminder = !!event.reminder;
+  const series = storeEvent || event;
+  const applyDoneScope = (scope: "this" | "series") => {
+    const nextDone = !event.done;
+    if (scope === "this") {
+      updateEvent(event.id, recurringOccurrenceDonePatch(series, event.date, nextDone));
+    } else {
+      updateEvent(event.id, recurringSeriesDonePatch(nextDone));
+    }
+    setDoneScopePrompt(false);
+    haptics.success();
+  };
   const timeLabel = allDay
     ? "All day"
     : reminder
@@ -103,16 +120,9 @@ export default function EventDetailSheet({
           {/* header */}
           <div className="flex items-start gap-3">
             <Tap haptic="selection" onClick={() => {
-              // For a recurring series, mark ONLY this occurrence done — write to the
-              // per-date set on the SERIES (event.id is the series id; event.date is the
-              // tapped occurrence). For non-recurring events keep the simple toggle.
               if (recurs) {
-                const occurrence = event.date;
-                const series = storeEvent || event;
-                const current = new Set(series.doneDates || []);
-                if (current.has(occurrence)) current.delete(occurrence);
-                else current.add(occurrence);
-                updateEvent(event.id, { doneDates: [...current] });
+                haptics.warning();
+                setDoneScopePrompt(true);
               } else {
                 updateEvent(event.id, { done: !event.done });
               }
@@ -241,7 +251,44 @@ export default function EventDetailSheet({
           </PrimaryButton>
         </div>
       </Sheet>
+      <Sheet open={doneScopePrompt} onClose={() => setDoneScopePrompt(false)} title={t("recur.title")}>
+        <p className="text-[13px] mb-4" style={{ color: "var(--text-dim)" }}>{t("recur.sub")}</p>
+        <div className="space-y-2.5 pb-1">
+          <DoneScopeOption icon={CalendarClock} title={t("recur.thisOnly")} sub={t("recur.thisSub")} onClick={() => applyDoneScope("this")} />
+          <DoneScopeOption icon={Repeat} title={t("recur.all")} sub={t("recur.allSub")} grad onClick={() => applyDoneScope("series")} />
+          <Tap haptic="light" onClick={() => setDoneScopePrompt(false)} className="w-full py-3 rounded-2xl text-[13px] font-semibold text-center" style={{ color: "var(--text-dim)" }}>
+            {t("common.cancel")}
+          </Tap>
+        </div>
+      </Sheet>
       <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="pro" />
     </>
+  );
+}
+
+function DoneScopeOption({
+  icon: Icon,
+  title,
+  sub,
+  onClick,
+  grad,
+}: {
+  icon: LucideIcon;
+  title: string;
+  sub: string;
+  onClick: () => void;
+  grad?: boolean;
+}) {
+  return (
+    <Tap haptic="medium" onClick={onClick} className="w-full rounded-2xl p-3.5 flex items-center gap-3 text-left"
+      style={{ background: grad ? "var(--grad)" : "var(--fill)", color: grad ? "#fff" : "var(--text)", border: "1px solid var(--card-border)" }}>
+      <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: grad ? "rgba(255,255,255,0.18)" : "var(--fill-2)" }}>
+        <Icon size={18} color={grad ? "#fff" : "var(--accent-soft)"} />
+      </div>
+      <div className="min-w-0">
+        <div className="text-[13.5px] font-semibold">{title}</div>
+        <div className="text-[12px] leading-snug" style={{ color: grad ? "rgba(255,255,255,0.74)" : "var(--text-dim)" }}>{sub}</div>
+      </div>
+    </Tap>
   );
 }

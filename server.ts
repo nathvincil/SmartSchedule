@@ -392,6 +392,95 @@ type AndroidBetaSignupRecord = {
   claimedAt?: string;
   claimedUidHash?: string;
 };
+type AnalyticsMeta = Record<string, string | number | boolean>;
+type AnalyticsEventRecord = {
+  id: string;
+  name: string;
+  category: string;
+  feature: string;
+  screen: string;
+  target: string;
+  path: string;
+  sessionId: string;
+  installHash: string;
+  subjectHash: string;
+  email: string;
+  emailHash: string;
+  tier: ServerTier;
+  authSource: TrustedRequestContext["source"];
+  platform: string;
+  appVersion: string;
+  locale: string;
+  country: string;
+  timezone: string;
+  viewport: string;
+  referrer: string;
+  userAgentHash: string;
+  ipHash: string;
+  createdAt: string;
+  meta: AnalyticsMeta;
+};
+type AnalyticsCount = { label: string; count: number };
+type AnalyticsRetentionPoint = { users: number; rate: number | null; mature: boolean };
+type AnalyticsRetentionCohort = {
+  cohortDate: string;
+  users: number;
+  d0: AnalyticsRetentionPoint;
+  d1: AnalyticsRetentionPoint;
+  d7: AnalyticsRetentionPoint;
+  d14: AnalyticsRetentionPoint;
+  d30: AnalyticsRetentionPoint;
+};
+type AnalyticsDashboard = {
+  rangeDays: number;
+  overview: {
+    events: number;
+    clicks: number;
+    sessions: number;
+    users: number;
+    knownUsers: number;
+    anonymousUsers: number;
+    activeToday: number;
+    active7d: number;
+    avgEventsPerSession: number;
+  };
+  series: Array<{ date: string; events: number; clicks: number; sessions: number; users: number }>;
+  breakdowns: {
+    features: AnalyticsCount[];
+    screens: AnalyticsCount[];
+    clicks: AnalyticsCount[];
+    countries: AnalyticsCount[];
+    timezones: AnalyticsCount[];
+    platforms: AnalyticsCount[];
+    paths: AnalyticsCount[];
+  };
+  retention: {
+    intervals: Array<"d0" | "d1" | "d7" | "d14" | "d30">;
+    summary: {
+      d1: AnalyticsRetentionPoint;
+      d7: AnalyticsRetentionPoint;
+      d14: AnalyticsRetentionPoint;
+      d30: AnalyticsRetentionPoint;
+    };
+    cohorts: AnalyticsRetentionCohort[];
+  };
+  users: Array<{
+    id: string;
+    email: string;
+    anonymous: boolean;
+    lastSeen: string;
+    firstSeen: string;
+    events: number;
+    clicks: number;
+    sessions: number;
+    screens: number;
+    country: string;
+    timezone: string;
+    platform: string;
+    topFeature: string;
+  }>;
+  recent: AnalyticsEventRecord[];
+};
 
 // NB: free uploads was 2/month — so testing (and any real user) hit the cap almost
 // immediately and every further import returned 429 quota_exceeded, which the app
@@ -411,6 +500,7 @@ const partnerReferralEventMemory = new Map<string, PartnerReferralEventRecord>()
 const partnerAttributionMemory = new Map<string, PartnerAttributionRecord>();
 const partnerLedgerMemory = new Map<string, PartnerLedgerRecord>();
 const debugEntitlementMemory = new Map<string, ServerTier>();
+const analyticsMemory = new Map<string, AnalyticsEventRecord>();
 
 // Firestore-backed counters give the quota REAL cross-instance enforcement
 // (the in-memory map is per-instance and resets on cold start). Uses the
@@ -507,6 +597,14 @@ async function refundUploadUsage(req: Request, count = 1): Promise<void> {
 }
 
 async function adjustUploadUsage(req: Request, delta: number): Promise<void> {
+  await adjustQuotaUsage(req, "uploads", delta);
+}
+
+async function refundQuotaUsage(req: Request, bucket: QuotaBucket, count = 1): Promise<void> {
+  await adjustQuotaUsage(req, bucket, -Math.max(0, count));
+}
+
+async function adjustQuotaUsage(req: Request, bucket: QuotaBucket, delta: number): Promise<void> {
   if (delta === 0) return;
   const meta = (req as any).ssQuota as QuotaChargeMeta | undefined;
   const month = meta?.month || quotaMonth();
@@ -516,13 +614,13 @@ async function adjustUploadUsage(req: Request, delta: number): Promise<void> {
     try {
       const ref = fs.collection("ai_usage").doc(key);
       if (delta > 0) {
-        await ref.set({ month, uploads: FieldValue.increment(delta), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+        await ref.set({ month, [bucket]: FieldValue.increment(delta), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
       } else {
         await fs.runTransaction(async (tx) => {
           const snap = await tx.get(ref);
           const data = (snap.exists ? snap.data() : null) || {};
-          const used = typeof (data as any).uploads === "number" ? (data as any).uploads : 0;
-          tx.set(ref, { month, uploads: Math.max(0, used + delta), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+          const used = typeof (data as any)[bucket] === "number" ? (data as any)[bucket] : 0;
+          tx.set(ref, { month, [bucket]: Math.max(0, used + delta), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
         });
       }
       return;
@@ -532,7 +630,7 @@ async function adjustUploadUsage(req: Request, delta: number): Promise<void> {
   }
   if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) return;
   const rec = quotaHits.get(key);
-  if (rec) rec.uploads = Math.max(0, rec.uploads + delta);
+  if (rec) rec[bucket] = Math.max(0, rec[bucket] + delta);
 }
 
 function consumeMemoryQuota(key: string, bucket: QuotaBucket, limit: number, month: string): QuotaCheck {
@@ -1821,6 +1919,411 @@ async function buildFeedbackFixPrompt(entries: FeedbackEntry[]): Promise<{ promp
   return { prompt: (response.text || "").trim() || "Review recent user feedback, group issues by theme, prioritize by user impact, propose fixes, and include validation steps." };
 }
 
+function analyticsCollection() {
+  const fs = quotaStore();
+  return fs ? fs.collection("analytics_events") : null;
+}
+
+function cleanAnalyticsName(value: unknown, max = 80): string {
+  return cleanPortalText(value, max).replace(/[^\w:.-]/g, "_");
+}
+
+function cleanAnalyticsMeta(value: unknown): AnalyticsMeta {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: AnalyticsMeta = {};
+  for (const [rawKey, rawValue] of Object.entries(value as Record<string, unknown>).slice(0, 18)) {
+    const key = cleanAnalyticsName(rawKey, 48);
+    if (!key || rawValue == null) continue;
+    if (typeof rawValue === "boolean") out[key] = rawValue;
+    else if (typeof rawValue === "number" && Number.isFinite(rawValue)) out[key] = Math.round(rawValue * 1000) / 1000;
+    else out[key] = cleanPortalText(rawValue, 160);
+  }
+  return out;
+}
+
+function analyticsDocToRecord(id: string, raw: any): AnalyticsEventRecord {
+  return {
+    id,
+    name: cleanAnalyticsName(raw?.name),
+    category: cleanAnalyticsName(raw?.category, 48) || "event",
+    feature: cleanPortalText(raw?.feature, 80),
+    screen: cleanPortalText(raw?.screen, 80),
+    target: cleanPortalText(raw?.target, 140),
+    path: cleanPortalText(raw?.path, 240),
+    sessionId: cleanPortalText(raw?.sessionId, 100),
+    installHash: cleanPortalText(raw?.installHash, 80),
+    subjectHash: cleanPortalText(raw?.subjectHash, 80),
+    email: normalizeEmail(raw?.email),
+    emailHash: cleanPortalText(raw?.emailHash, 80),
+    tier: normalizeServerTier(raw?.tier),
+    authSource: ["firebase", "revenuecat", "override", "ip", "install"].includes(raw?.authSource) ? raw.authSource : "ip",
+    platform: cleanPortalText(raw?.platform, 48),
+    appVersion: cleanPortalText(raw?.appVersion, 64),
+    locale: cleanPortalText(raw?.locale, 48),
+    country: cleanPortalText(raw?.country, 32).toUpperCase(),
+    timezone: cleanPortalText(raw?.timezone, 80),
+    viewport: cleanPortalText(raw?.viewport, 40),
+    referrer: cleanPortalText(raw?.referrer, 240),
+    userAgentHash: cleanPortalText(raw?.userAgentHash, 80),
+    ipHash: cleanPortalText(raw?.ipHash, 80),
+    createdAt: timestampToIso(raw?.createdAtIso || raw?.createdAt),
+    meta: cleanAnalyticsMeta(raw?.meta),
+  };
+}
+
+function analyticsContextFromBody(body: any) {
+  const context = body?.context && typeof body.context === "object" ? body.context : {};
+  return {
+    appVersion: cleanPortalText(context.appVersion, 64),
+    platform: cleanPortalText(context.platform, 48),
+    locale: cleanPortalText(context.locale, 48),
+    country: cleanPortalText(context.country, 32).toUpperCase(),
+    timezone: cleanPortalText(context.timezone, 80),
+    viewport: cleanPortalText(context.viewport, 40),
+    referrer: cleanPortalText(context.referrer, 240),
+    userAgent: cleanPortalText(context.userAgent, 300),
+  };
+}
+
+async function saveAnalyticsBatch(req: Request): Promise<{ saved: number }> {
+  const events = Array.isArray(req.body?.events) ? req.body.events.slice(0, 30) : [];
+  if (!events.length) return { saved: 0 };
+  const trusted = await trustedRequestContext(req);
+  const context = analyticsContextFromBody(req.body);
+  const installId = cleanPortalText(req.get("x-ss-install") || "", 180);
+  const sessionId = cleanPortalText(req.body?.sessionId, 100) || `server_${Date.now().toString(36)}`;
+  const subjectHash = hashId(trusted.subject || `ip:${requestIp(req)}`);
+  const email = normalizeEmail(trusted.email);
+  const shared = {
+    sessionId,
+    installHash: hashId(`install:${installId || requestIp(req)}`),
+    subjectHash,
+    email,
+    emailHash: email ? hashId(`email:${email}`) : "",
+    tier: trusted.tier,
+    authSource: trusted.source,
+    platform: context.platform,
+    appVersion: context.appVersion,
+    locale: context.locale,
+    country: context.country,
+    timezone: context.timezone,
+    viewport: context.viewport,
+    referrer: context.referrer,
+    userAgentHash: context.userAgent ? hashId(`ua:${context.userAgent}`) : "",
+    ipHash: hashId(`ip:${requestIp(req)}`),
+  };
+  const now = isoNow();
+  const records = events.map((event: any, idx: number): AnalyticsEventRecord => ({
+    id: `ae_${Date.now().toString(36)}_${idx}_${randomBytes(4).toString("hex")}`,
+    name: cleanAnalyticsName(event?.name) || "event",
+    category: cleanAnalyticsName(event?.category, 48) || "event",
+    feature: cleanPortalText(event?.feature, 80),
+    screen: cleanPortalText(event?.screen, 80),
+    target: cleanPortalText(event?.target, 140),
+    path: cleanPortalText(event?.path, 240),
+    createdAt: timestampToIso(event?.at) || now,
+    meta: cleanAnalyticsMeta(event?.meta),
+    ...shared,
+  }));
+  const col = analyticsCollection();
+  if (!col) {
+    for (const record of records) analyticsMemory.set(record.id, record);
+    return { saved: records.length };
+  }
+  const batch = quotaStore()!.batch();
+  for (const record of records) {
+    batch.set(col.doc(record.id), {
+      ...record,
+      createdAtIso: record.createdAt,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+  }
+  await batch.commit();
+  return { saved: records.length };
+}
+
+async function listAnalyticsEvents(days = 30, limit = 5000): Promise<AnalyticsEventRecord[]> {
+  const safeDays = Math.max(1, Math.min(Math.round(days) || 30, 240));
+  const safeLimit = Math.max(100, Math.min(Math.round(limit) || 5000, 10000));
+  const since = daysAgoIso(safeDays);
+  const col = analyticsCollection();
+  if (!col) {
+    return [...analyticsMemory.values()]
+      .filter((entry) => eventInWindow(entry.createdAt, since))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, safeLimit);
+  }
+  const snap = await col
+    .where("createdAtIso", ">=", since)
+    .orderBy("createdAtIso", "desc")
+    .limit(safeLimit)
+    .get();
+  return snap.docs.map((doc) => analyticsDocToRecord(doc.id, doc.data()));
+}
+
+function analyticsUserKey(event: AnalyticsEventRecord): string {
+  return event.email || event.subjectHash || event.installHash || event.ipHash || "unknown";
+}
+
+function topCounts(values: string[], limit = 8): AnalyticsCount[] {
+  const counts = new Map<string, number>();
+  for (const raw of values) {
+    const label = cleanPortalText(raw || "unknown", 140) || "unknown";
+    counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([label, count]) => ({ label, count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    .slice(0, limit);
+}
+
+function distinctUsers(events: AnalyticsEventRecord[]): Set<string> {
+  return new Set(events.map(analyticsUserKey));
+}
+
+function analyticsDayKey(iso: string): string {
+  const date = new Date(iso);
+  return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : isoNow().slice(0, 10);
+}
+
+function addDaysKey(dateKey: string, days: number): string {
+  const date = new Date(`${dateKey}T12:00:00Z`);
+  if (!Number.isFinite(date.getTime())) return dateKey;
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function daysBetweenKeys(a: string, b: string): number {
+  const av = Date.parse(`${a}T12:00:00Z`);
+  const bv = Date.parse(`${b}T12:00:00Z`);
+  if (!Number.isFinite(av) || !Number.isFinite(bv)) return 0;
+  return Math.round((bv - av) / 86_400_000);
+}
+
+function retentionPoint(returned: number, total: number, mature: boolean): AnalyticsRetentionPoint {
+  return {
+    users: mature ? returned : 0,
+    rate: mature && total ? Math.round((returned / total) * 1000) / 10 : null,
+    mature,
+  };
+}
+
+function buildAnalyticsRetention(allEvents: AnalyticsEventRecord[], rangeDays: number, todayKey: string): AnalyticsDashboard["retention"] {
+  const offsets = { d0: 0, d1: 1, d7: 7, d14: 14, d30: 30 } as const;
+  const byUser = new Map<string, { first: string; days: Set<string> }>();
+  for (const event of allEvents) {
+    const key = analyticsUserKey(event);
+    const day = analyticsDayKey(event.createdAt);
+    const row = byUser.get(key) || { first: day, days: new Set<string>() };
+    if (day < row.first) row.first = day;
+    row.days.add(day);
+    byUser.set(key, row);
+  }
+  const rangeStart = addDaysKey(todayKey, -Math.max(0, rangeDays - 1));
+  const cohortUsers = new Map<string, Array<{ days: Set<string> }>>();
+  for (const row of byUser.values()) {
+    if (row.first < rangeStart || row.first > todayKey) continue;
+    const list = cohortUsers.get(row.first) || [];
+    list.push({ days: row.days });
+    cohortUsers.set(row.first, list);
+  }
+  const matureSummary: Record<"d1" | "d7" | "d14" | "d30", { users: number; returned: number }> = {
+    d1: { users: 0, returned: 0 },
+    d7: { users: 0, returned: 0 },
+    d14: { users: 0, returned: 0 },
+    d30: { users: 0, returned: 0 },
+  };
+  const cohorts: AnalyticsRetentionCohort[] = [...cohortUsers.entries()]
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .slice(0, 45)
+    .map(([cohortDate, users]) => {
+      const total = users.length;
+      const point = (key: keyof typeof offsets) => {
+        const offset = offsets[key];
+        const mature = daysBetweenKeys(cohortDate, todayKey) >= offset;
+        const target = addDaysKey(cohortDate, offset);
+        const returned = key === "d0"
+          ? total
+          : users.filter((user) => user.days.has(target)).length;
+        if (key !== "d0" && mature) {
+          matureSummary[key].users += total;
+          matureSummary[key].returned += returned;
+        }
+        return retentionPoint(returned, total, mature);
+      };
+      return {
+        cohortDate,
+        users: total,
+        d0: point("d0"),
+        d1: point("d1"),
+        d7: point("d7"),
+        d14: point("d14"),
+        d30: point("d30"),
+      };
+    });
+  return {
+    intervals: ["d0", "d1", "d7", "d14", "d30"],
+    summary: {
+      d1: retentionPoint(matureSummary.d1.returned, matureSummary.d1.users, matureSummary.d1.users > 0),
+      d7: retentionPoint(matureSummary.d7.returned, matureSummary.d7.users, matureSummary.d7.users > 0),
+      d14: retentionPoint(matureSummary.d14.returned, matureSummary.d14.users, matureSummary.d14.users > 0),
+      d30: retentionPoint(matureSummary.d30.returned, matureSummary.d30.users, matureSummary.d30.users > 0),
+    },
+    cohorts,
+  };
+}
+
+function buildAnalyticsDashboard(allEvents: AnalyticsEventRecord[], rangeDays: number): AnalyticsDashboard {
+  const safeDays = Math.max(1, Math.min(Math.round(rangeDays) || 30, 180));
+  const now = Date.now();
+  const todayKey = new Date(now).toISOString().slice(0, 10);
+  const rangeSince = daysAgoIso(safeDays);
+  const events = allEvents.filter((event) => eventInWindow(event.createdAt, rangeSince));
+  const since7 = daysAgoIso(7);
+  const sessions = new Set(events.map((event) => event.sessionId).filter(Boolean));
+  const users = distinctUsers(events);
+  const clicks = events.filter((event) => event.category === "click" || event.name === "ui_click");
+  const knownUsers = new Set(events.filter((event) => event.email).map((event) => event.email));
+  const anonymousUsers = new Set(events.filter((event) => !event.email).map(analyticsUserKey));
+  const series = Array.from({ length: safeDays }, (_, i) => {
+    const date = new Date(now - (safeDays - 1 - i) * 86_400_000).toISOString().slice(0, 10);
+    const dayEvents = events.filter((event) => analyticsDayKey(event.createdAt) === date);
+    return {
+      date,
+      events: dayEvents.length,
+      clicks: dayEvents.filter((event) => event.category === "click" || event.name === "ui_click").length,
+      sessions: new Set(dayEvents.map((event) => event.sessionId).filter(Boolean)).size,
+      users: distinctUsers(dayEvents).size,
+    };
+  });
+  const userMap = new Map<string, AnalyticsDashboard["users"][number] & { featureCounts: Map<string, number>; screenSet: Set<string>; sessionSet: Set<string> }>();
+  for (const event of events) {
+    const key = analyticsUserKey(event);
+    const existing = userMap.get(key);
+    const row = existing || {
+      id: key,
+      email: event.email,
+      anonymous: !event.email,
+      lastSeen: event.createdAt,
+      firstSeen: event.createdAt,
+      events: 0,
+      clicks: 0,
+      sessions: 0,
+      screens: 0,
+      country: event.country,
+      timezone: event.timezone,
+      platform: event.platform,
+      topFeature: "",
+      featureCounts: new Map<string, number>(),
+      screenSet: new Set<string>(),
+      sessionSet: new Set<string>(),
+    };
+    row.email = row.email || event.email;
+    row.anonymous = !row.email;
+    row.events += 1;
+    if (event.category === "click" || event.name === "ui_click") row.clicks += 1;
+    if (Date.parse(event.createdAt) > Date.parse(row.lastSeen)) row.lastSeen = event.createdAt;
+    if (Date.parse(event.createdAt) < Date.parse(row.firstSeen)) row.firstSeen = event.createdAt;
+    row.country = row.country || event.country;
+    row.timezone = row.timezone || event.timezone;
+    row.platform = row.platform || event.platform;
+    if (event.feature) row.featureCounts.set(event.feature, (row.featureCounts.get(event.feature) || 0) + 1);
+    if (event.screen) row.screenSet.add(event.screen);
+    if (event.sessionId) row.sessionSet.add(event.sessionId);
+    userMap.set(key, row);
+  }
+  const userRows = [...userMap.values()].map((row) => {
+    const topFeature = [...row.featureCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "";
+    return {
+      id: row.id,
+      email: row.email,
+      anonymous: row.anonymous,
+      lastSeen: row.lastSeen,
+      firstSeen: row.firstSeen,
+      events: row.events,
+      clicks: row.clicks,
+      sessions: row.sessionSet.size,
+      screens: row.screenSet.size,
+      country: row.country,
+      timezone: row.timezone,
+      platform: row.platform,
+      topFeature,
+    };
+  }).sort((a, b) => Date.parse(b.lastSeen) - Date.parse(a.lastSeen)).slice(0, 60);
+  return {
+    rangeDays: safeDays,
+    overview: {
+      events: events.length,
+      clicks: clicks.length,
+      sessions: sessions.size,
+      users: users.size,
+      knownUsers: knownUsers.size,
+      anonymousUsers: anonymousUsers.size,
+      activeToday: distinctUsers(events.filter((event) => analyticsDayKey(event.createdAt) === todayKey)).size,
+      active7d: distinctUsers(events.filter((event) => eventInWindow(event.createdAt, since7))).size,
+      avgEventsPerSession: sessions.size ? Math.round((events.length / sessions.size) * 10) / 10 : 0,
+    },
+    series,
+    breakdowns: {
+      features: topCounts(events.map((event) => event.feature || event.name), 10),
+      screens: topCounts(events.filter((event) => event.name === "screen_view").map((event) => event.screen || event.feature), 10),
+      clicks: topCounts(clicks.map((event) => event.target || event.feature || event.name), 12),
+      countries: topCounts(events.map((event) => event.country || "unknown"), 10),
+      timezones: topCounts(events.map((event) => event.timezone || "unknown"), 10),
+      platforms: topCounts(events.map((event) => event.platform || "unknown"), 8),
+      paths: topCounts(events.map((event) => event.path || "unknown"), 10),
+    },
+    retention: buildAnalyticsRetention(allEvents, safeDays, todayKey),
+    users: userRows,
+    recent: events.slice(0, 100),
+  };
+}
+
+async function answerAnalyticsQuestionWithAI(question: string, dashboard: AnalyticsDashboard): Promise<{ answer: string }> {
+  const q = cleanPortalText(question, 1200);
+  if (!q) throw new Error("analytics_question_required");
+  const compact = {
+    overview: dashboard.overview,
+    series: dashboard.series,
+    topFeatures: dashboard.breakdowns.features,
+    topScreens: dashboard.breakdowns.screens,
+    topClicks: dashboard.breakdowns.clicks,
+    topCountries: dashboard.breakdowns.countries,
+    topPlatforms: dashboard.breakdowns.platforms,
+    retention: dashboard.retention,
+    users: dashboard.users.slice(0, 25).map((user) => ({
+      anonymous: user.anonymous,
+      email: user.email || "",
+      events: user.events,
+      clicks: user.clicks,
+      sessions: user.sessions,
+      country: user.country,
+      timezone: user.timezone,
+      platform: user.platform,
+      topFeature: user.topFeature,
+      lastSeen: user.lastSeen,
+    })),
+  };
+  const response = await generateContentWithTimeout({
+    model: MODEL,
+    contents: [
+      {
+        role: "user",
+        parts: [{
+          text:
+            `You are Fasti's product growth strategist. Answer the owner with direct, practical strategy advice from the analytics data.\n` +
+            `Use the data, call out uncertainty when volume is small, and suggest next actions or experiments.\n` +
+            `Avoid exposing raw identifiers unless the question asks about user follow-up; prefer segments and behavior patterns.\n\n` +
+            `Question: ${q}\n\n` +
+            `Analytics dashboard JSON:\n${JSON.stringify(compact)}`,
+        }],
+      },
+    ],
+    config: { temperature: 0.45 },
+  }, 45_000);
+  return { answer: cleanPortalText(response.text || "", 5000) || "I could not generate an analytics answer right now." };
+}
+
 function quotaBucket(path: string): QuotaBucket | null {
   if (path === "/api/extract" || path === "/api/extract/jobs" || path === "/api/syllabus") return "uploads";
   if (path === "/api/transcribe" || path === "/api/assistant" || path === "/api/gameplan" || path === "/api/checkin") return "planner";
@@ -1953,6 +2456,16 @@ app.post("/api/portal/track", rateLimit({ windowMs: 60_000, max: 60 }), async (r
   } catch (e: any) {
     console.warn("[portal] referral track failed:", e?.message || e);
     return res.json({ ok: true, tracked: false });
+  }
+});
+
+app.post("/api/analytics/track", rateLimit({ windowMs: 60_000, max: 180 }), async (req, res) => {
+  try {
+    const result = await saveAnalyticsBatch(req);
+    return res.json({ ok: true, ...result });
+  } catch (e: any) {
+    console.warn("[analytics] track failed:", e?.message || e);
+    return res.status(500).json({ error: "analytics_track_failed" });
   }
 });
 
@@ -2194,6 +2707,31 @@ app.post("/api/portal/admin/feedback/priorities", requirePortalAdmin, async (_re
   } catch (e: any) {
     console.error("[portal] feedback priorities failed:", e?.message || e);
     return res.status(500).json({ error: "portal_feedback_priorities_failed" });
+  }
+});
+
+app.get("/api/portal/admin/analytics", requirePortalAdmin, async (req, res) => {
+  try {
+    const days = Math.max(1, Math.min(Number(req.query.days) || 30, 180));
+    const events = await listAnalyticsEvents(days + 31, Number(req.query.limit) || 6000);
+    const dashboard = buildAnalyticsDashboard(events, days);
+    return res.json({ ok: true, dashboard });
+  } catch (e: any) {
+    console.error("[portal] analytics dashboard failed:", e?.message || e);
+    return res.status(500).json({ error: "portal_analytics_failed" });
+  }
+});
+
+app.post("/api/portal/admin/analytics/ask", requirePortalAdmin, async (req, res) => {
+  try {
+    const days = Math.max(1, Math.min(Number(req.body?.days) || 30, 180));
+    const events = await listAnalyticsEvents(days + 31, 6000);
+    const dashboard = buildAnalyticsDashboard(events, days);
+    const answer = await answerAnalyticsQuestionWithAI(req.body?.question, dashboard);
+    return res.json({ ok: true, ...answer });
+  } catch (e: any) {
+    console.error("[portal] analytics AI failed:", e?.message || e);
+    return res.status(500).json({ error: "portal_analytics_ai_failed", message: e?.message || "Analytics AI failed" });
   }
 });
 
@@ -3445,14 +3983,15 @@ app.post("/api/billing/revenuecat/webhook", billingLimit, async (req, res) => {
 app.get("/api/billing/status", billingLimit, async (req, res) => {
   try {
     const trusted = await trustedRequestContext(req);
-    const webAccess = trusted.webAccess === true || tierHasWebAccess(trusted.tier);
+    const authenticated = trusted.source === "firebase";
+    const webAccess = authenticated && tierHasWebAccess(trusted.tier);
     res.set("Cache-Control", "no-store");
     res.json({
       ok: true,
       tier: trusted.tier,
       pro: trusted.tier === "pro",
       source: trusted.source,
-      authenticated: trusted.source === "firebase",
+      authenticated,
       debug: trusted.debug === true,
       webAccess,
     });
@@ -4136,6 +4675,81 @@ function appMutationUnavailableReply(allowAppChanges: unknown, trustedTier: stri
   return "That app-wide control is a Pro feature. Upgrade to Pro and I can edit money, workspace, themes, and settings from Planner.";
 }
 
+function aiGenerationUnavailable(err: any): boolean {
+  const msg = typeof err?.message === "string" ? err.message : JSON.stringify(err ?? "");
+  return /lightning dunning|permission_denied|resource_exhausted|quota|rate.?limit|unavailable|overloaded|timeout|temporar/i.test(msg);
+}
+
+function addDaysDateIso(iso: string, days: number): string {
+  const d = new Date(`${iso}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return iso;
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function fallbackDateLabel(date: string, today: string): string {
+  if (date === today) return "Today";
+  if (date === addDaysDateIso(today, 1)) return "Tomorrow";
+  const parsed = new Date(`${date}T12:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return date;
+  return parsed.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+function fallbackEventTime(e: any): string {
+  if (e?.allDay) return "all day";
+  if (e?.reminder) return e?.start ? `reminder at ${String(e.start)}` : "reminder";
+  if (e?.start && e?.end) return `${String(e.start)}-${String(e.end)}`;
+  if (e?.start) return String(e.start);
+  return "time not set";
+}
+
+function assistantFallbackResponse(message: unknown, context: any): { reply: string; changes: any[]; appChanges: any[]; fallback: true } {
+  const text = typeof message === "string" ? message : "";
+  const today = typeof context?.today === "string" ? context.today : new Date().toISOString().slice(0, 10);
+  const wantsSchedule = /\b(schedule|scheduled|calendar|agenda|what do i have|what'?s on|whats on|today|tomorrow|this week|week|next|upcoming)\b/i.test(text);
+  const wantsTomorrow = /\btomorrow\b/i.test(text);
+  const wantsToday = /\btoday\b/i.test(text);
+  const wantsWeek = /\bweek\b|next 7 days|this week/i.test(text);
+  const start = wantsTomorrow ? addDaysDateIso(today, 1) : today;
+  const end = wantsTomorrow ? start : wantsToday ? today : wantsWeek ? addDaysDateIso(today, 6) : addDaysDateIso(today, 14);
+  const events = Array.isArray(context?.events) ? context.events : [];
+  const upcoming = events
+    .filter((e: any) => e && !e.cancelled && typeof e.date === "string" && e.date >= start && e.date <= end)
+    .sort((a: any, b: any) => `${a.date || ""}${a.start || ""}${a.title || ""}`.localeCompare(`${b.date || ""}${b.start || ""}${b.title || ""}`))
+    .slice(0, 10);
+
+  if (!wantsSchedule) {
+    return {
+      reply: "The full AI planner is temporarily unavailable, but your schedule data is still safe. I can still answer basic schedule lookups right now - try asking what is on today, tomorrow, or this week.",
+      changes: [],
+      appChanges: [],
+      fallback: true,
+    };
+  }
+
+  const windowLabel = wantsTomorrow ? "tomorrow" : wantsToday ? "today" : wantsWeek ? "this week" : "in the next two weeks";
+  if (!upcoming.length) {
+    return {
+      reply: `I do not see anything scheduled ${windowLabel}. The full AI planner is temporarily unavailable, so I am answering from your saved calendar only.`,
+      changes: [],
+      appChanges: [],
+      fallback: true,
+    };
+  }
+
+  const lines = upcoming.map((e: any) => {
+    const location = e.location ? ` - ${String(e.location)}` : "";
+    return `- ${fallbackDateLabel(String(e.date), today)}: ${fallbackEventTime(e)} ${String(e.title || "Untitled")}${location}`;
+  });
+  const more = events.length > upcoming.length ? "\n\nThere may be more outside this quick view." : "";
+  return {
+    reply: `Here is what I see ${windowLabel} from your saved calendar:\n${lines.join("\n")}${more}\n\nThe full AI planner is temporarily unavailable, so I cannot safely make changes until it is back.`,
+    changes: [],
+    appChanges: [],
+    fallback: true,
+  };
+}
+
 app.post("/api/assistant", async (req, res) => {
   try {
     const { message, context, history, lang, allowEdits, allowAppChanges } = req.body || {};
@@ -4260,6 +4874,11 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
     res.json(data);
   } catch (err: any) {
     console.error("[assistant] error:", err?.message || err);
+    if (aiGenerationUnavailable(err)) {
+      await refundQuotaUsage(req, "planner").catch(() => {});
+      const { message, context } = req.body || {};
+      return res.json(assistantFallbackResponse(message, context));
+    }
     res.status(500).json({ reply: "I hit a snag reaching the planning service. Try again in a moment.", changes: [], appChanges: [] });
   }
 });
@@ -4371,7 +4990,9 @@ EVENTS: ${JSON.stringify((events ?? []).slice(0, 50))}`;
     res.json(data);
   } catch (err: any) {
     console.error("[recommend] error:", err?.message || err);
-    res.status(500).json({ recommendations: [] });
+    // Recommendations are optional coaching sugar. If the model is temporarily
+    // unavailable or quota-limited, fail soft so the dashboard stays usable.
+    res.json({ recommendations: [] });
   }
 });
 
