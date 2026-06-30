@@ -165,10 +165,10 @@ svg {
   border-radius: 50%;
   filter: blur(70px);
   opacity: var(--aurora-opacity);
-  /* translate-only drift keeps the blurred bitmap cached and composited on the
-     GPU (animating `scale` would re-rasterize the 70px blur every frame). */
-  will-change: transform;
-  animation: drift 30s ease-in-out infinite alternate;
+  /* STATIC on purpose: the gradient glow is rasterized once and then the GPU
+     compositor idles. A perpetual drift animation here kept the GPU compositing
+     at 60fps the whole time the app was open (the main cause of the device
+     warming up during use). No `will-change`/animation = no continuous repaint. */
 }
 .aurora::before {
   background: radial-gradient(circle, var(--accent), transparent 60%);
@@ -179,7 +179,6 @@ svg {
   background: radial-gradient(circle, var(--accent-2), transparent 60%);
   bottom: -25%;
   right: -20%;
-  animation-delay: -8s;
 }
 .app-texture {
   position: fixed;
@@ -200,15 +199,8 @@ svg {
   opacity: 0.18;
   mix-blend-mode: multiply;
 }
-@keyframes drift {
-  0% { transform: translate3d(0, 0, 0); }
-  100% { transform: translate3d(7%, 10%, 0); }
-}
-
-/* Respect users who ask for less motion — also saves a continuous repaint. */
+/* Respect users who ask for less motion (the aurora is already static). */
 @media (prefers-reduced-motion: reduce) {
-  .aurora::before,
-  .aurora::after { animation: none; }
   .app-texture { opacity: 0.06; }
 }
 
@@ -338,6 +330,39 @@ input::-webkit-date-and-time-value {
 
 .app-bottom-tab {
   height: var(--dock-tab-h);
+}
+
+.calendar-month-cell {
+  min-height: 82px;
+  transition: background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease, opacity 0.22s ease;
+}
+
+.calendar-month-grid.is-expanded .calendar-month-cell {
+  min-height: clamp(126px, 16dvh, 184px);
+}
+
+.month-event-pill {
+  transition: background 0.18s ease, border-color 0.18s ease, filter 0.18s ease;
+}
+
+.month-event-pill:hover {
+  filter: brightness(1.08);
+}
+
+@media (min-width: 700px) {
+  .calendar-month-grid.is-expanded .calendar-month-cell {
+    min-height: clamp(138px, 14.5dvh, 210px);
+  }
+
+  .month-event-pill {
+    padding-block: 5px;
+  }
+}
+
+@media (min-width: 1100px) {
+  html[data-app-surface="web"] .calendar-month-grid.is-expanded .calendar-month-cell {
+    min-height: clamp(146px, 14dvh, 230px);
+  }
 }
 
 @media (min-width: 1100px) {

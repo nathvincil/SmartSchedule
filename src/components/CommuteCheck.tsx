@@ -41,7 +41,10 @@ interface Transition {
 type EstimateState = "idle" | "loading" | "ready" | "unavailable";
 
 const ESTIMATE_TIMEOUT_MS = 9000;
-const LOCATION_REFRESH_MS = 60000;
+// Refresh location/route every 5 min while the card is visible (was 60s — too
+// aggressive for a commute card and a steady drain of GPS+geocode+network). The
+// card also refreshes on mount and whenever it becomes visible again.
+const LOCATION_REFRESH_MS = 300000;
 const LOCATION_CACHE_MAX_AGE_MS = 20 * 60_000;
 // Hard cap on a single location fetch so a native geolocation call that never resolves
 // can't leave the card stuck "calculating" forever.

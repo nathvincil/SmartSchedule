@@ -7,7 +7,7 @@ import "dayjs/locale/de";
 import "dayjs/locale/es";
 import "dayjs/locale/fr";
 import "dayjs/locale/pt";
-import { CalendarPlus, CheckCircle2, House, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, LogIn, LogOut, Lock, RefreshCw, ShieldCheck, ExternalLink, type LucideIcon } from "lucide-react";
+import { Apple, CalendarPlus, CheckCircle2, House, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, LogIn, LogOut, Lock, RefreshCw, ShieldCheck, ExternalLink, type LucideIcon } from "lucide-react";
 import { useStore } from "./lib/store";
 import { useT } from "./lib/useT";
 import { haptics } from "./lib/haptics";
@@ -42,15 +42,23 @@ import { notifPermission, sendImportDoneNotification } from "./lib/notify";
 import { runBackHandler } from "./lib/backButton";
 import { launchGreeting, launchSubtext } from "./lib/launchGreeting";
 import { rememberPartnerReferralFromUrl } from "./lib/referral";
-import { completeRedirectSignIn, signInWithGoogle, signOutCloud, watchCloudUser } from "./lib/cloudSync";
-import { fetchWebBillingStatus } from "./lib/webAccess";
+import { authErrorMessage, completeRedirectSignIn, signInWithApple, signInWithGoogle, signOutCloud, watchCloudUser } from "./lib/cloudSync";
+import { fetchWebBillingStatus, type WebBillingStatus } from "./lib/webAccess";
+import { syncAccountBillingIdentity } from "./lib/accountBilling";
+import { initAnalyticsTracking, setAnalyticsScreen, trackAnalyticsEvent } from "./lib/analytics";
 
 export type Tab = "home" | "calendar" | "assistant" | "import" | "settings" | "courses" | "money";
 type ImportRunInput = ({ source: "file"; file: File } | { source: "text"; text: string } | { source: "server"; serverJobId: string }) & Omit<BackgroundImportInput, "source">;
 const MAX_ENTITLEMENT_RETRY_ATTEMPTS = 3;
-const WEB_APP_REQUIRES_CLOUD_SYNC = !Capacitor.isNativePlatform();
-const WEB_ACCESS_RECHECK_MS = 60_000;
+const WEB_APP_REQUIRES_CLOUD_SYNC =
+  !Capacitor.isNativePlatform() &&
+  ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_WEB_APP_REQUIRES_CLOUD_SYNC !== "false");
+// Recheck web subscription status every 10 min (not every 60s) — the
+// visibilitychange handler already re-verifies on foreground/resume, so a tight
+// interval just burned radio/CPU on a long-open session.
+const WEB_ACCESS_RECHECK_MS = 600_000;
 const APP_DOWNLOAD_URL = "https://getfasti.com";
+const WEB_APP_REQUIRED_TIER: Tier = "pro";
 
 const Onboarding = lazy(() => import("./screens/Onboarding"));
 const HomeScreen = lazy(() => import("./screens/HomeScreen"));
@@ -159,7 +167,7 @@ function AppLoading() {
 }
 
 function applyVerifiedWebAccess(tier: Tier) {
-  if (tier === "free") {
+  if (tier !== "pro") {
     useStore.getState().setTier("free");
     return;
   }
@@ -175,15 +183,27 @@ function clearVerifiedWebAccess() {
   useStore.getState().setTier("free");
 }
 
+function webStatusAllowsAccess(status: WebBillingStatus): boolean {
+  return status.authenticated === true && status.webAccess === true && status.tier === WEB_APP_REQUIRED_TIER;
+}
+
+function webDeniedMessage(status: WebBillingStatus, t: (key: string) => string): string {
+  if (!status.authenticated) return t("webGate.signInFirst");
+  return status.tier === "plus" ? t("webGate.plusBlocked") : t("webGate.notPro");
+}
+
 function WebAccessGate({ onVerified }: { onVerified: (uid: string | null) => void }) {
   const t = useT();
   const [user, setUser] = useState<User | null>(null);
-  const [busy, setBusy] = useState<"google" | "check" | "signout" | null>(null);
+  const [busy, setBusy] = useState<"apple" | "google" | "check" | "signout" | null>(null);
   const [checking, setChecking] = useState(true);
   const [message, setMessage] = useState("");
+  const userLabel = user ? user.email || user.displayName || t("sync.signedIn") : t("sync.signedOut");
 
   const verifyUser = useCallback(async (nextUser: User | null) => {
     if (!nextUser) {
+      clearVerifiedWebAccess();
+      onVerified(null);
       setChecking(false);
       setMessage(t("webGate.signInFirst"));
       return false;
@@ -192,20 +212,20 @@ function WebAccessGate({ onVerified }: { onVerified: (uid: string | null) => voi
     setChecking(true);
     setMessage("");
     try {
-      const status = await fetchWebBillingStatus(nextUser);
-      if (status.webAccess) {
+      const status = await fetchWebBillingStatus(nextUser, { forceRefresh: true });
+      if (webStatusAllowsAccess(status)) {
         applyVerifiedWebAccess(status.tier);
         haptics.success();
         onVerified(nextUser.uid);
         return true;
       }
-      if (!status.authenticated) {
-        setMessage(t("webGate.signInFirst"));
-        return false;
-      }
-      setMessage(t("webGate.notPro"));
+      clearVerifiedWebAccess();
+      onVerified(null);
+      setMessage(webDeniedMessage(status, t));
       return false;
     } catch (err) {
+      clearVerifiedWebAccess();
+      onVerified(null);
       setMessage(err instanceof Error ? err.message : t("billing.failed"));
       return false;
     } finally {
@@ -231,25 +251,28 @@ function WebAccessGate({ onVerified }: { onVerified: (uid: string | null) => voi
       .then((next) => {
         if (!cancelled && next) void verifyUser(next);
       })
-      .catch(() => {
-        if (!cancelled) setChecking(false);
+      .catch((err) => {
+        if (!cancelled) {
+          setMessage(authErrorMessage(err));
+          setChecking(false);
+        }
       });
     return () => { cancelled = true; };
   }, [verifyUser]);
 
-  const signIn = async () => {
+  const signIn = async (provider: "apple" | "google") => {
     if (busy) return;
-    setBusy("google");
+    setBusy(provider);
     setMessage("");
     try {
-      const next = await signInWithGoogle();
+      const next = provider === "apple" ? await signInWithApple() : await signInWithGoogle();
       setUser(next);
       await verifyUser(next);
     } catch (err) {
       if (err instanceof Error && /redirecting/i.test(err.message)) {
         setMessage(err.message);
       } else {
-        setMessage(t("onboard.auth.failed"));
+        setMessage(authErrorMessage(err));
         haptics.error();
       }
     } finally {
@@ -307,16 +330,21 @@ function WebAccessGate({ onVerified }: { onVerified: (uid: string | null) => voi
               <Lock size={17} color="var(--accent-soft)" />
             </div>
             <div className="min-w-0 text-left">
-              <div className="text-[13.5px] font-semibold truncate">{user?.email || t("sync.signedOut")}</div>
+              <div className="text-[13.5px] font-semibold truncate">{userLabel}</div>
               <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{checking ? t("webGate.checking") : t("webGate.proOnly")}</div>
             </div>
           </div>
 
           {!user && (
             <div className="space-y-2">
-              <PrimaryButton loading={busy === "google"} disabled={!!busy} onClick={() => void signIn()}>
-                <span className="inline-flex items-center gap-2"><LogIn size={16} /> {t("sync.signInGoogle")}</span>
+              <PrimaryButton loading={busy === "apple"} disabled={!!busy} onClick={() => void signIn("apple")}>
+                <span className="inline-flex items-center gap-2"><Apple size={16} /> {t("sync.signInApple")}</span>
               </PrimaryButton>
+              <Tap haptic="medium" disabled={!!busy} onClick={() => void signIn("google")}
+                className="w-full py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-2"
+                style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)", opacity: busy ? 0.55 : 1 }}>
+                <span className="inline-flex items-center gap-2"><LogIn size={16} /> {t("sync.signInGoogle")}</span>
+              </Tap>
               <div className="text-[11.5px] leading-relaxed text-center" style={{ color: "var(--text-dim)" }}>
                 {t("webGate.appleWebHint")}
               </div>
@@ -403,6 +431,27 @@ export default function App() {
   useLocaleController();
 
   useEffect(() => {
+    if (!storeHydrated) return;
+    initAnalyticsTracking({ initialScreen: onboarded ? tab : "onboarding" });
+  }, [onboarded, storeHydrated, tab]);
+
+  useEffect(() => {
+    if (!storeHydrated) return;
+    const screen = !onboarded
+      ? "onboarding"
+      : WEB_APP_REQUIRES_CLOUD_SYNC && !webAccessUserId
+        ? "web_access_gate"
+        : tab;
+    setAnalyticsScreen(screen);
+    trackAnalyticsEvent({
+      name: "screen_view",
+      category: "navigation",
+      feature: screen,
+      screen,
+    });
+  }, [onboarded, storeHydrated, tab, webAccessUserId]);
+
+  useEffect(() => {
     if (!WEB_APP_REQUIRES_CLOUD_SYNC) return;
     return watchCloudUser((user) => {
       setWebCloudUser(user);
@@ -433,9 +482,9 @@ export default function App() {
     let disposed = false;
     const verify = async () => {
       try {
-        const status = await fetchWebBillingStatus(webCloudUser);
+        const status = await fetchWebBillingStatus(webCloudUser, { forceRefresh: true });
         if (disposed) return;
-        if (status.webAccess) {
+        if (webStatusAllowsAccess(status)) {
           applyVerifiedWebAccess(status.tier);
         } else if (status.authenticated) {
           clearVerifiedWebAccess();
@@ -513,7 +562,7 @@ export default function App() {
     // sync the real store entitlement (RevenueCat) → app tier; no-op in dev/web
     (async () => {
       try {
-        const [{ listenForCustomerInfoUpdates, syncRevenueCatIdentity }, { auth }] = await Promise.all([
+        const [{ listenForCustomerInfoUpdates }, { auth }] = await Promise.all([
           import("./lib/billing"),
           import("./lib/firebase"),
         ]);
@@ -524,9 +573,9 @@ export default function App() {
           // is the store's latest state, not a stale Android customerInfo cache.
           return ent;
         };
-        if (auth?.currentUser?.uid) await syncRevenueCatIdentity(auth.currentUser.uid);
+        if (auth?.currentUser?.uid) await syncAccountBillingIdentity(auth.currentUser);
         if (auth?.currentUser?.uid) import("./lib/beta").then((m) => m.syncAndroidBetaReward()).catch(() => {});
-        await refreshStoreEntitlement(true);
+        if (!auth?.currentUser?.uid) await refreshStoreEntitlement(true);
         stopBillingListener = await listenForCustomerInfoUpdates((next) => {
           useStore.getState().applyStoreEntitlement(next);
         });
@@ -537,8 +586,7 @@ export default function App() {
             // at launch. Re-read the entitlement AFTER the identity sync so the tier
             // actually follows the account (mirrors the launch path above). Without
             // this, a Pro user who signs in after launch stays stuck on free.
-            syncRevenueCatIdentity(user.uid)
-              .then(() => refreshStoreEntitlement(true))
+            syncAccountBillingIdentity(user)
               .catch(() => {});
             import("./lib/beta").then((m) => m.syncAndroidBetaReward()).catch(() => {});
           }
@@ -705,6 +753,13 @@ export default function App() {
       return;
     }
     addEvent(e);
+    trackAnalyticsEvent({
+      name: "event_created",
+      category: "feature",
+      feature: "calendar",
+      screen: tab,
+      meta: { category: e.category, allDay: !!e.allDay, reminder: !!e.reminder },
+    });
     setEditorOpen(false);
   };
 
@@ -829,6 +884,12 @@ export default function App() {
           status: "ready",
           results,
         });
+        trackAnalyticsEvent({
+          name: "import_ready",
+          category: "feature",
+          feature: "import",
+          meta: { source: input.source, kind: input.kind, category: input.category, events: results.length, schedules: scheduleCount },
+        });
         void notifyDone(true);
         haptics.success();
       } catch (err) {
@@ -851,6 +912,12 @@ export default function App() {
         updateImportJob(id, {
           status: "error",
           messageKey: importErrorMessageKey(err, source),
+        });
+        trackAnalyticsEvent({
+          name: "import_failed",
+          category: "feature",
+          feature: "import",
+          meta: { source, kind: input.kind, category: input.category },
         });
         void notifyDone(false);
         haptics.error();
@@ -961,6 +1028,13 @@ export default function App() {
       parentImportId: input.parentImportId,
       rotationCount: input.rotationCount,
       rotationWeeks: input.rotationWeeks,
+    });
+    trackAnalyticsEvent({
+      name: "import_started",
+      category: "feature",
+      feature: "import",
+      screen: "import",
+      meta: { source: input.source, kind: input.kind, category: input.category },
     });
     haptics.impact("medium");
     try {
