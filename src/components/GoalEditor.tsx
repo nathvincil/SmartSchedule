@@ -7,6 +7,7 @@ import type { Goal, GoalKind } from "../lib/types";
 import { todayISO } from "../lib/date";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
+import { trackAnalyticsEvent } from "../lib/analytics";
 
 export default function GoalEditor({
   open,
@@ -57,6 +58,14 @@ export default function GoalEditor({
       kind === "money"
         ? { ...base, targetAmount: Number(target), savedAmount: Number(saved) || 0, deadline: deadline || undefined, destination: destination.trim() || undefined }
         : { ...base, startDate };
+    trackAnalyticsEvent({
+      name: "money_goal_saved",
+      category: "feature",
+      feature: "money",
+      screen: "money",
+      target: initial ? "edit" : "create",
+      meta: { kind, hasDeadline: !!deadline, hasDestination: !!destination.trim() },
+    });
     if (initial) updateUserGoal(initial.id, payload);
     else addUserGoal(payload);
     haptics.success();
@@ -112,7 +121,7 @@ export default function GoalEditor({
 
         <div className="flex gap-3 pt-1">
           {initial && (
-            <Tap haptic="heavy" onClick={() => { deleteUserGoal(initial.id); haptics.warning(); onClose(); }} className="px-4 rounded-2xl flex items-center justify-center" style={{ background: "rgba(255,80,80,0.14)", border: "1px solid rgba(255,80,80,0.4)" }}>
+            <Tap haptic="heavy" onClick={() => { trackAnalyticsEvent({ name: "money_goal_deleted", category: "feature", feature: "money", screen: "money", target: initial.kind }); deleteUserGoal(initial.id); haptics.warning(); onClose(); }} className="px-4 rounded-2xl flex items-center justify-center" style={{ background: "rgba(255,80,80,0.14)", border: "1px solid rgba(255,80,80,0.4)" }}>
               <Trash2 size={18} color="#ff6b6b" />
             </Tap>
           )}

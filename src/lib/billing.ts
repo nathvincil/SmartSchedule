@@ -68,6 +68,7 @@ export interface PurchaseResult {
   cancelled?: boolean;
   pendingWeb?: boolean; // web checkout opened in a new tab — entitlement lands via webhook
   error?: string;
+  errorCode?: string;
 }
 
 export interface StoreEntitlement {
@@ -75,6 +76,13 @@ export interface StoreEntitlement {
   renewsAt?: number | null;
   productIdentifier?: string | null;
   willRenew?: boolean | null;
+  pendingStoreUpgrade?: {
+    fromTier: Tier;
+    targetTier: "plus" | "pro";
+    productIdentifier?: string | null;
+    createdAt: number;
+    until?: number | null;
+  };
   // True when a "free" reading came from a missing/lagging customerInfo (e.g. the
   // listener fired before RevenueCat finished syncing on resume) rather than a real
   // free account. The store must NOT downgrade a subscriber on a transient read.
@@ -272,6 +280,15 @@ function tierFromProductIdentifier(productIdentifier?: string | null): Tier | nu
 
 function higherTier(a: Tier, b: Tier): Tier {
   return TIER_RANK[b] > TIER_RANK[a] ? b : a;
+}
+
+const DAY_MS = 86_400_000;
+
+function pendingStoreUpgradeUntil(renewsAt: number | null | undefined, interval: BillingInterval): number {
+  const now = Date.now();
+  const fallbackDays = interval === "yearly" ? 370 : 45;
+  const base = renewsAt && renewsAt > now ? renewsAt : now + fallbackDays * DAY_MS;
+  return base + 3 * DAY_MS;
 }
 
 function entitlementIdTier(key: string, info: any): Tier | null {
@@ -514,6 +531,18 @@ function isProductUnavailableError(e: any): boolean {
     haystack.includes("item could not be found") ||
     haystack.includes("item you were attempting to purchase could not be found") ||
     haystack.includes("item you requested is not available")
+  );
+}
+
+function isPurchaseCancelledError(e: any): boolean {
+  const code = String(e?.code || "").trim().toLowerCase();
+  const message = String(e?.message || "").toLowerCase();
+  return !!(
+    e?.userCancelled ||
+    code === "1" ||
+    code === "purchase_cancelled" ||
+    code === "purchase_cancelled_error" ||
+    /\b(user\s*)?cancell?ed\b/.test(message)
   );
 }
 
@@ -782,7 +811,7 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
 
   if (mode === "revenuecat") {
     const Purchases = (await rc())?.Purchases;
-    if (!Purchases) return { tier: null, error: "Billing unavailable" };
+    if (!Purchases) return { tier: null, error: "Billing unavailable", errorCode: "billing_unavailable" };
     try {
       const offerings: any = await withTimeout(Purchases.getOfferings(), 12000, "getOfferings");
       const pkg = pickPackage(offerings, tier, interval);
@@ -791,7 +820,7 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
         const offeringIds = Object.keys(offerings?.all || {});
         const productIds = allOfferings(offerings).flatMap((o: any) => (o?.availablePackages || []).map((p: any) => p?.product?.identifier).filter(Boolean));
         console.warn(`[billing] no '${tier}/${interval}' package. expected product '${productId(tier, interval)}'. offerings: ${JSON.stringify(offeringIds)} · products found: ${JSON.stringify(productIds)}`);
-        return { tier: null, error: noMatchingPlanMessage() };
+        return { tier: null, error: noMatchingPlanMessage(), errorCode: "no_matching_plan" };
       }
       // Fast-fail the most common "spins forever" cause: a package exists but the
       // store never loaded its product (not active in the platform store, no
@@ -799,33 +828,44 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
       // purchase sheet can't open and we'd block on the 45s timeout.
       const priced = pkg.product?.priceString || pkg.product?.price;
       if (!priced) {
-        return { tier: null, error: unavailablePlanMessage() };
+        return { tier: null, error: unavailablePlanMessage(), errorCode: "plan_unavailable" };
       }
       const { customerInfo } = await withTimeout<{ customerInfo: any }>(Purchases.purchasePackage({ aPackage: pkg }), 45000, "purchasePackage");
       let entitlement = storeEntitlementFromCustomerInfo(customerInfo);
-      if (entitlement.tier === "free") {
-        // The purchase completed but the RC entitlement didn't resolve to a tier — most
-        // often because the entitlement isn't attached to the product in the dashboard
-        // yet, or customerInfo lags by a beat. A paid-for purchase must grant access, so
-        // trust the tier the user actually bought; the real entitlement reconciles on the
-        // next customerInfo update (handled by applyStoreEntitlement).
-        console.warn(`[billing] purchase of '${tier}' completed but no active entitlement resolved — granting '${tier}' from the purchased package.`);
-        entitlement = { tier, productIdentifier: pkg.product?.identifier || productId(tier, interval), renewsAt: entitlement.renewsAt, willRenew: true };
+      const purchasedProductIdentifier = pkg.product?.identifier || productId(tier, interval);
+      if (TIER_RANK[entitlement.tier] < TIER_RANK[tier]) {
+        // The purchase completed, but RevenueCat can briefly keep returning the old
+        // lower tier when Apple schedules a same-group change. Unlock the tier the user
+        // confirmed and let later customerInfo updates reconcile the store state.
+        console.warn(`[billing] purchase of '${tier}' completed but customerInfo resolved '${entitlement.tier}' — granting '${tier}' from the purchased package.`);
+        entitlement = {
+          tier,
+          productIdentifier: purchasedProductIdentifier,
+          renewsAt: entitlement.renewsAt,
+          willRenew: true,
+          pendingStoreUpgrade: {
+            fromTier: entitlement.tier,
+            targetTier: tier,
+            productIdentifier: purchasedProductIdentifier,
+            createdAt: Date.now(),
+            until: pendingStoreUpgradeUntil(entitlement.renewsAt, interval),
+          },
+        };
       }
       return { tier: entitlement.tier, entitlement };
     } catch (e: any) {
-      if (e?.userCancelled || e?.code === "PURCHASE_CANCELLED" || e?.code === 1) return { tier: null, cancelled: true };
+      if (isPurchaseCancelledError(e)) return { tier: null, cancelled: true };
       console.warn("[billing] purchase failed:", e?.code, e?.message, e);
       if (String(e?.code || "") === "23") {
-        return { tier: null, error: revenueCatConfigErrorMessage() };
+        return { tier: null, error: revenueCatConfigErrorMessage(), errorCode: "revenuecat_configuration" };
       }
       if (isProductUnavailableError(e)) {
-        return { tier: null, error: productUnavailableMessage() };
+        return { tier: null, error: productUnavailableMessage(), errorCode: "product_unavailable" };
       }
       if (/timed out/.test(e?.message || "")) {
-        return { tier: null, error: storeTimeoutMessage() };
+        return { tier: null, error: storeTimeoutMessage(), errorCode: "store_timeout" };
       }
-      return { tier: null, error: e?.message || "Purchase failed" };
+      return { tier: null, error: e?.message || "Purchase failed", errorCode: String(e?.code || "purchase_failed") };
     }
   }
 
@@ -850,11 +890,11 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
         window.open(data.url, "_blank");
         return { tier: null, pendingWeb: true };
       }
-      return { tier: null, error: data.message || data.error || "Checkout failed" };
+      return { tier: null, error: data.message || data.error || "Checkout failed", errorCode: String(data.code || data.error || `checkout_${res.status}`) };
     } catch (e: any) {
-      return { tier: null, error: e?.message || "Checkout failed" };
+      return { tier: null, error: e?.message || "Checkout failed", errorCode: "checkout_failed" };
     }
   }
 
-  return { tier: null, error: "simulated" }; // caller applies the simulated subscribe
+  return { tier: null, error: "simulated", errorCode: "simulated" }; // caller applies the simulated subscribe
 }

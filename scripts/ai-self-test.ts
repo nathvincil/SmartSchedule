@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { compactPlannerEventContext, plannerEventSummary, plannerSyncContext, toEventChange } from "../src/lib/ai";
+import { repairCalendarChangesFromMessage, resolvePlannerDateIntent, weekdayForIso } from "../src/lib/plannerDateGuard";
 
 const clearFields = toEventChange({
   op: "edit",
@@ -62,5 +63,40 @@ const compact = compactPlannerEventContext(manyEvents, { today: "2026-07-15", ma
 assert.equal(compact.length, 25, "planner context should be capped before hitting API payload limits");
 assert.equal(compact[0].date, "2026-07-01", "anchor dates should survive client compaction");
 assert.equal(compact.slice(0, 5).some((e) => e.cancelled), false, "active events should sort ahead of cancelled events within the compact window");
+
+const saturdayIntent = resolvePlannerDateIntent("add my yoga session on saturday at 8 am to 9 am", "2026-07-02");
+assert.equal(saturdayIntent?.date, "2026-07-04", "plain weekday should resolve to the upcoming matching weekday");
+assert.equal(weekdayForIso(saturdayIntent?.date || ""), 6, "resolved Saturday date must actually be Saturday");
+
+const repairedSaturday = repairCalendarChangesFromMessage([
+  {
+    type: "add" as const,
+    event: {
+      title: "yoga session",
+      category: "fitness" as const,
+      date: "2026-07-05",
+      start: "08:00",
+      end: "09:00",
+      recurrence: "none" as const,
+    },
+  },
+], "add my yoga session on saturday at 8 am to 9 am", "2026-07-02");
+assert.equal(repairedSaturday.repaired, true, "weekday/date mismatch from Planner should be repaired");
+assert.equal(repairedSaturday.changes[0].event.date, "2026-07-04", "Saturday July 2026 repair should land on July 4, not Sunday July 5");
+
+const multiDay = repairCalendarChangesFromMessage([
+  {
+    type: "add" as const,
+    event: {
+      title: "gym",
+      category: "fitness" as const,
+      date: "2026-07-06",
+      start: "18:00",
+      end: "19:00",
+      recurrence: "none" as const,
+    },
+  },
+], "add gym on monday wednesday and friday at 6pm", "2026-07-02");
+assert.equal(multiDay.repaired, false, "multi-weekday requests should stay with the model's per-event dates");
 
 console.log("AI self-test passed");

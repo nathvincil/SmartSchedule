@@ -311,6 +311,36 @@ function bars(items = []) {
   }).join("") || `<div class="empty">No data yet.</div>`}</div>`;
 }
 
+function metricRows(items = []) {
+  return `<table>
+    <thead><tr><th>Signal</th><th>Events</th><th>People</th></tr></thead>
+    <tbody>
+      ${items.map((item) => `<tr>
+        <td><strong>${esc(item.label)}</strong>${item.note ? `<div class="muted" style="font-size:11.5px">${esc(item.note)}</div>` : ""}</td>
+        <td>${num(item.value?.events || 0)}</td>
+        <td>${num(item.value?.users || 0)}</td>
+      </tr>`).join("") || `<tr><td colspan="3" class="empty">No data yet.</td></tr>`}
+    </tbody>
+  </table>`;
+}
+
+function paywallErrorsTable(items = []) {
+  if (!items.length) return `<div class="empty">No operational paywall errors in this range.</div>`;
+  return `<table>
+    <thead><tr><th>When</th><th>Error</th><th>Plan</th><th>User</th><th>Device</th></tr></thead>
+    <tbody>${items.map((item) => `<tr>
+      <td>${item.createdAt ? esc(new Date(item.createdAt).toLocaleString()) : "—"}</td>
+      <td>
+        <strong>${esc(item.error || item.name || "Unknown error")}</strong>
+        <div class="muted" style="font-size:11.5px">${esc([item.errorCode, item.name, item.billingMode].filter(Boolean).join(" · ") || "—")}</div>
+      </td>
+      <td>${esc([item.plan || item.target, item.interval].filter(Boolean).join(" · ") || "—")}</td>
+      <td>${esc(item.user || "Anonymous")}<div class="muted" style="font-size:11.5px">${esc([item.country, item.timezone].filter(Boolean).join(" · ") || "—")}</div></td>
+      <td>${esc([item.platform, item.appVersion].filter(Boolean).join(" · ") || "—")}</td>
+    </tr>`).join("")}</tbody>
+  </table>`;
+}
+
 function lineChart(series = []) {
   const w = 760, h = 220, pad = 28;
   const max = Math.max(1, ...series.flatMap((row) => [row.events || 0, row.users || 0, row.sessions || 0]));
@@ -388,6 +418,7 @@ async function loadAnalytics(opts = {}) {
     const { dashboard } = await api(`/api/portal/admin/analytics?days=${encodeURIComponent(currentDays)}`);
     const o = dashboard.overview || {};
     const b = dashboard.breakdowns || {};
+    const f = dashboard.funnels || {};
     const users = dashboard.users || [];
     const recent = dashboard.recent || [];
     const updated = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -395,7 +426,7 @@ async function loadAnalytics(opts = {}) {
       <div class="toolbar">
         <div>
           <h2 style="margin:0">Product analytics</h2>
-          <div class="muted" style="font-size:13px">Usage, clicks, retention cohorts, locations, and strategy questions.</div>
+          <div class="muted" style="font-size:13px">Qualified app usage only: native app users plus signed-in verified web access. Anonymous web-gate traffic is filtered out.</div>
         </div>
         <div class="row">
           <span class="muted" style="font-size:12.5px">Auto-refresh 30s · updated ${esc(updated)}</span>
@@ -406,13 +437,13 @@ async function loadAnalytics(opts = {}) {
         </div>
       </div>
       <div class="grid cols" style="margin-bottom:14px">
-        ${stat(num(o.users), "Users")}
+        ${stat(num(o.users), "Unique users")}
         ${stat(num(o.sessions), "Sessions")}
         ${stat(num(o.events), "Tracked events")}
         ${stat(num(o.clicks), "Clicks")}
-        ${stat(num(o.activeToday), "Active today")}
-        ${stat(num(o.active7d), "Active 7d")}
-        ${stat(num(o.knownUsers), "Known users")}
+        ${stat(num(o.activeToday), "Active users today")}
+        ${stat(num(o.active7d), "Active users 7d")}
+        ${stat(num(o.knownUsers), "Signed-in users")}
         ${stat(num(o.avgEventsPerSession), "Events / session")}
       </div>
       <div class="split" style="margin-bottom:14px">
@@ -446,9 +477,46 @@ async function loadAnalytics(opts = {}) {
         <div class="card"><h2>Most-used features</h2>${bars(b.features)}</div>
         <div class="card"><h2>Top screens</h2>${bars(b.screens)}</div>
         <div class="card"><h2>Top clicks</h2>${bars(b.clicks)}</div>
-        <div class="card"><h2>Where users are</h2>${bars(b.countries?.length ? b.countries : b.timezones)}</div>
-        <div class="card"><h2>Platforms</h2>${bars(b.platforms)}</div>
+        <div class="card"><h2>Where unique users are</h2>${bars(b.countries?.length ? b.countries : b.timezones)}</div>
+        <div class="card"><h2>Platforms by unique users</h2>${bars(b.platforms)}</div>
         <div class="card"><h2>Paths</h2>${bars(b.paths)}</div>
+      </div>
+      <div class="mini-grid" style="margin-bottom:14px">
+        <div class="card"><h2>Paywall funnel</h2>${metricRows([
+          { label: "Seen", value: f.paywall?.views },
+          { label: "Skipped", value: f.paywall?.skips },
+          { label: "Navigated inside", value: f.paywall?.navigations, note: "Plan, billing, terms, restore, or manage taps" },
+          { label: "CTA tapped", value: f.paywall?.ctaClicks },
+          { label: "Purchase started", value: f.paywall?.purchasesStarted },
+          { label: "Purchase succeeded", value: f.paywall?.purchasesSucceeded },
+          { label: "Purchase cancelled", value: f.paywall?.purchasesCancelled },
+          { label: "Restore found nothing", value: f.paywall?.restoreEmpty },
+          { label: "Errors", value: f.paywall?.errors },
+        ])}</div>
+        <div class="card"><h2>Review prompt</h2>${metricRows([
+          { label: "Prompt requested", value: f.reviewPrompt?.views, note: "Native Apple/Google card request" },
+          { label: "OS request sent", value: f.reviewPrompt?.requested },
+          { label: "Manual rate taps", value: f.reviewPrompt?.manualRequests },
+          { label: "Store page opens", value: f.reviewPrompt?.storeNavigations },
+        ])}</div>
+        <div class="card"><h2>Growth signals</h2>${metricRows([
+          { label: "Onboarding completed", value: f.growthSignals?.onboardingCompleted },
+          { label: "Imports started", value: f.growthSignals?.importsStarted },
+          { label: "Imports ready", value: f.growthSignals?.importsReady },
+          { label: "Events saved", value: f.growthSignals?.eventsCreated },
+          { label: "Event tasks saved", value: f.growthSignals?.eventTasksSaved },
+          { label: "Money entries saved", value: f.growthSignals?.moneyEntriesSaved },
+          { label: "Money goals saved", value: f.growthSignals?.moneyGoalsSaved },
+          { label: "Work profiles saved", value: f.growthSignals?.workProfilesSaved },
+          { label: "Workspace saved", value: f.growthSignals?.workspaceCoursesSaved },
+          { label: "Workspace items saved", value: f.growthSignals?.workspaceItemsSaved },
+          { label: "Workspace sources added", value: f.growthSignals?.workspaceSourcesAdded },
+        ])}</div>
+      </div>
+      <div class="card" style="margin-bottom:14px">
+        <h2>Latest paywall errors</h2>
+        <div class="muted" style="font-size:12.5px;margin-bottom:10px">Operational failures only. User cancellations and empty restores are counted in their own funnel rows.</div>
+        ${paywallErrorsTable(f.paywall?.latestErrors || [])}
       </div>
       <div class="card" style="margin-bottom:14px">
         <h2>Users</h2>

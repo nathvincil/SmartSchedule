@@ -125,6 +125,47 @@ assert.equal(useStore.getState().tier, "plus", "downgrade should move the curren
 assert.equal(useStore.getState().subscription?.tier, "plus", "store subscription should track the downgraded tier");
 assert.equal(useStore.getState().subscription?.interval, "yearly", "downgrade should preserve the active billing interval reported by the store");
 
+// Regression: Apple may accept a Plus -> Pro purchase but keep reporting Plus until
+// the App Store plan-change date. The confirmed purchase fallback must unlock Pro and
+// the next lower-tier RevenueCat refresh must not immediately undo it.
+reset();
+useStore.getState().applyStoreEntitlement({
+  tier: "plus",
+  productIdentifier: "fasti_plus_monthly",
+  renewsAt: future,
+  willRenew: true,
+});
+useStore.getState().applyStoreEntitlement({
+  tier: "pro",
+  productIdentifier: "fasti_pro_monthly",
+  renewsAt: future,
+  willRenew: true,
+  pendingStoreUpgrade: {
+    fromTier: "plus",
+    targetTier: "pro",
+    productIdentifier: "fasti_pro_monthly",
+    createdAt: Date.now(),
+    until: future + 3 * 86_400_000,
+  },
+});
+assert.equal(useStore.getState().tier, "pro", "confirmed pending Plus -> Pro upgrade should unlock Pro immediately");
+assert.equal(useStore.getState().subscription?.pendingStoreUpgrade?.targetTier, "pro", "pending store upgrade marker is persisted");
+useStore.getState().applyStoreEntitlement({
+  tier: "plus",
+  productIdentifier: "fasti_plus_monthly",
+  renewsAt: future,
+  willRenew: true,
+});
+assert.equal(useStore.getState().tier, "pro", "stale lower-tier store refresh must not undo a pending Pro upgrade");
+assert.equal(useStore.getState().subscription?.tier, "pro", "subscription snapshot keeps the purchased Pro tier during the pending window");
+useStore.getState().applyStoreEntitlement({
+  tier: "pro",
+  productIdentifier: "fasti_pro_monthly",
+  renewsAt: future,
+  willRenew: true,
+});
+assert.equal(useStore.getState().subscription?.pendingStoreUpgrade, undefined, "real Pro entitlement clears the pending marker");
+
 // Regression: a stray/empty "free" entitlement read (customerInfo lag after purchase,
 // or an RC entitlement not yet attached in the dashboard) must NOT revoke an ACTIVE,
 // unexpired subscription — that was the "subscribed but limits don't update" bug.

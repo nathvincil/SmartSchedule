@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { BadgeCheck, BadgePercent, Check, ShieldCheck } from "lucide-react";
 import { Sheet, PrimaryButton, Tap, playfulSpring, spring } from "./ui";
@@ -9,6 +9,7 @@ import { haptics } from "../lib/haptics";
 import { billingMode, getStorePlanPrices, purchaseTier, restorePurchases, manageSubscription, type StorePlanPrices } from "../lib/billing";
 import { storeSettingsLabel } from "../lib/platformStore";
 import type { BillingInterval } from "../lib/types";
+import { trackAnalyticsEvent } from "../lib/analytics";
 
 const ORDER: Tier[] = ["plus", "pro"];
 // Shuffling "it's cheaper than…" anchors — reframe the price against trivial daily spends.
@@ -54,6 +55,34 @@ export default function Paywall({
   const [cmpIdx, setCmpIdx] = useState(0);
   const mode = billingMode();
   const storeManagedSubscription = subscription?.source === "store" || mode === "revenuecat";
+  const wasOpenRef = useRef(false);
+  const skipTrackedRef = useRef(false);
+
+  const trackPaywall = (name: string, target = "", meta: Record<string, string | number | boolean | null | undefined> = {}) => {
+    trackAnalyticsEvent({
+      name,
+      category: "growth",
+      feature: "paywall",
+      screen: "paywall",
+      target,
+      meta: {
+        tier,
+        highlight: highlight || "",
+        picked,
+        interval,
+        billingMode: mode,
+        ...meta,
+      },
+    });
+  };
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      skipTrackedRef.current = false;
+      trackPaywall("paywall_view", highlight || picked, { source: "modal_open" });
+    }
+    wasOpenRef.current = open;
+  }, [open, highlight, picked, tier, interval, mode]);
 
   // shuffle the price-comparison line while the paywall is open
   useEffect(() => {
@@ -83,11 +112,14 @@ export default function Paywall({
   // simulated, cancel immediately in-app.
   const openSubscriptionManagement = async () => {
     setBillMsg("");
+    trackPaywall("paywall_navigate", "manage_subscription", { action: "manage_subscription" });
     const opened = await manageSubscription();
     if (opened) {
+      skipTrackedRef.current = true;
       onClose();
       return true;
     }
+    trackPaywall("paywall_manage_failed", "manage_subscription");
     setBillMsg(t("billing.failed"));
     haptics.warning();
     return false;
@@ -98,6 +130,7 @@ export default function Paywall({
       await openSubscriptionManagement();
       return;
     }
+    trackPaywall("paywall_navigate", "cancel_open", { action: "cancel_open" });
     setCancelOpen(true);
   };
 
@@ -106,13 +139,17 @@ export default function Paywall({
       await openSubscriptionManagement();
       return;
     }
+    trackPaywall("paywall_cta_click", "switch_yearly", { action: "switch_yearly", previousInterval: subscription?.interval || "" });
     changeInterval("yearly");
     setCancelOpen(false);
     haptics.success();
+    trackPaywall("paywall_yearly_switch_success", "switch_yearly");
+    skipTrackedRef.current = true;
     onClose();
   };
 
   const activate = async () => {
+    trackPaywall("paywall_cta_click", picked, { action: "subscribe" });
     if (picked === "free") {
       beginCancel();
       return;
@@ -122,22 +159,29 @@ export default function Paywall({
     if (mode === "simulated") {
       subscribe(picked, interval);
       haptics.success();
+      trackPaywall("paywall_purchase_success", picked, { simulated: true });
+      skipTrackedRef.current = true;
       onClose();
       return;
     }
     setBuying(true);
+    trackPaywall("paywall_purchase_start", picked);
     try {
       const res = await purchaseTier(picked as "plus" | "pro", interval);
       if (res.tier && res.tier !== "free") {
         if (res.entitlement) applyStoreEntitlement(res.entitlement);
         else subscribe(res.tier as "plus" | "pro", interval); // fallback for non-store purchase providers
         haptics.success();
+        trackPaywall("paywall_purchase_success", picked, { resultTier: res.tier });
+        skipTrackedRef.current = true;
         onClose();
       } else if (res.cancelled) {
-        // user backed out — no change
+        trackPaywall("paywall_purchase_cancelled", picked);
       } else if (res.pendingWeb) {
+        trackPaywall("paywall_purchase_pending", picked);
         setBillMsg(t("billing.webPending"));
       } else {
+        trackPaywall("paywall_purchase_error", picked, { error: res.error || "billing_failed", errorCode: res.errorCode || "billing_failed" });
         setBillMsg(res.error || t("billing.failed"));
         haptics.error();
       }
@@ -148,16 +192,21 @@ export default function Paywall({
 
   const restore = async () => {
     setBillMsg("");
+    trackPaywall("paywall_navigate", "restore", { action: "restore" });
     const restored = await restorePurchases();
     if (restored) {
       applyStoreEntitlement(restored);
       if (restored.tier !== "free") {
         haptics.success();
+        trackPaywall("paywall_restore_success", "restore", { resultTier: restored.tier });
+        skipTrackedRef.current = true;
         onClose();
       } else {
+        trackPaywall("paywall_restore_empty", "restore");
         setBillMsg(t("billing.nothingToRestore"));
       }
     } else {
+      trackPaywall("paywall_restore_empty", "restore");
       setBillMsg(t("billing.nothingToRestore"));
     }
   };
@@ -181,16 +230,28 @@ export default function Paywall({
     ? t("billing.trialDisclosure", { trial: freeTrialLabel, price: subscribePrice, store: storeSettings })
     : `${TIERS[picked].name} — ${subscribePrice}. Payment is charged at confirmation of purchase and renews automatically at the same price unless cancelled at least 24 hours before the period ends. Manage or cancel anytime in ${storeSettings}.`;
   const confirmCancel = () => {
+    trackPaywall("paywall_navigate", "cancel_confirm", { action: "cancel_confirm", hasReason: !!cancelReason.trim() });
     cancelSubscription(cancelReason);
     setCancelReason("");
     setCancelOpen(false);
     haptics.warning();
+    skipTrackedRef.current = true;
+    onClose();
+  };
+
+  const closePaywall = (reason: string) => {
+    if (!skipTrackedRef.current && tier === "free") {
+      skipTrackedRef.current = true;
+      trackPaywall("paywall_skip", reason, { reason });
+    } else {
+      trackPaywall("paywall_close", reason, { reason });
+    }
     onClose();
   };
 
   return (
     <>
-    <Sheet open={open} onClose={onClose} title={t("paywall.title")} presentation="deliberate">
+    <Sheet open={open} onClose={() => closePaywall("sheet_close")} title={t("paywall.title")} presentation="deliberate">
       <motion.div
         variants={paywallStagger}
         initial="hidden"
@@ -232,7 +293,7 @@ export default function Paywall({
         {(["monthly", "yearly"] as const).map((iv) => {
           const active = interval === iv;
           return (
-            <Tap key={iv} haptic="selection" onClick={() => setBilling(iv)} className="flex-1 relative py-2.5 rounded-xl text-[13px] font-semibold flex items-center justify-center gap-1.5">
+	            <Tap key={iv} haptic="selection" onClick={() => { if (iv !== interval) trackPaywall("paywall_navigate", `billing_${iv}`, { action: "billing_interval", value: iv }); setBilling(iv); }} className="flex-1 relative py-2.5 rounded-xl text-[13px] font-semibold flex items-center justify-center gap-1.5">
               {active && <motion.div layoutId="bill-pill" className="absolute inset-0 rounded-xl" style={{ background: "var(--grad)" }} transition={spring} />}
               <span className="relative z-10" style={{ color: active ? "#fff" : "var(--text-dim)" }}>{t(`billing.${iv}`)}</span>
               {iv === "yearly" && yearlySavingsPct("plus") > 0 && (
@@ -253,7 +314,7 @@ export default function Paywall({
           const popular = key === "plus";
           return (
             <motion.div key={key} variants={paywallItem} transition={playfulSpring} whileTap={{ scale: 0.975 }}>
-              <Tap haptic="selection" onClick={() => setPicked(key)} className="w-full text-left rounded-3xl p-4 relative overflow-hidden block"
+	              <Tap haptic="selection" onClick={() => { if (key !== picked) trackPaywall("paywall_navigate", `plan_${key}`, { action: "plan_select", value: key }); setPicked(key); }} className="w-full text-left rounded-3xl p-4 relative overflow-hidden block"
                 style={{ background: active ? "color-mix(in srgb, var(--accent) 12%, transparent)" : "var(--fill)", border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}` }}>
                 {popular && <div className="absolute top-3 right-3 text-[10px] font-bold px-2 py-1 rounded-full inline-flex items-center gap-1" style={{ background: "var(--grad)", color: "#fff" }}><BadgeCheck size={10} /> {t("paywall.popular")}</div>}
                 <div className="flex items-baseline justify-between pr-24">
@@ -325,16 +386,16 @@ export default function Paywall({
           {billingDisclosure}
         </p>
         <div className="mt-2 flex items-center justify-center gap-3 text-[11.5px] font-semibold">
-          <Tap haptic="light" onClick={() => openExternalUrl(TERMS_URL)} style={{ color: "var(--accent-soft)" }}>
+	          <Tap haptic="light" onClick={() => { trackPaywall("paywall_navigate", "terms", { action: "terms" }); openExternalUrl(TERMS_URL); }} style={{ color: "var(--accent-soft)" }}>
             {t("settings.terms")}
           </Tap>
           <span style={{ color: "var(--text-dim)" }}>·</span>
-          <Tap haptic="light" onClick={() => openExternalUrl(PRIVACY_URL)} style={{ color: "var(--accent-soft)" }}>
+	          <Tap haptic="light" onClick={() => { trackPaywall("paywall_navigate", "privacy", { action: "privacy" }); openExternalUrl(PRIVACY_URL); }} style={{ color: "var(--accent-soft)" }}>
             {t("settings.privacy")}
           </Tap>
         </div>
         {tier === "free" && (
-          <Tap haptic="light" onClick={onClose} className="w-full text-center text-[13px] font-semibold mt-3" style={{ color: "var(--text-dim)" }}>
+	          <Tap haptic="light" onClick={() => closePaywall("continue_free")} className="w-full text-center text-[13px] font-semibold mt-3" style={{ color: "var(--text-dim)" }}>
             {t("common.continue")}
           </Tap>
         )}

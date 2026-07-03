@@ -35,6 +35,7 @@ import Paywall from "../components/Paywall";
 import EventEditor from "../components/EventEditor";
 import { haptics } from "../lib/haptics";
 import { TIERS } from "../lib/tiers";
+import { trackAnalyticsEvent } from "../lib/analytics";
 
 const ITEM_TYPES: CourseItemType[] = ["deadline", "exam", "quiz", "lecture", "lab", "officeHours", "reading", "topic", "grading"];
 const SOURCE_TYPES: CourseSourceType[] = ["syllabus", "schedule", "rubric", "readingList", "manual"];
@@ -239,6 +240,7 @@ async function runCourseSyllabusImport(opts: {
     const { items, context } = await extractSyllabus({ file, text: text.trim() || undefined }, todayISO(), courseLabelStr);
     const drafts = items.map((it) => syllabusItemToCourseItem(courseId, sourceId, it));
     useStore.getState().addCourseItems(drafts.length ? drafts : [fallbackTopic]);
+    trackAnalyticsEvent({ name: "workspace_source_ready", category: "feature", feature: "workspace", screen: "courses", meta: { count: drafts.length, fallback: drafts.length === 0 } });
     // enrich the course from context — only fill blanks, never clobber edits (re-read latest)
     const latest = useStore.getState().courses.find((c) => c.id === courseId);
     if (latest) {
@@ -254,6 +256,7 @@ async function runCourseSyllabusImport(opts: {
     // graceful offline/error fallback to the local parser
     const drafts = text.trim() ? extractCourseItems(courseId, sourceId, text) : [];
     useStore.getState().addCourseItems(drafts.length ? drafts : [fallbackTopic]);
+    trackAnalyticsEvent({ name: "workspace_source_failed", category: "feature", feature: "workspace", screen: "courses", meta: { count: drafts.length, fallback: drafts.length === 0 } });
     useStore.getState().updateCourseImport(jobId, { status: drafts.length ? "done" : "error", count: drafts.length });
     void notifyDone(false);
   }
@@ -375,6 +378,14 @@ export default function CourseHubScreen() {
     } else {
       setSelectedCourseId(addCourse(course));
     }
+    trackAnalyticsEvent({
+      name: "workspace_course_saved",
+      category: "feature",
+      feature: "workspace",
+      screen: "courses",
+      target: editingCourse ? "edit" : "create",
+      meta: { priority: course.priority || "normal", weeklyStudyHours: course.weeklyStudyHours || 0 },
+    });
     setCourseSheetOpen(false);
     haptics.success();
   };
@@ -393,6 +404,7 @@ export default function CourseHubScreen() {
       created += 1;
     }
     setNotice(created ? `Added ${created} workspace date${created === 1 ? "" : "s"} to Calendar.` : "Nothing new to add.");
+    trackAnalyticsEvent({ name: "workspace_events_published", category: "feature", feature: "workspace", screen: "courses", meta: { created } });
     haptics.success();
   };
 
@@ -408,6 +420,7 @@ export default function CourseHubScreen() {
       created += 1;
     }
     setNotice(created ? `Built ${created} study block${created === 1 ? "" : "s"}.` : "Approve upcoming exams or deadlines first.");
+    trackAnalyticsEvent({ name: "workspace_study_plan_published", category: "feature", feature: "workspace", screen: "courses", meta: { created } });
     haptics.success();
   };
 
@@ -415,6 +428,7 @@ export default function CourseHubScreen() {
     if (!selectedCourse || !confirm(`Delete ${courseLabel(selectedCourse)} from Workspace? Calendar events stay, but workspace links are removed.`)) return;
     deleteCourse(selectedCourse.id);
     setSelectedCourseId(null);
+    trackAnalyticsEvent({ name: "workspace_course_deleted", category: "feature", feature: "workspace", screen: "courses" });
     haptics.warning();
   };
 
@@ -429,6 +443,7 @@ export default function CourseHubScreen() {
     });
     setNotice(`Linked ${event.title} to ${courseLabel(selectedCourse)}.`);
     setLinkEventOpen(false);
+    trackAnalyticsEvent({ name: "workspace_event_linked", category: "feature", feature: "workspace", screen: "courses" });
     haptics.success();
   };
 
@@ -443,6 +458,7 @@ export default function CourseHubScreen() {
       courseAutoLinkSuppressed: true,
     });
     setNotice(`Removed ${event.title} from ${courseLabel(selectedCourse)}.`);
+    trackAnalyticsEvent({ name: "workspace_event_unlinked", category: "feature", feature: "workspace", screen: "courses" });
     haptics.warning();
   };
 
@@ -451,6 +467,7 @@ export default function CourseHubScreen() {
     deleteEvent(event.id);
     setEditingEvent(null);
     setNotice(`Deleted ${event.title} from Calendar.`);
+    trackAnalyticsEvent({ name: "workspace_event_deleted", category: "feature", feature: "workspace", screen: "courses" });
     haptics.warning();
   };
 
@@ -458,6 +475,7 @@ export default function CourseHubScreen() {
     const ids = addCourseItems(drafts);
     const now = Date.now();
     const created = drafts.map((draft, index) => ({ ...draft, id: ids[index], createdAt: now }));
+    trackAnalyticsEvent({ name: "workspace_item_saved", category: "feature", feature: "workspace", screen: "courses", target: "draft_batch", meta: { count: drafts.length } });
     if (selectedCourse) {
       const candidates = findCourseMergeCandidates(selectedCourse, created, events);
       if (candidates.length) setMergeCandidates(candidates);
@@ -683,6 +701,14 @@ export default function CourseHubScreen() {
             const courseId = selectedCourse.id;
             const courseLabelStr = courseLabel(selectedCourse);
             const jobId = addCourseImport({ courseId, courseLabel: courseLabelStr });
+            trackAnalyticsEvent({
+              name: "workspace_source_added",
+              category: "feature",
+              feature: "workspace",
+              screen: "courses",
+              target: source.type,
+              meta: { hasFile: !!file, hasText: !!text.trim() },
+            });
             // Close immediately and read the syllabus in the background — the user can
             // keep using the app (or leave) while it works; results land as review drafts.
             setSourceOpen(false);
@@ -704,12 +730,21 @@ export default function CourseHubScreen() {
             if (!editingItem) return;
             updateCourseItem(editingItem.id, patch);
             setEditingItem(null);
+            trackAnalyticsEvent({
+              name: "workspace_item_saved",
+              category: "feature",
+              feature: "workspace",
+              screen: "courses",
+              target: "edit",
+              meta: { type: patch.type || editingItem.type, status: patch.status || editingItem.status },
+            });
             haptics.success();
           }}
           onDelete={() => {
             if (!editingItem) return;
             deleteCourseItem(editingItem.id);
             setEditingItem(null);
+            trackAnalyticsEvent({ name: "workspace_item_deleted", category: "feature", feature: "workspace", screen: "courses", target: editingItem.type });
             haptics.warning();
           }}
         />

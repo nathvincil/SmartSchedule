@@ -13,7 +13,7 @@ const storage = new Map<string, string>();
 (globalThis as any).window = globalThis;
 
 const { useStore } = await import("../src/lib/store");
-const { runCalendarSync, __setCalendarSyncDeviceForTests, calendarSyncWorkSignature } = await import("../src/lib/calendarSync");
+const { runCalendarSync, mirrorEventToDevice, enableFullCalendarSync, countPushableEvents, calendarSyncNudgeEligible, CAL_NUDGE_GAP_MS, __setCalendarSyncDeviceForTests, calendarSyncWorkSignature } = await import("../src/lib/calendarSync");
 const { expandEvents } = await import("../src/lib/date");
 
 type MutableDeviceEvent = DeviceEvent & { startMs?: number; endMs?: number };
@@ -148,6 +148,163 @@ function oldDeviceBaseline(e: Partial<SchedEvent> = {}) {
 
 async function sync() {
   return runCalendarSync({ force: true, reason: "manual" });
+}
+
+function withMasterOff() {
+  useStore.setState({ calendarSync: { enabled: false, auto: true, lastSync: null } });
+}
+
+async function testMirrorSingleEventWithoutMasterSync() {
+  resetStore([event("e1", { title: "Dentist", date: today, start: "14:00", end: "15:00" })]);
+  withMasterOff();
+  const dev = makeDevice([]);
+  const r = await mirrorEventToDevice("e1");
+  assert.equal(r?.pushed, 1, "one-shot mirror should create exactly one native event");
+  assert.equal(dev.calls.created.length, 1, "exactly one device create");
+  const stored = useStore.getState().events.find((e) => e.id === "e1")!;
+  assert.ok(stored.extId, "event is linked (extId) after a one-shot mirror");
+  assert.equal(useStore.getState().calendarSync.enabled, false, "master sync stays OFF for a one-shot mirror");
+  // Idempotent: mirroring an already-linked event creates nothing more.
+  const again = await mirrorEventToDevice("e1");
+  assert.equal(again?.pushed, 0, "already-linked event mirrors nothing");
+  assert.equal(dev.calls.created.length, 1, "no duplicate device create on repeat");
+}
+
+async function testMirrorRecurringMirrorsOnlyTappedOccurrence() {
+  resetStore([event("r1", { title: "Standup", date: today, start: "09:00", end: "09:15", recurrence: "weekly" })]);
+  withMasterOff();
+  const dev = makeDevice([]);
+  // "Just this event" on a recurring series must be a SINGLE bounded write — the tapped instance,
+  // never the whole series (a daily event would otherwise mean dozens of native writes = lag).
+  const r = await mirrorEventToDevice("r1", { date: nextWeek, start: "09:00", end: "09:15", allDay: false, title: "Standup" });
+  assert.equal(r?.pushed, 1, "recurring one-shot writes exactly one native event");
+  assert.equal(dev.calls.created.length, 1, "only one device create, not the whole series");
+  const stored = useStore.getState().events.find((e) => e.id === "r1")!;
+  assert.deepEqual(Object.keys(stored.deviceSyncIds || {}), [nextWeek], "only the tapped occurrence is linked");
+  assert.equal(stored.extId, undefined, "a recurring event links via deviceSyncIds, not extId");
+  // A different occurrence stays unlinked (would still show the 'Add' button in the UI).
+  assert.ok(!stored.deviceSyncIds?.[today], "the un-mirrored occurrence remains unlinked");
+  // Idempotent: mirroring the same occurrence again does nothing.
+  const again = await mirrorEventToDevice("r1", { date: nextWeek, start: "09:00", end: "09:15", allDay: false, title: "Standup" });
+  assert.equal(again?.pushed, 0, "re-mirroring the same occurrence is a no-op");
+  assert.equal(dev.calls.created.length, 1, "no duplicate native create");
+}
+
+async function testMirrorSurvivesEventDeletedMidFlight() {
+  resetStore([event("e1", { title: "Call", date: today, start: "12:00", end: "12:30" })]);
+  withMasterOff();
+  // The user deletes the event while the native create is in flight → we must not leave a ghost.
+  const dev = makeDevice([], { beforeCreate: () => { useStore.getState().deleteEvent("e1", { localOnly: true }); } });
+  const r = await mirrorEventToDevice("e1", { date: today, start: "12:00", end: "12:30", allDay: false, title: "Call" });
+  assert.equal(r?.pushed, 0, "nothing is reported as pushed when the event vanished mid-flight");
+  assert.equal(dev.calls.deleted.length, 1, "the orphan native event we created is cleaned up");
+}
+
+async function testMirrorPreservesConcurrentEditDuringNativeWrite() {
+  resetStore([event("e1", { title: "Gym 5pm", date: today, start: "17:00", end: "18:00" })]);
+  withMasterOff();
+  // The user edits the event WHILE the one-shot native create is in flight (the bridge round-trip
+  // is hundreds of ms). The mirror must not mark the event clean against its stale snapshot — the
+  // pending edit has to survive as deviceDirty and push out on the next sync, exactly like the
+  // engine's own push (sameLocalRevision / acknowledgeDeviceWrite). Regression for the race where
+  // the edit was silently reverted by the following pull.
+  const dev = makeDevice([], { beforeCreate: () => {
+    useStore.getState().updateEvent("e1", { title: "Gym 6pm", start: "18:00", end: "19:00" });
+  } });
+  const r = await mirrorEventToDevice("e1", { date: today, start: "17:00", end: "18:00", allDay: false, title: "Gym 5pm" });
+  assert.equal(r?.pushed, 1, "the native write still succeeds");
+  assert.equal(dev.calls.created.length, 1, "exactly one native event created");
+  const ev = useStore.getState().events.find((e) => e.id === "e1")!;
+  assert.ok(ev.extId, "the event is linked to the device event we created");
+  assert.equal(ev.title, "Gym 6pm", "the concurrent edit is NOT reverted");
+  assert.equal(ev.deviceDirty, true, "the mid-flight edit stays dirty so the next sync pushes it out");
+}
+
+async function testMirrorThenDowngradeDetachesLinkWithoutDataLoss() {
+  resetStore([event("e1", { title: "Dentist", date: today, start: "14:00", end: "15:00" })]);
+  withMasterOff();
+  useStore.getState().setCalendarSync({ nudgeCount: 2, nudgeOptOut: false });
+  makeDevice([]);
+  await mirrorEventToDevice("e1", { date: today, start: "14:00", end: "15:00", allDay: false, title: "Dentist" });
+  assert.ok(useStore.getState().events.find((e) => e.id === "e1")?.extId, "event linked after mirror");
+  // Subscription lapses → free tier. The link must be detached, sync disabled, event KEPT.
+  useStore.getState().setTier("free");
+  const after = useStore.getState();
+  const ev = after.events.find((e) => e.id === "e1");
+  assert.ok(ev, "the event itself is never deleted on downgrade");
+  assert.equal(ev?.extId, undefined, "the device-calendar link is detached on downgrade");
+  assert.equal(after.calendarSync.enabled, false, "sync is disabled on downgrade");
+  assert.equal(after.calendarSync.nudgeCount, 2, "nudge cadence survives a downgrade (no re-nag reset)");
+}
+
+async function testPromoGrantEnablesThenExpiryDisables() {
+  resetStore([event("e1", { title: "Gym", date: today, start: "18:00", end: "19:00" })]);
+  useStore.setState({ tier: "free", subscription: null, promo: null, calendarSync: { enabled: false, auto: true, lastSync: null } });
+  makeDevice([]);
+  // No entitlement yet.
+  assert.equal(await enableFullCalendarSync(), false, "cannot enable full sync while free");
+  // A promo/referral grant confers Pro → sync becomes available and enables + pushes.
+  useStore.getState().applyPromoGrant(7, "referral");
+  assert.equal(useStore.getState().tier, "pro", "promo grant lifts tier to pro");
+  assert.equal(await enableFullCalendarSync(), true, "full sync enables under a promo grant");
+  assert.equal(useStore.getState().calendarSync.enabled, true, "master sync on under promo");
+  // Promo expires → reconcile drops to the prior (free) tier, which disables sync + detaches links.
+  useStore.setState({ promo: { until: Date.now() - 1000, priorTier: "free", kind: "referral" } });
+  useStore.getState().reconcileBilling();
+  assert.equal(useStore.getState().tier, "free", "expired promo falls back to free");
+  assert.equal(useStore.getState().calendarSync.enabled, false, "sync disables when the grant expires");
+}
+
+function nudgePrefs(over: Record<string, unknown> = {}) {
+  return { enabled: false, nudgeOptOut: false, nudgeCount: 0, nudgeLastAt: 0, ...over } as any;
+}
+
+function testNudgeEligibilityAllBranches() {
+  const now = 1_000_000_000_000;
+  const ctx = { supported: true, onboarded: true, pushable: 3, now };
+  // The headline rule: already enabled in Settings ⇒ NEVER prompted.
+  assert.equal(calendarSyncNudgeEligible({ ...ctx, prefs: nudgePrefs({ enabled: true }) }), false, "enabled ⇒ no nudge");
+  // Happy path.
+  assert.equal(calendarSyncNudgeEligible({ ...ctx, prefs: nudgePrefs() }), true, "fresh + eligible ⇒ nudge");
+  // Every silencing condition.
+  assert.equal(calendarSyncNudgeEligible({ ...ctx, prefs: nudgePrefs({ nudgeOptOut: true }) }), false, "opt-out ⇒ no nudge");
+  assert.equal(calendarSyncNudgeEligible({ ...ctx, prefs: nudgePrefs({ nudgeCount: 3 }) }), false, "hit cap ⇒ no nudge");
+  assert.equal(calendarSyncNudgeEligible({ ...ctx, prefs: nudgePrefs({ nudgeLastAt: now - 1000 }) }), false, "within cooldown ⇒ no nudge");
+  assert.equal(calendarSyncNudgeEligible({ ...ctx, prefs: nudgePrefs({ nudgeLastAt: now - CAL_NUDGE_GAP_MS - 1 }) }), true, "past cooldown ⇒ nudge");
+  assert.equal(calendarSyncNudgeEligible({ ...ctx, supported: false, prefs: nudgePrefs() }), false, "web/unsupported ⇒ no nudge");
+  assert.equal(calendarSyncNudgeEligible({ ...ctx, onboarded: false, prefs: nudgePrefs() }), false, "pre-onboarding ⇒ no nudge");
+  assert.equal(calendarSyncNudgeEligible({ ...ctx, pushable: 2, prefs: nudgePrefs() }), false, "nothing worth syncing ⇒ no nudge");
+}
+
+function testCountPushableExcludesDeviceAndLinked() {
+  const events = [
+    event("a", { title: "Mine" }),
+    event("b", { title: "Device", origin: "device" }),
+    event("c", { title: "Linked", extId: "v2:x:2030-01-01T10:00" }),
+    event("d", { title: "Reminder", reminder: true }),
+    event("e", { title: "Cancelled", cancelled: true }),
+    event("f", { title: "Mine2" }),
+  ];
+  assert.equal(countPushableEvents(events as any), 2, "only the user's own unlinked, non-reminder, live events count");
+}
+
+async function testEnableFullCalendarSyncTurnsOnAndPushes() {
+  resetStore([event("e1", { title: "Gym", date: today, start: "18:00", end: "19:00" })]);
+  withMasterOff();
+  const dev = makeDevice([]);
+  const ok = await enableFullCalendarSync();
+  assert.equal(ok, true, "enable succeeds when entitled and access is granted");
+  assert.equal(useStore.getState().calendarSync.enabled, true, "master sync is now ON permanently");
+  assert.ok(dev.calls.created.length >= 1, "enabling full sync pushed the unlinked event out");
+}
+
+async function testMirrorAndEnableNoopWhenNotEntitled() {
+  resetStore([event("e1", { title: "Movie", date: today, start: "20:00", end: "22:00" })]);
+  useStore.setState({ tier: "free", calendarSync: { enabled: false, auto: true, lastSync: null } });
+  const dev = makeDevice([]);
+  assert.equal(await mirrorEventToDevice("e1"), null, "free tier cannot mirror a single event");
+  assert.equal(await enableFullCalendarSync(), false, "free tier cannot enable full sync");
+  assert.equal(dev.calls.created.length, 0, "no device writes happen for a free-tier user");
 }
 
 async function testPullIsIdempotent() {
@@ -1108,6 +1265,16 @@ try {
   await testRecurringColorEditPushesLinkedOccurrences();
   await testRecurringDeviceEditNotReverted();
   await testNewestDeviceSeriesEditWinsPendingFastiEdit();
+  await testMirrorSingleEventWithoutMasterSync();
+  await testMirrorRecurringMirrorsOnlyTappedOccurrence();
+  await testMirrorSurvivesEventDeletedMidFlight();
+  await testMirrorPreservesConcurrentEditDuringNativeWrite();
+  await testMirrorThenDowngradeDetachesLinkWithoutDataLoss();
+  await testPromoGrantEnablesThenExpiryDisables();
+  await testEnableFullCalendarSyncTurnsOnAndPushes();
+  await testMirrorAndEnableNoopWhenNotEntitled();
+  testNudgeEligibilityAllBranches();
+  testCountPushableExcludesDeviceAndLinked();
   __setCalendarSyncDeviceForTests();
   console.log("calendar sync self-test passed");
 } catch (err) {

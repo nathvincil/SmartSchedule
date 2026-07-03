@@ -47,6 +47,7 @@ import type { StoreEntitlement } from "./billing";
 import type { RetentionProgress } from "./retention";
 import { normalizeHexColor } from "./calendarColors";
 import { wantsPlannerAppMutation } from "./plannerAppRepair";
+import { clearImportReminderOverride, detachReminderImportGroup, pruneImportReminderOverrides, sanitizeReminderImportEvents } from "./reminderGroups";
 
 const MAX_IMPORT_JOBS = 12;
 const IMPORT_STALE_MS = 10 * 60 * 1000;
@@ -55,6 +56,7 @@ const EXPENSE_CATEGORIES = new Set(["food", "groceries", "coffee", "transport", 
 const INCOME_CATEGORIES = new Set(["wage", "tips", "bonus", "commission", "refund", "sale", "gift", "other"]);
 const RECURRING_OPTIONS = new Set(["none", "daily", "weekly", "biweekly", "monthly"]);
 const DEBT_KINDS = new Set(["credit_card", "line_of_credit", "loan", "friend", "other"]);
+const PLAN_RANK: Record<Tier, number> = { free: 0, plus: 1, pro: 2 };
 
 function sanitizeChatMessages(messages: ChatMessage[]): ChatMessage[] {
   const settled = asArray<ChatMessage>(messages)
@@ -263,6 +265,7 @@ interface State {
   deleteEvent: (id: string, opts?: { localOnly?: boolean }) => void;
   deleteEventsByImportJob: (jobId: string, fallbackLabel?: string) => void;
   deleteEventsByImportLabel: (label: string) => void;
+  clearImportReminderGroup: (label: string) => void;
   addDebt: (d: Omit<Debt, "id" | "createdAt" | "updatedAt">) => string;
   updateDebt: (id: string, patch: Partial<Debt>) => void;
   deleteDebt: (id: string) => void;
@@ -380,6 +383,11 @@ function normalizeFeaturePrompts(value: unknown): Record<string, boolean> {
 
 function normalizeTier(value: unknown): Tier {
   return typeof value === "string" && VALID_TIERS.has(value as Tier) ? (value as Tier) : "free";
+}
+
+function hasActivePendingStoreUpgrade(sub: Subscription | null | undefined, now: number): sub is Subscription {
+  const pending = sub?.pendingStoreUpgrade;
+  return !!sub && !!pending && pending.targetTier === sub.tier && (!pending.until || pending.until > now);
 }
 
 function tierFromPersistedAccess(p: Partial<State>, _fallback: Tier): Tier {
@@ -1243,6 +1251,17 @@ function deviceDeleteTombstone(event: SchedEvent): SchedEvent {
   };
 }
 
+function detachImportGroup(event: SchedEvent): SchedEvent {
+  if (!event.importJobId && !event.importLabel && !event.importCategory) return event;
+  const {
+    importJobId: _importJobId,
+    importLabel: _importLabel,
+    importCategory: _importCategory,
+    ...rest
+  } = event;
+  return rest;
+}
+
 function isPureDeviceCalendarMirror(e: SchedEvent): boolean {
   return (e.origin === "device" || e.importLabel === "Device calendar") && !e.deviceDirty;
 }
@@ -1468,10 +1487,22 @@ export const useStore = create<State>()(
           };
         }),
       removeImportJob: (id) =>
-        set((s) => ({
-          importJobs: s.importJobs.filter((j) => j.id !== id),
-          cancelledImportJobIds: [id, ...s.cancelledImportJobIds.filter((x) => x !== id)].slice(0, MAX_IMPORT_JOBS * 4),
-        })),
+        set((s) => {
+          const removed = s.importJobs.find((j) => j.id === id);
+          const importJobs = s.importJobs.filter((j) => j.id !== id);
+          const cancelledImportJobIds = [id, ...s.cancelledImportJobIds.filter((x) => x !== id)].slice(0, MAX_IMPORT_JOBS * 4);
+          const events = s.events.map((event) => (
+            event.importJobId === id || (!event.importJobId && !!removed?.label && event.importLabel === removed.label)
+              ? detachImportGroup(event)
+              : event
+          ));
+          return {
+            importJobs,
+            cancelledImportJobIds,
+            events,
+            notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, importJobs, s.courses, cancelledImportJobIds),
+          };
+        }),
       failStaleImports: () =>
         set((s) => {
           const now = Date.now();
@@ -1493,13 +1524,11 @@ export const useStore = create<State>()(
       updateCourse: (id, patch) =>
         set((s) => ({ courses: s.courses.map((c) => (c.id === id ? { ...c, ...patch, updatedAt: Date.now() } : c)) })),
       deleteCourse: (id) =>
-        set((s) => ({
-          courses: s.courses.filter((c) => c.id !== id),
-          courseSources: s.courseSources.filter((src) => src.courseId !== id),
-          courseItems: s.courseItems.filter((item) => item.courseId !== id),
-          events: s.events.map((e) => (
+        set((s) => {
+          const courses = s.courses.filter((c) => c.id !== id);
+          const events = s.events.map((e) => (
             e.courseId === id
-              ? {
+              ? detachImportGroup({
                   ...e,
                   courseId: undefined,
                   courseItemId: undefined,
@@ -1507,10 +1536,17 @@ export const useStore = create<State>()(
                   courseComponent: undefined,
                   courseSection: undefined,
                   courseAutoLinkSuppressed: true,
-                }
+                })
               : e
-          )),
-        })),
+          ));
+          return {
+            courses,
+            courseSources: s.courseSources.filter((src) => src.courseId !== id),
+            courseItems: s.courseItems.filter((item) => item.courseId !== id),
+            events,
+            notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, courses, s.cancelledImportJobIds),
+          };
+        }),
       addCourseSource: (source) => {
         const id = uid();
         set((s) => ({ courseSources: [{ ...source, id, createdAt: Date.now() }, ...s.courseSources] }));
@@ -1650,9 +1686,13 @@ export const useStore = create<State>()(
           };
         }),
       updateEvent: (id, patch) =>
-        set((s) => ({
-          events: s.events.map((e) => (e.id === id ? applyEventPatch(e, patch) : e)),
-        })),
+        set((s) => {
+          const events = s.events.map((e) => (e.id === id ? applyEventPatch(e, patch) : e));
+          return {
+            events,
+            notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
+          };
+        }),
       deleteEvent: (id, opts) =>
         set((s) => {
           const events = s.events.flatMap((e) => {
@@ -1663,6 +1703,7 @@ export const useStore = create<State>()(
             events,
             links: s.links.filter((l) => l.dependentId !== id && l.prerequisiteId !== id),
             pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events),
+            notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
           };
         }),
       deleteEventsByImportJob: (jobId, fallbackLabel) =>
@@ -1676,6 +1717,7 @@ export const useStore = create<State>()(
             events,
             links: s.links.filter((l) => !ids.has(l.dependentId) && !ids.has(l.prerequisiteId)),
             pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events),
+            notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
           };
         }),
       deleteEventsByImportLabel: (label) =>
@@ -1689,6 +1731,16 @@ export const useStore = create<State>()(
             events,
             links: s.links.filter((l) => !ids.has(l.dependentId) && !ids.has(l.prerequisiteId)),
             pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events),
+            notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
+          };
+        }),
+      clearImportReminderGroup: (label) =>
+        set((s) => {
+          const events = detachReminderImportGroup(s.events, label, s.importJobs);
+          const prefs = clearImportReminderOverride(s.notifPrefs, label);
+          return {
+            events,
+            notifPrefs: pruneImportReminderOverrides(prefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
           };
         }),
       addDebt: (d) => {
@@ -1794,6 +1846,17 @@ export const useStore = create<State>()(
           const product = entitlement.productIdentifier?.toLowerCase() || "";
           const interval: BillingInterval =
             product.includes("year") || product.includes("annual") ? "yearly" : existingStoreSub?.interval || s.subscription?.interval || "monthly";
+          if (
+            hasActivePendingStoreUpgrade(existingStoreSub, now) &&
+            PLAN_RANK[entitlement.tier] < PLAN_RANK[existingStoreSub.tier]
+          ) {
+            const renewsAt = entitlement.renewsAt && entitlement.renewsAt > now ? entitlement.renewsAt : existingStoreSub.renewsAt;
+            return {
+              tier: existingStoreSub.tier,
+              subscription: { ...existingStoreSub, renewsAt },
+              ...tierStatePatch(existingStoreSub.tier, s),
+            };
+          }
           const startedAt = existingStoreSub?.tier === entitlement.tier ? existingStoreSub.startedAt : now;
           const fallbackRenewsAt = dayjs(startedAt).add(1, interval === "yearly" ? "year" : "month").valueOf();
           const renewsAt = entitlement.renewsAt && entitlement.renewsAt > now
@@ -1803,7 +1866,16 @@ export const useStore = create<State>()(
           const status = entitlement.willRenew === false ? "cancelled" : "active";
           return {
             tier: effectiveTier,
-            subscription: { tier: entitlement.tier, interval, startedAt, renewsAt, status, source: "store", cancelledAt: status === "cancelled" ? existingStoreSub?.cancelledAt || now : undefined },
+            subscription: {
+              tier: entitlement.tier,
+              interval,
+              startedAt,
+              renewsAt,
+              status,
+              source: "store",
+              pendingStoreUpgrade: entitlement.pendingStoreUpgrade,
+              cancelledAt: status === "cancelled" ? existingStoreSub?.cancelledAt || now : undefined,
+            },
             ...tierStatePatch(effectiveTier, s),
           };
         }),
@@ -1900,7 +1972,16 @@ export const useStore = create<State>()(
           if (now >= sub.renewsAt) return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
           return s;
         }),
-      setNotifPrefs: (p) => set((s) => ({ notifPrefs: { ...s.notifPrefs, ...p } })),
+      setNotifPrefs: (p) =>
+        set((s) => ({
+          notifPrefs: pruneImportReminderOverrides(
+            { ...s.notifPrefs, ...p },
+            s.events,
+            s.importJobs,
+            s.courses,
+            s.cancelledImportJobIds,
+          ),
+        })),
       setCalendarSync: (p) => set((s) => ({ calendarSync: { ...s.calendarSync, ...p } })),
       setInvestmentProfile: (p) =>
         set((s) => ({ investmentProfile: normalizeInvestmentProfile({ ...s.investmentProfile, ...p, updatedAt: Date.now() }) })),
@@ -2019,7 +2100,13 @@ export const useStore = create<State>()(
         for (const d of affected) afterByDate[d] = events.filter((e) => e.date === d).map((e) => ({ ...e }));
 
         const cs: ChangeSet = { id: uid(), ts: Date.now(), label, affectedDates: [...affected].sort(), beforeByDate, afterByDate, before, addedIds };
-        set({ events, links: rewireEventLinks(state.links, repaired), pendingCalMatches: pruneCalMatches(state.pendingCalMatches, events), history: [cs, ...state.history].slice(0, 20) });
+        set({
+          events,
+          links: rewireEventLinks(state.links, repaired),
+          pendingCalMatches: pruneCalMatches(state.pendingCalMatches, events),
+          history: [cs, ...state.history].slice(0, 20),
+          notifPrefs: pruneImportReminderOverrides(state.notifPrefs, events, state.importJobs, state.courses, state.cancelledImportJobIds),
+        });
         return cs;
       },
       undoChangeSet: (id) =>
@@ -2039,7 +2126,12 @@ export const useStore = create<State>()(
               events.push({ ...snap });
             }
           }
-          return { events, pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events), history: s.history.map((c) => (c.id === id ? { ...c, undone: true } : c)) };
+          return {
+            events,
+            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events),
+            history: s.history.map((c) => (c.id === id ? { ...c, undone: true } : c)),
+            notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
+          };
         }),
       applyAppChanges: (changes, label) => {
         let created: AppChangeSet | null = null;
@@ -2074,7 +2166,13 @@ export const useStore = create<State>()(
             before,
             added,
           };
-          return { ...next, appHistory: [created, ...next.appHistory].slice(0, APP_HISTORY_LIMIT) };
+          const events = sanitizeReminderImportEvents(next.events, next.importJobs, next.courses, next.cancelledImportJobIds);
+          return {
+            ...next,
+            events,
+            notifPrefs: pruneImportReminderOverrides(next.notifPrefs, events, next.importJobs, next.courses, next.cancelledImportJobIds),
+            appHistory: [created, ...next.appHistory].slice(0, APP_HISTORY_LIMIT),
+          };
         });
         return { set: created, failures };
       },
@@ -2085,7 +2183,13 @@ export const useStore = create<State>()(
           let next = s;
           for (const snap of [...cs.added].reverse()) next = removeAddedSnapshot(next, snap);
           for (const snap of [...cs.before].reverse()) next = restoreSnapshot(next, snap);
-          return { ...next, appHistory: next.appHistory.map((c) => (c.id === id ? { ...c, undone: true } : c)) };
+          const events = sanitizeReminderImportEvents(next.events, next.importJobs, next.courses, next.cancelledImportJobIds);
+          return {
+            ...next,
+            events,
+            notifPrefs: pruneImportReminderOverrides(next.notifPrefs, events, next.importJobs, next.courses, next.cancelledImportJobIds),
+            appHistory: next.appHistory.map((c) => (c.id === id ? { ...c, undone: true } : c)),
+          };
         }),
       setSyllabus: (course, text) => set((s) => ({ syllabi: { ...s.syllabi, [course.trim().toLowerCase()]: text } })),
       addCheckIn: (date, answers) =>
@@ -2188,6 +2292,17 @@ export const useStore = create<State>()(
           links = rewireEventLinks(links, tierRepair, dropped);
           calendarSync = { ...calendarSync, enabled: false, lastSync: null };
         }
+        const importJobs = asArray<ImportJob>(p.importJobs ?? current.importJobs);
+        const cancelledImportJobIds = asArray<string>(p.cancelledImportJobIds ?? current.cancelledImportJobIds).slice(0, MAX_IMPORT_JOBS * 4);
+        const courses = asArray<Course>(p.courses ?? current.courses);
+        events = sanitizeReminderImportEvents(events, importJobs, courses, cancelledImportJobIds);
+        const notifPrefs = pruneImportReminderOverrides(
+          { ...current.notifPrefs, ...((p.notifPrefs && typeof p.notifPrefs === "object") ? p.notifPrefs : {}) },
+          events,
+          importJobs,
+          courses,
+          cancelledImportJobIds,
+        );
         return {
           ...current,
           ...p,
@@ -2211,8 +2326,9 @@ export const useStore = create<State>()(
           dismissedMatchKeys: asArray<string>(p.dismissedMatchKeys ?? current.dismissedMatchKeys).slice(-200),
           pendingCalMatches: [],
           checkIns: asArray(p.checkIns ?? current.checkIns),
-          importJobs: asArray(p.importJobs ?? current.importJobs),
-          cancelledImportJobIds: asArray<string>(p.cancelledImportJobIds ?? current.cancelledImportJobIds).slice(0, MAX_IMPORT_JOBS * 4),
+          importJobs,
+          cancelledImportJobIds,
+          notifPrefs,
           comments: asArray(p.comments ?? current.comments),
           expenses: asArray<Expense>(p.expenses ?? current.expenses).map(sanitizeExpense),
           debts: asArray<Debt>(p.debts ?? current.debts).map(sanitizeDebt),
@@ -2220,7 +2336,7 @@ export const useStore = create<State>()(
           links,
           history: asArray(p.history ?? current.history),
           appHistory: asArray<AppChangeSet>(p.appHistory ?? current.appHistory).slice(0, APP_HISTORY_LIMIT),
-          courses: asArray(p.courses ?? current.courses),
+          courses,
           courseSources: asArray(p.courseSources ?? current.courseSources),
           courseItems: asArray(p.courseItems ?? current.courseItems),
           tier,

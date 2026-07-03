@@ -9,6 +9,8 @@ src/*
 !src/lib
 src/lib/*
 !src/lib/plannerAppRepair.ts
+!src/lib/plannerDateGuard.ts
+!src/lib/plannerRequestBudget.ts
 !src/lib/types.ts
 public
 *.png

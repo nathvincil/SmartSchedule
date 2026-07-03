@@ -241,6 +241,89 @@ async function testEventTasksSaveCleanlyThroughStore() {
   );
 }
 
+async function testSameEventIdCloudMergePreservesChecklistAndEventDetails() {
+  const remote = payload({
+    events: [event("shared", {
+      title: "Remote shift",
+      notes: "Bring the printed waiver.",
+      location: "Room A",
+      tasks: [{ id: "task-remote", text: "Bring form", done: true }],
+      tags: ["client", "paid"],
+      doneDates: ["2026-06-20"],
+      exDates: ["2026-06-27"],
+      priority: "urgent",
+    })],
+  });
+  const local = payload({
+    events: [event("shared", {
+      title: "Local shift title",
+      notes: "Ask about next week.",
+      location: "Room B",
+      color: "#ff3b30",
+      tasks: [{ id: "task-local", text: "Pack laptop", done: false }],
+      tags: ["personal"],
+      undoneDates: ["2026-06-21"],
+      workProfileId: "job-2",
+    })],
+  });
+
+  const merged = sync.parsePayload(sync.mergePayloads(local, remote));
+  const saved = (merged.state.events as SchedEvent[]).find((item) => item.id === "shared");
+
+  assert.equal(saved?.title, "Local shift title", "local scalar event edits should still win");
+  assert.equal(saved?.location, "Room B", "local non-empty location should still win");
+  assert.equal(saved?.color, "#ff3b30", "event color should survive same-id merge");
+  assert.equal(saved?.workProfileId, "job-2", "event work profile should survive same-id merge");
+  assert.deepEqual(
+    (saved?.tasks || []).map((task) => ({ text: task.text, done: task.done })),
+    [
+      { text: "Bring form", done: true },
+      { text: "Pack laptop", done: false },
+    ],
+    "same-id cloud merge should union event checklist tasks instead of replacing the event blob",
+  );
+  assert.deepEqual(saved?.tags?.sort(), ["client", "paid", "personal"], "event tags should union across devices");
+  assert.deepEqual(saved?.doneDates, ["2026-06-20"], "per-occurrence done dates should survive from the remote copy");
+  assert.deepEqual(saved?.undoneDates, ["2026-06-21"], "per-occurrence undone dates should survive from the local copy");
+  assert.deepEqual(saved?.exDates, ["2026-06-27"], "recurrence exception dates should survive same-id merge");
+  assert.match(saved?.notes || "", /Bring the printed waiver/);
+  assert.match(saved?.notes || "", /Ask about next week/);
+}
+
+async function testCloudApplyKeepsRemoteTasksOnLocallyLinkedEvent() {
+  resetStore({
+    events: [event("linked-content", {
+      extId: "v2:native-linked:2026-06-20T10:00",
+      deviceDirty: true,
+      title: "Local linked shell",
+    })],
+  });
+
+  sync.applyPayloadUnsafe(
+    payload({
+      events: [event("linked-content", {
+        title: "Cloud content",
+        tasks: [{ id: "task-cloud", text: "Synced checklist item", done: false }],
+        tags: ["cloud"],
+        notes: "Cloud-side note",
+      })],
+    }),
+    "remote-with-tasks",
+    "remote-hash",
+  );
+
+  const saved = useStore.getState().events.find((item) => item.id === "linked-content");
+  assert.equal(saved?.extId, "v2:native-linked:2026-06-20T10:00", "cloud apply should keep the local native calendar id");
+  assert.equal(saved?.deviceDirty, true, "cloud apply should keep local native dirty state");
+  assert.deepEqual(
+    (saved?.tasks || []).map((task) => task.text),
+    ["Synced checklist item"],
+    "cloud apply should keep remote event tasks while reattaching local device linkage",
+  );
+  assert.deepEqual(saved?.tags, ["cloud"], "cloud apply should keep event tags while reattaching local device linkage");
+  assert.equal(saved?.notes, "Cloud-side note", "cloud apply should keep event notes while reattaching local device linkage");
+}
+
 async function testDistinctUserRemindersDoNotMergeAway() {
   const remote = payload({ events: [event("reminder-a", { title: "Call bank", category: "personal", reminder: true, start: "09:00", end: "09:00" })] });
   const local = payload({ events: [event("reminder-b", { title: "Call bank", category: "personal", reminder: true, start: "09:00", end: "09:00" })] });
@@ -431,13 +514,80 @@ async function testInvestmentProfileMergeUnionsJobsAndKeepsNewerFields() {
   assert.equal(profile.monthlyBudget, 700, "newer money profile wins on the monthly budget");
 }
 
+async function testUserGoalMergePreservesSavedProgress() {
+  const remote = payload({
+    userGoals: [goal("goal-1", {
+      title: "Trip to Cuba",
+      savedAmount: 500,
+      destination: "Cuba",
+      createdAt: 100,
+    })],
+  });
+  const local = payload({
+    userGoals: [goal("goal-1", {
+      title: "Cuba 2026",
+      savedAmount: 100,
+      createdAt: 200,
+    })],
+  });
+
+  const merged = sync.parsePayload(sync.mergePayloads(local, remote));
+  const saved = (merged.state.userGoals as Goal[]).find((item) => item.id === "goal-1");
+
+  assert.equal(saved?.title, "Cuba 2026", "same-id goal title edits should survive");
+  assert.equal(saved?.savedAmount, 500, "same-id goal merge should not replace higher saved progress with a stale lower value");
+  assert.equal(saved?.destination, "Cuba", "same-id goal merge should keep non-empty remote destination when local is blank");
+  assert.equal(saved?.createdAt, 100, "same-id goal merge should keep the earliest creation time");
+}
+
+async function testFreshInstallMergeKeepsRemoteCustomGoals() {
+  const remote = payload({
+    goals: {
+      sleepTarget: 8,
+      maxWorkHours: 18,
+      studyTarget: 28,
+      wage: 25,
+      commuteBuffer: 45,
+      commuteMethod: "car",
+    },
+  });
+  const freshLocal = payload({
+    goals: {
+      sleepTarget: 7.5,
+      maxWorkHours: 24,
+      studyTarget: 20,
+      wage: 17.5,
+      commuteBuffer: 30,
+      commuteMethod: "transit",
+    },
+  });
+
+  const merged = sync.parsePayload(sync.mergePayloads(freshLocal, remote));
+  assert.deepEqual(
+    merged.state.goals,
+    {
+      sleepTarget: 8,
+      maxWorkHours: 18,
+      studyTarget: 28,
+      wage: 25,
+      commuteBuffer: 45,
+      commuteMethod: "car",
+    },
+    "fresh-install default goals should not overwrite customized cloud goals",
+  );
+}
+
 await testDebtSyncsButEntitlementsDoNot();
 await testEventMoneyAndWorkspacePayloadCoverage();
 await testDuplicateSameIdRepairKeepsAllTasks();
 await testEventTasksSaveCleanlyThroughStore();
+await testSameEventIdCloudMergePreservesChecklistAndEventDetails();
+await testCloudApplyKeepsRemoteTasksOnLocallyLinkedEvent();
 await testDistinctUserRemindersDoNotMergeAway();
 await testDistinctUserTimedEventsDoNotMergeAway();
 await testInvestmentProfileMergeUnionsJobsAndKeepsNewerFields();
+await testUserGoalMergePreservesSavedProgress();
+await testFreshInstallMergeKeepsRemoteCustomGoals();
 await testRemoteDeleteOfLinkedEventBecomesNativeTombstone();
 await testMergeDoesNotResurrectDeletedRecords();
 await testApplyPreservesLocalDeviceDirtyLinkage();

@@ -110,6 +110,10 @@ export interface CalendarSyncPrefs {
   enabled: boolean;
   auto: boolean; // sync automatically on open / foreground
   lastSync: number | null; // epoch ms
+  // ── Discovery nudge cadence (surfacing the feature to people who never found Settings) ──
+  nudgeLastAt?: number | null; // epoch ms the "turn on sync?" prompt was last shown
+  nudgeCount?: number; // times the prompt has been shown (capped so it never nags)
+  nudgeOptOut?: boolean; // user chose "don't show again" — silence the prompt for good
 }
 
 export interface Goals {
@@ -440,6 +444,13 @@ export interface Subscription {
   renewsAt: number; // epoch ms — next charge / period end
   status: "active" | "cancelled"; // cancelled = active until renewsAt, then downgrades
   source?: "store" | "simulated" | "debug" | "promo";
+  pendingStoreUpgrade?: {
+    fromTier: "free" | "plus" | "pro";
+    targetTier: "plus" | "pro";
+    productIdentifier?: string | null;
+    createdAt: number;
+    until?: number | null;
+  };
   cancelledAt?: number;
   cancelReason?: string;
 }

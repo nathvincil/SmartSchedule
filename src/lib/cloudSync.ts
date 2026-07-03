@@ -5,18 +5,21 @@ import dayjs from "dayjs";
 import { auth, db, firebaseReady } from "./firebase";
 import { useStore } from "./store";
 import { expandEvents } from "./date";
-import { repairEventCollection, type EventRepairResult } from "./eventSanitize";
+import { repairEventCollection, sanitizeStoredEvent, type EventRepairResult } from "./eventSanitize";
 import { isDuplicateLikeEvent } from "./eventIdentity";
 import type { EventLink, SchedEvent } from "./types";
 import { syncLog } from "./syncDebug";
 import { runSyncTransaction } from "./syncCoordinator";
 import { clearImportPayloads } from "./importPayloadStore";
+import { sanitizeReminderImportEvents } from "./reminderGroups";
+import type { Course } from "./types";
+import type { ImportJob } from "./importJob";
 
 const STORAGE_KEY = "smartschedule-v1";
 const META_KEY = "smartschedule-sync-meta-v1";
 const DEVICE_KEY = "smartschedule-device-id";
 const SYNC_DOC_PATH = ["apps", "smartschedule", "users"] as const;
-const CLOUD_PUSH_QUIET_MS = 6500;
+const CLOUD_PUSH_QUIET_MS = 1500;
 const DELETED_RECORD_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 // What syncs to the cloud = real cross-device DATA. Device-/UI-specific PREFERENCES are
@@ -871,7 +874,7 @@ function currentSyncPayload() {
   for (const key of SYNC_KEYS) state[key] = source[key];
   if (Array.isArray(state.events)) {
     const repaired = repairEventCollection((state.events as SchedEvent[]).filter((e) => !isDeviceMirror(e) && !e.deviceDeletePending).map(stripDeviceLinkage));
-    state.events = repaired.events;
+    state.events = sanitizeSyncReminderImports({ ...state, events: repaired.events }).events || repaired.events;
     if (Array.isArray(state.links)) state.links = rewireEventLinks(state.links as EventLink[], repaired);
   }
   normalizeSyncStateReferences(state);
@@ -933,7 +936,7 @@ function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
             : e;
         });
       const repaired = repairEventCollection([...incoming, ...localDevice, ...localTombstones, ...remoteDeletedLinked]);
-      parsed.state.events = repaired.events;
+      parsed.state.events = sanitizeSyncReminderImports({ ...parsed.state, events: repaired.events }).events || repaired.events;
       if (Array.isArray(parsed.state.links)) parsed.state.links = rewireEventLinks(parsed.state.links as EventLink[], repaired);
       syncLog("cloud.apply", { incoming: incoming.length, localDevice: localDevice.length, localTombstones: localTombstones.length, remoteDeletedLinked: remoteDeletedLinked.length });
     }
@@ -977,19 +980,23 @@ function mergePayloads(localPayload: string, remotePayload: string) {
   const deleted = mergeDeletedRecords(remoteParsed.deleted, localParsed.deleted);
   const merged: SyncState = { ...remote, ...local };
 
-  merged.goals = { ...(remote.goals as object | undefined), ...(local.goals as object | undefined) };
+  merged.goals = mergeGoals(remote.goals, local.goals);
   merged.investmentProfile = mergeInvestmentProfiles(remote.investmentProfile, local.investmentProfile);
   merged.featurePrompts = { ...(remote.featurePrompts as object | undefined), ...(local.featurePrompts as object | undefined) };
   merged.syllabi = { ...(remote.syllabi as object | undefined), ...(local.syllabi as object | undefined) };
 
-  for (const key of ["events", "expenses", "debts", "userGoals", "importJobs", "courses", "courseSources", "courseItems", "comments", "links", "history", "checkIns"] as SyncKey[]) {
+  merged.events = mergeRecords(remote.events, local.events, deleted.events, mergeSyncedEventRecord);
+  merged.userGoals = mergeRecords(remote.userGoals, local.userGoals, deleted.userGoals, mergeUserGoalRecord);
+  for (const key of ["expenses", "debts", "importJobs", "courses", "courseSources", "courseItems", "comments", "links", "history", "checkIns"] as SyncKey[]) {
     merged[key] = mergeRecords(remote[key], local[key], deleted[key as RecordSyncKey]);
   }
   applyDeletedRecordsToState(merged, deleted);
   normalizeSyncStateReferences(merged);
   if (Array.isArray(merged.events)) {
     const repaired = repairEventCollection(merged.events as SchedEvent[]);
-    merged.events = repaired.events.sort((a, b) => (a.date + a.start + a.title).localeCompare(b.date + b.start + b.title));
+    const sanitizedState = sanitizeSyncReminderImports({ ...merged, events: repaired.events });
+    const sanitizedEvents = Array.isArray(sanitizedState.events) ? (sanitizedState.events as SchedEvent[]) : repaired.events;
+    merged.events = sanitizedEvents.sort((a, b) => (a.date + a.start + a.title).localeCompare(b.date + b.start + b.title));
     if (Array.isArray(merged.links)) merged.links = rewireEventLinks(merged.links as EventLink[], repaired);
   }
   return JSON.stringify({ state: merged, deleted, version: 0 });
@@ -1038,7 +1045,7 @@ function unionWorkProfiles(remoteValue: unknown, localValue: unknown, localNewer
   return orderedKeys.map((key) => byKey.get(key));
 }
 
-function mergeRecords(remoteValue: unknown, localValue: unknown, deleted?: Record<string, number>) {
+function mergeRecords(remoteValue: unknown, localValue: unknown, deleted?: Record<string, number>, mergeSameRecord?: (remote: unknown, local: unknown) => unknown) {
   const remote = Array.isArray(remoteValue) ? remoteValue : [];
   const local = Array.isArray(localValue) ? localValue : [];
   const byKey = new Map<string, unknown>();
@@ -1048,9 +1055,144 @@ function mergeRecords(remoteValue: unknown, localValue: unknown, deleted?: Recor
   }
   for (const item of local) {
     const key = recordKey(item);
-    if (!deleted?.[key]) byKey.set(key, item);
+    if (deleted?.[key]) continue;
+    const existing = byKey.get(key);
+    byKey.set(key, existing && mergeSameRecord ? mergeSameRecord(existing, item) : item);
   }
   return [...byKey.values()];
+}
+
+const DEFAULT_SYNC_GOALS = {
+  sleepTarget: 7.5,
+  maxWorkHours: 24,
+  studyTarget: 20,
+  wage: 17.5,
+  commuteBuffer: 30,
+  commuteMethod: "transit",
+} as const;
+
+function mergeGoals(remoteValue: unknown, localValue: unknown): unknown {
+  const remote = plainRecord(remoteValue);
+  const local = plainRecord(localValue);
+  if (!remote) return localValue;
+  if (!local) return remoteValue;
+  const merged: Record<string, unknown> = { ...remote };
+  for (const [key, value] of Object.entries(local)) {
+    if (value === undefined) continue;
+    const defaultValue = (DEFAULT_SYNC_GOALS as Record<string, unknown>)[key];
+    const remoteValueForKey = remote[key];
+    const localLooksDefault = defaultValue !== undefined && value === defaultValue;
+    const remoteLooksCustomized = defaultValue !== undefined && remoteValueForKey !== undefined && remoteValueForKey !== defaultValue;
+    if (localLooksDefault && remoteLooksCustomized) continue;
+    merged[key] = value;
+  }
+  return merged;
+}
+
+function mergeSyncedEventRecord(remoteValue: unknown, localValue: unknown): unknown {
+  const remote = isSchedEventLike(remoteValue) ? remoteValue : null;
+  const local = isSchedEventLike(localValue) ? localValue : null;
+  if (!remote || !local) return localValue ?? remoteValue;
+  const localFields = definedFields(local as unknown as Record<string, unknown>);
+  const deviceSyncIds = { ...(remote.deviceSyncIds || {}), ...(local.deviceSyncIds || {}) };
+  return sanitizeStoredEvent({
+    ...remote,
+    ...localFields,
+    extId: local.extId || remote.extId,
+    deviceSyncIds: Object.keys(deviceSyncIds).length ? deviceSyncIds : undefined,
+    deviceDirty: !!(local.deviceDirty || remote.deviceDirty) || undefined,
+    deviceDeletePending: !!(local.deviceDeletePending || remote.deviceDeletePending) || undefined,
+    deviceLocalEditAt: Math.max(local.deviceLocalEditAt || 0, remote.deviceLocalEditAt || 0) || undefined,
+    deviceLocalRevision: Math.max(local.deviceLocalRevision || 0, remote.deviceLocalRevision || 0) || undefined,
+    deviceRemoteModifiedAt: Math.max(local.deviceRemoteModifiedAt || 0, remote.deviceRemoteModifiedAt || 0) || undefined,
+    deviceSyncBaseline: local.deviceSyncBaseline || remote.deviceSyncBaseline,
+    done: !!(local.done || remote.done) || undefined,
+    doneDates: uniqueStrings(remote.doneDates, local.doneDates),
+    undoneDates: uniqueStrings(remote.undoneDates, local.undoneDates),
+    exDates: uniqueStrings(remote.exDates, local.exDates),
+    tags: uniqueStrings(remote.tags, local.tags),
+    tasks: mergeEventTasks(remote.tasks, local.tasks),
+    location: nonEmptyString(local.location) || nonEmptyString(remote.location),
+    notes: mergeText(local.notes, remote.notes),
+    image: local.image || remote.image,
+  } as SchedEvent);
+}
+
+function mergeUserGoalRecord(remoteValue: unknown, localValue: unknown): unknown {
+  const remote = plainRecord(remoteValue);
+  const local = plainRecord(localValue);
+  if (!remote || !local) return localValue ?? remoteValue;
+  const merged: Record<string, unknown> = { ...remote, ...definedFields(local) };
+  if (typeof remote.createdAt === "number" && typeof local.createdAt === "number") merged.createdAt = Math.min(remote.createdAt, local.createdAt);
+  if (typeof remote.savedAmount === "number" || typeof local.savedAmount === "number") merged.savedAmount = Math.max(numberOrZero(remote.savedAmount), numberOrZero(local.savedAmount));
+  merged.title = nonEmptyString(local.title) || nonEmptyString(remote.title) || "Goal";
+  merged.emoji = nonEmptyString(local.emoji) || nonEmptyString(remote.emoji) || "$";
+  merged.destination = nonEmptyString(local.destination) || nonEmptyString(remote.destination);
+  return merged;
+}
+
+function isSchedEventLike(value: unknown): value is SchedEvent {
+  if (!value || typeof value !== "object") return false;
+  const event = value as Partial<SchedEvent>;
+  return typeof event.id === "string" && typeof event.title === "string" && typeof event.date === "string";
+}
+
+function plainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function definedFields(value: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(value)) {
+    if (field !== undefined) out[key] = field;
+  }
+  return out;
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  const text = typeof value === "string" ? value.trim() : "";
+  return text || undefined;
+}
+
+function numberOrZero(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function uniqueStrings(a?: string[], b?: string[]): string[] | undefined {
+  const values = [
+    ...new Set(
+      [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]
+        .map((value) => (typeof value === "string" ? value.trim() : ""))
+        .filter(Boolean),
+    ),
+  ];
+  return values.length ? values : undefined;
+}
+
+function mergeText(a?: string, b?: string): string | undefined {
+  const first = nonEmptyString(a);
+  const second = nonEmptyString(b);
+  if (!first) return second;
+  if (!second) return first;
+  if (first.toLowerCase().replace(/\s+/g, " ") === second.toLowerCase().replace(/\s+/g, " ")) return first;
+  return `${first}\n\n${second}`;
+}
+
+function mergeEventTasks(a?: SchedEvent["tasks"], b?: SchedEvent["tasks"]): SchedEvent["tasks"] | undefined {
+  const byId = new Map<string, NonNullable<SchedEvent["tasks"]>[number]>();
+  const byText = new Map<string, string>();
+  for (const task of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
+    const text = nonEmptyString(task?.text);
+    if (!text) continue;
+    const textKey = text.toLowerCase().replace(/\s+/g, " ");
+    const existingId = task.id ? byText.get(textKey) || task.id : byText.get(textKey);
+    const existing = existingId ? byId.get(existingId) : undefined;
+    const id = existing?.id || task.id || `task-${byId.size}-${textKey.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "item"}`;
+    byText.set(textKey, id);
+    byId.set(id, existing ? { ...existing, text: existing.text || text, done: existing.done || !!task.done } : { id, text, done: !!task.done });
+  }
+  const tasks = [...byId.values()];
+  return tasks.length ? tasks : undefined;
 }
 
 function recordKey(item: unknown) {
@@ -1181,6 +1323,18 @@ function normalizeSyncStateReferences(state: SyncState): void {
       return { ...item, createdEventIds };
     });
   }
+}
+
+function sanitizeSyncReminderImports(state: SyncState): SyncState {
+  if (!Array.isArray(state.events)) return state;
+  return {
+    ...state,
+    events: sanitizeReminderImportEvents(
+      state.events as SchedEvent[],
+      Array.isArray(state.importJobs) ? state.importJobs as ImportJob[] : [],
+      Array.isArray(state.courses) ? state.courses as Course[] : [],
+    ),
+  };
 }
 
 function setSyncMetaFromPayload(payload: string, revision?: string, hash?: string) {

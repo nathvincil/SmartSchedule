@@ -28,6 +28,7 @@ import NotificationController from "./components/NotificationController";
 import CalendarSyncController from "./components/CalendarSyncController";
 import WidgetController from "./components/WidgetController";
 import CalendarAccessPrompt from "./components/CalendarAccessPrompt";
+import CalendarSyncNudge from "./components/CalendarSyncNudge";
 import CourseSyncController from "./components/CourseSyncController";
 import AccountSyncController from "./components/AccountSyncController";
 import CommuteActionPrompt from "./components/CommuteActionPrompt";
@@ -1187,6 +1188,7 @@ export default function App() {
               <CommuteActionPrompt />
               <CalendarAccessPrompt />
               <CalendarSyncController />
+              <CalendarSyncNudge />
               <WidgetController />
               <CourseSyncController />
               <AccountSyncController onOpenCalendar={() => setTab("calendar")} />

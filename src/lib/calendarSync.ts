@@ -14,7 +14,7 @@ import {
   commitCalendarChanges,
 } from "./deviceCalendar";
 import type { DeviceEvent } from "./deviceCalendar";
-import type { CalMatch, Recurrence, SchedEvent } from "./types";
+import type { CalMatch, CalendarSyncPrefs, Recurrence, SchedEvent } from "./types";
 import { looksLikeAllDayRange } from "./eventSanitize";
 import { isDuplicateLikeEvent, normalizeEventTitleForMatch } from "./eventIdentity";
 import { syncLog } from "./syncDebug";
@@ -647,6 +647,167 @@ function buildDeviceSeriesGroups(deviceEvents: DeviceEvent[], toMs: number): Dev
     });
   }
   return groups;
+}
+
+/** Events the user owns that aren't already on the OS calendar — i.e. what a sync would export.
+ *  Excludes device-origin mirrors, reminders, cancelled, and anything already linked. Drives the
+ *  discovery nudge's "is there anything worth syncing yet?" gate. */
+export function countPushableEvents(events: SchedEvent[]): number {
+  return events.filter(
+    (e) => e.origin !== "device" && !e.reminder && !e.cancelled && !e.extId && !Object.keys(e.deviceSyncIds || {}).length,
+  ).length;
+}
+
+// ── Discovery-nudge cadence: found often enough to matter, capped so it never nags. ──
+export const CAL_NUDGE_GAP_MS = 5 * 24 * 60 * 60 * 1000; // at most once every 5 days
+export const CAL_NUDGE_MAX = 3; // …and never more than 3 times total
+export const CAL_NUDGE_PUSHABLE_MIN = 3; // only once there's enough on the schedule to be worth syncing
+
+/**
+ * Pure eligibility for the "turn on sync?" nudge. The HARD rule the product cares about most:
+ * never prompt someone who already turned sync on (`prefs.enabled`). Also silent after opt-out,
+ * once the cap/cooldown is hit, on web, before onboarding, or with nothing worth syncing. Kept
+ * pure + exported so every branch is unit-tested without needing to mount React.
+ */
+export function calendarSyncNudgeEligible(args: {
+  prefs: Pick<CalendarSyncPrefs, "enabled" | "nudgeOptOut" | "nudgeCount" | "nudgeLastAt">;
+  supported: boolean;
+  onboarded: boolean;
+  pushable: number;
+  now?: number;
+}): boolean {
+  const now = args.now ?? Date.now();
+  return (
+    args.supported &&
+    args.onboarded &&
+    !args.prefs.enabled && // ← already on in Settings ⇒ never nag
+    !args.prefs.nudgeOptOut &&
+    (args.prefs.nudgeCount || 0) < CAL_NUDGE_MAX &&
+    now - (args.prefs.nudgeLastAt || 0) >= CAL_NUDGE_GAP_MS &&
+    args.pushable >= CAL_NUDGE_PUSHABLE_MIN
+  );
+}
+
+type MirrorInstance = { date: string; start?: string; end?: string; allDay?: boolean; title?: string };
+
+/**
+ * One-shot export of ONE event/occurrence to the OS calendar, WITHOUT enabling ongoing sync —
+ * the "Just this event" choice. Always a single native write (bounded, no lag, even for a daily
+ * series): a recurring event mirrors only the tapped occurrence (linked under that date in
+ * `deviceSyncIds`); a one-off mirrors itself (linked via `extId`). The link matches what a full
+ * sync would set, so later enabling "sync everything" recognizes it and never duplicates.
+ *
+ * Returns { pushed } (0 if already linked / native write refused) or null when it can't run at
+ * all (web / not entitled / access denied / not an OS-calendar event). Entitlement is re-checked
+ * here, so even a stale UI can never push for a non-subscriber.
+ */
+export async function mirrorEventToDevice(eventId: string, occurrence?: MirrorInstance): Promise<{ pushed: number } | null> {
+  return runSyncTransaction("calendar:mirror-one", () => mirrorEventToDeviceUnsafe(eventId, occurrence));
+}
+
+async function mirrorEventToDeviceUnsafe(eventId: string, occurrence?: MirrorInstance): Promise<{ pushed: number } | null> {
+  const st = useStore.getState();
+  if (!TIERS[st.tier].limits.calendarSync) return null; // entitlement gate — not just the UI
+  if (!calendarDevice.calendarPlatformSupported()) return null;
+  const base = st.events.find((e) => e.id === eventId);
+  if (!base || base.cancelled) return null;
+  if (base.origin === "device") return { pushed: 0 }; // already lives on the device calendar
+  if (base.reminder) return null; // reminders are local-notification items, not OS calendar blocks
+
+  const recurring = isRecurringEvent(base);
+  // The exact instance to mirror: the tapped occurrence for a series, else the event itself.
+  const inst: SchedEvent = recurring && occurrence ? { ...base, ...occurrence } : base;
+
+  // Already linked (this instance)? Nothing to do — keeps repeat taps idempotent.
+  if (recurring ? !!base.deviceSyncIds?.[inst.date] : !!base.extId) return { pushed: 0 };
+
+  const ok = (await calendarDevice.hasCalendarAccess()) || (await calendarDevice.requestCalendarAccess());
+  if (!ok) return null;
+
+  // The revision we're about to mirror. If the user edits the event during the native write
+  // (the createDeviceEvent await crosses the bridge for hundreds of ms), acknowledgeDeviceWrite
+  // below keeps it deviceDirty so that pending edit still pushes out — instead of us falsely
+  // marking it clean and letting the next pull revert the edit. Same discipline as the engine push.
+  const sentRevision = base.deviceLocalRevision;
+  const { startMs, endMs } = timeBounds(inst);
+  const color = localDeviceColor(inst);
+  const nativeId = await calendarDevice.createDeviceEvent({
+    title: inst.title, startMs, endMs, allDay: inst.allDay, location: inst.location, notes: deviceNotes(inst), color, calendarColor: color,
+  });
+  if (!nativeId) return { pushed: 0 };
+
+  const key = syncKey(nativeId, inst);
+  const latest = useStore.getState().events.find((e) => e.id === eventId);
+  if (!latest) {
+    // Deleted mid-flight — remove the orphan we just created rather than leave a ghost behind.
+    if (await calendarDevice.deleteDeviceEvent(nativeId, "this")) rememberRoundTrip(inst, { nativeId, eventId, action: "deleted" });
+    return { pushed: 0 };
+  }
+  // Baseline is the content we actually wrote to the device (the snapshot), not `latest` —
+  // if a concurrent edit changed `latest`, that edit is unsynced and must stay pending.
+  acknowledgeDeviceWrite(eventId, sentRevision, recurring
+    ? {
+        deviceSyncIds: { ...(latest.deviceSyncIds || {}), [inst.date]: key },
+        deviceRemoteModifiedAt: Date.now(),
+        deviceSyncBaseline: syncContentSignature(base),
+      }
+    : {
+        extId: key,
+        deviceRemoteModifiedAt: Date.now(),
+        deviceSyncBaseline: syncContentSignature(base),
+      });
+  rememberRoundTrip(inst, { nativeId, eventId, action: "pushed" });
+  await calendarDevice.commitCalendarChanges();
+  syncLog("cal.mirrorOne", { eventId, recurring, date: inst.date });
+  return { pushed: 1 };
+}
+
+/**
+ * Turn on ongoing two-way sync in one step (the "Keep everything in sync" / nudge path):
+ * confirm access, flip the master toggle on permanently, and run a full sync now. The
+ * CalendarSyncController then keeps it fresh. Returns false if not entitled or access denied.
+ */
+export async function enableFullCalendarSync(): Promise<boolean> {
+  const st = useStore.getState();
+  if (!TIERS[st.tier].limits.calendarSync) return false;
+  if (calendarDevice.calendarPlatformSupported()) {
+    const ok = (await calendarDevice.hasCalendarAccess()) || (await calendarDevice.requestCalendarAccess());
+    if (!ok) return false;
+  }
+  useStore.getState().setCalendarSync({ enabled: true, auto: true });
+  await runCalendarSync({ force: true, reason: "manual" });
+  return true;
+}
+
+/**
+ * Reverse-discovery count: how many events already sitting in the OS calendar are NOT shown in
+ * the app yet — the concrete "you're missing N events" hook for the sync nudge. Returns null
+ * (never a number) when it can't answer without side effects: web, or — importantly — when
+ * calendar access hasn't been granted. It never requests permission just to produce a count.
+ */
+export async function countDeviceEventsMissingFromApp(): Promise<number | null> {
+  if (!calendarDevice.calendarPlatformSupported()) return null;
+  if (!(await calendarDevice.hasCalendarAccess())) return null; // never prompt merely to count
+  const now = dayjs();
+  const fromMs = now.subtract(PULL_BACK_DAYS, "day").startOf("day").valueOf();
+  const toMs = now.add(PULL_FWD_DAYS, "day").endOf("day").valueOf();
+  const deviceEvents = await calendarDevice.listDeviceEvents(fromMs, toMs);
+  if (!deviceEvents) return null;
+  const held = new Set<string>();
+  for (const e of useStore.getState().events) {
+    if (e.cancelled) continue;
+    if (e.recurrence && e.recurrence !== "none") {
+      for (const occ of expandEvents([e], dayjs(fromMs), dayjs(toMs))) held.add(contentSig(occ));
+    } else {
+      held.add(contentSig(e));
+    }
+  }
+  const missing = new Set<string>();
+  for (const d of deviceEvents) {
+    const sig = contentSig({ ...d, allDay: coerceDeviceAllDay(d) });
+    if (!held.has(sig)) missing.add(sig);
+  }
+  return missing.size;
 }
 
 /**

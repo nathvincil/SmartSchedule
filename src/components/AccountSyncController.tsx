@@ -48,7 +48,7 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
   // Flush pending changes on BOTH transitions. On resume we catch a debounced push that was
   // cancelled while suspended; on SUSPEND (visibility→hidden / app→inactive) we flush the
   // change the user just made before the OS freezes the webview — the common "add a task, then
-  // immediately background the app" pattern, where the 6.5s debounce would otherwise drop the
+  // immediately background the app" pattern, where the short debounce would otherwise drop the
   // write and it never reaches the cloud. pushIfChanged is hash-deduped (no-ops when nothing
   // changed) and bails on a real conflict, so firing it on every transition is safe.
   useEffect(() => {
@@ -65,7 +65,10 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
       });
     };
     const onVisibilityChange = () => { nudge(); };
+    const onPageExit = () => { nudge(); };
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", onPageExit);
+    window.addEventListener("beforeunload", onPageExit);
     import("@capacitor/app")
       .then(async ({ App }) => {
         const sub = await App.addListener("appStateChange", () => { nudge(); });
@@ -75,6 +78,8 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
     return () => {
       disposed = true;
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", onPageExit);
+      window.removeEventListener("beforeunload", onPageExit);
       removeApp?.();
     };
   }, [user, cloudSync]);

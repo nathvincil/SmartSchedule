@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
-import { Bell, BellRing, CalendarClock, Moon, Sunrise, Send } from "lucide-react";
+import { Bell, BellRing, CalendarClock, Moon, Sunrise, Send, Trash2 } from "lucide-react";
 import { useStore } from "../lib/store";
 import { notifPermission, sendTestNotification, buildPlan } from "../lib/notify";
 import { checkNotifications } from "../lib/permissions";
-import { payImportLabelCounts } from "../lib/finance";
+import { eventReminderGroups, pruneImportReminderOverrides } from "../lib/reminderGroups";
 import { Tap, spring } from "./ui";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
@@ -16,13 +16,17 @@ export default function NotificationSettings() {
   const t = useT();
   const prefs = useStore((s) => s.notifPrefs);
   const setNotifPrefs = useStore((s) => s.setNotifPrefs);
+  const clearImportReminderGroup = useStore((s) => s.clearImportReminderGroup);
   const events = useStore((s) => s.events);
   const goals = useStore((s) => s.goals);
+  const importJobs = useStore((s) => s.importJobs);
+  const courses = useStore((s) => s.courses);
+  const cancelledImportJobIds = useStore((s) => s.cancelledImportJobIds);
   const language = useStore((s) => s.language);
   const [granted, setGranted] = useState<boolean | null>(null);
 
   const planCount = buildPlan(events, goals, prefs, language).length;
-  const importGroups = payImportLabelCounts(events);
+  const importGroups = eventReminderGroups(events, importJobs, courses, cancelledImportJobIds);
 
   useEffect(() => {
     let cancelled = false;
@@ -39,11 +43,21 @@ export default function NotificationSettings() {
     };
   }, []);
 
+  useEffect(() => {
+    const pruned = pruneImportReminderOverrides(prefs, events, importJobs, courses, cancelledImportJobIds);
+    if (pruned !== prefs) setNotifPrefs({ importReminderOverrides: pruned.importReminderOverrides });
+  }, [cancelledImportJobIds, courses, events, importJobs, prefs, setNotifPrefs]);
+
   const setImportReminder = (label: string, value: number | null | undefined) => {
     const next = { ...(prefs.importReminderOverrides || {}) };
     if (value === undefined) delete next[label];
     else next[label] = value;
     setNotifPrefs({ importReminderOverrides: next });
+  };
+
+  const deleteImportReminderGroup = (label: string) => {
+    clearImportReminderGroup(label);
+    haptics.warning();
   };
 
   const toggleMaster = async () => {
@@ -95,6 +109,7 @@ export default function NotificationSettings() {
                         label={g.label}
                         value={prefs.importReminderOverrides?.[g.label]}
                         onChange={(v) => setImportReminder(g.label, v)}
+                        onDelete={() => deleteImportReminderGroup(g.label)}
                       />
                     ))}
                   </div>
@@ -133,11 +148,24 @@ export default function NotificationSettings() {
   );
 }
 
-function ImportReminderRow({ label, value, onChange }: { label: string; value: number | null | undefined; onChange: (value: number | null | undefined) => void }) {
+function ImportReminderRow({ label, value, onChange, onDelete }: { label: string; value: number | null | undefined; onChange: (value: number | null | undefined) => void; onDelete: () => void }) {
   const t = useT();
+  const deleteLabel = `${t("import.delete")} ${label}`;
   return (
     <div className="rounded-2xl p-2.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
-      <div className="text-[12px] font-semibold truncate mb-2">{label}</div>
+      <div className="flex items-center gap-2 mb-2">
+        <div className="text-[12px] font-semibold truncate flex-1 min-w-0">{label}</div>
+        <Tap
+          haptic="none"
+          ariaLabel={deleteLabel}
+          title={deleteLabel}
+          onClick={onDelete}
+          className="shrink-0 grid place-items-center rounded-lg"
+          style={{ width: 28, height: 28, background: "rgba(255,80,80,0.12)", color: "#ff6b6b" }}
+        >
+          <Trash2 size={13} />
+        </Tap>
+      </div>
       <div className="grid gap-1.5" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(58px, 1fr))" }}>
         {IMPORT_LEAD_OPTIONS.map((m, i) => {
           const active = value === m || (value === undefined && m === undefined);

@@ -190,6 +190,10 @@ export function wantsPlannerAppMutation(message: string): boolean {
   const rawLines = normalizeDashes(String(message || "")).split(/\r?\n/).map(cleanLine).filter(Boolean);
   if (shouldParseMoneyList(message, rawLines)) return true;
 
+  const readOnlyAdvice = /\b(can i|can we|could i|could we|should i|should we|do i|do we|will i|will we|am i able|are we able|afford|recommend|suggest|advice|strategy|strategies|analy[sz]e|forecast|how much|what should|is it safe|do you think|tell me)\b/i;
+  const explicitMutation = /\b(add|create|set up|log|record|track|remember|save|delete|remove|mark|switch|turn on|turn off|rename|cancel|bump|raise|lower|drop|dropped|spent|paid|owe|put)\b|\b(change|update|edit|set)\b.{0,80}\b(to|as|from)\b/i;
+  if (readOnlyAdvice.test(message) && !explicitMutation.test(message)) return false;
+
   const action = /\b(add|create|make|set|change|update|edit|delete|remove|track|log|record|mark|switch|turn on|turn off|drop|dropped|spent|put|bump|raise|lower|paid|owe|save|saved|budget|rename|cancel)\b/i;
   const domain = /\b(expense|expenses|income|spend|spent|cost|rent|bill|bills|debt|loan|credit card|money goal|saving|savings|paycheck|pay ?day|pay schedule|pay profile|payment|payments|recurring|due|job|job profile|salary|wage|course|class|workspace|syllabus|deadline|assignment|homework|exam|midterm|final|quiz|lecture|lab|reading|grade|theme|accent|dark mode|light mode|color mode|settings|widget|today card|dock|tab|language|maps|notifications?|sound effects?|subscription|subscriptions|membership|netflix|spotify|disney|amazon|gym|coffee|groceries)\b/i;
   return action.test(message) && domain.test(message);

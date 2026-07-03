@@ -22,6 +22,8 @@ import { CloudTasksClient } from "@google-cloud/tasks";
 import { OAuth2Client } from "google-auth-library";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { extractMoneyAppChangesFromText, mergePlannerAppChangesFromText, wantsPlannerAppMutation } from "./src/lib/plannerAppRepair";
+import { formatPlannerDate, normalizePlannerCalendarChanges, repairCalendarChangesFromMessage } from "./src/lib/plannerDateGuard";
+import { assistantRequestTimeoutMs } from "./src/lib/plannerRequestBudget";
 import type { PlannerAppChange } from "./src/lib/types";
 
 const PORT = Number(process.env.PORT || 8787);
@@ -57,6 +59,8 @@ const EXTRACT_PASS1_HEDGE_MS = Math.max(0, Number(process.env.EXTRACT_PASS1_HEDG
 const EXTRACT_PASS1_HEDGE_MODEL = process.env.EXTRACT_PASS1_HEDGE_MODEL || EXTRACT_FAST_MODEL;
 const EXTRACT_TRACE = process.env.EXTRACT_TRACE === "1";
 const AI_REQUEST_TIMEOUT_MS = Math.max(10_000, Number(process.env.AI_REQUEST_TIMEOUT_MS || 60_000));
+const ASSISTANT_REQUEST_TIMEOUT_MS = Math.max(3_000, Math.min(15_000, Number(process.env.ASSISTANT_REQUEST_TIMEOUT_MS || 15_000)));
+const ASSISTANT_COMPLEX_REQUEST_TIMEOUT_MS = Math.max(ASSISTANT_REQUEST_TIMEOUT_MS, Math.min(60_000, Number(process.env.ASSISTANT_COMPLEX_REQUEST_TIMEOUT_MS || 45_000)));
 const EXTRACT_FAST_TIMEOUT_MS = Math.max(8_000, Number(process.env.EXTRACT_FAST_TIMEOUT_MS || 28_000));
 const EXTRACT_STRONG_TIMEOUT_MS = Math.max(12_000, Number(process.env.EXTRACT_STRONG_TIMEOUT_MS || 45_000));
 const GOOGLE_FETCH_TIMEOUT_MS = Math.max(3_000, Number(process.env.GOOGLE_FETCH_TIMEOUT_MS || 9_000));
@@ -119,7 +123,7 @@ app.set("trust proxy", 1); // Cloud Run terminates TLS behind one trusted proxy 
 
 // ── CORS: allow the native app shells + local dev origins only (browsers).
 // Native fetches send no Origin (or a capacitor:// scheme) — those are allowed.
-const WEB_ORIGINS = (process.env.WEB_ORIGINS || process.env.WEB_ORIGIN || "https://getfasti.com,https://www.getfasti.com")
+const WEB_ORIGINS = (process.env.WEB_ORIGINS || process.env.WEB_ORIGIN || "https://getfasti.com,https://www.getfasti.com,https://ai-studio-applet-webapp-b5618.web.app,https://ai-studio-applet-webapp-b5618.firebaseapp.com")
   .split(",")
   .map((origin) => {
     const trimmed = origin.trim().replace(/\/$/, "");
@@ -402,6 +406,7 @@ type AnalyticsEventRecord = {
   target: string;
   path: string;
   sessionId: string;
+  hasInstallId?: boolean;
   installHash: string;
   subjectHash: string;
   email: string;
@@ -421,6 +426,22 @@ type AnalyticsEventRecord = {
   meta: AnalyticsMeta;
 };
 type AnalyticsCount = { label: string; count: number };
+type AnalyticsFunnelMetric = { events: number; users: number };
+type AnalyticsPaywallError = {
+  createdAt: string;
+  name: string;
+  target: string;
+  error: string;
+  errorCode: string;
+  billingMode: string;
+  plan: string;
+  interval: string;
+  user: string;
+  country: string;
+  timezone: string;
+  platform: string;
+  appVersion: string;
+};
 type AnalyticsRetentionPoint = { users: number; rate: number | null; mature: boolean };
 type AnalyticsRetentionCohort = {
   cohortDate: string;
@@ -453,6 +474,39 @@ type AnalyticsDashboard = {
     timezones: AnalyticsCount[];
     platforms: AnalyticsCount[];
     paths: AnalyticsCount[];
+  };
+  funnels: {
+    paywall: {
+      views: AnalyticsFunnelMetric;
+      skips: AnalyticsFunnelMetric;
+      navigations: AnalyticsFunnelMetric;
+      ctaClicks: AnalyticsFunnelMetric;
+      purchasesStarted: AnalyticsFunnelMetric;
+      purchasesSucceeded: AnalyticsFunnelMetric;
+      purchasesCancelled: AnalyticsFunnelMetric;
+      restoreEmpty: AnalyticsFunnelMetric;
+      errors: AnalyticsFunnelMetric;
+      latestErrors: AnalyticsPaywallError[];
+    };
+    reviewPrompt: {
+      views: AnalyticsFunnelMetric;
+      requested: AnalyticsFunnelMetric;
+      manualRequests: AnalyticsFunnelMetric;
+      storeNavigations: AnalyticsFunnelMetric;
+    };
+    growthSignals: {
+      onboardingCompleted: AnalyticsFunnelMetric;
+      importsStarted: AnalyticsFunnelMetric;
+      importsReady: AnalyticsFunnelMetric;
+      eventsCreated: AnalyticsFunnelMetric;
+      eventTasksSaved: AnalyticsFunnelMetric;
+      moneyEntriesSaved: AnalyticsFunnelMetric;
+      moneyGoalsSaved: AnalyticsFunnelMetric;
+      workProfilesSaved: AnalyticsFunnelMetric;
+      workspaceCoursesSaved: AnalyticsFunnelMetric;
+      workspaceItemsSaved: AnalyticsFunnelMetric;
+      workspaceSourcesAdded: AnalyticsFunnelMetric;
+    };
   };
   retention: {
     intervals: Array<"d0" | "d1" | "d7" | "d14" | "d30">;
@@ -943,6 +997,12 @@ function cleanPortalText(value: unknown, max = 240): string {
 function normalizeEmail(value: unknown): string {
   return cleanPortalText(value, 320).toLowerCase();
 }
+
+const ANALYTICS_EXCLUDED_EMAILS = new Set(
+  ["essoussena@gmail.com", ...(process.env.ANALYTICS_EXCLUDED_EMAILS || "").split(",")]
+    .map((value) => normalizeEmail(value))
+    .filter(Boolean),
+);
 
 function cleanReferralCodeValue(raw: unknown, max = 64): string {
   return String(raw || "").trim().toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, max);
@@ -1951,6 +2011,7 @@ function analyticsDocToRecord(id: string, raw: any): AnalyticsEventRecord {
     target: cleanPortalText(raw?.target, 140),
     path: cleanPortalText(raw?.path, 240),
     sessionId: cleanPortalText(raw?.sessionId, 100),
+    hasInstallId: raw?.hasInstallId === true ? true : raw?.hasInstallId === false ? false : undefined,
     installHash: cleanPortalText(raw?.installHash, 80),
     subjectHash: cleanPortalText(raw?.subjectHash, 80),
     email: normalizeEmail(raw?.email),
@@ -1994,6 +2055,7 @@ async function saveAnalyticsBatch(req: Request): Promise<{ saved: number }> {
   const sessionId = cleanPortalText(req.body?.sessionId, 100) || `server_${Date.now().toString(36)}`;
   const subjectHash = hashId(trusted.subject || `ip:${requestIp(req)}`);
   const email = normalizeEmail(trusted.email);
+  if (email && ANALYTICS_EXCLUDED_EMAILS.has(email)) return { saved: 0 };
   const shared = {
     sessionId,
     installHash: hashId(`install:${installId || requestIp(req)}`),
@@ -2023,6 +2085,7 @@ async function saveAnalyticsBatch(req: Request): Promise<{ saved: number }> {
     path: cleanPortalText(event?.path, 240),
     createdAt: timestampToIso(event?.at) || now,
     meta: cleanAnalyticsMeta(event?.meta),
+    hasInstallId: !!installId,
     ...shared,
   }));
   const col = analyticsCollection();
@@ -2062,7 +2125,40 @@ async function listAnalyticsEvents(days = 30, limit = 5000): Promise<AnalyticsEv
 }
 
 function analyticsUserKey(event: AnalyticsEventRecord): string {
-  return event.email || event.subjectHash || event.installHash || event.ipHash || "unknown";
+  return analyticsPersonKey(event) || `unattributed:${event.sessionId || event.ipHash || event.id}`;
+}
+
+function analyticsPersonKey(event: AnalyticsEventRecord): string | null {
+  const email = normalizeEmail(event.email);
+  if (email) return `email:${email}`;
+  if (event.subjectHash && event.authSource !== "ip") return `subject:${event.subjectHash}`;
+  if (event.installHash && event.hasInstallId !== false) return `install:${event.installHash}`;
+  return null;
+}
+
+function isExcludedAnalyticsEvent(event: AnalyticsEventRecord): boolean {
+  const email = normalizeEmail(event.email);
+  return !!email && ANALYTICS_EXCLUDED_EMAILS.has(email);
+}
+
+function isSyntheticAnalyticsEvent(event: AnalyticsEventRecord): boolean {
+  const platform = event.platform.toLowerCase().trim();
+  const session = event.sessionId.toLowerCase();
+  const version = event.appVersion.toLowerCase();
+  return platform === "smoke" ||
+    platform === "e2e" ||
+    platform === "playwright" ||
+    platform === "puppeteer" ||
+    platform.includes("smoke") ||
+    session.includes("smoke") ||
+    version.includes("smoke");
+}
+
+function isQualifiedProductAnalyticsEvent(event: AnalyticsEventRecord): boolean {
+  const platform = event.platform.toLowerCase().trim();
+  if (platform !== "web") return true;
+  if (normalizeEmail(event.email)) return true;
+  return event.authSource === "firebase" || event.authSource === "revenuecat" || event.authSource === "override";
 }
 
 function topCounts(values: string[], limit = 8): AnalyticsCount[] {
@@ -2078,7 +2174,73 @@ function topCounts(values: string[], limit = 8): AnalyticsCount[] {
 }
 
 function distinctUsers(events: AnalyticsEventRecord[]): Set<string> {
-  return new Set(events.map(analyticsUserKey));
+  const users = new Set<string>();
+  for (const event of events) {
+    const key = analyticsPersonKey(event);
+    if (key) users.add(key);
+  }
+  return users;
+}
+
+function analyticsMetric(events: AnalyticsEventRecord[]): AnalyticsFunnelMetric {
+  return { events: events.length, users: distinctUsers(events).size };
+}
+
+function eventsNamed(events: AnalyticsEventRecord[], names: string | string[]): AnalyticsEventRecord[] {
+  const wanted = new Set(Array.isArray(names) ? names : [names]);
+  return events.filter((event) => wanted.has(event.name));
+}
+
+function analyticsMetaText(event: AnalyticsEventRecord, key: string, max = 160): string {
+  return cleanPortalText(event.meta?.[key], max);
+}
+
+function isAnalyticsPurchaseCancelError(event: AnalyticsEventRecord): boolean {
+  if (event.name !== "paywall_purchase_error") return false;
+  const code = analyticsMetaText(event, "errorCode", 80).toLowerCase();
+  const error = analyticsMetaText(event, "error", 260).toLowerCase();
+  const haystack = `${code} ${error}`;
+  return !!(
+    code === "1" ||
+    code === "purchase_cancelled" ||
+    code === "purchase_cancelled_error" ||
+    /\b(user\s*)?cancell?ed\b/.test(haystack)
+  );
+}
+
+function paywallErrorDiagnostic(event: AnalyticsEventRecord): AnalyticsPaywallError {
+  const error =
+    analyticsMetaText(event, "error", 260) ||
+    (event.name === "paywall_manage_failed" ? "Could not open subscription management" : event.name);
+  return {
+    createdAt: event.createdAt,
+    name: event.name,
+    target: cleanPortalText(event.target, 120),
+    error,
+    errorCode: analyticsMetaText(event, "errorCode", 80),
+    billingMode: analyticsMetaText(event, "billingMode", 40),
+    plan: analyticsMetaText(event, "picked", 40) || cleanPortalText(event.target, 40),
+    interval: analyticsMetaText(event, "interval", 40),
+    user: normalizeEmail(event.email) || "Anonymous",
+    country: cleanPortalText(event.country, 40),
+    timezone: cleanPortalText(event.timezone, 80),
+    platform: cleanPortalText(event.platform, 40),
+    appVersion: cleanPortalText(event.appVersion, 40),
+  };
+}
+
+type AnalyticsDashboardUser = AnalyticsDashboard["users"][number];
+
+function topUserAttributeCounts(users: AnalyticsDashboardUser[], picker: (user: AnalyticsDashboardUser) => string, limit = 8): AnalyticsCount[] {
+  const counts = new Map<string, number>();
+  for (const user of users) {
+    const label = cleanPortalText(picker(user) || "unknown", 140) || "unknown";
+    counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([label, count]) => ({ label, count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    .slice(0, limit);
 }
 
 function analyticsDayKey(iso: string): string {
@@ -2112,7 +2274,8 @@ function buildAnalyticsRetention(allEvents: AnalyticsEventRecord[], rangeDays: n
   const offsets = { d0: 0, d1: 1, d7: 7, d14: 14, d30: 30 } as const;
   const byUser = new Map<string, { first: string; days: Set<string> }>();
   for (const event of allEvents) {
-    const key = analyticsUserKey(event);
+    const key = analyticsPersonKey(event);
+    if (!key) continue;
     const day = analyticsDayKey(event.createdAt);
     const row = byUser.get(key) || { first: day, days: new Set<string>() };
     if (day < row.first) row.first = day;
@@ -2173,18 +2336,23 @@ function buildAnalyticsRetention(allEvents: AnalyticsEventRecord[], rangeDays: n
   };
 }
 
-function buildAnalyticsDashboard(allEvents: AnalyticsEventRecord[], rangeDays: number): AnalyticsDashboard {
+export function buildAnalyticsDashboard(allEvents: AnalyticsEventRecord[], rangeDays: number): AnalyticsDashboard {
   const safeDays = Math.max(1, Math.min(Math.round(rangeDays) || 30, 180));
   const now = Date.now();
   const todayKey = new Date(now).toISOString().slice(0, 10);
   const rangeSince = daysAgoIso(safeDays);
-  const events = allEvents.filter((event) => eventInWindow(event.createdAt, rangeSince));
+  const analyticsEvents = allEvents.filter((event) => !isSyntheticAnalyticsEvent(event) && !isExcludedAnalyticsEvent(event));
+  const qualifiedAnalyticsEvents = analyticsEvents.filter(isQualifiedProductAnalyticsEvent);
+  const events = qualifiedAnalyticsEvents.filter((event) => eventInWindow(event.createdAt, rangeSince));
   const since7 = daysAgoIso(7);
   const sessions = new Set(events.map((event) => event.sessionId).filter(Boolean));
   const users = distinctUsers(events);
   const clicks = events.filter((event) => event.category === "click" || event.name === "ui_click");
   const knownUsers = new Set(events.filter((event) => event.email).map((event) => event.email));
-  const anonymousUsers = new Set(events.filter((event) => !event.email).map(analyticsUserKey));
+  const anonymousUsers = new Set(events
+    .filter((event) => !event.email)
+    .map(analyticsPersonKey)
+    .filter((key): key is string => !!key));
   const series = Array.from({ length: safeDays }, (_, i) => {
     const date = new Date(now - (safeDays - 1 - i) * 86_400_000).toISOString().slice(0, 10);
     const dayEvents = events.filter((event) => analyticsDayKey(event.createdAt) === date);
@@ -2198,7 +2366,8 @@ function buildAnalyticsDashboard(allEvents: AnalyticsEventRecord[], rangeDays: n
   });
   const userMap = new Map<string, AnalyticsDashboard["users"][number] & { featureCounts: Map<string, number>; screenSet: Set<string>; sessionSet: Set<string> }>();
   for (const event of events) {
-    const key = analyticsUserKey(event);
+    const key = analyticsPersonKey(event);
+    if (!key) continue;
     const existing = userMap.get(key);
     const row = existing || {
       id: key,
@@ -2222,7 +2391,13 @@ function buildAnalyticsDashboard(allEvents: AnalyticsEventRecord[], rangeDays: n
     row.anonymous = !row.email;
     row.events += 1;
     if (event.category === "click" || event.name === "ui_click") row.clicks += 1;
-    if (Date.parse(event.createdAt) > Date.parse(row.lastSeen)) row.lastSeen = event.createdAt;
+    const eventAt = Date.parse(event.createdAt);
+    if (eventAt > Date.parse(row.lastSeen)) {
+      row.lastSeen = event.createdAt;
+      row.country = event.country || row.country;
+      row.timezone = event.timezone || row.timezone;
+      row.platform = event.platform || row.platform;
+    }
     if (Date.parse(event.createdAt) < Date.parse(row.firstSeen)) row.firstSeen = event.createdAt;
     row.country = row.country || event.country;
     row.timezone = row.timezone || event.timezone;
@@ -2232,7 +2407,7 @@ function buildAnalyticsDashboard(allEvents: AnalyticsEventRecord[], rangeDays: n
     if (event.sessionId) row.sessionSet.add(event.sessionId);
     userMap.set(key, row);
   }
-  const userRows = [...userMap.values()].map((row) => {
+  const allUserRows = [...userMap.values()].map((row) => {
     const topFeature = [...row.featureCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "";
     return {
       id: row.id,
@@ -2249,7 +2424,20 @@ function buildAnalyticsDashboard(allEvents: AnalyticsEventRecord[], rangeDays: n
       platform: row.platform,
       topFeature,
     };
-  }).sort((a, b) => Date.parse(b.lastSeen) - Date.parse(a.lastSeen)).slice(0, 60);
+  }).sort((a, b) => Date.parse(b.lastSeen) - Date.parse(a.lastSeen));
+  const userRows = allUserRows.slice(0, 60);
+  const metric = (names: string | string[]) => analyticsMetric(eventsNamed(events, names));
+  const paywallPurchaseErrors = eventsNamed(events, "paywall_purchase_error");
+  const paywallCancelLikeErrors = paywallPurchaseErrors.filter(isAnalyticsPurchaseCancelError);
+  const paywallOperationalErrors = [
+    ...paywallPurchaseErrors.filter((event) => !isAnalyticsPurchaseCancelError(event)),
+    ...eventsNamed(events, "paywall_manage_failed"),
+  ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const paywallCancelled = [
+    ...eventsNamed(events, "paywall_purchase_cancelled"),
+    ...paywallCancelLikeErrors,
+  ];
+  const paywallRestoreEmpty = eventsNamed(events, "paywall_restore_empty");
   return {
     rangeDays: safeDays,
     overview: {
@@ -2268,12 +2456,45 @@ function buildAnalyticsDashboard(allEvents: AnalyticsEventRecord[], rangeDays: n
       features: topCounts(events.map((event) => event.feature || event.name), 10),
       screens: topCounts(events.filter((event) => event.name === "screen_view").map((event) => event.screen || event.feature), 10),
       clicks: topCounts(clicks.map((event) => event.target || event.feature || event.name), 12),
-      countries: topCounts(events.map((event) => event.country || "unknown"), 10),
-      timezones: topCounts(events.map((event) => event.timezone || "unknown"), 10),
-      platforms: topCounts(events.map((event) => event.platform || "unknown"), 8),
+      countries: topUserAttributeCounts(allUserRows, (user) => user.country || "unknown", 10),
+      timezones: topUserAttributeCounts(allUserRows, (user) => user.timezone || "unknown", 10),
+      platforms: topUserAttributeCounts(allUserRows, (user) => user.platform || "unknown", 8),
       paths: topCounts(events.map((event) => event.path || "unknown"), 10),
     },
-    retention: buildAnalyticsRetention(allEvents, safeDays, todayKey),
+    funnels: {
+      paywall: {
+        views: metric("paywall_view"),
+        skips: metric("paywall_skip"),
+        navigations: metric("paywall_navigate"),
+        ctaClicks: metric("paywall_cta_click"),
+        purchasesStarted: metric("paywall_purchase_start"),
+        purchasesSucceeded: metric(["paywall_purchase_success", "paywall_yearly_switch_success"]),
+        purchasesCancelled: analyticsMetric(paywallCancelled),
+        restoreEmpty: analyticsMetric(paywallRestoreEmpty),
+        errors: analyticsMetric(paywallOperationalErrors),
+        latestErrors: paywallOperationalErrors.slice(0, 20).map(paywallErrorDiagnostic),
+      },
+      reviewPrompt: {
+        views: metric("review_prompt_view"),
+        requested: metric("review_prompt_requested"),
+        manualRequests: metric("review_manual_request"),
+        storeNavigations: metric("review_store_open"),
+      },
+      growthSignals: {
+        onboardingCompleted: metric("onboarding_complete"),
+        importsStarted: metric("import_started"),
+        importsReady: metric("import_ready"),
+        eventsCreated: metric(["event_created", "event_saved"]),
+        eventTasksSaved: metric("event_tasks_saved"),
+        moneyEntriesSaved: metric("money_entry_saved"),
+        moneyGoalsSaved: metric("money_goal_saved"),
+        workProfilesSaved: metric("money_work_profile_saved"),
+        workspaceCoursesSaved: metric("workspace_course_saved"),
+        workspaceItemsSaved: metric("workspace_item_saved"),
+        workspaceSourcesAdded: metric("workspace_source_added"),
+      },
+    },
+    retention: buildAnalyticsRetention(qualifiedAnalyticsEvents, safeDays, todayKey),
     users: userRows,
     recent: events.slice(0, 100),
   };
@@ -2290,6 +2511,7 @@ async function answerAnalyticsQuestionWithAI(question: string, dashboard: Analyt
     topClicks: dashboard.breakdowns.clicks,
     topCountries: dashboard.breakdowns.countries,
     topPlatforms: dashboard.breakdowns.platforms,
+    funnels: dashboard.funnels,
     retention: dashboard.retention,
     users: dashboard.users.slice(0, 25).map((user) => ({
       anonymous: user.anonymous,
@@ -4703,6 +4925,28 @@ function fallbackEventTime(e: any): string {
   return "time not set";
 }
 
+function assistantRepairedCalendarReply(changes: any[], fallbackReply: unknown): string {
+  const calendarAdds = changes.filter((change) => change?.op === "add" && change.event);
+  const calendarEdits = changes.filter((change) => change?.op === "edit" && change.patch);
+  if (calendarAdds.length === 1 && calendarEdits.length === 0) {
+    const event = calendarAdds[0].event || {};
+    const title = cleanPortalText(event.title || "that event", 80);
+    const date = formatPlannerDate(String(event.date || ""));
+    const time = event.allDay
+      ? " all day"
+      : event.reminder
+        ? event.start ? ` as a reminder at ${String(event.start)}` : " as a reminder"
+        : event.start && event.end ? ` from ${String(event.start)} to ${String(event.end)}` : "";
+    return `I've added ${title} for ${date}${time}.`;
+  }
+  if (calendarAdds.length + calendarEdits.length > 0) {
+    const first = calendarAdds[0]?.event || calendarEdits[0]?.patch || {};
+    const date = first.date ? ` for ${formatPlannerDate(String(first.date))}` : "";
+    return `I've updated the calendar${date}.`;
+  }
+  return typeof fallbackReply === "string" && fallbackReply.trim() ? fallbackReply : "I've updated the calendar.";
+}
+
 function assistantFallbackResponse(message: unknown, context: any): { reply: string; changes: any[]; appChanges: any[]; fallback: true } {
   const text = typeof message === "string" ? message : "";
   const today = typeof context?.today === "string" ? context.today : new Date().toISOString().slice(0, 10);
@@ -4799,6 +5043,10 @@ RULES: If the user pastes a LIST, emit ONE fully-populated appChange per line �
   : `Do NOT return appChanges. Non-calendar app modifications (money, workspace, themes, settings, goals, jobs) require a server-verified Pro plan; answer in words only or mention upgrade if the user asked for that action.`}
 Never return actions for the user's Fasti subscription, billing account, plan tier, purchases, account sign-in/out/deletion, legal terms, privacy policy, support links, data reset, admin access, or anything that changes the user's legal/account relationship. For those, explain briefly that they must use the dedicated Settings/account flow.
 ${APP_EVENT_KIND_POLICY}
+Date safety rules:
+- Today in USER CONTEXT is authoritative. Resolve every relative date from that exact ISO date.
+- For weekday requests ("Saturday", "next Tuesday", "this Friday"), calculate the ISO date whose weekday actually matches the word. Never pair a weekday with an ISO date from a different weekday.
+- Before returning a calendar change, verify date + weekday one last time.
 ${FASTI_APP_MODEL_POLICY}
 ${PLANNER_SYNC_POLICY}
 Use the diagnostics and any expense records to ground claims about study load, pay, expenses, net cash, sleep, commute and busy days.
@@ -4823,7 +5071,18 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
     // decoding over the large appChange schema for an 11-item list is what made the
     // call slow and bimodal (10s..86s) and intermittently blow the timeout. The
     // model reliably returns the JSON shape described under OUTPUT FORMAT, and the
-    // client validates leniently. generateRobust retries once on a transient blip.
+    // client validates leniently. Routine chats stay quick; complex planning/app
+    // mutations get a larger quality budget so real work is not cut off at 15s.
+    const assistantTimeoutMs = assistantRequestTimeoutMs({
+      message: messageText,
+      allowEdits,
+      allowAppChanges: effectiveAllowAppChanges,
+      requestedAppMutation,
+      contextSize: Buffer.byteLength(JSON.stringify(context ?? {}), "utf8"),
+    }, {
+      fastMs: ASSISTANT_REQUEST_TIMEOUT_MS,
+      complexMs: ASSISTANT_COMPLEX_REQUEST_TIMEOUT_MS,
+    });
     const response = await generateRobust(
       {
         contents,
@@ -4834,14 +5093,20 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
         },
       },
       [MODEL],
-      { attempts: 2, timeoutMs: 40_000 },
+      { attempts: 1, timeoutMs: assistantTimeoutMs },
     );
 
     const data = safeJsonParse<{ reply: string; changes: any[]; appChanges: PlannerAppChange[] }>(
       response.text,
       { reply: "Sorry, I couldn't think that through.", changes: [], appChanges: [] },
     );
+    if (Array.isArray(data.changes)) data.changes = normalizePlannerCalendarChanges(data.changes);
     if (!allowEdits) data.changes = [];
+    if (allowEdits && messageText && Array.isArray(data.changes)) {
+      const repaired = repairCalendarChangesFromMessage(data.changes, messageText, today);
+      data.changes = repaired.changes;
+      if (repaired.repaired) data.reply = assistantRepairedCalendarReply(data.changes, data.reply);
+    }
     if (!effectiveAllowAppChanges) data.appChanges = [];
     // Drop empty/no-op appChanges the model sometimes emits as stray duplicates
     // (e.g. an "add" with an all-null payload) so the client doesn't flag a phantom

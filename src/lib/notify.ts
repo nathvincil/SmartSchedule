@@ -10,6 +10,7 @@ import { launchGreeting, launchSubtext } from "./launchGreeting";
 import { forgettability, PREDAY_REMINDER_THRESHOLD, startOfDayMinutes } from "./reminderScore";
 import { storeSettingsLabel } from "./platformStore";
 import { requestNotifications } from "./permissions";
+import { isDeviceCalendarReminderGroup } from "./reminderGroups";
 
 const native = Capacitor?.isNativePlatform?.() ?? false;
 const SYNC_NOTIFICATION_IDS_KEY = "fasti:syncNotificationIds:v1";
@@ -56,7 +57,7 @@ export function buildPlan(events: SchedEvent[], goals: Goals, prefs: NotifPrefs,
   const to = now.add(7, "day");
 
   if (prefs.eventReminders) {
-    const upcoming = expandEvents(events, now, to).filter((e) => !e.cancelled);
+    const upcoming = expandEvents(events, now, to).filter((e) => !e.cancelled && !e.deviceDeletePending);
     for (const e of upcoming) {
       const lead = reminderLead(e, prefs);
       if (lead == null) continue;
@@ -99,7 +100,7 @@ export function buildPlan(events: SchedEvent[], goals: Goals, prefs: NotifPrefs,
       const day = now.add(d, "day");
       const at = day.hour(prefs.summaryHour).minute(0).second(0);
       if (at.isBefore(now)) continue;
-      const dayEvents = expandEvents(events, day.startOf("day"), day.endOf("day")).filter((e) => !e.cancelled && e.date === day.format("YYYY-MM-DD"));
+      const dayEvents = expandEvents(events, day.startOf("day"), day.endOf("day")).filter((e) => !e.cancelled && !e.deviceDeletePending && e.date === day.format("YYYY-MM-DD"));
       if (dayEvents.length === 0) continue;
       out.push({ id: hashId(`summary:${day.format("YYYY-MM-DD")}`), title: strings(lang).summaryTitle, body: strings(lang).summaryBody(dayEvents.length), at: at.toDate() });
     }
@@ -118,7 +119,7 @@ export function buildPredayPlan(events: SchedEvent[], prefs: NotifPrefs, lang = 
   const hour = Math.max(0, Math.min(23, prefs.predayHour ?? 20));
   const now = dayjs();
   const to = now.add(7, "day");
-  const expanded = expandEvents(events, now.startOf("day"), to).filter((e) => !e.cancelled);
+  const expanded = expandEvents(events, now.startOf("day"), to).filter((e) => !e.cancelled && !e.deviceDeletePending);
 
   const byDate = new Map<string, SchedEvent[]>();
   for (const e of expanded) {
@@ -238,7 +239,7 @@ export function buildWeeklyRitualPlan(prefs: NotifPrefs, lang = "en", enabled?: 
 
 function reminderLead(e: SchedEvent, prefs: NotifPrefs): number | null {
   if (e.reminderLeadMinutes !== undefined) return e.reminderLeadMinutes;
-  const label = e.importLabel?.trim();
+  const label = isDeviceCalendarReminderGroup(e) ? "" : e.importLabel?.trim();
   if (label && prefs.importReminderOverrides && Object.prototype.hasOwnProperty.call(prefs.importReminderOverrides, label)) {
     return prefs.importReminderOverrides[label];
   }
@@ -256,7 +257,7 @@ export async function buildCommutePlan(
   if (!prefs.enabled || !prefs.eventReminders || !options.enableCommuteAlerts) return [];
   const now = dayjs();
   const to = now.add(7, "day");
-  const expanded = expandEvents(events, now.subtract(8, "hour"), to).filter((e) => !e.cancelled);
+  const expanded = expandEvents(events, now.subtract(8, "hour"), to).filter((e) => !e.cancelled && !e.deviceDeletePending);
   const upcoming = expanded
     .filter((e) => !!e.location?.trim() && dayjs(`${e.date}T${e.start}`).isAfter(now.add(5, "minute")))
     .slice(0, 18);
@@ -423,7 +424,7 @@ export async function buildWeatherPlan(
   const now = dayjs();
   const to = now.add(3, "day");
   const upcoming = expandEvents(events, now, to)
-    .filter((e) => !e.cancelled && dayjs(`${e.date}T${e.start}`).isAfter(now.add(45, "minute")))
+    .filter((e) => !e.cancelled && !e.deviceDeletePending && dayjs(`${e.date}T${e.start}`).isAfter(now.add(45, "minute")))
     .slice(0, 12);
   const out: PlannedNotification[] = [];
 

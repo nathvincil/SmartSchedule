@@ -6,6 +6,7 @@ import Paywall from "./Paywall";
 import MiniMap from "./MiniMap";
 import WeatherChip from "./WeatherChip";
 import DirectionsButton from "./DirectionsButton";
+import EventCalendarSyncRow from "./EventCalendarSyncRow";
 import type { SchedEvent } from "../lib/types";
 import { CATEGORY_META } from "../lib/theme";
 import { fmtTime, durationH, fmtMins } from "../lib/date";
@@ -245,6 +246,8 @@ export default function EventDetailSheet({
               ))}
             </div>
           )}
+
+          <EventCalendarSyncRow event={event} />
 
           <PrimaryButton onClick={() => { haptics.impact("light"); onEdit(event); }}>
             <span className="inline-flex items-center gap-2"><Pencil size={16} /> {t("detail.edit")}</span>

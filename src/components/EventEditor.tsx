@@ -16,6 +16,7 @@ import { CommuteMethodMark, RIDESHARE_METHODS, STANDARD_COMMUTE_METHODS } from "
 import { isPayEvent } from "../lib/finance";
 import { IOS_CALENDAR_COLOR_PALETTE } from "../lib/calendarColors";
 import { detachRecurringOccurrencePatch, recurringOccurrenceDonePatch, recurringSeriesDonePatch } from "../lib/recurrenceScope";
+import { trackAnalyticsEvent } from "../lib/analytics";
 
 const CATS = Object.keys(CATEGORY_META) as Category[];
 const RECUR: Recurrence[] = ["none", "daily", "weekly", "biweekly", "monthly"];
@@ -214,6 +215,36 @@ export default function EventEditor({
   );
   const onlyRecurringDoneChanged = doneChanged && !recurringScopedChanged;
 
+  const trackEventSave = (source: string) => {
+    const taskCount = (e.tasks || []).filter((task) => task.text.trim()).length;
+    const doneTaskCount = (e.tasks || []).filter((task) => task.text.trim() && task.done).length;
+    trackAnalyticsEvent({
+      name: "event_saved",
+      category: "feature",
+      feature: "calendar",
+      screen: "event_editor",
+      target: initial?.id ? "edit" : "create",
+      meta: {
+        source,
+        eventCategory: e.category,
+        allDay: !!e.allDay,
+        recurrence: e.recurrence || "none",
+        reminder: !!e.reminder || !!e.reminderLeadMinutes,
+        taskCount,
+      },
+    });
+    if (taskCount) {
+      trackAnalyticsEvent({
+        name: "event_tasks_saved",
+        category: "feature",
+        feature: "calendar",
+        screen: "event_editor",
+        target: initial?.id ? "edit" : "create",
+        meta: { source, taskCount, doneTaskCount },
+      });
+    }
+  };
+
   const toggleRecurringDoneForOccurrence = () => {
     if (!myId || !wasRecurringEvent) return false;
     const base = allEvents.find((x) => x.id === myId);
@@ -225,6 +256,7 @@ export default function EventEditor({
   const saveDirect = () => {
     haptics.success();
     const changed = !!myId && (initial!.date !== e.date || initial!.start !== e.start);
+    trackEventSave("direct");
     onSave(savePayload(e));
     if (myId && changed && myLinks.length) {
       const oldStart = dayjs(`${initial!.date}T${initial!.start || "00:00"}`);
@@ -273,6 +305,7 @@ export default function EventEditor({
     // all matching siblings, too.
     if (titleChanged && titleSiblings.length > 0) {
       updateEvent(myId, savePayload(e));
+      trackEventSave("title_prompt");
       haptics.warning();
       setTitlePrompt(true);
       return;
@@ -280,6 +313,7 @@ export default function EventEditor({
     // setting a location on an event that shares its name with others → offer to copy it across
     if (locationChanged && locationSiblings.length > 0) {
       updateEvent(myId, savePayload(e)); // persist this event without unmounting the editor first
+      trackEventSave("location_prompt");
       haptics.warning();
       setLocationPrompt(true); // …then ask about the similar events
       return;
@@ -287,6 +321,7 @@ export default function EventEditor({
     // custom color → offer to color matching events in the same group/title too.
     if (colorChanged && colorSiblings.length > 0) {
       updateEvent(myId, savePayload(e));
+      trackEventSave("color_prompt");
       haptics.warning();
       setColorPrompt(true);
       return;
@@ -319,7 +354,10 @@ export default function EventEditor({
     onClose();
   };
 
-  const addTask = () => setE((p) => ({ ...p, tasks: [...(p.tasks || []), { id: taskId(), text: "", done: false }] }));
+  const addTask = () => {
+    trackAnalyticsEvent({ name: "event_task_added", category: "feature", feature: "calendar", screen: "event_editor" });
+    setE((p) => ({ ...p, tasks: [...(p.tasks || []), { id: taskId(), text: "", done: false }] }));
+  };
   const patchTask = (id: string, patch: Partial<EventTask>) => setE((p) => ({
     ...p,
     tasks: (p.tasks || [])
@@ -330,6 +368,7 @@ export default function EventEditor({
 
   /** Apply the edit at the chosen scope: just this date, the whole series, or every meeting in the group. */
   const applyScope = (scope: "this" | "series" | "group") => {
+    trackEventSave(`scope_${scope}`);
     if (scope === "this" && wasRecurringEvent && myId) {
       if (onlyRecurringDoneChanged) {
         toggleRecurringDoneForOccurrence();

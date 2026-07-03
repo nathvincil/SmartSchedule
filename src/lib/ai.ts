@@ -3,6 +3,7 @@ import { API_BASE, fetchWithTimeout } from "./apiBase";
 import { getNativeBackgroundUpload, NATIVE_UPLOAD_PREFIX } from "./backgroundUpload";
 import { compressImageForUpload } from "./imageCompress";
 import { mergePlannerAppChangesFromText } from "./plannerAppRepair";
+import { normalizePlannerCalendarChanges, repairCalendarChangesFromMessage } from "./plannerDateGuard";
 
 const VALID_CATS = new Set<Category>(["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"]);
 
@@ -63,8 +64,9 @@ export function toEventChange(c: any): EventChange | null {
   return null;
 }
 
-function mapChanges(raw: any[]): EventChange[] {
-  return (raw || []).map(toEventChange).filter(Boolean) as EventChange[];
+function mapChanges(raw: any[], opts: { message?: string; today?: string } = {}): EventChange[] {
+  const changes = normalizePlannerCalendarChanges(raw || []).map(toEventChange).filter(Boolean) as EventChange[];
+  return repairCalendarChangesFromMessage(changes, opts.message, opts.today).changes;
 }
 
 const APP_DOMAINS = new Set<PlannerAppDomain>(["expense", "debt", "goal", "course", "courseItem", "courseSource", "workProfile", "investmentProfile", "settings"]);
@@ -570,7 +572,7 @@ export async function askAssistant(
   const contextToday = typeof (context as { today?: unknown } | null)?.today === "string" ? String((context as { today: string }).today) : undefined;
   return {
     reply: data.reply,
-    changes: mapChanges(data.changes || []),
+    changes: mapChanges(data.changes || [], { message, today: contextToday }),
     appChanges: allowAppChanges ? mergePlannerAppChangesFromText(message, mappedAppChanges, contextToday) : mappedAppChanges,
     fallback: data.fallback === true,
   };

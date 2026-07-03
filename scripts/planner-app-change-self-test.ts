@@ -61,6 +61,12 @@ Gym: $40.00 - Monthly - due in 4 weeks`;
 const parsedPayments = extractMoneyAppChangesFromText(pastedPayments, "2026-06-27");
 assert.equal(wantsPlannerAppMutation(pastedPayments), true, "pasted payment lists should be treated as app mutations");
 assert.equal(wantsPlannerAppMutation("Can I afford a week off work?"), false, "read-only money questions should not be treated as mutations");
+assert.equal(
+  wantsPlannerAppMutation("can I afford rent and bills before my next payday? analyze my budget and recommend what to change"),
+  false,
+  "read-only money strategy questions with the word change should still reach Planner",
+);
+assert.equal(wantsPlannerAppMutation("change rent to 1200"), true, "explicit app edit commands should still be treated as mutations");
 assert.equal(parsedPayments.length, 11, "the pasted subscription/payment prompt should produce one expense per line");
 assert.deepEqual(
   parsedPayments.map((change) => change.data?.title),

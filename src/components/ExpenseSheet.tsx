@@ -5,6 +5,7 @@ import { Sheet, PrimaryButton, Tap } from "./ui";
 import type { Expense, ExpenseCategory, IncomeCategory } from "../lib/types";
 import { todayISO } from "../lib/date";
 import { useT } from "../lib/useT";
+import { trackAnalyticsEvent } from "../lib/analytics";
 
 const EXPENSE_CATS: ExpenseCategory[] = ["food", "groceries", "coffee", "transport", "housing", "bills", "subscription", "shopping", "entertainment", "health", "school", "fun", "other"];
 const INCOME_CATS: IncomeCategory[] = ["wage", "tips", "bonus", "commission", "refund", "sale", "gift", "other"];
@@ -67,6 +68,14 @@ export default function ExpenseSheet({
 
   const save = () => {
     if (!canSave) return;
+    trackAnalyticsEvent({
+      name: "money_entry_saved",
+      category: "feature",
+      feature: "money",
+      screen: "money",
+      target: initial ? "edit" : "create",
+      meta: { flow, category: validCategory(category, flow), recurring },
+    });
     onSave({ title: title.trim(), amount: parsedAmount, category: validCategory(category, flow), date, recurring, flow });
     onClose();
   };
@@ -139,7 +148,7 @@ export default function ExpenseSheet({
         {/* save / delete */}
         <div className="flex gap-3 pt-1 min-w-0">
           {onDelete && initial && (
-            <Tap haptic="heavy" onClick={() => { onDelete(); onClose(); }} className="w-[52px] rounded-2xl flex items-center justify-center shrink-0" style={{ background: "rgba(255,80,80,0.14)", border: "1px solid rgba(255,80,80,0.4)" }}>
+            <Tap haptic="heavy" onClick={() => { trackAnalyticsEvent({ name: "money_entry_deleted", category: "feature", feature: "money", screen: "money", target: flow }); onDelete(); onClose(); }} className="w-[52px] rounded-2xl flex items-center justify-center shrink-0" style={{ background: "rgba(255,80,80,0.14)", border: "1px solid rgba(255,80,80,0.4)" }}>
               <Trash2 size={18} color="#ff6b6b" />
             </Tap>
           )}

@@ -17,6 +17,7 @@ import { PaydaysCard } from "../components/MoneyExtras";
 import Paywall from "../components/Paywall";
 import { haptics } from "../lib/haptics";
 import { useT } from "../lib/useT";
+import { trackAnalyticsEvent } from "../lib/analytics";
 
 export default function MoneyScreen() {
   const t = useT();
@@ -221,6 +222,7 @@ function PayImportSources() {
     if (next.has(label)) next.delete(label);
     else next.add(label);
     setInvestmentProfile({ payImportLabels: [...next] });
+    trackAnalyticsEvent({ name: "money_pay_source_toggled", category: "feature", feature: "money", screen: "money", target: next.has(label) ? "enabled" : "disabled" });
     haptics.selection();
   };
 
@@ -235,6 +237,7 @@ function PayImportSources() {
       active: true,
     };
     saveJobs([...jobs, job]);
+    trackAnalyticsEvent({ name: "money_work_profile_saved", category: "feature", feature: "money", screen: "money", target: "create", meta: { jobCount: jobs.length + 1 } });
     haptics.success();
   };
   const updateJob = (id: string, patch: Partial<WorkProfile>) => {
@@ -243,6 +246,7 @@ function PayImportSources() {
   const deleteJob = (id: string) => {
     saveJobs(jobs.filter((job) => job.id !== id));
     for (const event of events.filter((e) => e.workProfileId === id)) updateEvent(event.id, { workProfileId: undefined });
+    trackAnalyticsEvent({ name: "money_work_profile_deleted", category: "feature", feature: "money", screen: "money", meta: { jobCount: Math.max(0, jobs.length - 1) } });
     haptics.warning();
   };
   const assignSourceToJob = (label: string, jobId: string) => {
@@ -251,6 +255,7 @@ function PayImportSources() {
       return job.id === jobId && jobId ? { ...job, sourceLabels: [...labels, label] } : { ...job, sourceLabels: labels };
     });
     saveJobs(next);
+    trackAnalyticsEvent({ name: "money_work_profile_saved", category: "feature", feature: "money", screen: "money", target: "assign_source", meta: { jobCount: jobs.length } });
     haptics.selection();
   };
   const jobLabels = new Set(jobs.flatMap((job) => job.sourceLabels || []));

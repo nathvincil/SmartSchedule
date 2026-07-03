@@ -136,6 +136,15 @@ export function calendarPlatformSupported(): boolean {
   return native;
 }
 
+/** The name users actually recognize for their OS calendar, by platform. Used in CTAs like
+ *  "Sync with Apple Calendar" so the feature reads as familiar rather than abstract. */
+export function deviceCalendarName(): string {
+  const platform = Capacitor.getPlatform?.();
+  if (platform === "ios") return "Apple Calendar";
+  if (platform === "android") return "Google Calendar";
+  return "my calendar";
+}
+
 /** Request full calendar access. Returns true if granted. */
 export async function requestCalendarAccess(): Promise<boolean> {
   const wrapped = await plugin();

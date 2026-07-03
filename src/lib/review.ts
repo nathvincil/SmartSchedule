@@ -1,6 +1,8 @@
 // Store-review prompting deliberately follows the stricter common denominator:
 // ask only after repeat value, never on launch, and leave months between attempts.
 
+import { trackAnalyticsEvent } from "./analytics";
+
 const KEY = "fasti-review-v3";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MIN_INSTALL_AGE_MS = 7 * DAY_MS;
@@ -25,6 +27,17 @@ function write(state: ReviewState) {
   catch { /* storage unavailable */ }
 }
 
+function trackReview(name: string, target: string, meta: Record<string, string | number | boolean | null | undefined> = {}) {
+  trackAnalyticsEvent({
+    name,
+    category: "growth",
+    feature: "review_prompt",
+    screen: "review_prompt",
+    target,
+    meta,
+  });
+}
+
 function ensureInstall(state: ReviewState): ReviewState {
   if (!state.installAt) state.installAt = Date.now();
   state.promptHistory = (state.promptHistory || []).filter((at) => Date.now() - at < HISTORY_WINDOW_MS);
@@ -32,13 +45,19 @@ function ensureInstall(state: ReviewState): ReviewState {
   return state;
 }
 
-async function requestNativeReview(): Promise<void> {
+async function requestNativeReview(target: string, meta: Record<string, string | number | boolean | null | undefined> = {}): Promise<void> {
   try {
     const { Capacitor } = await import("@capacitor/core");
-    if (!Capacitor.isNativePlatform()) return;
+    if (!Capacitor.isNativePlatform()) {
+      trackReview("review_prompt_unavailable", target, { ...meta, reason: "not_native" });
+      return;
+    }
     const mod = await import("@capacitor-community/in-app-review");
+    trackReview("review_prompt_view", target, meta);
+    trackReview("review_prompt_requested", target, meta);
     await mod.InAppReview.requestReview();
   } catch {
+    trackReview("review_prompt_unavailable", target, { ...meta, reason: "request_failed" });
     /* unavailable or platform-throttled */
   }
 }
@@ -59,7 +78,12 @@ async function requestIfEligible(state: ReviewState): Promise<void> {
   if (!eligible(state, now)) return;
   state.promptHistory = [...(state.promptHistory || []), now];
   write(state);
-  await requestNativeReview();
+  await requestNativeReview("automatic", {
+    sessions: state.sessions || 0,
+    positiveOutcomes: state.positiveOutcomes || 0,
+    installAgeDays: state.installAt ? Math.floor((now - state.installAt) / DAY_MS) : 0,
+    promptsThisYear: state.promptHistory.length,
+  });
 }
 
 /** Manual Settings action. It does not alter automatic eligibility beyond spacing. */
@@ -67,10 +91,12 @@ export async function requestReviewNow(): Promise<void> {
   const state = ensureInstall(read());
   state.promptHistory = [...(state.promptHistory || []), Date.now()].slice(-MAX_PROMPTS_PER_YEAR);
   write(state);
+  trackReview("review_manual_request", "settings", { promptsThisYear: state.promptHistory.length });
   try {
     const { Capacitor } = await import("@capacitor/core");
     if (Capacitor.getPlatform() === "android") {
       const url = "https://play.google.com/store/apps/details?id=com.getfasti.app";
+      trackReview("review_store_open", "google_play");
       const opened = window.open(url, "_blank");
       if (!opened) window.location.href = url;
       return;
@@ -78,11 +104,12 @@ export async function requestReviewNow(): Promise<void> {
   } catch {
     /* fall through to the native prompt */
   }
-  await requestNativeReview();
+  await requestNativeReview("manual_settings", { promptsThisYear: state.promptHistory.length });
 }
 
 export function noteOnboardingCompleteForReview(): void {
   ensureInstall(read());
+  trackAnalyticsEvent({ name: "onboarding_complete", category: "growth", feature: "onboarding", screen: "onboarding" });
 }
 
 /** A successful tune-in is a genuine value moment, not a launch-time interruption. */
