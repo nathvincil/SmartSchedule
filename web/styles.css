@@ -477,6 +477,11 @@ footer { border-top: 1px solid var(--card-border); padding: 56px 0 44px; margin-
   color: var(--text-dim);
   font-size: 13px;
 }
+.beta-form .beta-note {
+  margin-top: 6px;
+  color: var(--text-mute);
+  line-height: 1.45;
+}
 .beta-form label {
   display: grid;
   gap: 7px;
@@ -517,6 +522,13 @@ footer { border-top: 1px solid var(--card-border); padding: 56px 0 44px; margin-
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
+}
+.beta-hp {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
 }
 .beta-check {
   grid-template-columns: auto 1fr !important;

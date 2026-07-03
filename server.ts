@@ -382,8 +382,10 @@ type AndroidBetaSignupRecord = {
   id: string;
   email: string;
   emailHash: string;
+  emailExactHash?: string;
   playEmail: string;
   playEmailHash: string;
+  playEmailExactHash?: string;
   name: string;
   country: string;
   device: string;
@@ -3849,15 +3851,40 @@ function androidBetaMetaCollection() {
   const fs = quotaStore();
   return fs ? fs.collection("android_beta_meta") : null;
 }
+function androidBetaIdentityCollection() {
+  const fs = quotaStore();
+  return fs ? fs.collection("android_beta_identities") : null;
+}
 function cleanBetaEmail(value: unknown): string {
   const email = normalizeEmail(value);
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : "";
 }
+function canonicalBetaEmail(value: unknown): string {
+  const email = cleanBetaEmail(value);
+  const at = email.lastIndexOf("@");
+  if (at <= 0) return email;
+  let local = email.slice(0, at);
+  let domain = email.slice(at + 1);
+  if (domain === "googlemail.com") domain = "gmail.com";
+  if (domain === "gmail.com") {
+    local = local.split("+")[0].replace(/\./g, "");
+  }
+  return local && domain ? `${local}@${domain}` : email;
+}
 function betaEmailHash(email: string): string {
-  return hashId(`android-beta:${email}`);
+  return hashId(`android-beta:${canonicalBetaEmail(email)}`);
+}
+function betaLegacyEmailHash(email: string): string {
+  return hashId(`android-beta:${cleanBetaEmail(email)}`);
+}
+function betaExactEmailHash(email: string): string {
+  return hashId(`android-beta-exact:${cleanBetaEmail(email)}`);
 }
 function betaSignupId(email: string): string {
   return `email_${betaEmailHash(email)}`;
+}
+function betaIdentityId(kind: "email" | "play", email: string): string {
+  return `${kind}_${betaEmailHash(email)}`;
 }
 function betaClaimHash(code: string): string {
   return hashId(`android-beta-claim:${code}`);
@@ -3867,8 +3894,10 @@ function betaRecordFromDoc(id: string, raw: any): AndroidBetaSignupRecord {
     id,
     email: cleanBetaEmail(raw?.email),
     emailHash: cleanPortalText(raw?.emailHash, 80),
+    emailExactHash: cleanPortalText(raw?.emailExactHash, 80) || undefined,
     playEmail: cleanBetaEmail(raw?.playEmail),
     playEmailHash: cleanPortalText(raw?.playEmailHash, 80),
+    playEmailExactHash: cleanPortalText(raw?.playEmailExactHash, 80) || undefined,
     name: cleanPortalText(raw?.name, 120),
     country: cleanPortalText(raw?.country, 80),
     device: cleanPortalText(raw?.device, 120),
@@ -3891,15 +3920,53 @@ async function findAndroidBetaSignupByEmail(email: string): Promise<AndroidBetaS
   const clean = cleanBetaEmail(email);
   if (!clean) return null;
   const hash = betaEmailHash(clean);
+  const legacyHash = betaLegacyEmailHash(clean);
+  const exactHash = betaExactEmailHash(clean);
   const directId = betaSignupId(clean);
   const col = androidBetaCollection();
   if (!col) {
-    return androidBetaMemory.get(directId) || [...androidBetaMemory.values()].find((entry) => entry.playEmailHash === hash) || null;
+    return androidBetaMemory.get(directId) ||
+      [...androidBetaMemory.values()].find((entry) =>
+        entry.emailHash === hash ||
+        entry.emailHash === legacyHash ||
+        entry.emailExactHash === exactHash ||
+        entry.playEmailHash === hash ||
+        entry.playEmailHash === legacyHash ||
+        entry.playEmailExactHash === exactHash ||
+        betaEmailHash(entry.email) === hash ||
+        betaEmailHash(entry.playEmail) === hash
+      ) ||
+      null;
+  }
+  const identityCol = androidBetaIdentityCollection();
+  const emailIdentity = identityCol ? await identityCol.doc(betaIdentityId("email", clean)).get() : null;
+  if (emailIdentity?.exists) {
+    const signupId = cleanPortalText(emailIdentity.data()?.signupId, 120);
+    if (signupId) {
+      const snap = await col.doc(signupId).get();
+      if (snap.exists) return betaRecordFromDoc(snap.id, snap.data());
+    }
+  }
+  const playIdentity = identityCol ? await identityCol.doc(betaIdentityId("play", clean)).get() : null;
+  if (playIdentity?.exists) {
+    const signupId = cleanPortalText(playIdentity.data()?.signupId, 120);
+    if (signupId) {
+      const snap = await col.doc(signupId).get();
+      if (snap.exists) return betaRecordFromDoc(snap.id, snap.data());
+    }
   }
   const direct = await col.doc(directId).get();
   if (direct.exists) return betaRecordFromDoc(direct.id, direct.data());
   const byPlay = await col.where("playEmailHash", "==", hash).limit(1).get();
-  return byPlay.empty ? null : betaRecordFromDoc(byPlay.docs[0].id, byPlay.docs[0].data());
+  if (!byPlay.empty) return betaRecordFromDoc(byPlay.docs[0].id, byPlay.docs[0].data());
+  const byLegacyPlay = await col.where("playEmailHash", "==", legacyHash).limit(1).get();
+  if (!byLegacyPlay.empty) return betaRecordFromDoc(byLegacyPlay.docs[0].id, byLegacyPlay.docs[0].data());
+  const byExactPlay = await col.where("playEmailExactHash", "==", exactHash).limit(1).get();
+  if (!byExactPlay.empty) return betaRecordFromDoc(byExactPlay.docs[0].id, byExactPlay.docs[0].data());
+  const byLegacyEmail = await col.where("emailHash", "==", legacyHash).limit(1).get();
+  if (!byLegacyEmail.empty) return betaRecordFromDoc(byLegacyEmail.docs[0].id, byLegacyEmail.docs[0].data());
+  const byExactEmail = await col.where("emailExactHash", "==", exactHash).limit(1).get();
+  return byExactEmail.empty ? null : betaRecordFromDoc(byExactEmail.docs[0].id, byExactEmail.docs[0].data());
 }
 function betaLinks() {
   return {
@@ -3911,27 +3978,52 @@ function betaLinks() {
 function betaRewardDaysForPosition(position: number): number {
   return position <= ANDROID_BETA_REWARD_LIMIT ? ANDROID_BETA_PRO_DAYS : 0;
 }
-function betaSignupResponse(record: AndroidBetaSignupRecord) {
+function betaConsentAccepted(value: unknown): boolean {
+  const clean = String(value ?? "").trim().toLowerCase();
+  return value === true || clean === "1" || clean === "true" || clean === "yes" || clean === "on";
+}
+function betaSignupResponse(record: AndroidBetaSignupRecord, alreadySignedUp = false) {
   return {
     ok: true,
     status: record.status,
+    alreadySignedUp,
+    rewardLimit: ANDROID_BETA_REWARD_LIMIT,
     proGrantDays: ANDROID_BETA_PRO_DAYS,
     links: betaLinks(),
   };
 }
+function sameBetaIdentity(storedEmail: string, incomingEmail: string): boolean {
+  return !!storedEmail && !!incomingEmail && betaEmailHash(storedEmail) === betaEmailHash(incomingEmail);
+}
 
 app.post("/api/beta/android", betaLimit, express.json(), async (req, res) => {
+  const honeypot = cleanPortalText(req.body?.companyWebsite || req.body?.website, 240);
+  if (honeypot) {
+    return res.json({
+      ok: true,
+      status: "signed_up",
+      alreadySignedUp: true,
+      rewardLimit: ANDROID_BETA_REWARD_LIMIT,
+      proGrantDays: ANDROID_BETA_PRO_DAYS,
+      links: betaLinks(),
+    });
+  }
   const email = cleanBetaEmail(req.body?.email);
   const playEmail = cleanBetaEmail(req.body?.playEmail || req.body?.googlePlayEmail || email);
   const name = cleanPortalText(req.body?.name, 120);
   if (!email || !playEmail || !name) return res.status(400).json({ ok: false, message: "Name, email, and Google Play email are required." });
+  if (!betaConsentAccepted(req.body?.consent)) return res.status(400).json({ ok: false, message: "Please agree to receive the Android beta link before signing up." });
   const now = isoNow();
   const id = betaSignupId(email);
   const recordBase = {
     email,
     emailHash: betaEmailHash(email),
+    emailExactHash: betaExactEmailHash(email),
+    emailLegacyHash: betaLegacyEmailHash(email),
     playEmail,
     playEmailHash: betaEmailHash(playEmail),
+    playEmailExactHash: betaExactEmailHash(playEmail),
+    playEmailLegacyHash: betaLegacyEmailHash(playEmail),
     name,
     country: cleanPortalText(req.body?.country, 80),
     device: cleanPortalText(req.body?.device, 120),
@@ -3943,9 +4035,23 @@ app.post("/api/beta/android", betaLimit, express.json(), async (req, res) => {
   };
   const fs = quotaStore();
   if (!fs) {
-    const existing = androidBetaMemory.get(id);
+    const existing = androidBetaMemory.get(id) ||
+      [...androidBetaMemory.values()].find((entry) =>
+        entry.emailHash === recordBase.emailHash ||
+        entry.emailHash === recordBase.emailLegacyHash ||
+        entry.playEmailHash === recordBase.playEmailHash ||
+        entry.playEmailHash === recordBase.playEmailLegacyHash ||
+        entry.emailExactHash === recordBase.emailExactHash ||
+        entry.playEmailExactHash === recordBase.playEmailExactHash ||
+        sameBetaIdentity(entry.email, email) ||
+        sameBetaIdentity(entry.playEmail, playEmail)
+      ) ||
+      null;
+    const alreadySignedUp = !!existing;
     const record: AndroidBetaSignupRecord = existing
-      ? { ...existing, ...recordBase, updatedAt: now }
+      ? sameBetaIdentity(existing.email, email)
+        ? { ...existing, ...recordBase, position: existing.position, proGrantDays: existing.proGrantDays, createdAt: existing.createdAt, updatedAt: now }
+        : existing
       : {
           id,
           ...recordBase,
@@ -3957,17 +4063,90 @@ app.post("/api/beta/android", betaLimit, express.json(), async (req, res) => {
           updatedAt: now,
         };
     androidBetaMemory.set(id, record);
-    return res.json(betaSignupResponse(record));
+    return res.json(betaSignupResponse(record, alreadySignedUp));
   }
   try {
     const col = fs.collection("android_beta_signups");
     const metaRef = fs.collection("android_beta_meta").doc("android");
-    const record = await fs.runTransaction(async (tx) => {
+    const identityCol = fs.collection("android_beta_identities");
+    const result = await fs.runTransaction(async (tx) => {
       const ref = col.doc(id);
+      const emailIdentityRef = identityCol.doc(betaIdentityId("email", email));
+      const playIdentityRef = identityCol.doc(betaIdentityId("play", playEmail));
+      const emailIdentity = await tx.get(emailIdentityRef);
+      const playIdentity = await tx.get(playIdentityRef);
       const snap = await tx.get(ref);
-      if (snap.exists) {
-        tx.set(ref, { ...recordBase, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-        return betaRecordFromDoc(ref.id, { ...snap.data(), ...recordBase, updatedAt: now });
+
+      const candidateIds = [
+        cleanPortalText(emailIdentity.exists ? emailIdentity.data()?.signupId : "", 120),
+        cleanPortalText(playIdentity.exists ? playIdentity.data()?.signupId : "", 120),
+        snap.exists ? ref.id : "",
+      ].filter(Boolean);
+      let existingRef = candidateIds.length ? col.doc(candidateIds[0]) : null;
+      let existingSnap = existingRef ? await tx.get(existingRef) : null;
+      if (!existingSnap?.exists) {
+        const byEmailHash = await tx.get(col.where("emailHash", "==", recordBase.emailHash).limit(1));
+        const byPlayHash = await tx.get(col.where("playEmailHash", "==", recordBase.playEmailHash).limit(1));
+        const byLegacyEmailHash = await tx.get(col.where("emailHash", "==", recordBase.emailLegacyHash).limit(1));
+        const byLegacyPlayHash = await tx.get(col.where("playEmailHash", "==", recordBase.playEmailLegacyHash).limit(1));
+        const byEmailExactHash = await tx.get(col.where("emailExactHash", "==", recordBase.emailExactHash).limit(1));
+        const byPlayExactHash = await tx.get(col.where("playEmailExactHash", "==", recordBase.playEmailExactHash).limit(1));
+        existingSnap = !byEmailHash.empty ? byEmailHash.docs[0]
+          : !byPlayHash.empty ? byPlayHash.docs[0]
+          : !byLegacyEmailHash.empty ? byLegacyEmailHash.docs[0]
+          : !byLegacyPlayHash.empty ? byLegacyPlayHash.docs[0]
+          : !byEmailExactHash.empty ? byEmailExactHash.docs[0]
+          : !byPlayExactHash.empty ? byPlayExactHash.docs[0]
+          : snap.exists ? snap
+          : null;
+        existingRef = existingSnap?.exists ? col.doc(existingSnap.id) : null;
+      }
+
+      if (existingSnap?.exists && existingRef) {
+        const existing = betaRecordFromDoc(existingSnap.id, existingSnap.data());
+        const sameContact = sameBetaIdentity(existing.email, email) ||
+          existing.emailHash === recordBase.emailHash ||
+          existing.emailHash === recordBase.emailLegacyHash ||
+          existing.emailExactHash === recordBase.emailExactHash;
+        if (sameContact) {
+          const playIdentityOwner = cleanPortalText(playIdentity.exists ? playIdentity.data()?.signupId : "", 120);
+          const playIdentityAvailable = !playIdentityOwner || playIdentityOwner === existingRef.id;
+          const safePatch = playIdentityAvailable
+            ? recordBase
+            : {
+                email: recordBase.email,
+                emailHash: recordBase.emailHash,
+                emailExactHash: recordBase.emailExactHash,
+                name: recordBase.name,
+                country: recordBase.country,
+                device: recordBase.device,
+                androidVersion: recordBase.androidVersion,
+                testerType: recordBase.testerType,
+                notes: recordBase.notes,
+                installHash: recordBase.installHash,
+                target: recordBase.target,
+              };
+          tx.set(existingRef, { ...safePatch, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+          tx.set(emailIdentityRef, {
+            kind: "email",
+            signupId: existingRef.id,
+            hash: recordBase.emailHash,
+            updatedAt: FieldValue.serverTimestamp(),
+          }, { merge: true });
+          if (playIdentityAvailable) {
+            tx.set(playIdentityRef, {
+              kind: "play",
+              signupId: existingRef.id,
+              hash: recordBase.playEmailHash,
+              updatedAt: FieldValue.serverTimestamp(),
+            }, { merge: true });
+          }
+          return {
+            record: betaRecordFromDoc(existingRef.id, { ...existing, ...safePatch, updatedAt: now }),
+            alreadySignedUp: true,
+          };
+        }
+        return { record: existing, alreadySignedUp: true };
       }
       const meta = await tx.get(metaRef);
       const count = Math.max(0, Number(meta.exists ? (meta.data() as any)?.count : 0) || 0);
@@ -3983,10 +4162,24 @@ app.post("/api/beta/android", betaLimit, express.json(), async (req, res) => {
         updatedAt: now,
       };
       tx.set(ref, { ...fresh, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+      tx.set(emailIdentityRef, {
+        kind: "email",
+        signupId: ref.id,
+        hash: recordBase.emailHash,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      tx.set(playIdentityRef, {
+        kind: "play",
+        signupId: ref.id,
+        hash: recordBase.playEmailHash,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
       tx.set(metaRef, { count: nextPosition, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-      return fresh;
+      return { record: fresh, alreadySignedUp: false };
     });
-    return res.json(betaSignupResponse(record));
+    return res.json(betaSignupResponse(result.record, result.alreadySignedUp));
   } catch (e: any) {
     console.error("[android-beta] signup error:", e?.message || e);
     return res.status(500).json({ ok: false, message: "Couldn't save the beta signup right now." });

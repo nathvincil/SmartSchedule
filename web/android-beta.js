@@ -33,6 +33,10 @@
     el.innerHTML = html || "";
   }
 
+  function cleanEmail(value) {
+    return String(value || "").trim().toLowerCase();
+  }
+
   function linkList(links) {
     var items = [];
     if (links && links.group) items.push('<a class="btn btn-ghost" href="' + links.group + '">Join tester group</a>');
@@ -58,6 +62,19 @@
       setResult(result, "busy", "Saving your beta signup...");
 
       var data = Object.fromEntries(new FormData(form).entries());
+      data.email = cleanEmail(data.email);
+      data.playEmail = cleanEmail(data.playEmail || data.email);
+      if (window.fastiTrack) {
+        window.fastiTrack("site_beta_signup_submit", {
+          target: "android_beta_form",
+          meta: {
+            country: data.country || "",
+            testerType: data.testerType || "",
+            hasDevice: !!data.device,
+            hasNotes: !!data.notes
+          }
+        });
+      }
       fetch(API_BASE + "/api/beta/android", {
         method: "POST",
         headers: {
@@ -72,11 +89,32 @@
         });
       }).then(function (body) {
         var links = linkList(body.links || {});
-        var message = "You're on the Android beta list. The first 50 signups get " + (Number(body.proGrantDays) || 30) + " days of Pro after signing into Fasti with this same email.";
+        var days = Number(body.proGrantDays) || 30;
+        var rewardLimit = Number(body.rewardLimit) || 50;
+        var already = !!body.alreadySignedUp;
+        var message = already
+          ? "That Google Play email is already on the Android beta list. The original entry is protected; no duplicate reward was created."
+          : "You're on the Android beta list. The first " + rewardLimit + " unique Google Play emails get " + days + " days of Pro after signing into Fasti with that same email.";
         setResult(result, "success", "<strong>" + message + "</strong>" + (links || "<br />The Play link will be emailed as soon as it is ready."));
         form.classList.add("is-complete");
+        if (window.fastiTrack) {
+          window.fastiTrack("site_beta_signup_success", {
+            target: "android_beta_form",
+            meta: {
+              rewardDays: days,
+              alreadySignedUp: already,
+              rewardLimit: rewardLimit
+            }
+          });
+        }
       }).catch(function (err) {
         setResult(result, "error", err && err.message ? err.message : "Could not save the beta signup. Please try again.");
+        if (window.fastiTrack) {
+          window.fastiTrack("site_beta_signup_error", {
+            target: "android_beta_form",
+            meta: { error: err && err.message ? err.message : "unknown" }
+          });
+        }
       }).finally(function () {
         submit.disabled = false;
         submit.removeAttribute("aria-busy");

@@ -3,15 +3,17 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Android beta signup — Fasti</title>
+<title>Fasti Android beta — AI schedule planner on Google Play</title>
 <meta name="description" content="Join the Fasti Android beta on Google Play. Test the AI schedule planner for classes, shifts, commutes and money. The first 50 signups get 30 days of Pro." />
 <meta name="robots" content="index, follow" />
-<link rel="canonical" href="https://getfasti.com/android-beta.html" />
+<link rel="canonical" href="https://getfasti.com/android-beta" />
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <link rel="stylesheet" href="/styles.css?v=20260626-beta" />
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-X9PBNZHX1J"></script>
+<script src="/google-tag.js?v=20260703" defer></script>
 </head>
-<body class="beta-page">
+<body class="beta-page" data-page="android_beta">
 <a class="skip" href="#main">Skip to content</a>
 <header>
   <div class="wrap nav">
@@ -22,9 +24,9 @@
     <nav class="nav-links" id="primary-nav" aria-label="Primary">
       <a href="/#features">Features</a>
       <a href="/#pricing">Pricing</a>
-      <a href="/creators.html">Creators</a>
-      <a href="/support.html">Support</a>
-      <a class="nav-cta" href="/android-beta.html">Android beta</a>
+      <a href="/creators">Creators</a>
+      <a href="/support">Support</a>
+      <a class="nav-cta" href="/android-beta">Android beta</a>
     </nav>
   </div>
 </header>
@@ -50,6 +52,7 @@
       <div class="beta-form-head">
         <h2>Tester details</h2>
         <p id="beta-count-hint">The first 50 Android beta signups get 30 days of Pro.</p>
+        <p class="beta-note">One Google Play email can be used once. Re-submitting updates details only; it will not create another reward.</p>
       </div>
 
       <label>
@@ -63,6 +66,10 @@
       <label>
         <span>Google Play email</span>
         <input name="playEmail" type="email" autocomplete="email" required maxlength="240" />
+      </label>
+      <label class="beta-hp" tabindex="-1" aria-hidden="true">
+        <span>Company website</span>
+        <input name="companyWebsite" autocomplete="off" tabindex="-1" />
       </label>
 
       <div class="beta-grid">
@@ -111,11 +118,13 @@
 <footer>
   <div class="wrap foot-bottom">
     <span>© <span id="yr"></span> Fasti</span>
-    <span><a href="/privacy.html">Privacy</a> · <a href="/terms.html">Terms</a> · <a href="mailto:support@getfasti.com">support@getfasti.com</a></span>
+    <span><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="mailto:support@getfasti.com">support@getfasti.com</a></span>
   </div>
 </footer>
 
-<script src="/app.js?v=20260607" defer></script>
-<script src="/android-beta.js?v=20260703-first50" defer></script>
+<script src="/analytics-config.js?v=20260703" defer></script>
+<script src="/analytics.js?v=20260703" defer></script>
+<script src="/app.js?v=20260703" defer></script>
+<script src="/android-beta.js?v=20260703-guarded" defer></script>
 </body>
 </html>
