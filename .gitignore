@@ -22,6 +22,7 @@ service-account*.json
 *.keystore
 android/keystore.properties
 dev.log
+web/portal-fixture.mock.json
 test-*.js
 find_setState_loop*.cjs
 android/app/src/main/res/xml/config 2.xml

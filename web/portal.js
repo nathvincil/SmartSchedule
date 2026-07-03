@@ -47,7 +47,32 @@ const showView = (id) => views.forEach((v) => $(v).classList.toggle("hidden", v 
 let session = null; // { email, displayName, role, isAdmin, hasAccess, profile }
 let analyticsRefreshTimer = null;
 
+// Localhost-only preview: ?mockdash=1 renders the dashboard from a local
+// fixture (scripts/portal-mock-fixture.ts) without Google sign-in. Inert in
+// production — the hostname gate never matches.
+const MOCK_DASH = ["localhost", "127.0.0.1", "::1"].includes(location.hostname)
+  && new URLSearchParams(location.search).has("mockdash");
+
+async function mockApi(path) {
+  if (path.startsWith("/api/portal/admin/analytics/ask")) {
+    return {
+      ok: true,
+      answer: "Mock preview answer: the highest-leverage move is to fix the largest activation leak first, then re-check Week-1 return and production revenue after a full cohort matures. In live mode this answer is generated from the real dashboard JSON.",
+    };
+  }
+  if (path.startsWith("/api/portal/admin/analytics")) {
+    const res = await fetch("/portal-fixture.mock.json");
+    if (!res.ok) throw new Error("Fixture missing — run: npm run portal:fixture");
+    return { dashboard: await res.json() };
+  }
+  if (path === "/api/portal/dashboard") return { dashboard: { overview: {}, payouts: {}, profile: {}, milestones: {}, revenue: { recent: [] } } };
+  if (path === "/api/portal/admin/partners") return { partners: [], summary: { total: 0, active: 0, admins: 0, pending: 0, confirmed: 0 } };
+  if (path.startsWith("/api/portal/admin/feedback")) return { entries: [], count: 0 };
+  throw new Error("Not available in mock preview");
+}
+
 async function api(path, opts = {}) {
+  if (MOCK_DASH) return mockApi(path);
   const user = auth.currentUser;
   if (!user) throw new Error("Not signed in");
   const token = await user.getIdToken();
@@ -128,9 +153,17 @@ async function renderGoogleButton() {
 
 $("signin").addEventListener("click", renderGoogleButton);
 $("signout").addEventListener("click", () => signOut(auth));
-renderGoogleButton();
+if (!MOCK_DASH) renderGoogleButton();
+
+if (MOCK_DASH) {
+  session = { email: "dev@localhost", displayName: "Dev preview", role: "admin", isAdmin: true, hasAccess: true };
+  $("who-name").textContent = "dev@localhost (mock)";
+  show("who");
+  renderDashboard();
+}
 
 onAuthStateChanged(auth, async (user) => {
+  if (MOCK_DASH) return;
   if (!user) {
     session = null;
     hide("who");
@@ -311,17 +344,299 @@ function bars(items = []) {
   }).join("") || `<div class="empty">No data yet.</div>`}</div>`;
 }
 
-function metricRows(items = []) {
+// ── decision-layer renderers ─────────────────────────────────────────────────
+// One rate formatter for the whole page: counts first, percentage only when the
+// server shipped one (it withholds rates below each sample-size gate).
+function fmtRate(rate) {
+  if (!rate) return "—";
+  const base = `${num(rate.num)}<span class="muted">/${num(rate.den)}</span>`;
+  if (rate.rate != null) return `${base} <strong>(${rate.rate}%)</strong>`;
+  return `${base} <span class="nbadge" title="Below the sample-size gate — percentage withheld on purpose">small n</span>`;
+}
+
+function deltaChip(metric, label = "vs previous window") {
+  if (!metric || metric.deltaAbs == null) {
+    return `<span class="delta flat" title="Not enough history for a fair comparison">Δ —</span>`;
+  }
+  const cls = metric.deltaAbs > 0 ? "up" : metric.deltaAbs < 0 ? "down" : "flat";
+  const arrow = metric.deltaAbs > 0 ? "▲" : metric.deltaAbs < 0 ? "▼" : "·";
+  const pct = metric.deltaPct != null ? ` (${metric.deltaPct > 0 ? "+" : ""}${metric.deltaPct}%)` : "";
+  return `<span class="delta ${cls}" title="${esc(label)} (complete days only)">${arrow} ${metric.deltaAbs > 0 ? "+" : ""}${num(metric.deltaAbs)}${pct}</span>`;
+}
+
+function verdictTile(main, label, sub = "", chip = "") {
+  return `<div class="stat kpi">
+    <div class="n">${main}</div>
+    <div class="l">${esc(label)}</div>
+    ${sub ? `<div class="kpi-sub">${sub}</div>` : ""}
+    ${chip ? `<div class="kpi-chip">${chip}</div>` : ""}
+  </div>`;
+}
+
+function alertsHtml(alerts = []) {
+  if (!alerts.length) return "";
+  return `<div class="card" style="margin-bottom:14px;padding:12px 16px">
+    ${alerts.map((alert) => `<div class="alert-row">
+      <span class="alert-dot ${esc(alert.severity)}" title="${esc(alert.code)}"></span>
+      <span>${esc(alert.text)}</span>
+    </div>`).join("")}
+  </div>`;
+}
+
+function moneyBand(revenue) {
+  if (!revenue) return "";
+  const bti = revenue.byTierInterval || {};
+  const subRow = (row) => `<div class="sub-row ${row.status === "cancelled_active" ? "sub-cancel" : ""}">
+    <span class="pill ${row.status === "cancelled_active" ? "void" : row.status === "active" ? "active" : "pending"}">${esc(row.status.replace(/_/g, " "))}</span>
+    <strong style="text-transform:capitalize">${esc(row.tier)}</strong>
+    <span class="muted">${esc(row.interval)} · ${esc(row.store)}</span>
+    <span class="muted">${row.expiresAt ? `until ${esc(new Date(row.expiresAt).toLocaleDateString())}` : "no expiry recorded"}${row.daysLeft != null ? ` (${num(row.daysLeft)}d)` : ""}</span>
+  </div>`;
+  const zero = revenue.productionActive === 0;
+  return `<div class="card" style="margin-bottom:14px">
+    <div class="row" style="justify-content:space-between;align-items:flex-start">
+      <h2 style="margin:0">Money — production truth</h2>
+      <span class="pill" title="From RevenueCat entitlements. TestFlight sandbox is never counted as revenue.">entitlements</span>
+    </div>
+    ${zero ? `<p class="muted" style="margin:10px 0 4px"><strong style="color:var(--warn)">No production subscribers yet</strong> — every purchase below is TestFlight sandbox${revenue.sandboxActive ? ` (${num(revenue.sandboxActive)} active sandbox sub${revenue.sandboxActive === 1 ? "" : "s"})` : ""}. The real starting line is CA$0.</p>` : `
+    <div class="grid cols" style="margin-top:12px">
+      ${verdictTile(`CA$${num(revenue.estMrr)}`, "Est. MRR (list price)", `${num(revenue.productionActive)} payer${revenue.productionActive === 1 ? "" : "s"} · ${num(revenue.payersPlus)} Plus / ${num(revenue.payersPro)} Pro`, revenue.sandboxActive ? `<span class="nbadge amber">+${num(revenue.sandboxActive)} sandbox — not revenue</span>` : "")}
+      ${verdictTile(num(revenue.newProduction), "New subs · window", revenue.churnedProduction ? `${num(revenue.churnedProduction)} churned` : "0 churned")}
+      ${verdictTile(`${num(bti.plusMonthly || 0)}/${num(bti.plusYearly || 0)}`, "Plus mo/yr", `Pro: ${num(bti.proMonthly || 0)}/${num(bti.proYearly || 0)}`)}
+      ${verdictTile(revenue.nextRenewal ? esc(new Date(revenue.nextRenewal.at).toLocaleDateString()) : "—", "Next renewal", revenue.nextRenewal?.amount != null ? `CA$${num(revenue.nextRenewal.amount)} · ${esc(revenue.nextRenewal.tier)}` : "")}
+    </div>`}
+    ${revenue.cancelledActive?.length ? `<div style="margin-top:12px">${revenue.cancelledActive.map(subRow).join("")}</div>` : ""}
+    ${revenue.subs?.length && !zero ? `<details style="margin-top:10px"><summary class="muted">All production subscriptions (${num(revenue.subs.length)})</summary><div style="margin-top:8px">${revenue.subs.map(subRow).join("")}</div></details>` : ""}
+    ${revenue.sandboxSubs?.length ? `<details style="margin-top:6px"><summary class="muted">Sandbox / TestFlight (${num(revenue.sandboxSubs.length)}) — not revenue</summary><div style="margin-top:8px">${revenue.sandboxSubs.map(subRow).join("")}</div></details>` : ""}
+    ${revenue.unknownExpiry ? `<div class="muted" style="font-size:12px;margin-top:8px">${num(revenue.unknownExpiry)} production row(s) have no usable expiry — excluded from MRR rather than guessed.</div>` : ""}
+    ${revenue.partnerNetRevenue ? `<div class="muted" style="font-size:12px;margin-top:6px">Partner-attributed net revenue in window: ${money(revenue.partnerNetRevenue)}.</div>` : ""}
+    <div class="muted" style="font-size:11.5px;margin-top:8px">${(revenue.notes || []).map(esc).join(" · ")}</div>
+  </div>`;
+}
+
+function funnelHtml(steps = [], { unitLabel = "users" } = {}) {
+  const max = Math.max(1, steps[0]?.num ?? steps[0]?.users ?? 0);
+  return `<div class="fun-wrap">${steps.map((step, i) => {
+    const value = step.num ?? step.users ?? 0;
+    const width = Math.max(4, Math.round((value / max) * 100));
+    const rateChip = i > 0 && step.den != null
+      ? `<div class="fun-rate">${fmtRate(step)}${step.leak ? ` <span class="leak-tag" title="Largest absolute drop in the funnel">biggest leak</span>` : ""}</div>`
+      : "";
+    return `${rateChip}<div class="fun-row">
+      <div class="fun-label">${esc(step.label)}</div>
+      <div class="fun-track"><div class="fun-fill" style="width:${width}%"></div><span class="fun-count">${num(value)} ${esc(unitLabel)}</span></div>
+    </div>`;
+  }).join("")}</div>`;
+}
+
+function activationCard(activation, verdict) {
+  if (!activation) return "";
+  const steps = (activation.steps || []).map((step) => ({ ...step }));
+  let leakKey = "";
+  let biggest = 0;
+  for (const step of steps.slice(1)) {
+    const drop = step.den - step.num;
+    if (drop > biggest) { biggest = drop; leakKey = step.key; }
+  }
+  for (const step of steps) step.leak = step.key === leakKey && biggest > 0;
+  return `<div class="card" style="margin-bottom:14px">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Activation — install → value → return</h2>
+      <span class="muted" style="font-size:12px">${activation.medianTtvMin != null ? `median time to first value: ${num(activation.medianTtvMin)} min` : "time to value: needs ≥3 activated users"}</span>
+    </div>
+    ${funnelHtml(steps)}
+    ${verdict?.w1Return ? `<div class="muted" style="font-size:12.5px;margin-top:8px">Week-1 return (all eligible new users): ${fmtRate(verdict.w1Return)}</div>` : ""}
+    ${activation.stuckUsers?.length ? `<details style="margin-top:10px"><summary class="muted">Stuck users — your interview list (${num(activation.stuckUsers.length)})</summary>
+      <div style="margin-top:8px">${activation.stuckUsers.map((user) => `<div class="sub-row">
+        <span class="pill pending">${user.kind === "import_stuck" ? "import stuck" : "no first value"}</span>
+        <strong>${esc(user.email || user.id)}</strong>
+        <span class="muted">last seen ${esc(new Date(user.lastSeen).toLocaleDateString())}</span>
+      </div>`).join("")}</div>
+    </details>` : ""}
+  </div>`;
+}
+
+function paywallCard(paywall, revenue, latestErrors = []) {
+  if (!paywall) return "";
+  const steps = (paywall.steps || []).map((step, i) => {
+    const rate = (paywall.rates || [])[i - 1];
+    return { label: step.label, num: step.users, users: step.users, den: rate?.den, rate: rate?.rate, insufficientN: rate?.insufficientN };
+  });
+  const fr = paywall.frictions || {};
+  const production = revenue ? revenue.newProduction : null;
+  return `<div class="card" style="margin-bottom:14px">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Paywall funnel</h2>
+      <span class="nbadge amber" title="paywall_purchase_success events fire in TestFlight sandbox too — production truth is the Money section">includes sandbox</span>
+    </div>
+    <div class="split" style="grid-template-columns:minmax(0,1.3fr) minmax(220px,.7fr)">
+      <div>${funnelHtml(steps)}</div>
+      <div>
+        <div class="mini-block"><div class="mini-title">Plan mix (attempts)</div>
+          ${(paywall.planMix || []).map((mix) => `<div class="row" style="justify-content:space-between;font-size:12.5px"><span style="text-transform:capitalize">${esc(mix.plan)} · ${esc(mix.interval)}</span><strong>${num(mix.users)}</strong></div>`).join("") || `<div class="empty" style="padding:6px 0">No attempts yet.</div>`}
+          ${paywall.yearlySwitchCount ? `<div class="muted" style="font-size:12px;margin-top:4px">${num(paywall.yearlySwitchCount)} monthly→yearly switch(es)</div>` : ""}
+        </div>
+        <div class="mini-block"><div class="mini-title">Friction</div>
+          <div class="row" style="justify-content:space-between;font-size:12.5px"><span>Skipped</span><strong>${fmtRate(paywall.skip)}</strong></div>
+          <div class="row" style="justify-content:space-between;font-size:12.5px"><span>User cancelled</span><strong>${num(fr.cancelledUsers || 0)}</strong></div>
+          <div class="row" style="justify-content:space-between;font-size:12.5px"><span>Restore found nothing</span><strong>${num(fr.restoreEmptyUsers || 0)}</strong></div>
+          <div class="row" style="justify-content:space-between;font-size:12.5px"><span>Hit errors</span><strong>${num(fr.errorUsers || 0)}</strong></div>
+          ${(fr.topErrorCodes || []).map((code) => `<div class="muted" style="font-size:11.5px">· ${esc(code.code)} ×${num(code.count)}</div>`).join("")}
+        </div>
+      </div>
+    </div>
+    ${production != null ? `<div class="muted" style="font-size:12px;margin-top:8px;border-top:1px solid var(--card-border);padding-top:8px">${num(paywall.successEventCount)} success event(s) in this window vs <strong>${num(production)}</strong> production purchase(s) in RevenueCat — treat the difference as TestFlight sandbox.</div>` : ""}
+    ${latestErrors.length ? `<details style="margin-top:8px"><summary class="muted">Latest paywall errors (${num(latestErrors.length)})</summary><div style="overflow:auto;margin-top:8px">${paywallErrorsTable(latestErrors)}</div></details>` : ""}
+  </div>`;
+}
+
+const FLAG_LABEL = { payer_quiet: "payer quiet", faded: "faded", never_activated: "never activated", import_stuck: "import stuck" };
+function atRiskCard(rows = [], users = []) {
+  const table = usersTable(users);
+  return `<div class="card" style="margin-bottom:14px">
+    <h2>Talk to these users</h2>
+    ${rows.length ? rows.map((row) => `<div class="sub-row">
+      <span class="flag-chip ${esc(row.flag)}">${esc(FLAG_LABEL[row.flag] || row.flag)}</span>
+      <strong>${esc(row.email || row.id)}</strong>
+      <span class="muted">${esc(row.note)}</span>
+      <span class="muted">last seen ${esc(new Date(row.lastSeen).toLocaleDateString())}${row.topFeature ? ` · ${esc(row.topFeature)}` : ""}</span>
+    </div>`).join("") : `<div class="empty">No one at risk — go find more users.</div>`}
+    <details style="margin-top:10px"><summary class="muted">All users (${num(users.length)})</summary><div style="overflow:auto;margin-top:8px">${table}</div></details>
+  </div>`;
+}
+
+function usersTable(users = []) {
+  if (!users.length) return `<div class="empty">No users tracked yet.</div>`;
   return `<table>
-    <thead><tr><th>Signal</th><th>Events</th><th>People</th></tr></thead>
-    <tbody>
-      ${items.map((item) => `<tr>
-        <td><strong>${esc(item.label)}</strong>${item.note ? `<div class="muted" style="font-size:11.5px">${esc(item.note)}</div>` : ""}</td>
-        <td>${num(item.value?.events || 0)}</td>
-        <td>${num(item.value?.users || 0)}</td>
-      </tr>`).join("") || `<tr><td colspan="3" class="empty">No data yet.</td></tr>`}
-    </tbody>
+    <thead><tr><th>User</th><th>Tier</th><th>Last seen</th><th>Sessions</th><th>Events</th><th>Top feature</th><th>Where</th><th>Platform</th></tr></thead>
+    <tbody>${users.slice(0, 20).map((user) => `<tr>
+      <td><strong>${esc(user.email || "Anonymous")}</strong><div class="muted" style="font-size:11.5px">${esc(user.anonymous ? user.id : "signed in")}</div></td>
+      <td>${user.tier && user.tier !== "free" ? `<span class="pill active">${esc(user.tier)}</span>` : `<span class="muted">free</span>`}</td>
+      <td>${user.lastSeen ? esc(new Date(user.lastSeen).toLocaleDateString()) : "—"}</td>
+      <td>${num(user.sessions)}</td>
+      <td>${num(user.events)}</td>
+      <td>${esc(user.topFeature || "—")}</td>
+      <td>${esc([user.country, user.timezone].filter(Boolean).join(" · ") || "—")}</td>
+      <td>${esc(user.platform || "—")}</td>
+    </tr>`).join("")}</tbody>
   </table>`;
+}
+
+function weeklyRetentionCell(point) {
+  if (!point?.mature) return `<span class="ret-cell ret-pending">·</span>`;
+  if (point.rate == null) return `<span class="ret-cell ret-pending" title="Cohort under 5 users — counts only">${num(point.users)} back</span>`;
+  const cls = point.rate >= 35 ? "ret-strong" : point.rate >= 15 ? "ret-mid" : "ret-low";
+  return `<span class="ret-cell ${cls}">${num(point.rate)}%</span><div class="muted" style="font-size:11px">${num(point.users)} back</div>`;
+}
+
+function engagementCard(dashboard) {
+  const weekly = dashboard.retentionWeekly || { cohorts: [] };
+  const tierUsage = dashboard.tierUsage || [];
+  const families = tierUsage[0]?.families?.map((family) => family.family) || [];
+  return `<div class="card" style="margin-bottom:14px">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Retention &amp; engagement</h2>
+      <span class="muted" style="font-size:12px">WAU ${num(dashboard.verdict?.wau?.current || 0)} ${deltaChip(dashboard.verdict?.wau, "vs prior 7 days")}</span>
+    </div>
+    ${lineChart(dashboard.series || [])}
+    <div style="overflow:auto;margin-top:12px">
+      <table class="retention-table">
+        <thead><tr><th>Week cohort</th><th>New</th><th>D1</th><th>D7</th><th>D14</th><th>D30</th></tr></thead>
+        <tbody>${(weekly.cohorts || []).map((cohort) => `<tr>
+          <td><strong>${esc(cohort.weekStart)}</strong></td>
+          <td>${num(cohort.users)}</td>
+          <td>${weeklyRetentionCell(cohort.d1)}</td>
+          <td>${weeklyRetentionCell(cohort.d7)}</td>
+          <td>${weeklyRetentionCell(cohort.d14)}</td>
+          <td>${weeklyRetentionCell(cohort.d30)}</td>
+        </tr>`).join("") || `<tr><td colspan="6" class="empty">No cohorts yet.</td></tr>`}</tbody>
+      </table>
+      <div class="muted" style="font-size:11.5px;margin-top:6px">${esc(weekly.note || "")}</div>
+    </div>
+    <div style="overflow:auto;margin-top:14px">
+      <table>
+        <thead><tr><th>Feature adoption</th>${tierUsage.map((tier) => `<th>${esc(tier.tier)} (${num(tier.total)})</th>`).join("")}</tr></thead>
+        <tbody>${families.map((family, i) => `<tr>
+          <td style="text-transform:capitalize"><strong>${esc(family)}</strong></td>
+          ${tierUsage.map((tier) => `<td>${num(tier.families[i]?.users || 0)}<span class="muted">/${num(tier.total)}</span></td>`).join("")}
+        </tr>`).join("")}</tbody>
+      </table>
+    </div>
+    <div class="muted" style="font-size:12px;margin-top:10px">
+      Imports completed: ${fmtRate(dashboard.importCompletion)} ·
+      Review prompt: ${num(dashboard.review?.requested || 0)}/${num(dashboard.review?.prompted || 0)} sent, ${num(dashboard.review?.storeOpens || 0)} store opens ·
+      Tier here = latest observed in events, not billing truth.
+    </div>
+  </div>`;
+}
+
+function acquisitionCard(dashboard) {
+  const acq = dashboard.acquisition || { rows: [] };
+  const site = dashboard.site || {};
+  return `<div class="card" style="margin-bottom:14px">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Acquisition — site → install</h2>
+      <span class="muted" style="font-size:12px">Pull-through: ${fmtRate(acq.pullThrough)}</span>
+    </div>
+    <div style="overflow:auto">
+      <table>
+        <thead><tr><th>Source</th><th>Site sessions</th><th>CTA clicks</th><th>CTA rate</th><th>Attributed installs</th></tr></thead>
+        <tbody>${(acq.rows || []).map((row) => `<tr>
+          <td><strong>${esc(row.source)}</strong></td>
+          <td>${num(row.visits)}</td>
+          <td>${num(row.ctaClicks)}</td>
+          <td>${row.ctaRate != null ? `${row.ctaRate}%` : `<span class="nbadge">small n</span>`}</td>
+          <td>${row.installs != null ? num(row.installs) : "—"}</td>
+        </tr>`).join("") || `<tr><td colspan="5" class="empty">No campaign-tagged traffic this window — everything is direct/unknown.</td></tr>`}</tbody>
+      </table>
+    </div>
+    ${acq.unattributedInstalls ? `<div class="muted" style="font-size:12px;margin-top:6px">${num(acq.unattributedInstalls)} install(s) had no utm/ref tag — shown here instead of guessed into a channel.</div>` : ""}
+    <details style="margin-top:10px"><summary class="muted">Site detail — pages, campaigns, CTAs, devices</summary>
+      <div class="mini-grid" style="margin-top:10px">
+        <div><h2>Landing pages</h2>${bars(site.pages)}</div>
+        <div><h2>Traffic sources</h2>${bars(site.sources)}</div>
+        <div><h2>Campaigns</h2>${bars(site.campaigns)}</div>
+        <div><h2>Marketing CTAs</h2>${bars(site.ctas)}</div>
+        <div><h2>Outbound</h2>${bars(site.outbound)}</div>
+        <div><h2>Devices</h2>${bars(site.devices)}</div>
+      </div>
+    </details>
+  </div>`;
+}
+
+function exploreDrawer(dashboard) {
+  const build = () => {
+    const b = dashboard.breakdowns || {};
+    return `<div class="mini-grid" style="margin-top:10px">
+      <div><h2>Most-used features</h2>${bars(b.features)}</div>
+      <div><h2>Top screens</h2>${bars(b.screens)}</div>
+      <div><h2>Top clicks</h2>${bars(b.clicks)}</div>
+      <div><h2>Countries</h2>${bars(b.countries?.length ? b.countries : b.timezones)}</div>
+      <div><h2>Platforms</h2>${bars(b.platforms)}</div>
+      <div><h2>Paths</h2>${bars(b.paths)}</div>
+    </div>
+    <div class="split" style="margin-top:12px">
+      <div><h2>Recent product events</h2><div class="event-list">${(dashboard.recent || []).slice(0, 20).map((event) => `<div class="event-row">
+        <div class="muted">${event.createdAt ? esc(new Date(event.createdAt).toLocaleString()) : ""}</div>
+        <div class="event-main"><strong>${esc(event.name || "event")} ${event.target ? `· ${esc(event.target)}` : ""}</strong>
+        <span class="muted">${esc([event.email || "anonymous", event.screen, event.feature, event.platform].filter(Boolean).join(" · "))}</span></div>
+      </div>`).join("") || `<div class="empty">No recent events.</div>`}</div></div>
+      <div><h2>Recent marketing events</h2><div class="event-list">${(dashboard.site?.recent || []).slice(0, 20).map((event) => `<div class="event-row">
+        <div class="muted">${event.createdAt ? esc(new Date(event.createdAt).toLocaleString()) : ""}</div>
+        <div class="event-main"><strong>${esc(event.name || "site_event")} ${event.target ? `· ${esc(event.target)}` : ""}</strong>
+        <span class="muted">${esc([event.path, event.country || event.timezone].filter(Boolean).join(" · "))}</span></div>
+      </div>`).join("") || `<div class="empty">No marketing events.</div>`}</div></div>
+    </div>`;
+  };
+  // Lazy: heavy DOM only builds on first expand.
+  setTimeout(() => {
+    const drawer = $("explore-drawer");
+    if (drawer) drawer.addEventListener("toggle", () => {
+      const body = $("explore-body");
+      if (drawer.open && body && !body.dataset.built) { body.dataset.built = "1"; body.innerHTML = build(); }
+    }, { once: false });
+  }, 0);
+  return `<details class="card" id="explore-drawer" style="margin-bottom:14px"><summary><h2 style="display:inline">Explore — raw breakdowns &amp; event feeds</h2></summary><div id="explore-body"></div></details>`;
 }
 
 function paywallErrorsTable(items = []) {
@@ -342,8 +657,8 @@ function paywallErrorsTable(items = []) {
 }
 
 function lineChart(series = []) {
-  const w = 760, h = 220, pad = 28;
-  const max = Math.max(1, ...series.flatMap((row) => [row.events || 0, row.users || 0, row.sessions || 0]));
+  const w = 760, h = 180, pad = 28;
+  const max = Math.max(1, ...series.flatMap((row) => [row.users || 0, row.sessions || 0]));
   const point = (row, i, key) => {
     const x = pad + (series.length <= 1 ? 0 : i * (w - pad * 2) / (series.length - 1));
     const y = h - pad - ((Number(row[key]) || 0) / max) * (h - pad * 2);
@@ -352,49 +667,16 @@ function lineChart(series = []) {
   const poly = (key) => series.map((row, i) => point(row, i, key)).join(" ");
   const start = series[0]?.date || "";
   const end = series.at(-1)?.date || "";
-  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Analytics trend chart">
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Daily active users trend">
     <line x1="${pad}" y1="${h - pad}" x2="${w - pad}" y2="${h - pad}" stroke="var(--card-border)" />
     <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${h - pad}" stroke="var(--card-border)" />
     <text class="chart-label" x="${pad}" y="${h - 6}">${esc(start)}</text>
     <text class="chart-label" x="${w - pad}" y="${h - 6}" text-anchor="end">${esc(end)}</text>
     <text class="chart-label" x="${pad}" y="16">${num(max)}</text>
-    <polyline fill="none" stroke="#7c6cff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="${poly("events")}" />
     <polyline fill="none" stroke="#18c8d8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="${poly("users")}" />
-    <polyline fill="none" stroke="#34d399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity=".78" points="${poly("sessions")}" />
+    <polyline fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity=".7" points="${poly("sessions")}" />
   </svg>
-  <div class="row muted" style="font-size:12px"><span style="color:#9b8cff">Events</span><span style="color:#18c8d8">Users</span><span style="color:#34d399">Sessions</span></div>`;
-}
-
-function retentionCell(point) {
-  if (!point?.mature || point.rate == null) return `<span class="ret-cell ret-pending">maturing</span>`;
-  const cls = point.rate >= 35 ? "ret-strong" : point.rate >= 15 ? "ret-mid" : "ret-low";
-  return `<span class="ret-cell ${cls}">${num(point.rate)}%</span><div class="muted" style="font-size:11px">${num(point.users)} users</div>`;
-}
-
-function retentionTable(retention) {
-  const cohorts = retention?.cohorts || [];
-  const summary = retention?.summary || {};
-  return `<table class="retention-table">
-    <thead><tr><th>Cohort</th><th>New users</th><th>D1</th><th>D7</th><th>D14</th><th>D30</th></tr></thead>
-    <tbody>
-      <tr>
-        <td><strong>Weighted average</strong><div class="muted" style="font-size:11.5px">Mature cohorts only</div></td>
-        <td>—</td>
-        <td>${retentionCell(summary.d1)}</td>
-        <td>${retentionCell(summary.d7)}</td>
-        <td>${retentionCell(summary.d14)}</td>
-        <td>${retentionCell(summary.d30)}</td>
-      </tr>
-      ${cohorts.map((c) => `<tr>
-        <td><strong>${esc(c.cohortDate)}</strong></td>
-        <td>${num(c.users)}</td>
-        <td>${retentionCell(c.d1)}</td>
-        <td>${retentionCell(c.d7)}</td>
-        <td>${retentionCell(c.d14)}</td>
-        <td>${retentionCell(c.d30)}</td>
-      </tr>`).join("") || `<tr><td colspan="6" class="empty">No cohorts yet.</td></tr>`}
-    </tbody>
-  </table>`;
+  <div class="row muted" style="font-size:12px"><span style="color:#18c8d8">Daily users</span><span style="color:#34d399">Sessions</span></div>`;
 }
 
 function stopAnalyticsAutoRefresh() {
@@ -405,9 +687,10 @@ function stopAnalyticsAutoRefresh() {
 
 function startAnalyticsAutoRefresh() {
   stopAnalyticsAutoRefresh();
+  // 5 min: each refresh now also reads entitlements + the revenue ledger.
   analyticsRefreshTimer = setInterval(() => {
     if (!$("tab-analytics")?.classList.contains("hidden")) loadAnalytics({ quiet: true });
-  }, 30_000);
+  }, 300_000);
 }
 
 async function loadAnalytics(opts = {}) {
@@ -416,134 +699,61 @@ async function loadAnalytics(opts = {}) {
   if (!opts.quiet) host.innerHTML = `<div class="card"><div class="spinner"></div></div>`;
   try {
     const { dashboard } = await api(`/api/portal/admin/analytics?days=${encodeURIComponent(currentDays)}`);
-    const o = dashboard.overview || {};
-    const b = dashboard.breakdowns || {};
-    const f = dashboard.funnels || {};
-    const users = dashboard.users || [];
-    const recent = dashboard.recent || [];
-    const updated = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const verdict = dashboard.verdict || {};
+    const revenue = dashboard.revenue || null;
+    const coverage = dashboard.coverage || {};
+    const updated = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const shortCoverage = coverage.days && coverage.days < dashboard.rangeDays;
     host.innerHTML = `
       <div class="toolbar">
         <div>
           <h2 style="margin:0">Product analytics</h2>
-          <div class="muted" style="font-size:13px">Qualified app usage only: native app users plus signed-in verified web access. Anonymous web-gate traffic is filtered out.</div>
+          <div class="muted" style="font-size:13px">Decisions first: money → alerts → activation → paywall → who to talk to.</div>
         </div>
         <div class="row">
-          <span class="muted" style="font-size:12.5px">Auto-refresh 30s · updated ${esc(updated)}</span>
+          <span class="muted" style="font-size:12.5px">Auto-refresh 5m · updated ${esc(updated)}</span>
           <select id="a-days" aria-label="Analytics range">
             ${[7, 14, 30, 60, 90, 180].map((d) => `<option value="${d}"${String(d) === String(dashboard.rangeDays) ? " selected" : ""}>${d} days</option>`).join("")}
           </select>
           <button id="a-refresh" class="btn ghost sm">Refresh</button>
         </div>
       </div>
+      ${coverage.truncated || shortCoverage ? `<div class="card" style="margin-bottom:14px;border-color:var(--warn);padding:10px 16px"><span class="muted" style="font-size:12.5px">⚠ Data covers ${num(coverage.days || 0)} day(s)${coverage.truncated ? " and the event cap was reached" : ""} — deltas and “new install” counts are unreliable for this range.</span></div>` : ""}
       <div class="grid cols" style="margin-bottom:14px">
-        ${stat(num(o.users), "Unique users")}
-        ${stat(num(o.sessions), "Sessions")}
-        ${stat(num(o.events), "Tracked events")}
-        ${stat(num(o.clicks), "Clicks")}
-        ${stat(num(o.activeToday), "Active users today")}
-        ${stat(num(o.active7d), "Active users 7d")}
-        ${stat(num(o.knownUsers), "Signed-in users")}
-        ${stat(num(o.avgEventsPerSession), "Events / session")}
+        ${verdictTile(
+          revenue ? `CA$${num(revenue.estMrr)}` : "—",
+          "Est. MRR (production)",
+          revenue ? `${num(revenue.productionActive)} payer${revenue.productionActive === 1 ? "" : "s"} · ${num(revenue.payersPlus)} Plus / ${num(revenue.payersPro)} Pro` : "",
+          revenue?.sandboxActive ? `<span class="nbadge amber">+${num(revenue.sandboxActive)} sandbox</span>` : "")}
+        ${verdictTile(num(verdict.newInstalls?.current || 0), "New installs", "", deltaChip(verdict.newInstalls))}
+        ${verdictTile(fmtRate(verdict.activated), "Activated ≤72h", "created something real", deltaChip(verdict.activated?.delta))}
+        ${verdictTile(fmtRate(verdict.w1Return), "Week-1 return", "of users old enough to count")}
       </div>
+      ${alertsHtml(dashboard.alerts)}
+      ${moneyBand(revenue)}
+      ${activationCard(dashboard.activation, verdict)}
+      ${paywallCard(dashboard.paywallFunnel, revenue, dashboard.funnels?.paywall?.latestErrors || [])}
+      ${atRiskCard(dashboard.atRisk || [], dashboard.users || [])}
+      ${engagementCard(dashboard)}
+      ${acquisitionCard(dashboard)}
       <div class="split" style="margin-bottom:14px">
-        <div class="card">
-          <h2>Daily trend</h2>
-          ${lineChart(dashboard.series || [])}
-        </div>
         <div class="card ai-box">
           <h2>Ask AI about strategy</h2>
-          <div class="muted" style="font-size:12.5px">Ask about growth, retention, popular features, weak spots, or what to build next.</div>
+          <div class="muted" style="font-size:12.5px">Grounded on the dashboard JSON above (sample-size caveats included).</div>
           <textarea id="a-question" placeholder="Example: What should I improve next based on usage?"></textarea>
           <div class="row">
             <button id="a-ask" class="btn sm">Ask AI</button>
-            <button class="btn ghost sm" data-aq="Which features should I double down on this week?">Feature bets</button>
+            <button class="btn ghost sm" data-aq="What single thing should I fix this week, and why?">This week's fix</button>
             <button class="btn ghost sm" data-aq="Where are users dropping off or showing weak engagement?">Drop-off</button>
           </div>
           <div id="a-answer" class="answer"></div>
         </div>
-      </div>
-      <div class="card" style="margin-bottom:14px">
-        <div class="row" style="justify-content:space-between">
-          <div>
-            <h2 style="margin:0">Retention cohorts</h2>
-            <div class="muted" style="font-size:12.5px">Users grouped by first seen date. D1/D7/D14/D30 show who returned on that exact day.</div>
-          </div>
-          <div class="row muted" style="font-size:12px"><span class="ret-cell ret-strong">strong</span><span class="ret-cell ret-mid">ok</span><span class="ret-cell ret-low">weak</span></div>
+        <div class="card">
+          <h2>Data notes</h2>
+          ${(dashboard.dataNotes || []).map((note) => `<div class="muted" style="font-size:12.5px;padding:4px 0;border-bottom:1px solid var(--card-border)">${esc(note)}</div>`).join("")}
         </div>
-        <div style="overflow:auto;margin-top:12px">${retentionTable(dashboard.retention)}</div>
       </div>
-      <div class="mini-grid" style="margin-bottom:14px">
-        <div class="card"><h2>Most-used features</h2>${bars(b.features)}</div>
-        <div class="card"><h2>Top screens</h2>${bars(b.screens)}</div>
-        <div class="card"><h2>Top clicks</h2>${bars(b.clicks)}</div>
-        <div class="card"><h2>Where unique users are</h2>${bars(b.countries?.length ? b.countries : b.timezones)}</div>
-        <div class="card"><h2>Platforms by unique users</h2>${bars(b.platforms)}</div>
-        <div class="card"><h2>Paths</h2>${bars(b.paths)}</div>
-      </div>
-      <div class="mini-grid" style="margin-bottom:14px">
-        <div class="card"><h2>Paywall funnel</h2>${metricRows([
-          { label: "Seen", value: f.paywall?.views },
-          { label: "Skipped", value: f.paywall?.skips },
-          { label: "Navigated inside", value: f.paywall?.navigations, note: "Plan, billing, terms, restore, or manage taps" },
-          { label: "CTA tapped", value: f.paywall?.ctaClicks },
-          { label: "Purchase started", value: f.paywall?.purchasesStarted },
-          { label: "Purchase succeeded", value: f.paywall?.purchasesSucceeded },
-          { label: "Purchase cancelled", value: f.paywall?.purchasesCancelled },
-          { label: "Restore found nothing", value: f.paywall?.restoreEmpty },
-          { label: "Errors", value: f.paywall?.errors },
-        ])}</div>
-        <div class="card"><h2>Review prompt</h2>${metricRows([
-          { label: "Prompt requested", value: f.reviewPrompt?.views, note: "Native Apple/Google card request" },
-          { label: "OS request sent", value: f.reviewPrompt?.requested },
-          { label: "Manual rate taps", value: f.reviewPrompt?.manualRequests },
-          { label: "Store page opens", value: f.reviewPrompt?.storeNavigations },
-        ])}</div>
-        <div class="card"><h2>Growth signals</h2>${metricRows([
-          { label: "Onboarding completed", value: f.growthSignals?.onboardingCompleted },
-          { label: "Imports started", value: f.growthSignals?.importsStarted },
-          { label: "Imports ready", value: f.growthSignals?.importsReady },
-          { label: "Events saved", value: f.growthSignals?.eventsCreated },
-          { label: "Event tasks saved", value: f.growthSignals?.eventTasksSaved },
-          { label: "Money entries saved", value: f.growthSignals?.moneyEntriesSaved },
-          { label: "Money goals saved", value: f.growthSignals?.moneyGoalsSaved },
-          { label: "Work profiles saved", value: f.growthSignals?.workProfilesSaved },
-          { label: "Workspace saved", value: f.growthSignals?.workspaceCoursesSaved },
-          { label: "Workspace items saved", value: f.growthSignals?.workspaceItemsSaved },
-          { label: "Workspace sources added", value: f.growthSignals?.workspaceSourcesAdded },
-        ])}</div>
-      </div>
-      <div class="card" style="margin-bottom:14px">
-        <h2>Latest paywall errors</h2>
-        <div class="muted" style="font-size:12.5px;margin-bottom:10px">Operational failures only. User cancellations and empty restores are counted in their own funnel rows.</div>
-        ${paywallErrorsTable(f.paywall?.latestErrors || [])}
-      </div>
-      <div class="card" style="margin-bottom:14px">
-        <h2>Users</h2>
-        ${users.length ? `<table>
-          <thead><tr><th>User</th><th>Last seen</th><th>Sessions</th><th>Events</th><th>Clicks</th><th>Top feature</th><th>Where</th><th>Platform</th></tr></thead>
-          <tbody>${users.map((u) => `<tr>
-            <td><strong>${esc(u.email || "Anonymous")}</strong><div class="muted" style="font-size:11.5px">${esc(u.anonymous ? u.id : "signed in")}</div></td>
-            <td>${u.lastSeen ? esc(new Date(u.lastSeen).toLocaleString()) : "—"}</td>
-            <td>${num(u.sessions)}</td>
-            <td>${num(u.events)}</td>
-            <td>${num(u.clicks)}</td>
-            <td>${esc(u.topFeature || "—")}</td>
-            <td>${esc([u.country, u.timezone].filter(Boolean).join(" · ") || "—")}</td>
-            <td>${esc(u.platform || "—")}</td>
-          </tr>`).join("")}</tbody>
-        </table>` : `<div class="empty">No users tracked yet. Open the app once after deploying the tracker.</div>`}
-      </div>
-      <div class="card">
-        <h2>Recent events</h2>
-        <div class="event-list">${recent.map((e) => `<div class="event-row">
-          <div class="muted">${e.createdAt ? esc(new Date(e.createdAt).toLocaleString()) : ""}</div>
-          <div class="event-main">
-            <strong>${esc(e.name || "event")} ${e.target ? `· ${esc(e.target)}` : ""}</strong>
-            <span class="muted">${esc([e.email || "anonymous", e.screen, e.feature, e.country || e.timezone, e.platform].filter(Boolean).join(" · "))}</span>
-          </div>
-        </div>`).join("") || `<div class="empty">No recent events.</div>`}</div>
-      </div>`;
+      ${exploreDrawer(dashboard)}`;
     $("a-days").addEventListener("change", loadAnalytics);
     $("a-refresh").addEventListener("click", loadAnalytics);
     $("a-ask").addEventListener("click", runAnalyticsAI);

@@ -19,6 +19,7 @@
     "planner-date:test": "tsx scripts/planner-date-guard-self-test.ts",
     "planner-preview:test": "tsx scripts/planner-preview-self-test.ts",
     "analytics:test": "tsx scripts/analytics-self-test.ts",
+    "portal:fixture": "tsx scripts/portal-mock-fixture.ts",
     "i18n:test": "tsx scripts/i18n-self-test.ts",
     "billing:test": "tsx scripts/billing-self-test.ts",
     "planner:test": "tsx scripts/planner-app-change-self-test.ts",
