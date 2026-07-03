@@ -3836,7 +3836,7 @@ function cleanReferralCode(raw: unknown): string {
   return cleanReferralCodeValue(raw, 24);
 }
 
-const ANDROID_BETA_TARGET = Math.max(1, Number(process.env.ANDROID_BETA_TARGET || 12));
+const ANDROID_BETA_REWARD_LIMIT = Math.max(1, Number(process.env.ANDROID_BETA_REWARD_LIMIT || process.env.ANDROID_BETA_TARGET || 50));
 const ANDROID_BETA_PRO_DAYS = Math.max(1, Number(process.env.ANDROID_BETA_PRO_DAYS || 30));
 const ANDROID_BETA_PLAY_LINK = cleanPortalText(process.env.ANDROID_BETA_PLAY_LINK || process.env.GOOGLE_PLAY_BETA_LINK || "", 500);
 const ANDROID_BETA_GROUP_LINK = cleanPortalText(process.env.ANDROID_BETA_GROUP_LINK || process.env.GOOGLE_PLAY_TESTERS_GROUP_LINK || "", 500);
@@ -3878,8 +3878,8 @@ function betaRecordFromDoc(id: string, raw: any): AndroidBetaSignupRecord {
     installHash: cleanPortalText(raw?.installHash, 80),
     status: raw?.status === "claimed" ? "claimed" : "signed_up",
     position: Math.max(1, Number(raw?.position) || 1),
-    target: Math.max(1, Number(raw?.target) || ANDROID_BETA_TARGET),
-    proGrantDays: Math.max(1, Number(raw?.proGrantDays) || ANDROID_BETA_PRO_DAYS),
+    target: Math.max(1, Number(raw?.target) || ANDROID_BETA_REWARD_LIMIT),
+    proGrantDays: Math.max(0, Number(raw?.proGrantDays) || 0),
     claimCodeHash: cleanPortalText(raw?.claimCodeHash, 80),
     createdAt: timestampToIso(raw?.createdAt),
     updatedAt: timestampToIso(raw?.updatedAt),
@@ -3908,6 +3908,17 @@ function betaLinks() {
     ...(ANDROID_BETA_FEEDBACK_LINK ? { feedback: ANDROID_BETA_FEEDBACK_LINK } : {}),
   };
 }
+function betaRewardDaysForPosition(position: number): number {
+  return position <= ANDROID_BETA_REWARD_LIMIT ? ANDROID_BETA_PRO_DAYS : 0;
+}
+function betaSignupResponse(record: AndroidBetaSignupRecord) {
+  return {
+    ok: true,
+    status: record.status,
+    proGrantDays: ANDROID_BETA_PRO_DAYS,
+    links: betaLinks(),
+  };
+}
 
 app.post("/api/beta/android", betaLimit, express.json(), async (req, res) => {
   const email = cleanBetaEmail(req.body?.email);
@@ -3928,8 +3939,7 @@ app.post("/api/beta/android", betaLimit, express.json(), async (req, res) => {
     testerType: cleanPortalText(req.body?.testerType, 80),
     notes: cleanPortalText(req.body?.notes, 1000),
     installHash: installHashFromRequest(req),
-    target: ANDROID_BETA_TARGET,
-    proGrantDays: ANDROID_BETA_PRO_DAYS,
+    target: ANDROID_BETA_REWARD_LIMIT,
   };
   const fs = quotaStore();
   if (!fs) {
@@ -3941,12 +3951,13 @@ app.post("/api/beta/android", betaLimit, express.json(), async (req, res) => {
           ...recordBase,
           status: "signed_up",
           position: androidBetaMemory.size + 1,
+          proGrantDays: betaRewardDaysForPosition(androidBetaMemory.size + 1),
           claimCodeHash: betaClaimHash(randomBytes(18).toString("base64url")),
           createdAt: now,
           updatedAt: now,
         };
     androidBetaMemory.set(id, record);
-    return res.json({ ok: true, position: record.position, target: record.target, proGrantDays: record.proGrantDays, status: record.status, links: betaLinks() });
+    return res.json(betaSignupResponse(record));
   }
   try {
     const col = fs.collection("android_beta_signups");
@@ -3966,6 +3977,7 @@ app.post("/api/beta/android", betaLimit, express.json(), async (req, res) => {
         ...recordBase,
         status: "signed_up",
         position: nextPosition,
+        proGrantDays: betaRewardDaysForPosition(nextPosition),
         claimCodeHash: betaClaimHash(randomBytes(18).toString("base64url")),
         createdAt: now,
         updatedAt: now,
@@ -3974,7 +3986,7 @@ app.post("/api/beta/android", betaLimit, express.json(), async (req, res) => {
       tx.set(metaRef, { count: nextPosition, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
       return fresh;
     });
-    return res.json({ ok: true, position: record.position, target: record.target, proGrantDays: record.proGrantDays, status: record.status, links: betaLinks() });
+    return res.json(betaSignupResponse(record));
   } catch (e: any) {
     console.error("[android-beta] signup error:", e?.message || e);
     return res.status(500).json({ ok: false, message: "Couldn't save the beta signup right now." });

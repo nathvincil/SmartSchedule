@@ -71,10 +71,8 @@
           return body;
         });
       }).then(function (body) {
-        var position = Number(body.position) || 1;
-        var target = Number(body.target) || 12;
         var links = linkList(body.links || {});
-        var message = "You're on the Android beta list: tester " + position + " of " + target + ". Sign into Fasti with this same email to keep progress and unlock " + (Number(body.proGrantDays) || 30) + " days of Pro.";
+        var message = "You're on the Android beta list. The first 50 signups get " + (Number(body.proGrantDays) || 30) + " days of Pro after signing into Fasti with this same email.";
         setResult(result, "success", "<strong>" + message + "</strong>" + (links || "<br />The Play link will be emailed as soon as it is ready."));
         form.classList.add("is-complete");
       }).catch(function (err) {
