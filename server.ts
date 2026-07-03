@@ -174,7 +174,12 @@ const FEEDBACK_ADMIN_KEY = process.env.FEEDBACK_ADMIN_KEY || process.env.ADMIN_V
 const ALLOW_UNAUTHENTICATED_API = process.env.ALLOW_UNAUTHENTICATED_API === "1";
 const TRUST_CLIENT_INSTALL_ID = process.env.TRUST_CLIENT_INSTALL_ID === "1";
 const SERVER_TIER_OVERRIDE_KEY = process.env.SERVER_TIER_OVERRIDE_KEY || "";
-const PUBLIC_API_PATHS = new Set(["/api/health"]);
+const PUBLIC_API_PATHS = new Set([
+  "/api/health",
+  // The marketing-site Android beta form cannot carry the app-embedded API key.
+  // Keep the reward claim endpoint protected; only the signup intake is public.
+  "/api/beta/android",
+]);
 if (!APP_KEY && !ALLOW_UNAUTHENTICATED_API) console.error("[security] APP_API_KEY not set — protected API routes will fail closed");
 if (!APP_KEY && ALLOW_UNAUTHENTICATED_API) console.warn("[security] ALLOW_UNAUTHENTICATED_API=1 — protected API routes are open for local/dev only");
 if (!FEEDBACK_ADMIN_KEY) console.warn("[feedback] FEEDBACK_ADMIN_KEY not set — admin feedback inbox disabled");
