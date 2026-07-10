@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { PrimaryButton } from "./ui";
+import { reportClientError } from "../lib/clientError";
 
 type Props = { children: ReactNode; label?: string };
 type State = { error: Error | null };
@@ -14,6 +15,12 @@ export default class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("[ErrorBoundary]", this.props.label || "app", error, info.componentStack);
+    reportClientError({
+      message: error.message || String(error),
+      stack: error.stack,
+      componentStack: info.componentStack || "",
+      label: this.props.label,
+    });
   }
 
   render() {

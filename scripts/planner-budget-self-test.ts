@@ -46,4 +46,10 @@ assert.equal(
   "small commands should not be over-classified as complex",
 );
 
+assert.equal(
+  assistantRequestTimeoutMs({ message: "make it 30 minutes earlier", allowEdits: true }, opts),
+  45_000,
+  "follow-ups need the quality budget because they require reference resolution",
+);
+
 console.log("planner budget self-test passed");

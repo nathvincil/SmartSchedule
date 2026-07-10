@@ -14,6 +14,10 @@ is already written to these identifiers — match them exactly in every dashboar
 | Pro monthly | `fasti_pro_monthly` | CA$13.99 |
 | Pro yearly | `fasti_pro_yearly` | CA$119.99 |
 
+**Intro offer:** every subscription should have a **7-day free trial**. The app already reads
+RevenueCat's introductory-offer metadata and shows `Start 7-day free trial` only when the store
+product actually reports a free intro period, so the dashboard setup is the source of truth.
+
 **Entitlements** (RevenueCat): `Plus` and `Pro` (capitalized; the app matches case-insensitively).
 **Offering:** a single **`default`** (Current) offering containing all 4 packages is enough — the
 app falls back to the current offering, so you don't need per-tier offerings.
@@ -59,8 +63,9 @@ In the RevenueCat dashboard:
      `fasti_pro_monthly` (1 month), `fasti_pro_yearly` (1 year).
    - Put Plus + Pro in the **same group** with ranked levels (Pro above Plus) so users can up/downgrade.
 4. For each: set **price** (CA$ base + auto-converted), a **localized display name + description**,
-   and a **review screenshot** (a paywall screenshot — reuse `marketing/out/`), then submit them
-   **with the app build** (subscriptions can't be reviewed alone for a first release).
+   a **7-day free introductory offer**, and a **review screenshot** (a paywall screenshot — reuse
+   `marketing/out/`), then submit them **with the app build** (subscriptions can't be reviewed alone
+   for a first release).
 5. **Sandbox testing now:** Users & Access → **Sandbox → add a test Apple ID**. On the iPhone,
    sign out of the real App Store account; the purchase sheet prompts the sandbox login.
 6. **RevenueCat:** create a **real iOS app** with your **App Store Connect Shared Secret** +
@@ -71,6 +76,8 @@ In the RevenueCat dashboard:
 
 1. Play Console → your app → **Monetize → Subscriptions** → create products with the §0 IDs.
    Each subscription gets a **base plan** (monthly auto-renew / yearly auto-renew) + price.
+   Add a **7-day free trial offer phase** to each base plan/offer that RevenueCat exposes in the
+   Current offering.
 2. **Monetization setup:** link a merchant account.
 3. **License testers:** Play Console → *Setup → License testing* → add your Google account for
    test purchases (no real charge).

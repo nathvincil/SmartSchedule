@@ -32,6 +32,76 @@ assert.deepEqual(reminder, {
   patch: { start: "14:30", reminder: true, allDay: false, end: "14:30" },
 });
 
+const richAdd = toEventChange({
+  op: "add",
+  event: {
+    title: "Exam prep",
+    category: "school",
+    date: "2026-07-06",
+    start: "18:00",
+    end: "20:00",
+    recurrence: "weekly",
+    recurrenceEnd: "2026-08-31",
+    recurrenceStepDays: 14,
+    priority: "urgent",
+    tags: ["Study", " exam ", "study"],
+    tasks: ["Read chapter 4", { text: "Practice quiz", done: true }],
+    notes: "Bring calculator",
+    reminderLeadMinutes: 30,
+  },
+});
+assert.deepEqual(richAdd, {
+  type: "add",
+  event: {
+    title: "Exam prep",
+    category: "school",
+    date: "2026-07-06",
+    start: "18:00",
+    end: "20:00",
+    allDay: false,
+    reminder: false,
+    location: "",
+    notes: "Bring calculator",
+    recurrence: "weekly",
+    reminderLeadMinutes: 30,
+    recurrenceEnd: "2026-08-31",
+    recurrenceStepDays: 14,
+    priority: "urgent",
+    tags: ["study", "exam"],
+    tasks: [
+      { id: "planner-task-0-read-chapter-4", text: "Read chapter 4", done: false },
+      { id: "planner-task-1-practice-quiz", text: "Practice quiz", done: true },
+    ],
+  },
+});
+
+const richEdit = toEventChange({
+  op: "edit",
+  id: "event-1",
+  patch: {
+    done: true,
+    cancelled: false,
+    tasks: [{ id: "pack", text: "Pack laptop" }],
+    tags: ["work", "Focus"],
+    commuteMethod: "transit",
+    payRate: "22.50",
+    actualPayReceived: 160,
+  },
+});
+assert.deepEqual(richEdit, {
+  type: "edit",
+  id: "event-1",
+  patch: {
+    tasks: [{ id: "pack", text: "Pack laptop", done: false }],
+    tags: ["work", "focus"],
+    payRate: 22.5,
+    actualPayReceived: 160,
+    done: true,
+    cancelled: false,
+    commuteMethod: "transit",
+  },
+});
+
 const linkedSummary = plannerEventSummary({
   id: "event-2",
   title: "Synced class",

@@ -1,4 +1,4 @@
-// Minimal, cookieless. No tracking, no third parties.
+// Minimal public-site UI helpers.
 document.addEventListener("DOMContentLoaded", function () {
   var yr = document.getElementById("yr");
   var menuToggle = document.querySelector(".menu-toggle");

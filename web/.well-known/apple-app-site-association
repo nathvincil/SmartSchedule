@@ -1,0 +1,17 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appIDs": ["YFRGT73H75.com.getfasti.app"],
+        "components": [
+          { "/": "/s/*", "comment": "Shared schedule invite links" },
+          { "/": "/g/*", "comment": "Group invite links" }
+        ]
+      }
+    ]
+  },
+  "webcredentials": {
+    "apps": ["YFRGT73H75.com.getfasti.app"]
+  }
+}

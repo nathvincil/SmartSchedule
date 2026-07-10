@@ -125,7 +125,7 @@ export default function CalendarSyncNudge() {
           </div>
         </div>
       </Sheet>
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="calendar_sync_nudge" />
     </>
   );
 }

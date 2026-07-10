@@ -200,7 +200,7 @@ export default function MoneyScreen() {
         onDelete={expenseEditing ? () => { deleteExpense(expenseEditing.id); haptics.warning(); } : undefined}
       />
       <GoalEditor open={goalOpen} onClose={() => { setGoalOpen(false); setGoalEditing(null); }} initial={goalEditing} />
-      <Paywall open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" />
+      <Paywall open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" source="money" />
     </div>
   );
 }

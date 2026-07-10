@@ -21,6 +21,7 @@ interface ImportMetaEnv {
   readonly VITE_WEB_BILLING?: string;
   readonly VITE_WEB_APP_REQUIRES_CLOUD_SYNC?: string;
   readonly VITE_ENABLE_APPLE_SIGN_IN?: string;
+  readonly VITE_GA_MEASUREMENT_ID?: string;
 }
 
 interface ImportMeta {

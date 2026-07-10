@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+
+process.env.PORT = "0";
+process.env.ALLOW_UNAUTHENTICATED_API = "1";
+
+const {
+  applySocialConnectInMemory,
+  applySocialConnectionActionInMemory,
+  applySocialContactOperationInMemory,
+  createSocialMemoryState,
+  listSocialConnectionsInMemory,
+  resolveSocialProfileInMemory,
+  socialInboxPendingRequestsInMemory,
+  socialPairId,
+  upsertSocialProfileInMemory,
+} = await import("../server.ts");
+
+function hexHash(n: number): string {
+  return n.toString(16).padStart(64, "0");
+}
+
+const state = createSocialMemoryState();
+
+assert.equal(socialPairId("bob", "alice"), "alice_bob", "pairId is sorted and deterministic");
+assert.equal(socialPairId("alice", "bob"), "alice_bob", "pairId is stable regardless of caller order");
+
+const longName = "A".repeat(90);
+const longPhoto = "p".repeat(260);
+const aliceProfile = upsertSocialProfileInMemory(state, "alice", {
+  displayName: longName,
+  handle: "alice_1",
+  photoRef: longPhoto,
+});
+assert.equal(aliceProfile.ok, true, "alice profile upserts");
+assert.equal(aliceProfile.profile.displayName.length, 60, "displayName is clipped");
+assert.equal(aliceProfile.profile.photoRef?.length, 200, "photoRef is clipped");
+assert.equal(aliceProfile.profile.handle, "alice_1", "handle is normalized");
+
+const bobProfile = upsertSocialProfileInMemory(state, "bob", { displayName: "Bob", handle: "bob" });
+assert.equal(bobProfile.ok, true, "bob profile upserts");
+const takenHandle = upsertSocialProfileInMemory(state, "bob", { displayName: "Bob", handle: "alice_1" });
+assert.equal(takenHandle.ok, false, "duplicate handle is rejected");
+assert.equal(takenHandle.status, 409, "duplicate handle returns conflict");
+
+const aliceRename = upsertSocialProfileInMemory(state, "alice", { displayName: "Alice", handle: "alice_2" });
+assert.equal(aliceRename.ok, true, "owner can rename handle");
+const bobClaimsReleased = upsertSocialProfileInMemory(state, "bob", { displayName: "Bob", handle: "alice_1" });
+assert.equal(bobClaimsReleased.ok, true, "old handle is released on rename");
+assert.equal(resolveSocialProfileInMemory(state, "alice_2")?.uid, "alice", "new handle resolves");
+assert.equal(resolveSocialProfileInMemory(state, "alice_1")?.uid, "bob", "released handle resolves to new owner");
+
+const invalidHandle = upsertSocialProfileInMemory(state, "carol", { displayName: "Carol", handle: "no-dash" });
+assert.equal(invalidHandle.ok, false, "invalid handle is rejected");
+upsertSocialProfileInMemory(state, "carol", { displayName: "Carol", handle: "carol" });
+
+const selfConnect = applySocialConnectInMemory(state, "alice", "alice");
+assert.equal(selfConnect.httpStatus, 400, "self-connect is rejected");
+
+const pending = applySocialConnectInMemory(state, "alice", "bob");
+assert.equal(pending.httpStatus, 200, "connect succeeds");
+assert.equal(pending.connection?.status, "pending_out", "caller sees outgoing pending request");
+assert.equal(listSocialConnectionsInMemory(state, "bob")[0]?.status, "pending_in", "recipient sees incoming pending request");
+assert.equal(socialInboxPendingRequestsInMemory(state, "bob"), 1, "pending inbox counter increments");
+
+const accepted = applySocialConnectInMemory(state, "bob", "alice");
+assert.equal(accepted.httpStatus, 200, "reverse connect succeeds");
+assert.equal(accepted.connection?.status, "accepted", "reverse pending auto-accepts");
+assert.equal(listSocialConnectionsInMemory(state, "alice")[0]?.status, "accepted", "sender sees accepted connection");
+assert.equal(socialInboxPendingRequestsInMemory(state, "bob"), 0, "auto-accept clears pending inbox counter");
+
+const block = applySocialConnectionActionInMemory(state, "bob", socialPairId("alice", "bob"), "block");
+assert.equal(block.httpStatus, 200, "block succeeds");
+assert.deepEqual(listSocialConnectionsInMemory(state, "alice"), [], "blocked_by_other is hidden from blocked user");
+assert.deepEqual(listSocialConnectionsInMemory(state, "bob"), [], "blocked connections are not in the client-facing list");
+
+const blockedConnect = applySocialConnectInMemory(state, "alice", "bob");
+assert.equal(blockedConnect.httpStatus, 200, "blocked connect returns 200 — a 403 would leak the block via status code");
+assert.equal(blockedConnect.ok, true, "blocked connect keeps success-shaped body");
+assert.equal(blockedConnect.connection?.status, "pending_out", "blocked connect body looks like pending_out");
+assert.equal(socialInboxPendingRequestsInMemory(state, "bob"), 0, "blocked connect does not create a request");
+
+const unblock = applySocialConnectionActionInMemory(state, "bob", socialPairId("alice", "bob"), "unblock");
+assert.equal(unblock.httpStatus, 200, "unblock succeeds");
+assert.deepEqual(listSocialConnectionsInMemory(state, "alice"), [], "unblock does not restore the old accepted connection");
+const afterUnblock = applySocialConnectInMemory(state, "alice", "bob");
+assert.equal(afterUnblock.connection?.status, "pending_out", "new connect after unblock starts pending");
+assert.equal(listSocialConnectionsInMemory(state, "bob")[0]?.status, "pending_in", "unblock did not auto-accept");
+
+applySocialConnectInMemory(state, "bob", "alice");
+assert.equal(listSocialConnectionsInMemory(state, "alice")[0]?.status, "accepted", "connection can be accepted again");
+const remove = applySocialConnectionActionInMemory(state, "alice", socialPairId("alice", "bob"), "remove");
+assert.equal(remove.httpStatus, 200, "remove succeeds");
+assert.deepEqual(listSocialConnectionsInMemory(state, "alice"), [], "remove deletes the connection");
+assert.deepEqual(listSocialConnectionsInMemory(state, "bob"), [], "remove deletes for both parties");
+
+const declinePending = applySocialConnectInMemory(state, "alice", "carol");
+assert.equal(declinePending.connection?.status, "pending_out", "decline fixture starts pending");
+assert.equal(socialInboxPendingRequestsInMemory(state, "carol"), 1, "decline fixture increments inbox");
+const decline = applySocialConnectionActionInMemory(state, "carol", socialPairId("alice", "carol"), "decline");
+assert.equal(decline.httpStatus, 200, "decline succeeds");
+assert.deepEqual(listSocialConnectionsInMemory(state, "alice"), [], "decline deletes pending request");
+assert.equal(socialInboxPendingRequestsInMemory(state, "carol"), 0, "decline clears inbox counter");
+
+const contactHash = hexHash(10);
+const contactResult = applySocialContactOperationInMemory(state, "alice", { registerHashes: [contactHash] });
+assert.equal(contactResult.registered, 1, "contact hash registers");
+const contactMatch = applySocialContactOperationInMemory(state, "bob", { queryHashes: [contactHash] });
+assert.equal(contactMatch.matches.length, 1, "registered contact hash matches");
+assert.equal(contactMatch.matches[0].uid, "alice", "match returns registered owner uid");
+assert.equal(contactMatch.matches[0].profile.displayName, "Alice", "match includes public profile");
+
+const manyHashes = Array.from({ length: 501 }, (_, index) => hexHash(index + 100));
+const cappedRegister = applySocialContactOperationInMemory(state, "alice", { registerHashes: manyHashes });
+assert.equal(cappedRegister.registered, 500, "register caps at 500 hashes");
+const cappedQuery = applySocialContactOperationInMemory(state, "bob", { queryHashes: manyHashes });
+assert.equal(cappedQuery.matches.length, 500, "query caps at 500 hashes");
+
+console.log("social graph self-test passed");
+process.exit(0);

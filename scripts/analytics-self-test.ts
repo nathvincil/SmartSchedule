@@ -9,6 +9,10 @@ function iso(minutesAgo: number): string {
   return new Date(Date.now() - minutesAgo * 60_000).toISOString();
 }
 
+function daysAgo(days: number, minutes = 0): string {
+  return new Date(Date.now() - days * 86_400_000 - minutes * 60_000).toISOString();
+}
+
 function event(overrides: Record<string, unknown> = {}) {
   return {
     id: `test_${Math.random().toString(36).slice(2)}`,
@@ -28,6 +32,8 @@ function event(overrides: Record<string, unknown> = {}) {
     authSource: "firebase",
     platform: "ios",
     appVersion: "1.0.0",
+    appMarketingVersion: "1.0.0",
+    appBuild: "1",
     locale: "en-US",
     country: "US",
     timezone: "America/Toronto",
@@ -233,9 +239,10 @@ assert.deepEqual(dashboard.funnels.paywall.views, { events: 1, users: 1 });
 assert.deepEqual(dashboard.funnels.paywall.skips, { events: 1, users: 1 });
 assert.deepEqual(dashboard.funnels.paywall.purchasesCancelled, { events: 1, users: 1 });
 assert.deepEqual(dashboard.funnels.paywall.restoreEmpty, { events: 1, users: 1 });
-assert.deepEqual(dashboard.funnels.paywall.errors, { events: 2, users: 1 });
+assert.deepEqual(dashboard.funnels.paywall.errors, { events: 1, users: 1 });
 assert.equal(dashboard.funnels.paywall.latestErrors.length, 2);
 assert.equal(dashboard.funnels.paywall.latestErrors.some((event) => event.errorCode === "product_unavailable"), true);
+assert.equal(dashboard.funnels.paywall.latestErrors.some((event) => event.errorCode === "manage_subscription_failed"), true);
 assert.deepEqual(dashboard.funnels.reviewPrompt.views, { events: 1, users: 1 });
 assert.deepEqual(dashboard.funnels.growthSignals.moneyEntriesSaved, { events: 1, users: 1 });
 
@@ -256,6 +263,61 @@ const moneyFamily = dashboard.tierUsage.find((row) => row.tier === "free")?.fami
 assert.equal(moneyFamily?.users, 1, "one free user saved a money entry");
 assert.equal(dashboard.users.find((user) => user.email === "web@example.com")?.tier, "pro", "user rows carry latest observed tier");
 assert.ok(dashboard.review.prompted === 1, "review prompt view counted");
+
+const unknownPurchaseCodeDashboard = buildAnalyticsDashboard([
+  event({
+    id: "unknown_purchase_error",
+    name: "paywall_purchase_error",
+    category: "growth",
+    feature: "paywall",
+    screen: "paywall",
+    target: "plus",
+    meta: { errorCode: "unknown", error: "The App Store could not find this subscription product." },
+  }),
+], 30);
+assert.equal(unknownPurchaseCodeDashboard.paywallFunnel.frictions.topErrorCodes[0]?.code, "product_unavailable", "literal unknown purchase codes should be classified from the message");
+
+const versionFiltered = buildAnalyticsDashboard([
+  event({ id: "old_build", installHash: "install_old", subjectHash: "subject_old", email: "old@example.com", emailHash: "old_hash", sessionId: "old_session", appVersion: "1.6.1 (33)", appMarketingVersion: "1.6.1", appBuild: "33" }),
+  event({ id: "new_build", installHash: "install_new", subjectHash: "subject_new", email: "new@example.com", emailHash: "new_hash", sessionId: "new_session", appVersion: "1.6.2 (37)", appMarketingVersion: "1.6.2", appBuild: "37" }),
+], 30, { minBuild: 37 });
+assert.equal(versionFiltered.versionFilter.productEventsBefore, 2);
+assert.equal(versionFiltered.versionFilter.productEventsAfter, 1);
+assert.equal(versionFiltered.overview.users, 1);
+assert.equal(versionFiltered.users[0]?.email, "new@example.com");
+
+const onboardingEvidenceEvents = [
+  event({
+    id: "onboarding_coverage_old",
+    sessionId: "onboarding_coverage_old",
+    installHash: "onboarding_coverage_old",
+    subjectHash: "onboarding_coverage_old",
+    emailHash: "onboarding_coverage_old",
+    ipHash: "onboarding_coverage_old",
+    createdAt: daysAgo(6),
+  }),
+  ...Array.from({ length: 6 }, (_, index) => {
+    const id = `onboarding_evidence_${index}`;
+    const base = {
+      sessionId: `${id}_session`,
+      installHash: `${id}_install`,
+      subjectHash: `${id}_subject`,
+      email: `${id}@example.com`,
+      emailHash: `${id}_email`,
+      ipHash: `${id}_ip`,
+      createdAt: daysAgo(1, index * 5),
+    };
+    return [
+      event({ ...base, id: `${id}_open`, name: "app_open", category: "lifecycle", feature: "app", screen: "onboarding" }),
+      ...(index < 4 ? [event({ ...base, id: `${id}_legacy_complete`, name: "onboarding_complete", category: "growth", feature: "onboarding", screen: "onboarding" })] : []),
+      event({ ...base, id: `${id}_paywall`, name: "paywall_view", category: "growth", feature: "paywall", screen: "paywall", target: "plus" }),
+    ];
+  }).flat(),
+];
+const onboardingEvidenceDashboard = buildAnalyticsDashboard(onboardingEvidenceEvents, 30);
+assert.equal(onboardingEvidenceDashboard.paywallFunnel.steps.find((step) => step.key === "viewed")?.users, 6);
+assert.equal(onboardingEvidenceDashboard.activation.steps.find((step) => step.key === "onboarded")?.num, 6, "paywall views prove users reached/passed onboarding even when legacy completion undercounted");
+assert.equal(onboardingEvidenceDashboard.funnels.growthSignals.onboardingCompleted.users, 4, "historical unsourced paywall views do not inflate explicit onboarding-complete telemetry");
 
 // ── revenue summary (entitlement truth) ──────────────────────────────────────
 const { buildRevenueSummary, buildAlerts } = await import("../server.ts");
@@ -299,6 +361,80 @@ assert.ok(alerts.some((alert) => alert.code === "event_mismatch"), "success even
 const emptyRevenue = buildRevenueSummary([], [], nowMs, new Date(nowMs - 30 * 86_400_000).toISOString());
 const quietAlerts = buildAlerts({ ...dashboard, paywallFunnel: { ...dashboard.paywallFunnel, successEventCount: 0 }, funnels: { ...dashboard.funnels, paywall: { ...dashboard.funnels.paywall, errors: { events: 0, users: 0 } } } }, emptyRevenue);
 assert.ok(quietAlerts.length >= 1, "alert strip never renders empty");
+
+const manageOnlyPaywallDashboard = buildAnalyticsDashboard([
+  ...Array.from({ length: 10 }, (_, index) => event({
+    id: `manage_only_start_${index}`,
+    name: "paywall_purchase_start",
+    category: "growth",
+    feature: "paywall",
+    screen: "paywall",
+    target: "plus",
+    createdAt: iso(index + 1),
+  })),
+  ...Array.from({ length: 3 }, (_, index) => event({
+    id: `manage_only_failure_${index}`,
+    name: "paywall_manage_failed",
+    category: "growth",
+    feature: "paywall",
+    screen: "paywall",
+    target: "manage_subscription",
+    createdAt: iso(index + 20),
+  })),
+], 30);
+assert.deepEqual(manageOnlyPaywallDashboard.funnels.paywall.errors, { events: 0, users: 0 }, "manage-subscription failures must not inflate purchase-attempt errors");
+assert.equal(manageOnlyPaywallDashboard.funnels.paywall.latestErrors.length, 3, "manage failures still stay visible in diagnostics");
+assert.equal(manageOnlyPaywallDashboard.paywallFunnel.frictions.topErrorCodes.length, 0, "manage failures must not become checkout top-error codes");
+const manageOnlyAlerts = buildAlerts(manageOnlyPaywallDashboard, emptyRevenue);
+assert.equal(manageOnlyAlerts.some((alert) => alert.code === "paywall_errors" && alert.severity === "red"), false, "manage failures alone must not fire a purchase-attempt error-rate alert");
+
+// ── sandbox vs real separation ──────────────────────────────────────────────
+const { classifyAnalyticsEnvironments } = await import("../server.ts");
+
+// One identity's rcUserHash must match the entitlement's appUserIdHash to join.
+const SANDBOX_RC = "rc_hash_sandbox";
+const PROD_RC = "rc_hash_prod";
+const segEvents = [
+  // sandbox tester, identified purely by the RevenueCat join (no client tag)
+  event({ id: "sb_join", sessionId: "sb", installHash: "sb", subjectHash: "sb_subj", email: "sb@example.com", emailHash: "sb_e", ipHash: "sb", rcUserHash: SANDBOX_RC, name: "app_open", category: "lifecycle" }),
+  event({ id: "sb_join2", sessionId: "sb", installHash: "sb", subjectHash: "sb_subj", email: "sb@example.com", emailHash: "sb_e", ipHash: "sb", rcUserHash: SANDBOX_RC, name: "event_created", category: "feature" }),
+  // real payer, identified by the RevenueCat production join
+  event({ id: "prod_join", sessionId: "pr", installHash: "pr", subjectHash: "pr_subj", email: "pr@example.com", emailHash: "pr_e", ipHash: "pr", rcUserHash: PROD_RC, name: "app_open", category: "lifecycle" }),
+  // sandbox tester identified only by the client-declared build tag (anonymous, no entitlement)
+  event({ id: "tag_only", sessionId: "tg", installHash: "tg", subjectHash: "", email: "", emailHash: "", authSource: "ip", ipHash: "tg", environment: "sandbox", name: "app_open", category: "lifecycle" }),
+  // developer debug login → sandbox by email
+  event({ id: "debug_login", sessionId: "dbg", installHash: "dbg", subjectHash: "dbg_subj", email: "essoussena+dev@example.com", emailHash: "dbg_e", ipHash: "dbg", name: "app_open", category: "lifecycle" }),
+  // an ordinary anonymous user with no signal → unknown (kept in "real")
+  event({ id: "unknown_user", sessionId: "uk", installHash: "uk", subjectHash: "", email: "", emailHash: "", authSource: "ip", ipHash: "uk", name: "app_open", category: "lifecycle" }),
+] as any[];
+const segEntitlements = [
+  { id: "e_sb", appUserIdHash: SANDBOX_RC, tier: "plus", productId: "fasti_plus_monthly", store: "app_store", environment: "SANDBOX", expiresAt: inDays(20), source: "revenuecat", lastEventType: "INITIAL_PURCHASE", updatedAt: iso(1) },
+  { id: "e_pr", appUserIdHash: PROD_RC, tier: "pro", productId: "fasti_pro_yearly", store: "app_store", environment: "PRODUCTION", expiresAt: inDays(200), source: "revenuecat", lastEventType: "INITIAL_PURCHASE", updatedAt: iso(1) },
+] as any[];
+
+// Note: DEBUG_PRO_EMAILS is env-configurable; the debug login only classifies as
+// sandbox when that email is registered. Assert the three signals that are
+// unconditional here (rc join both directions + client tag), and that segment
+// filtering routes events accordingly.
+const classifier = classifyAnalyticsEnvironments(segEvents, segEntitlements);
+assert.equal(classifier.ofKey("email:sb@example.com"), "sandbox", "rcUserHash joining a SANDBOX entitlement → sandbox");
+assert.equal(classifier.ofKey("email:pr@example.com"), "production", "rcUserHash joining a PRODUCTION entitlement → production");
+assert.equal(classifier.ofKey("install:tg"), "sandbox", "client environment=sandbox tag alone classifies sandbox");
+assert.equal(classifier.ofKey("install:uk"), "unknown", "no signal stays unknown (and is kept in the real segment)");
+
+const realDash = buildAnalyticsDashboard(segEvents, 30, { segment: "real", envOf: classifier.ofEvent, envOfKey: classifier.ofKey });
+assert.equal(realDash.segments.active, "real");
+assert.equal(realDash.segments.sandbox.users, 2, "two confirmed sandbox identities (rc join + client tag)");
+assert.equal(realDash.segments.real.users, 1, "one confirmed production payer");
+assert.ok(realDash.users.every((u) => u.environment !== "sandbox"), "real segment hides every sandbox user");
+assert.ok(!realDash.users.some((u) => u.email === "sb@example.com"), "the sandbox payer is excluded from the real segment");
+
+const sandboxDash = buildAnalyticsDashboard(segEvents, 30, { segment: "sandbox", envOf: classifier.ofEvent, envOfKey: classifier.ofKey });
+assert.ok(sandboxDash.users.length >= 1 && sandboxDash.users.every((u) => u.environment === "sandbox"), "sandbox segment shows only sandbox users");
+assert.ok(sandboxDash.users.some((u) => u.email === "sb@example.com"), "the sandbox payer appears in the sandbox segment");
+
+const allDash = buildAnalyticsDashboard(segEvents, 30, { segment: "all", envOf: classifier.ofEvent, envOfKey: classifier.ofKey });
+assert.ok(allDash.users.some((u) => u.environment === "sandbox") && allDash.users.some((u) => u.environment === "production"), "all segment keeps both");
 
 console.log("analytics self-test passed");
 process.exit(0);

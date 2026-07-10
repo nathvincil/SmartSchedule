@@ -10,5 +10,9 @@
 	<array>
 		<string>group.com.getfasti.app</string>
 	</array>
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:getfasti.com</string>
+	</array>
 </dict>
 </plist>

@@ -506,6 +506,39 @@ export async function sendTestNotification(lang = "en"): Promise<boolean> {
   }
 }
 
+/** Immediate local notification for a sharing/social event (new message, proposal,
+ *  share). Same delivery path as import-done: a native local notification when the
+ *  app is running/resuming, or the web Notification API in the browser. This is NOT
+ *  remote push — it fires when the app detects the activity, not while it's killed. */
+export async function sendSharingNotification(kind: string, title: string, body: string, dedupeKey: string): Promise<boolean> {
+  const m = await mod();
+  if (!m) {
+    try {
+      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+        new Notification(title, { body });
+        return true;
+      }
+    } catch {
+      /* noop */
+    }
+    return false;
+  }
+  try {
+    await m.LocalNotifications.schedule({
+      notifications: [{
+        id: hashId(`share:${dedupeKey}`),
+        title,
+        body,
+        schedule: { at: new Date(Date.now() + 500) },
+        extra: { kind: `sharing:${kind}` },
+      }],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function sendImportDoneNotification(label: string, ok: boolean): Promise<boolean> {
   const title = ok ? "Import ready" : "Import needs attention";
   const body = ok ? `${label} is ready to review in Fasti.` : `${label} could not be imported.`;

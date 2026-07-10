@@ -1,7 +1,7 @@
 import { ApiError, apiHeaders } from "./ai";
 import { API_BASE, fetchWithTimeout } from "./apiBase";
 
-const APP_VERSION = (import.meta as any).env?.VITE_APP_VERSION || "1.0.0";
+const APP_VERSION = (import.meta as any).env?.VITE_APP_VERSION || "1.6.1";
 
 export interface FeedbackEntry {
   id: string;

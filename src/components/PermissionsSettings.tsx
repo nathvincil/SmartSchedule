@@ -92,7 +92,7 @@ export default function PermissionsSettings() {
           </>
         )}
       </div>
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="permissions_settings" />
     </div>
   );
 }

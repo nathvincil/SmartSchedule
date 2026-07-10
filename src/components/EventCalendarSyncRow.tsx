@@ -111,7 +111,7 @@ export default function EventCalendarSyncRow({ event }: { event: SchedEvent }) {
           </Tap>
         </div>
       </Sheet>
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="event_calendar_sync" />
     </>
   );
 }

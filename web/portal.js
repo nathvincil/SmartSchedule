@@ -46,6 +46,14 @@ const showView = (id) => views.forEach((v) => $(v).classList.toggle("hidden", v 
 
 let session = null; // { email, displayName, role, isAdmin, hasAccess, profile }
 let analyticsRefreshTimer = null;
+let analyticsBuildFilter = (() => {
+  try {
+    return localStorage.getItem("fasti-analytics-build-filter") || "";
+  } catch {
+    return "";
+  }
+})();
+let aiInFlight = false; // suppress the quiet auto-refresh mid AI question so it isn't wiped
 
 // Localhost-only preview: ?mockdash=1 renders the dashboard from a local
 // fixture (scripts/portal-mock-fixture.ts) without Google sign-in. Inert in
@@ -61,7 +69,11 @@ async function mockApi(path) {
     };
   }
   if (path.startsWith("/api/portal/admin/analytics")) {
-    const res = await fetch("/portal-fixture.mock.json");
+    // One pre-built fixture per segment (npm run portal:fixture) so the preview
+    // toggle re-fetches faithful data, matching the real server's behavior.
+    const seg = new URLSearchParams(path.split("?")[1] || "").get("segment") || "real";
+    const file = seg === "sandbox" ? "/portal-fixture.sandbox.mock.json" : seg === "all" ? "/portal-fixture.all.mock.json" : "/portal-fixture.mock.json";
+    const res = await fetch(file);
     if (!res.ok) throw new Error("Fixture missing — run: npm run portal:fixture");
     return { dashboard: await res.json() };
   }
@@ -166,6 +178,7 @@ onAuthStateChanged(auth, async (user) => {
   if (MOCK_DASH) return;
   if (!user) {
     session = null;
+    stopAnalyticsAutoRefresh();
     hide("who");
     showView("view-signin");
     return;
@@ -373,6 +386,36 @@ function verdictTile(main, label, sub = "", chip = "") {
   </div>`;
 }
 
+function dashboardBuildFilterValue(dashboard, fallback = "") {
+  const filter = dashboard?.versionFilter || {};
+  if (filter.minBuild != null) return `min:${filter.minBuild}`;
+  if (filter.appVersion) return filter.appVersion;
+  return fallback || "";
+}
+
+function buildFilterOptions(dashboard, selected) {
+  const cohorts = dashboard?.versionCohorts || [];
+  const buildNumbers = [...new Set([
+    37,
+    36,
+    35,
+    33,
+    32,
+    31,
+    ...cohorts.map((cohort) => cohort.build).filter((build) => Number.isFinite(build)),
+  ])].sort((a, b) => b - a);
+  const options = [`<option value=""${!selected ? " selected" : ""}>All builds</option>`];
+  for (const build of buildNumbers) {
+    const cohort = cohorts.find((row) => row.build === build);
+    const label = cohort ? `Build ${build}+ · ${num(cohort.users)} users` : `Build ${build}+`;
+    options.push(`<option value="min:${build}"${selected === `min:${build}` ? " selected" : ""}>${esc(label)}</option>`);
+  }
+  for (const cohort of cohorts.filter((row) => row.build == null && row.label && row.label !== "unknown")) {
+    options.push(`<option value="${esc(cohort.label)}"${selected === cohort.label ? " selected" : ""}>${esc(cohort.label)} · ${num(cohort.users)} users</option>`);
+  }
+  return options.join("");
+}
+
 function alertsHtml(alerts = []) {
   if (!alerts.length) return "";
   return `<div class="card" style="margin-bottom:14px;padding:12px 16px">
@@ -445,6 +488,9 @@ function activationCard(activation, verdict) {
       <span class="muted" style="font-size:12px">${activation.medianTtvMin != null ? `median time to first value: ${num(activation.medianTtvMin)} min` : "time to value: needs ≥3 activated users"}</span>
     </div>
     ${funnelHtml(steps)}
+    ${activation.valueMix?.length ? `<div class="mini-block" style="margin-top:10px"><div class="mini-title">First value mix</div>
+      ${activation.valueMix.map((row) => `<div class="row" style="justify-content:space-between;font-size:12.5px"><span>${esc(row.label)}</span><strong>${num(row.users)}</strong></div>`).join("")}
+    </div>` : ""}
     ${verdict?.w1Return ? `<div class="muted" style="font-size:12.5px;margin-top:8px">Week-1 return (all eligible new users): ${fmtRate(verdict.w1Return)}</div>` : ""}
     ${activation.stuckUsers?.length ? `<details style="margin-top:10px"><summary class="muted">Stuck users — your interview list (${num(activation.stuckUsers.length)})</summary>
       <div style="margin-top:8px">${activation.stuckUsers.map((user) => `<div class="sub-row">
@@ -498,20 +544,29 @@ function atRiskCard(rows = [], users = []) {
     ${rows.length ? rows.map((row) => `<div class="sub-row">
       <span class="flag-chip ${esc(row.flag)}">${esc(FLAG_LABEL[row.flag] || row.flag)}</span>
       <strong>${esc(row.email || row.id)}</strong>
+      ${envBadge(row.environment)}
       <span class="muted">${esc(row.note)}</span>
       <span class="muted">last seen ${esc(new Date(row.lastSeen).toLocaleDateString())}${row.topFeature ? ` · ${esc(row.topFeature)}` : ""}</span>
     </div>`).join("") : `<div class="empty">No one at risk — go find more users.</div>`}
-    <details style="margin-top:10px"><summary class="muted">All users (${num(users.length)})</summary><div style="overflow:auto;margin-top:8px">${table}</div></details>
+    <details style="margin-top:10px"><summary class="muted">Users in this segment (${num(Math.min(users.length, 60))}${users.length > 60 ? "+" : ""} shown)</summary><div style="overflow:auto;margin-top:8px">${table}</div></details>
   </div>`;
+}
+
+const ENV_BADGE = { sandbox: { label: "sandbox", cls: "amber" }, production: { label: "real", cls: "good" } };
+function envBadge(env) {
+  const meta = ENV_BADGE[env];
+  return meta ? `<span class="nbadge ${meta.cls}" title="Classified from RevenueCat environment, build tag, or debug login">${meta.label}</span>` : "";
 }
 
 function usersTable(users = []) {
   if (!users.length) return `<div class="empty">No users tracked yet.</div>`;
+  const shown = users.slice(0, 60);
   return `<table>
-    <thead><tr><th>User</th><th>Tier</th><th>Last seen</th><th>Sessions</th><th>Events</th><th>Top feature</th><th>Where</th><th>Platform</th></tr></thead>
-    <tbody>${users.slice(0, 20).map((user) => `<tr>
+    <thead><tr><th>User</th><th>Tier</th><th>Type</th><th>Last seen</th><th>Sessions</th><th>Events</th><th>Top feature</th><th>Where</th><th>Platform</th></tr></thead>
+    <tbody>${shown.map((user) => `<tr>
       <td><strong>${esc(user.email || "Anonymous")}</strong><div class="muted" style="font-size:11.5px">${esc(user.anonymous ? user.id : "signed in")}</div></td>
       <td>${user.tier && user.tier !== "free" ? `<span class="pill active">${esc(user.tier)}</span>` : `<span class="muted">free</span>`}</td>
+      <td>${envBadge(user.environment) || `<span class="muted">unknown</span>`}</td>
       <td>${user.lastSeen ? esc(new Date(user.lastSeen).toLocaleDateString()) : "—"}</td>
       <td>${num(user.sessions)}</td>
       <td>${num(user.events)}</td>
@@ -628,14 +683,16 @@ function exploreDrawer(dashboard) {
       </div>`).join("") || `<div class="empty">No marketing events.</div>`}</div></div>
     </div>`;
   };
-  // Lazy: heavy DOM only builds on first expand.
-  setTimeout(() => {
+  // Lazy: heavy DOM only builds on first expand. queueMicrotask (not setTimeout)
+  // drains at the end of the same task that assigns host.innerHTML, so the listener
+  // always binds to its own render's drawer even if two refreshes overlap.
+  queueMicrotask(() => {
     const drawer = $("explore-drawer");
     if (drawer) drawer.addEventListener("toggle", () => {
       const body = $("explore-body");
       if (drawer.open && body && !body.dataset.built) { body.dataset.built = "1"; body.innerHTML = build(); }
     }, { once: false });
-  }, 0);
+  });
   return `<details class="card" id="explore-drawer" style="margin-bottom:14px"><summary><h2 style="display:inline">Explore — raw breakdowns &amp; event feeds</h2></summary><div id="explore-body"></div></details>`;
 }
 
@@ -689,21 +746,50 @@ function startAnalyticsAutoRefresh() {
   stopAnalyticsAutoRefresh();
   // 5 min: each refresh now also reads entitlements + the revenue ledger.
   analyticsRefreshTimer = setInterval(() => {
-    if (!$("tab-analytics")?.classList.contains("hidden")) loadAnalytics({ quiet: true });
+    // Only tick while the analytics tab is actually visible to a signed-in admin,
+    // and never mid-interaction (typing a question or awaiting an AI answer).
+    if (!session?.isAdmin) return;
+    if ($("view-dash")?.classList.contains("hidden")) return;
+    if ($("tab-analytics")?.classList.contains("hidden")) return;
+    if (aiInFlight) return;
+    const q = $("a-question");
+    if (q && document.activeElement === q && q.value.trim()) return;
+    loadAnalytics({ quiet: true });
   }, 300_000);
 }
+
+const SEGMENTS = [
+  { id: "real", label: "Real users" },
+  { id: "sandbox", label: "Sandbox / test" },
+  { id: "all", label: "All" },
+];
 
 async function loadAnalytics(opts = {}) {
   const host = $("tab-analytics");
   const currentDays = $("a-days")?.value || "30";
+  const currentSeg = $("a-seg")?.value || "real";
+  const requestedBuildFilter = $("a-build")?.value ?? analyticsBuildFilter;
   if (!opts.quiet) host.innerHTML = `<div class="card"><div class="spinner"></div></div>`;
   try {
-    const { dashboard } = await api(`/api/portal/admin/analytics?days=${encodeURIComponent(currentDays)}`);
+    const params = new URLSearchParams({ days: String(currentDays), segment: String(currentSeg) });
+    if (requestedBuildFilter.startsWith("min:")) params.set("minBuild", requestedBuildFilter.slice(4));
+    else if (requestedBuildFilter) params.set("appVersion", requestedBuildFilter);
+    const { dashboard } = await api(`/api/portal/admin/analytics?${params.toString()}`);
     const verdict = dashboard.verdict || {};
     const revenue = dashboard.revenue || null;
     const coverage = dashboard.coverage || {};
+    const seg = dashboard.segments || { active: currentSeg, real: {}, sandbox: {}, unknown: {} };
+    const activeBuildFilter = dashboardBuildFilterValue(dashboard, requestedBuildFilter);
+    analyticsBuildFilter = activeBuildFilter;
+    try {
+      if (activeBuildFilter) localStorage.setItem("fasti-analytics-build-filter", activeBuildFilter);
+      else localStorage.removeItem("fasti-analytics-build-filter");
+    } catch {
+      /* storage may be unavailable */
+    }
     const updated = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const shortCoverage = coverage.days && coverage.days < dashboard.rangeDays;
+    const hiddenSandbox = (seg.active === "real" && seg.sandbox?.users) ? seg.sandbox.users : 0;
     host.innerHTML = `
       <div class="toolbar">
         <div>
@@ -712,11 +798,21 @@ async function loadAnalytics(opts = {}) {
         </div>
         <div class="row">
           <span class="muted" style="font-size:12.5px">Auto-refresh 5m · updated ${esc(updated)}</span>
+          <select id="a-seg" aria-label="Audience segment" title="Real hides confirmed TestFlight/sandbox testers">
+            ${SEGMENTS.map((s) => `<option value="${s.id}"${s.id === seg.active ? " selected" : ""}>${s.label}</option>`).join("")}
+          </select>
           <select id="a-days" aria-label="Analytics range">
             ${[7, 14, 30, 60, 90, 180].map((d) => `<option value="${d}"${String(d) === String(dashboard.rangeDays) ? " selected" : ""}>${d} days</option>`).join("")}
           </select>
+          <select id="a-build" aria-label="Analytics build filter" title="Filter product analytics to a native app build">
+            ${buildFilterOptions(dashboard, activeBuildFilter)}
+          </select>
           <button id="a-refresh" class="btn ghost sm">Refresh</button>
         </div>
+      </div>
+      <div class="seg-bar">
+        <span class="muted">Showing <strong style="color:var(--text)">${esc(SEGMENTS.find((s) => s.id === seg.active)?.label || seg.active)}</strong> · ${num(seg.real?.users || 0)} real · ${num(seg.sandbox?.users || 0)} sandbox · ${num(seg.unknown?.users || 0)} unclassified</span>
+        ${hiddenSandbox ? `<span class="nbadge amber">${num(hiddenSandbox)} test user${hiddenSandbox === 1 ? "" : "s"} hidden</span>` : ""}
       </div>
       ${coverage.truncated || shortCoverage ? `<div class="card" style="margin-bottom:14px;border-color:var(--warn);padding:10px 16px"><span class="muted" style="font-size:12.5px">⚠ Data covers ${num(coverage.days || 0)} day(s)${coverage.truncated ? " and the event cap was reached" : ""} — deltas and “new install” counts are unreliable for this range.</span></div>` : ""}
       <div class="grid cols" style="margin-bottom:14px">
@@ -726,7 +822,7 @@ async function loadAnalytics(opts = {}) {
           revenue ? `${num(revenue.productionActive)} payer${revenue.productionActive === 1 ? "" : "s"} · ${num(revenue.payersPlus)} Plus / ${num(revenue.payersPro)} Pro` : "",
           revenue?.sandboxActive ? `<span class="nbadge amber">+${num(revenue.sandboxActive)} sandbox</span>` : "")}
         ${verdictTile(num(verdict.newInstalls?.current || 0), "New installs", "", deltaChip(verdict.newInstalls))}
-        ${verdictTile(fmtRate(verdict.activated), "Activated ≤72h", "created something real", deltaChip(verdict.activated?.delta))}
+        ${verdictTile(fmtRate(verdict.activated), "Activated ≤72h", "first useful value event", deltaChip(verdict.activated?.delta))}
         ${verdictTile(fmtRate(verdict.w1Return), "Week-1 return", "of users old enough to count")}
       </div>
       ${alertsHtml(dashboard.alerts)}
@@ -754,8 +850,10 @@ async function loadAnalytics(opts = {}) {
         </div>
       </div>
       ${exploreDrawer(dashboard)}`;
-    $("a-days").addEventListener("change", loadAnalytics);
-    $("a-refresh").addEventListener("click", loadAnalytics);
+    $("a-days").addEventListener("change", () => loadAnalytics());
+    $("a-seg").addEventListener("change", () => loadAnalytics());
+    $("a-build").addEventListener("change", () => loadAnalytics());
+    $("a-refresh").addEventListener("click", () => loadAnalytics());
     $("a-ask").addEventListener("click", runAnalyticsAI);
     host.querySelectorAll("[data-aq]").forEach((button) => button.addEventListener("click", () => {
       $("a-question").value = button.dataset.aq || "";
@@ -763,26 +861,42 @@ async function loadAnalytics(opts = {}) {
     }));
     startAnalyticsAutoRefresh();
   } catch (e) {
-    host.innerHTML = `<div class="card err">${esc(e?.message || "Could not load analytics.")}</div>`;
+    // A failed BACKGROUND refresh must not wipe the rendered dashboard — leave the
+    // existing DOM in place and let the next tick recover. Only a foreground load
+    // (initial, manual refresh, range/segment change) shows the error card.
+    if (opts.quiet) return;
+    host.innerHTML = `<div class="card err">${esc(e?.message || "Could not load analytics.")}
+      <div style="margin-top:10px"><button id="a-retry" class="btn ghost sm">Retry</button></div></div>`;
+    $("a-retry")?.addEventListener("click", () => loadAnalytics());
   }
 }
 
 async function runAnalyticsAI() {
   const question = $("a-question").value.trim();
-  const out = $("a-answer");
-  if (!question) { out.innerHTML = `<div class="err">Ask a question first.</div>`; return; }
+  if (!question) { const box = $("a-answer"); if (box) box.innerHTML = `<div class="err">Ask a question first.</div>`; return; }
   $("a-ask").disabled = true;
-  out.innerHTML = `<div class="spinner"></div>`;
+  aiInFlight = true; // block the quiet auto-refresh from wiping this exchange
+  const out = $("a-answer");
+  if (out) out.innerHTML = `<div class="spinner"></div>`;
   try {
+    const buildFilter = $("a-build")?.value || "";
+    const body = { question, days: Number($("a-days")?.value) || 30, segment: $("a-seg")?.value || "real" };
+    if (buildFilter.startsWith("min:")) body.minBuild = Number(buildFilter.slice(4)) || undefined;
+    else if (buildFilter) body.appVersion = buildFilter;
     const r = await api("/api/portal/admin/analytics/ask", {
       method: "POST",
-      body: JSON.stringify({ question, days: Number($("a-days")?.value) || 30 }),
+      body: JSON.stringify(body),
     });
-    out.innerHTML = `<pre>${esc(r.answer || "No answer returned.")}</pre>`;
+    // Re-resolve the node — a refresh mid-request would have detached the old one.
+    const box = $("a-answer");
+    if (box) box.innerHTML = `<pre>${esc(r.answer || "No answer returned.")}</pre>`;
   } catch (e) {
-    out.innerHTML = `<div class="err">${esc(e?.message || "AI request failed.")}</div>`;
+    const box = $("a-answer");
+    if (box) box.innerHTML = `<div class="err">${esc(e?.message || "AI request failed.")}</div>`;
   } finally {
-    $("a-ask").disabled = false;
+    aiInFlight = false;
+    const btn = $("a-ask");
+    if (btn) btn.disabled = false;
   }
 }
 

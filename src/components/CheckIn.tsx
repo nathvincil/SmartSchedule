@@ -296,7 +296,7 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
         )}
       </AnimatePresence>
 
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight={tier === "free" ? "plus" : "pro"} />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight={tier === "free" ? "plus" : "pro"} source="check_in" />
       <Sheet open={rescheduleOpen} onClose={() => setRescheduleOpen(false)} title="Reschedule missed events?">
         <div className="space-y-4 pb-2">
           <div className="rounded-2xl p-3.5 flex items-start gap-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>

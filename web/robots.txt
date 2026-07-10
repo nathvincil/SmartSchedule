@@ -2,3 +2,4 @@ User-agent: *
 Allow: /
 
 Sitemap: https://getfasti.com/sitemap.xml
+Host: https://getfasti.com

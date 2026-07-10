@@ -6,9 +6,9 @@ import {
   Activity, AlertTriangle, Moon, BookOpen, DollarSign, Car, CloudRain, CheckCircle2, ClipboardCheck, RefreshCw, Plus, Lock,
   MapPinned, Send, Trash2, MessageCircle, Scale, Target, Backpack,
   TrendingUp, CalendarDays, Wallet, ChevronLeft, ChevronRight,
-  X, BellRing, ArrowLeftRight, Sun, Bell, Check,
+  X, BellRing, ArrowLeftRight, Sun, Bell, Check, CalendarClock, Repeat,
 } from "lucide-react";
-import { useStore } from "../lib/store";
+import { useStore, selectVisibleEvents } from "../lib/store";
 import { computeWeek } from "../lib/diagnostics";
 import { diagnoseWeek, getRecommendations, askAssistant, compactPlannerEventContext, isQuotaError, plannerSyncContext } from "../lib/ai";
 import { suggestStops, type StopSuggestion } from "../lib/stops";
@@ -16,6 +16,8 @@ import type { Diagnosis, DiagnosisInsight, SchedEvent, Recommendation, Expense, 
 import { CATEGORY_META, categoryMeta } from "../lib/theme";
 import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, overlapMinutes, isTimedEvent } from "../lib/date";
 import { compareEventTimes } from "../lib/eventSanitize";
+import { isSharedEvent } from "../lib/shareSync";
+import { shareOwnerAccent } from "../lib/shareScope";
 import { TIERS } from "../lib/tiers";
 import { MotionStack, PrimaryButton, Sheet, Stat, Tap, Spinner, spring } from "../components/ui";
 import TimeRing from "../components/TimeRing";
@@ -44,6 +46,7 @@ import { MoneyHealthCard, PaydaysCard, DebtsCard } from "../components/MoneyExtr
 import { buildFirstWeekLoop, computeWeekHealth, streakInfo, type FirstWeekAction, type FirstWeekLoop } from "../lib/retention";
 import { notifPermission } from "../lib/notify";
 import { buildWeeklyReviewDiagnosis, semanticScheduleSignature } from "../lib/weeklyReview";
+import { detachedRecurringOccurrenceDraft, detachRecurringOccurrencePatch } from "../lib/recurrenceScope";
 
 const ICON: Record<DiagnosisInsight["icon"], typeof AlertTriangle> = {
   alert: AlertTriangle, sleep: Moon, study: BookOpen, pay: DollarSign,
@@ -55,6 +58,16 @@ const REC_ICON: Record<Recommendation["icon"], typeof BookOpen> = {
 const SEV_COLOR = { high: "#ff6b6b", medium: "#ffb454", low: "#18e0c8" };
 const TIP_KEYS = ["tips.1", "tips.2", "tips.3", "tips.4", "tips.5", "tips.6"];
 const AI_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+function homeEventColor(event: SchedEvent): string {
+  if (isSharedEvent(event)) return shareOwnerAccent(event.shareOwnerUid).border;
+  return event.color || categoryMeta(event.category).color;
+}
+
+function sharedOwnerInitials(event: SchedEvent): string {
+  if (!isSharedEvent(event)) return "";
+  return (event.shareOwnerName || event.shareOwnerHandle || "S").trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "S";
+}
 
 function hashText(value: string): string {
   let hash = 2166136261;
@@ -109,7 +122,7 @@ const TODAY_CARD_TOUR_ANCHOR: Record<string, string> = {
 
 export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, openCheckin }: { onNavigate?: (t: any) => void; insights?: boolean; openDay?: { date: string; n: number } | null; openWeeklyReview?: number; openCheckin?: number }) {
   const t = useT();
-  const events = useStore((s) => s.events);
+  const events = useStore(selectVisibleEvents);
   const expenses = useStore((s) => s.expenses);
   const goals = useStore((s) => s.goals);
   const areas = useStore((s) => s.areas);
@@ -691,7 +704,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
         onSave={(patch) => { if (editingEvent) updateEvent(editingEvent.id, patch); setEditingEvent(null); }}
         onDelete={editingEvent ? () => { deleteEvent(editingEvent.id); setEditingEvent(null); } : undefined}
       />
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="home" />
     </div>
   );
 }
@@ -1086,7 +1099,7 @@ function MoneyView({
   const addExpense = useStore((s) => s.addExpense);
   const updateExpense = useStore((s) => s.updateExpense);
   const deleteExpense = useStore((s) => s.deleteExpense);
-  const events = useStore((s) => s.events);
+  const events = useStore(selectVisibleEvents);
   const wage = useStore((s) => s.goals.wage);
   const profile = useStore((s) => s.investmentProfile);
   const debts = useStore((s) => s.debts);
@@ -1240,7 +1253,7 @@ type RollItem =
 
 function RollingCard({ onAdd }: { onAdd: (e: Omit<SchedEvent, "id">) => void }) {
   const t = useT();
-  const events = useStore((s) => s.events);
+  const events = useStore(selectVisibleEvents);
   const goals = useStore((s) => s.goals);
   const investmentProfile = useStore((s) => s.investmentProfile);
   const language = useStore((s) => s.language);
@@ -1415,7 +1428,7 @@ function CommentsSection() {
   const freshUsage = useStore((s) => s.freshUsage);
   const syncStoreEntitlement = useStore((s) => s.syncStoreEntitlement);
   const tier = useStore((s) => s.tier);
-  const events = useStore((s) => s.events);
+  const events = useStore(selectVisibleEvents);
   const goals = useStore((s) => s.goals);
   const investmentProfile = useStore((s) => s.investmentProfile);
   const language = useStore((s) => s.language);
@@ -1522,7 +1535,7 @@ function CommentsSection() {
           </AnimatePresence>
         </div>
       )}
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight={tier === "free" ? "plus" : "pro"} />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight={tier === "free" ? "plus" : "pro"} source="coach" />
     </div>
   );
 }
@@ -1568,7 +1581,8 @@ function DiagnosisCard({ diag, loading }: { diag: Diagnosis | null; loading: boo
 function NextEventCard({ ev, onEdit }: { ev: SchedEvent; onEdit?: (e: SchedEvent) => void }) {
   const t = useT();
   const m = categoryMeta(ev.category);
-  const eventColor = ev.color || m.color;
+  const eventColor = homeEventColor(ev);
+  const shared = isSharedEvent(ev);
   const when = dayjs(`${ev.date}T${ev.start}`);
   const dayLabel = when.isSame(dayjs(), "day") ? t("home.today") : when.format("ddd");
   return (
@@ -1593,10 +1607,14 @@ function NextEventCard({ ev, onEdit }: { ev: SchedEvent; onEdit?: (e: SchedEvent
       }}
     >
       <div className="flex items-start justify-between gap-2 mb-2">
-        <div className="text-xs uppercase tracking-wide font-semibold" style={{ color: eventColor }}>{t("home.upNext")} · {dayLabel} · {fmtTime(ev.start)}</div>
+        <div className="text-xs uppercase tracking-wide font-semibold flex items-center gap-1.5 min-w-0" style={{ color: eventColor }}>
+          {shared && <span className="shrink-0 px-1.5 py-0.5 rounded-md text-[9px] font-black text-white" style={{ background: eventColor }}>{sharedOwnerInitials(ev)}</span>}
+          <span className="truncate">{t("home.upNext")} · {dayLabel} · {fmtTime(ev.start)}</span>
+        </div>
         {onEdit && <ChevronRight size={16} className="shrink-0 opacity-80" style={{ color: eventColor }} />}
       </div>
       <div className="text-xl font-bold" style={{ textDecoration: ev.done ? "line-through" : "none" }}>{ev.title}</div>
+      {shared && <div className="text-[12px] mt-1 font-semibold" style={{ color: "var(--text-dim)" }}>{t("home.sharedBy", { name: ev.shareOwnerName })}</div>}
       {ev.location && <div className="text-[13px] mt-1" style={{ color: "var(--text-dim)" }} onClick={(e) => e.stopPropagation()}><LocationLink location={ev.location} /></div>}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <div className="text-[13px]" style={{ color: "var(--text-dim)" }}>{fmtTime(ev.start)} – {fmtTime(ev.end)} · {Math.round(durationH(ev) * 10) / 10}h</div>
@@ -1803,17 +1821,20 @@ function AllDayReminderBar({ items, onOpen }: { items: SchedEvent[]; onOpen: (e:
       </div>
       <div className="flex gap-2 overflow-x-auto no-scrollbar -mx-1 px-1" style={{ touchAction: "pan-x" }}>
         {list.map((e) => {
-          const color = e.color || categoryMeta(e.category).color;
+          const color = homeEventColor(e);
           const done = !!e.done;
+          const shared = isSharedEvent(e);
           return (
             <Tap
               key={`${e.id}-${e.date}`}
               haptic="light"
               onClick={() => onOpen(e)}
-              className="shrink-0 max-w-[170px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl"
-              style={{ background: "var(--fill)", border: "1px solid var(--card-border)", opacity: done ? 0.6 : 1 }}
+              className="shrink-0 max-w-[190px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl"
+              style={{ background: "var(--fill)", border: shared ? `1px solid color-mix(in srgb, ${color} 45%, var(--card-border))` : "1px solid var(--card-border)", opacity: done ? 0.6 : 1 }}
             >
-              {effective === "reminders"
+              {shared
+                ? <span className="w-4 h-4 rounded-md flex items-center justify-center shrink-0 text-[8px] font-black text-white" style={{ background: color }}>{sharedOwnerInitials(e)}</span>
+                : effective === "reminders"
                 ? <span className="w-3.5 h-3.5 rounded-full flex items-center justify-center shrink-0" style={{ background: done ? "var(--grad)" : "transparent", border: done ? "none" : `1.5px solid ${color}` }}>{done && <Check size={9} color="#fff" strokeWidth={3} />}</span>
                 : <span className="w-1.5 self-stretch rounded-full shrink-0" style={{ background: color }} />}
               <span className="text-[12.5px] font-semibold truncate" style={{ textDecoration: done ? "line-through" : "none" }}>{e.title}</span>
@@ -1873,7 +1894,8 @@ function TodayList({ events, onEdit, onInsert, onFix }: { events: SchedEvent[]; 
   const rows: React.ReactNode[] = [];
   events.forEach((e, i) => {
     const m = categoryMeta(e.category);
-    const eventColor = e.color || m.color;
+    const eventColor = homeEventColor(e);
+    const shared = isSharedEvent(e);
     const prev = events[i - 1];
     const prevOv = prev ? overlapMinutes(prev.start, prev.end, e.start, e.end) : 0; // overlap with card above
     const overlapping = prevOv > 0;
@@ -1892,12 +1914,13 @@ function TodayList({ events, onEdit, onInsert, onFix }: { events: SchedEvent[]; 
           className="w-full text-left glass rounded-2xl p-3.5 flex items-center gap-3"
           style={{ opacity: e.cancelled ? 0.5 : e.done ? 0.72 : 1, ...(overlapping ? { background: "var(--fill-2)", boxShadow: "0 10px 28px -12px rgba(0,0,0,0.7)", borderLeft: "3px solid #ffb454" } : {}) }}>
           <div className="w-1 self-stretch rounded-full" style={{ background: eventColor }} />
-          <span className="text-base self-start mt-0.5">{m.emoji}</span>
+          <span className="text-base self-start mt-0.5">{shared ? <span className="inline-flex w-5 h-5 rounded-md items-center justify-center text-[9px] font-black text-white" style={{ background: eventColor }}>{sharedOwnerInitials(e)}</span> : m.emoji}</span>
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-1.5">
               {priorityMark(e) && <span className="text-[13px] shrink-0">{priorityMark(e)}</span>}
               <span className="font-medium truncate text-[14px]" style={{ textDecoration: e.cancelled || e.done ? "line-through" : "none" }}>{e.title}</span>
             </div>
+            {shared && <div className="text-[11px] font-semibold mt-0.5 truncate" style={{ color: "var(--text-dim)" }}>{t("home.sharedBy", { name: e.shareOwnerName })}</div>}
             <EventMetaLine event={e} dayEvents={events} />
           </div>
           <WeatherChip dateISO={e.date} time={e.start} location={e.location} eventTitle={e.title} variant="mini" interactive={false} />
@@ -1959,8 +1982,10 @@ function WeekBars({ metrics, onPick }: { metrics: ReturnType<typeof computeWeek>
 
 function DayDetailSheet({ date, onClose, onEditEvent }: { date: string | null; onClose: () => void; onEditEvent: (e: SchedEvent) => void }) {
   const t = useT();
-  const events = useStore((s) => s.events);
+  const events = useStore(selectVisibleEvents);
+  const addEvent = useStore((s) => s.addEvent);
   const updateEvent = useStore((s) => s.updateEvent);
+  const [cancelScopeEvent, setCancelScopeEvent] = useState<SchedEvent | null>(null);
   const dayEvents = useMemo(() => {
     if (!date) return [] as SchedEvent[];
     return expandEvents(events, dayjs(date).startOf("day"), dayjs(date).endOf("day"))
@@ -1970,46 +1995,116 @@ function DayDetailSheet({ date, onClose, onEditEvent }: { date: string | null; o
   }, [events, date]);
   const load = dayEvents.filter((e) => !e.cancelled && !e.allDay && !e.reminder).reduce((h, e) => h + durationH(e), 0);
   const busy = load >= 10;
+  const isRecurringEvent = (event: SchedEvent) => !!event.recurrence && event.recurrence !== "none";
+  const cancelPatch = (event: SchedEvent): Partial<SchedEvent> => ({
+    cancelled: !event.cancelled,
+    ...(!event.cancelled ? { done: false } : {}),
+  });
+  const requestCancelToggle = (event: SchedEvent) => {
+    if (isRecurringEvent(event)) {
+      haptics.warning();
+      setCancelScopeEvent(event);
+      return;
+    }
+    updateEvent(event.id, cancelPatch(event));
+    haptics.impact("light");
+  };
+  const applyCancelScope = (scope: "this" | "series") => {
+    if (!cancelScopeEvent) return;
+    const patch = cancelPatch(cancelScopeEvent);
+    if (scope === "this" && isRecurringEvent(cancelScopeEvent)) {
+      const base = events.find((event) => event.id === cancelScopeEvent.id) || cancelScopeEvent;
+      addEvent(detachedRecurringOccurrenceDraft(cancelScopeEvent, patch));
+      updateEvent(cancelScopeEvent.id, detachRecurringOccurrencePatch(base, cancelScopeEvent.date));
+    } else {
+      updateEvent(cancelScopeEvent.id, patch);
+    }
+    setCancelScopeEvent(null);
+    haptics.impact("light");
+  };
+
+  useEffect(() => {
+    if (!date) setCancelScopeEvent(null);
+  }, [date]);
 
   return (
-    <Sheet open={!!date} onClose={onClose} title={date ? dayjs(date).format("dddd, MMM D") : ""}>
-      <div className="pb-2">
-        <div className="rounded-2xl px-4 py-3 mb-4 flex items-center justify-between"
-          style={busy ? { background: "rgba(255,107,107,0.12)", border: "1px solid rgba(255,107,107,0.3)" } : { background: "var(--fill)", border: "1px solid var(--card-border)" }}>
-          <div className="text-[13px] font-semibold" style={{ color: busy ? "#ff6b6b" : "var(--text)" }}>
-            {busy ? t("home.dayBusy") : t("home.dayOk")}
+    <>
+      <Sheet open={!!date} onClose={onClose} title={date ? dayjs(date).format("dddd, MMM D") : ""}>
+        <div className="pb-2">
+          <div className="rounded-2xl px-4 py-3 mb-4 flex items-center justify-between"
+            style={busy ? { background: "rgba(255,107,107,0.12)", border: "1px solid rgba(255,107,107,0.3)" } : { background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+            <div className="text-[13px] font-semibold" style={{ color: busy ? "#ff6b6b" : "var(--text)" }}>
+              {busy ? t("home.dayBusy") : t("home.dayOk")}
+            </div>
+            <div className="text-[15px] font-bold tabular-nums" style={{ color: busy ? "#ff6b6b" : "var(--accent-soft)" }}>{Math.round(load * 10) / 10}h</div>
           </div>
-          <div className="text-[15px] font-bold tabular-nums" style={{ color: busy ? "#ff6b6b" : "var(--accent-soft)" }}>{Math.round(load * 10) / 10}h</div>
-        </div>
-        {date && <WeatherChip dateISO={date} variant="card" className="mb-4" />}
+          {date && <WeatherChip dateISO={date} variant="card" className="mb-4" />}
 
-        {dayEvents.length === 0 ? (
-          <div className="glass rounded-2xl p-6 text-center text-[13px]" style={{ color: "var(--text-dim)" }}>{t("cal.nothing")}</div>
-        ) : (
-          <div className="space-y-2.5">
-            {dayEvents.map((e) => {
-              const m = CATEGORY_META[e.category] || CATEGORY_META.other;
-              const eventColor = e.color || m.color;
-              return (
-                <div key={e.id} className="glass rounded-2xl p-3 flex items-center gap-3" style={{ opacity: e.cancelled ? 0.5 : e.done ? 0.72 : 1 }}>
-                  <div className="w-1 self-stretch rounded-full" style={{ background: eventColor }} />
-                  <Tap haptic="light" onClick={() => onEditEvent(e)} className="flex-1 min-w-0 text-left">
-                    <div className="font-semibold text-[14px] truncate" style={{ textDecoration: e.cancelled || e.done ? "line-through" : "none" }}>{priorityMark(e) ? `${priorityMark(e)} ` : ""}{m.emoji} {e.title}</div>
-                    <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{fmtTime(e.start)}–{fmtTime(e.end)} · {Math.round(durationH(e) * 10) / 10}h{e.location ? ` · ${e.location}` : ""}</div>
-                    <EventMetaLine event={e} dayEvents={dayEvents} />
-                  </Tap>
-                  <Tap haptic="medium" onClick={() => { updateEvent(e.id, { cancelled: !e.cancelled }); haptics.impact("light"); }}
-                    className="px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold shrink-0"
-                    style={{ background: e.cancelled ? "color-mix(in srgb, var(--accent) 16%, transparent)" : "var(--fill-2)", color: e.cancelled ? "var(--accent-soft)" : "var(--text-dim)" }}>
-                    {e.cancelled ? t("event.restore") : t("event.cancel")}
-                  </Tap>
-                </div>
-              );
-            })}
-          </div>
-        )}
+          {dayEvents.length === 0 ? (
+            <div className="glass rounded-2xl p-6 text-center text-[13px]" style={{ color: "var(--text-dim)" }}>{t("cal.nothing")}</div>
+          ) : (
+            <div className="space-y-2.5">
+              {dayEvents.map((e) => {
+                const m = CATEGORY_META[e.category] || CATEGORY_META.other;
+                const eventColor = e.color || m.color;
+                return (
+                  <div key={e.id} className="glass rounded-2xl p-3 flex items-center gap-3" style={{ opacity: e.cancelled ? 0.5 : e.done ? 0.72 : 1 }}>
+                    <div className="w-1 self-stretch rounded-full" style={{ background: eventColor }} />
+                    <Tap haptic="light" onClick={() => onEditEvent(e)} className="flex-1 min-w-0 text-left">
+                      <div className="font-semibold text-[14px] truncate" style={{ textDecoration: e.cancelled || e.done ? "line-through" : "none" }}>{priorityMark(e) ? `${priorityMark(e)} ` : ""}{m.emoji} {e.title}</div>
+                      <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{fmtTime(e.start)}–{fmtTime(e.end)} · {Math.round(durationH(e) * 10) / 10}h{e.location ? ` · ${e.location}` : ""}</div>
+                      <EventMetaLine event={e} dayEvents={dayEvents} />
+                    </Tap>
+                    <Tap haptic="medium" onClick={() => requestCancelToggle(e)}
+                      className="px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold shrink-0"
+                      style={{ background: e.cancelled ? "color-mix(in srgb, var(--accent) 16%, transparent)" : "var(--fill-2)", color: e.cancelled ? "var(--accent-soft)" : "var(--text-dim)" }}>
+                      {e.cancelled ? t("event.restore") : t("event.cancel")}
+                    </Tap>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </Sheet>
+      <Sheet open={!!cancelScopeEvent} onClose={() => setCancelScopeEvent(null)} title={t("recur.title")}>
+        <p className="text-[13px] mb-4" style={{ color: "var(--text-dim)" }}>{t("recur.sub")}</p>
+        <div className="space-y-2.5 pb-1">
+          <DayScopeOption icon={CalendarClock} title={t("recur.thisOnly")} sub={t("recur.thisSub")} onClick={() => applyCancelScope("this")} />
+          <DayScopeOption icon={Repeat} title={t("recur.all")} sub={t("recur.allSub")} grad onClick={() => applyCancelScope("series")} />
+          <Tap haptic="light" onClick={() => setCancelScopeEvent(null)} className="w-full py-3 rounded-2xl text-[13px] font-semibold text-center" style={{ color: "var(--text-dim)" }}>
+            {t("common.cancel")}
+          </Tap>
+        </div>
+      </Sheet>
+    </>
+  );
+}
+
+function DayScopeOption({
+  icon: Icon,
+  title,
+  sub,
+  onClick,
+  grad,
+}: {
+  icon: typeof AlertTriangle;
+  title: string;
+  sub: string;
+  onClick: () => void;
+  grad?: boolean;
+}) {
+  return (
+    <Tap haptic="medium" onClick={onClick} className="w-full rounded-2xl p-3.5 flex items-center gap-3 text-left"
+      style={{ background: grad ? "var(--grad)" : "var(--fill)", color: grad ? "#fff" : "var(--text)", border: "1px solid var(--card-border)" }}>
+      <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: grad ? "rgba(255,255,255,0.18)" : "var(--fill-2)" }}>
+        <Icon size={18} color={grad ? "#fff" : "var(--accent-soft)"} />
       </div>
-    </Sheet>
+      <div className="min-w-0">
+        <div className="text-[13.5px] font-semibold">{title}</div>
+        <div className="text-[12px] leading-snug" style={{ color: grad ? "rgba(255,255,255,0.74)" : "var(--text-dim)" }}>{sub}</div>
+      </div>
+    </Tap>
   );
 }
 

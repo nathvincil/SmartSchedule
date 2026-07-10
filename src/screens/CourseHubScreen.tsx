@@ -778,7 +778,7 @@ export default function CourseHubScreen() {
           onMerge={mergeCourseCandidate}
           onSkip={skipCourseCandidate}
         />
-        <Paywall open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" />
+        <Paywall open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" source="courses" />
       </div>
     );
   }

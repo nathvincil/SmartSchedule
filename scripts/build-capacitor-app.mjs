@@ -24,6 +24,35 @@ async function exists(target) {
   }
 }
 
+async function readIosPlistValue(key) {
+  const plistPath = path.join(root, "ios", "App", "App", "Info.plist");
+  try {
+    const plist = await readFile(plistPath, "utf8");
+    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = plist.match(new RegExp(`<key>${escapedKey}</key>\\s*<string>([^<]*)</string>`));
+    return (match?.[1] || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+async function loadBuildMetadata() {
+  let packageVersion = "";
+  try {
+    const pkg = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
+    packageVersion = String(pkg.version || "").trim();
+  } catch {
+    packageVersion = "";
+  }
+  const marketingVersion = await readIosPlistValue("CFBundleShortVersionString") || packageVersion || "1.6.1";
+  const buildNumber = await readIosPlistValue("CFBundleVersion");
+  return {
+    marketingVersion,
+    buildNumber,
+    displayVersion: buildNumber ? `${marketingVersion} (${buildNumber})` : marketingVersion,
+  };
+}
+
 async function loadEnv(mode = "production") {
   const files = [".env", ".env.local", `.env.${mode}`, `.env.${mode}.local`];
   const env = {};
@@ -38,6 +67,10 @@ async function loadEnv(mode = "production") {
     if (key === "APP_API_KEY" && !env.VITE_APP_API_KEY) env.VITE_APP_API_KEY = value;
   }
   if (!env.VITE_APP_API_KEY && env.APP_API_KEY) env.VITE_APP_API_KEY = env.APP_API_KEY;
+  const buildMetadata = await loadBuildMetadata();
+  if (!env.VITE_APP_MARKETING_VERSION) env.VITE_APP_MARKETING_VERSION = buildMetadata.marketingVersion;
+  if (!env.VITE_APP_BUILD) env.VITE_APP_BUILD = buildMetadata.buildNumber;
+  if (!env.VITE_APP_VERSION || env.VITE_APP_VERSION === "1.0.0") env.VITE_APP_VERSION = buildMetadata.displayVersion;
   return {
     ...Object.fromEntries(Object.entries(env).filter(([key]) => key.startsWith("VITE_"))),
     BASE_URL: baseUrl,

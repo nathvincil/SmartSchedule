@@ -5,15 +5,32 @@
     "indexes": "firestore.indexes.json"
   },
   "hosting": {
+    "target": "fasti",
     "public": "web",
     "cleanUrls": true,
     "trailingSlash": false,
     "rewrites": [
+      { "source": "/s/**", "destination": "/s.html" },
+      { "source": "/g/**", "destination": "/g.html" },
       { "source": "/app", "destination": "/app/index.html" },
       { "source": "/app/**", "destination": "/app/index.html" }
     ],
-    "ignore": ["firebase.json", "portal-fixture.mock.json", "**/.*", "**/node_modules/**"],
+    "ignore": ["firebase.json", "portal-fixture*.mock.json", "**/.git/**", "**/.DS_Store", "**/node_modules/**"],
     "headers": [
+      {
+        "source": "/.well-known/apple-app-site-association",
+        "headers": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Cache-Control", "value": "public, max-age=3600" }
+        ]
+      },
+      {
+        "source": "/.well-known/assetlinks.json",
+        "headers": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Cache-Control", "value": "public, max-age=3600" }
+        ]
+      },
       {
         "source": "**",
         "headers": [
@@ -43,6 +60,10 @@
       },
       {
         "source": "/google-tag.js",
+        "headers": [ { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" } ]
+      },
+      {
+        "source": "/canonical-host.js",
         "headers": [ { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" } ]
       },
       {

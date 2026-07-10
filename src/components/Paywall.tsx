@@ -29,10 +29,12 @@ export default function Paywall({
   open,
   onClose,
   highlight,
+  source = "other",
 }: {
   open: boolean;
   onClose: () => void;
   highlight?: Tier;
+  source?: string;
 }) {
   const t = useT();
   const tier = useStore((s) => s.tier);
@@ -68,6 +70,8 @@ export default function Paywall({
       meta: {
         tier,
         highlight: highlight || "",
+        source,
+        paywallSource: source,
         picked,
         interval,
         billingMode: mode,
@@ -79,10 +83,10 @@ export default function Paywall({
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       skipTrackedRef.current = false;
-      trackPaywall("paywall_view", highlight || picked, { source: "modal_open" });
+      trackPaywall("paywall_view", highlight || picked);
     }
     wasOpenRef.current = open;
-  }, [open, highlight, picked, tier, interval, mode]);
+  }, [open, highlight, picked, tier, interval, mode, source]);
 
   // shuffle the price-comparison line while the paywall is open
   useEffect(() => {
@@ -119,7 +123,7 @@ export default function Paywall({
       onClose();
       return true;
     }
-    trackPaywall("paywall_manage_failed", "manage_subscription");
+    trackPaywall("paywall_manage_failed", "manage_subscription", { errorCode: "manage_subscription_failed", error: "Could not open subscription management" });
     setBillMsg(t("billing.failed"));
     haptics.warning();
     return false;

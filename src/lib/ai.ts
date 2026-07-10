@@ -1,4 +1,4 @@
-import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers, CalendarSyncPrefs, PlannerAppChange, PlannerAppDomain, PlannerAppOperation } from "./types";
+import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers, CalendarSyncPrefs, PlannerAppChange, PlannerAppDomain, PlannerAppOperation, CommuteMethod, EventPriority, EventTask, Recurrence, PlannerReply, PlannerReplyKind, PlannerReplyOption, PlannerReplyStep, PlannerReplyChip } from "./types";
 import { API_BASE, fetchWithTimeout } from "./apiBase";
 import { getNativeBackgroundUpload, NATIVE_UPLOAD_PREFIX } from "./backgroundUpload";
 import { compressImageForUpload } from "./imageCompress";
@@ -6,6 +6,155 @@ import { mergePlannerAppChangesFromText } from "./plannerAppRepair";
 import { normalizePlannerCalendarChanges, repairCalendarChangesFromMessage } from "./plannerDateGuard";
 
 const VALID_CATS = new Set<Category>(["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"]);
+const VALID_RECURRENCES = new Set<Recurrence>(["none", "daily", "weekly", "biweekly", "monthly", "yearly"]);
+const VALID_PRIORITIES = new Set<EventPriority>(["urgent", "important", "normal"]);
+const VALID_COMMUTE_METHODS = new Set<CommuteMethod>(["walk", "bike", "transit", "car", "uber", "lyft"]);
+
+function validTime(value: unknown): string | null {
+  const match = String(value || "").trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+  return match ? `${match[1].padStart(2, "0")}:${match[2]}` : null;
+}
+
+function validIsoDate(value: unknown): string | null {
+  const match = String(value || "").trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!match) return null;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12));
+  if (
+    date.getUTCFullYear() !== Number(match[1]) ||
+    date.getUTCMonth() !== Number(match[2]) - 1 ||
+    date.getUTCDate() !== Number(match[3])
+  ) return null;
+  return date.toISOString().slice(0, 10);
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  if (value === null || value === "") return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function sanitizeTags(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const tags = value
+    .map((tag) => String(tag || "").trim().toLowerCase().replace(/[^a-z0-9 _-]+/g, "").replace(/\s+/g, " "))
+    .filter((tag) => tag.length > 0 && tag.length <= 32)
+    .filter((tag) => {
+      if (seen.has(tag)) return false;
+      seen.add(tag);
+      return true;
+    })
+    .slice(0, 12);
+  return tags.length ? tags : undefined;
+}
+
+// ── v3 field-agnostic calendar pass-through ────────────────────────────────
+// Planner contract v3: the server may introduce NEW SchedEvent fields without an
+// app rebuild. The client stores/round-trips any unknown field the server sends,
+// EXCEPT sync-integrity/identity fields it must never let the planner overwrite,
+// and import-provenance fields owned by the import pipeline.
+const FORBIDDEN_CALENDAR_FIELDS = new Set([
+  "id", "extId", "deviceSyncIds", "deviceDirty", "deviceLocalEditAt", "deviceLocalRevision",
+  "deviceDeletePending", "deviceSyncBaseline", "origin", "importJobId", "importLabel",
+  "importCategory", "seriesKey", "confidence", "shareId", "shareOwnerUid",
+  "shareOwnerName", "shareOwnerHandle", "shareSourceUid", "shareSourceEventId",
+  "shareRev", "sharePermissions",
+]);
+// Fields already validated/coerced explicitly in toEventChange + applyRichEventFields.
+// These keep their exact existing handling — the pass-through never touches them.
+const HANDLED_CALENDAR_FIELDS = new Set([
+  "title", "category", "date", "start", "end", "allDay", "reminder", "location", "notes",
+  "recurrence", "recurrenceEnd", "recurrenceStepDays", "reminderLeadMinutes", "priority",
+  "tags", "tasks", "done", "cancelled", "commuteMethod", "payRate", "commission",
+  "actualPayReceived", "workProfileId", "color",
+]);
+
+/** Coerce an arbitrary model-supplied value into a JSON-safe, bounded shape so a
+ * new server field can round-trip without letting junk (functions, huge blobs,
+ * deep nesting) into the store. Returns undefined to drop the field. */
+function jsonSafeValue(value: unknown, depth = 0): unknown {
+  if (depth > 4) return undefined;
+  if (value === null) return null;
+  if (typeof value === "string") return value.slice(0, 4000);
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (typeof value === "boolean") return value;
+  if (Array.isArray(value)) {
+    const out = value.slice(0, 200).map((v) => jsonSafeValue(v, depth + 1)).filter((v) => v !== undefined);
+    return out;
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    let n = 0;
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (n++ >= 50) break;
+      if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+      const safe = jsonSafeValue(v, depth + 1);
+      if (safe !== undefined) out[String(k).slice(0, 64)] = safe;
+    }
+    return out;
+  }
+  return undefined;
+}
+
+/** Copy unknown (server-introduced) event fields onto the target, sanitized, so a
+ * future field ships server-only. Known fields are handled by the validated path;
+ * forbidden fields are never written. */
+const PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_UNKNOWN_CALENDAR_FIELDS = 24; // per-event cap (defense against a bloated payload)
+function copyUnknownCalendarFields(target: Record<string, unknown>, source: Record<string, unknown>) {
+  let copied = 0;
+  for (const [key, value] of Object.entries(source)) {
+    if (HANDLED_CALENDAR_FIELDS.has(key) || FORBIDDEN_CALENDAR_FIELDS.has(key) || PROTO_KEYS.has(key)) continue;
+    if (copied >= MAX_UNKNOWN_CALENDAR_FIELDS) break;
+    const safe = jsonSafeValue(value);
+    if (safe !== undefined) { target[key] = safe; copied++; }
+  }
+}
+
+function sanitizePlannerTasks(value: unknown): EventTask[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const tasks: EventTask[] = [];
+  for (const task of value) {
+    const bag: Record<string, unknown> = task && typeof task === "object" ? task as Record<string, unknown> : { text: task };
+    const text = String(bag.text || bag.title || bag.name || "").trim();
+    if (!text) continue;
+    const baseId = String(bag.id || "").trim() || `planner-task-${tasks.length}-${text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "item"}`;
+    let id = baseId;
+    let suffix = 2;
+    while (seen.has(id)) id = `${baseId}-${suffix++}`;
+    seen.add(id);
+    tasks.push({ id, text: text.slice(0, 180), done: !!bag.done });
+    if (tasks.length >= 20) break;
+  }
+  return tasks.length ? tasks : undefined;
+}
+
+function applyRichEventFields(target: Record<string, unknown>, source: Record<string, unknown>, mode: "add" | "patch") {
+  const recurrence = String(source.recurrence || "").trim();
+  if (VALID_RECURRENCES.has(recurrence as Recurrence)) target.recurrence = recurrence;
+  const recurrenceEnd = validIsoDate(source.recurrenceEnd);
+  if (recurrenceEnd) target.recurrenceEnd = recurrenceEnd;
+  const recurrenceStepDays = finiteNumber(source.recurrenceStepDays);
+  if (recurrenceStepDays !== undefined && recurrenceStepDays > 0 && recurrenceStepDays <= 366) target.recurrenceStepDays = Math.round(recurrenceStepDays);
+  const priority = String(source.priority || "").trim();
+  if (VALID_PRIORITIES.has(priority as EventPriority)) target.priority = priority;
+  const commuteMethod = String(source.commuteMethod || "").trim();
+  if (VALID_COMMUTE_METHODS.has(commuteMethod as CommuteMethod)) target.commuteMethod = commuteMethod;
+  const tags = sanitizeTags(source.tags);
+  if (tags) target.tags = tags;
+  const tasks = sanitizePlannerTasks(source.tasks);
+  if (tasks) target.tasks = tasks;
+  if (typeof source.color === "string" && /^#[0-9a-f]{6}$/i.test(source.color.trim())) target.color = source.color.trim();
+  for (const key of ["payRate", "commission", "actualPayReceived"] as const) {
+    const n = finiteNumber(source[key]);
+    if (n !== undefined) target[key] = n;
+  }
+  if (typeof source.workProfileId === "string" && source.workProfileId.trim()) target.workProfileId = source.workProfileId.trim();
+  if (typeof source.done === "boolean") target.done = source.done;
+  if (typeof source.cancelled === "boolean") target.cancelled = source.cancelled;
+  if (mode === "patch" && Object.prototype.hasOwnProperty.call(source, "tasks") && !tasks) target.tasks = [];
+}
 
 /** Map a server change op into a typed EventChange. */
 export function toEventChange(c: any): EventChange | null {
@@ -14,40 +163,46 @@ export function toEventChange(c: any): EventChange | null {
     const e = c.event;
     const reminder = !!e.reminder;
     const allDay = !!e.allDay && !reminder;
-    const start = allDay ? "00:00" : e.start || (reminder ? "00:00" : "");
-    const end = allDay ? "23:59" : reminder ? start : e.end || "";
+    const start = allDay ? "00:00" : validTime(e.start) || (reminder ? "00:00" : "");
+    const end = allDay ? "23:59" : reminder ? start : validTime(e.end) || "";
     if (!e.title || !e.date || !start || !end) return null;
-    return {
-      type: "add",
-      event: {
-        title: String(e.title),
-        category: VALID_CATS.has(e.category) ? e.category : "school",
-        date: e.date,
-        start,
-        end,
-        allDay,
-        reminder,
-        location: e.location || "",
-        notes: e.notes || "",
-        recurrence: e.recurrence || "none",
-        ...(typeof e.reminderLeadMinutes === "number" || e.reminderLeadMinutes === null ? { reminderLeadMinutes: e.reminderLeadMinutes } : {}),
-      },
-    };
+    const event = {
+      title: String(e.title).trim(),
+      category: VALID_CATS.has(e.category) ? e.category : "school",
+      date: validIsoDate(e.date) || String(e.date),
+      start,
+      end,
+      allDay,
+      reminder,
+      location: typeof e.location === "string" ? e.location : "",
+      notes: typeof e.notes === "string" ? e.notes : "",
+      recurrence: VALID_RECURRENCES.has(e.recurrence) ? e.recurrence : "none",
+    } as Omit<SchedEvent, "id">;
+    if (typeof e.reminderLeadMinutes === "number" || e.reminderLeadMinutes === null) event.reminderLeadMinutes = e.reminderLeadMinutes;
+    applyRichEventFields(event as unknown as Record<string, unknown>, e, "add");
+    copyUnknownCalendarFields(event as unknown as Record<string, unknown>, e);
+    return { type: "add", event };
   }
   if (c.op === "edit" && c.id) {
     const p: any = {};
     const patch = c.patch && typeof c.patch === "object" ? c.patch : {};
     if (typeof patch.title === "string" && patch.title.trim()) p.title = patch.title;
     if (VALID_CATS.has(patch.category)) p.category = patch.category;
-    for (const k of ["date", "start", "end", "recurrence"] as const) {
-      if (typeof patch[k] === "string" && patch[k].trim()) p[k] = patch[k];
+    const date = validIsoDate(patch.date);
+    if (date) p.date = date;
+    for (const k of ["start", "end"] as const) {
+      const time = validTime(patch[k]);
+      if (time) p[k] = time;
     }
+    if (VALID_RECURRENCES.has(patch.recurrence)) p.recurrence = patch.recurrence;
     for (const k of ["location", "notes"] as const) {
       if (Object.prototype.hasOwnProperty.call(patch, k) && typeof patch[k] === "string") p[k] = patch[k];
     }
     if (typeof patch.allDay === "boolean") p.allDay = patch.allDay;
     if (typeof patch.reminder === "boolean") p.reminder = patch.reminder;
     if (typeof patch.reminderLeadMinutes === "number" || patch.reminderLeadMinutes === null) p.reminderLeadMinutes = patch.reminderLeadMinutes;
+    applyRichEventFields(p, patch, "patch");
+    copyUnknownCalendarFields(p, patch);
     if (p.allDay === true) {
       p.reminder = false;
       p.start = "00:00";
@@ -69,18 +224,24 @@ function mapChanges(raw: any[], opts: { message?: string; today?: string } = {})
   return repairCalendarChangesFromMessage(changes, opts.message, opts.today).changes;
 }
 
-const APP_DOMAINS = new Set<PlannerAppDomain>(["expense", "debt", "goal", "course", "courseItem", "courseSource", "workProfile", "investmentProfile", "settings"]);
-const APP_OPS = new Set<PlannerAppOperation>(["add", "edit", "delete", "set", "contribute"]);
+// Hard client-side denylist — the planner may NEVER touch these, regardless of
+// server output (defense-in-depth; the server is also authoritative).
+const FORBIDDEN_APP_DOMAINS = new Set(["billing", "fastiSubscription", "tier", "account", "legal", "terms", "privacy", "deleteAccount", "resetData"]);
 
 function plainObject(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
+// v3: unknown domains/ops are PASSED THROUGH (not silently dropped) so the
+// generic executor can apply them if registered, or report a structured failure
+// the server learns from next turn. Only forbidden domains and structurally
+// invalid changes are rejected here.
 export function toPlannerAppChange(c: any): PlannerAppChange | null {
   if (!c || typeof c !== "object") return null;
-  const domain = String(c.domain || "");
-  const op = String(c.op || "");
-  if (!APP_DOMAINS.has(domain as PlannerAppDomain) || !APP_OPS.has(op as PlannerAppOperation)) return null;
+  const domain = String(c.domain || "").trim();
+  const op = String(c.op || "").trim();
+  if (!domain || !op) return null;
+  if (FORBIDDEN_APP_DOMAINS.has(domain)) return null;
   const data = plainObject(c.data);
   const patch = plainObject(c.patch);
   return {
@@ -559,6 +720,55 @@ export async function extractSyllabus(
   return { items: (data.items || []) as SyllabusItem[], context: (data.context || {}) as SyllabusContext };
 }
 
+const PLANNER_REPLY_KINDS = new Set<PlannerReplyKind>(["answer", "clarify", "confirm", "notice", "suggestions"]);
+
+/** Defensively validate the optional v3 structured-reply envelope. The client
+ * renders it generically, so bad/oversized payloads are trimmed, not trusted. */
+function sanitizePlannerReply(raw: unknown): PlannerReply | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const kind = String(r.kind || "").trim().slice(0, 40);
+  if (!kind) return undefined;
+  // Forward-compat: an UNKNOWN kind is preserved (not dropped) so a future
+  // server-only dialog pattern still renders generically and can gate via
+  // holdChanges. The renderer falls back to body/question/options for any kind.
+  const str = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
+  const out: PlannerReply = { kind: kind as PlannerReply["kind"] };
+  // Generic apply-gate: the server sets holdChanges (or kind "confirm") to hold
+  // changes for review. Driving the gate off a boolean — not the kind string —
+  // is what lets NEW gating kinds ship without an app build.
+  if (r.holdChanges === true || kind === "confirm") out.holdChanges = true;
+  if (str(r.title, 120)) out.title = str(r.title, 120);
+  if (str(r.body, 4000)) out.body = str(r.body, 4000);
+  if (str(r.question, 400)) out.question = str(r.question, 400);
+  if (str(r.pendingActionToken, 120)) out.pendingActionToken = str(r.pendingActionToken, 120);
+  if (Array.isArray(r.options)) {
+    const options = r.options.slice(0, 6).map((o, i) => {
+      const bag = (o && typeof o === "object" ? o : {}) as Record<string, unknown>;
+      const label = str(bag.label ?? bag.text, 120);
+      return label ? { id: str(bag.id, 80) || `opt-${i}`, label } : null;
+    }).filter(Boolean) as PlannerReplyOption[];
+    if (options.length) out.options = options;
+  }
+  if (r.plan && typeof r.plan === "object" && Array.isArray((r.plan as any).steps)) {
+    const steps = ((r.plan as any).steps as unknown[]).slice(0, 12).map((s) => {
+      const label = str((s && typeof s === "object" ? (s as any).label : s), 200);
+      return label ? { label } : null;
+    }).filter(Boolean) as PlannerReplyStep[];
+    if (steps.length) out.plan = { steps };
+  }
+  if (Array.isArray(r.chips)) {
+    const chips = r.chips.slice(0, 6).map((c) => {
+      const bag = (c && typeof c === "object" ? c : {}) as Record<string, unknown>;
+      const label = str(bag.label, 80);
+      const sendPromptText = str(bag.sendPromptText ?? bag.prompt, 400);
+      return label && sendPromptText ? { label, sendPromptText } : null;
+    }).filter(Boolean) as PlannerReplyChip[];
+    if (chips.length) out.chips = chips;
+  }
+  return out;
+}
+
 export async function askAssistant(
   message: string,
   context: unknown,
@@ -566,14 +776,15 @@ export async function askAssistant(
   lang = "en",
   allowEdits = false,
   allowAppChanges = false
-): Promise<{ reply: string; changes: EventChange[]; appChanges: PlannerAppChange[]; fallback?: boolean }> {
-  const data = await postJSON<{ reply: string; changes?: any[]; appChanges?: any[]; fallback?: boolean }>("/api/assistant", { message, context, history, lang, allowEdits, allowAppChanges });
+): Promise<{ reply: string; changes: EventChange[]; appChanges: PlannerAppChange[]; plannerReply?: PlannerReply; fallback?: boolean }> {
+  const data = await postJSON<{ reply: string; changes?: any[]; appChanges?: any[]; plannerReply?: unknown; fallback?: boolean }>("/api/assistant", { message, context, history, lang, allowEdits, allowAppChanges });
   const mappedAppChanges = mapAppChanges(data.appChanges || []);
   const contextToday = typeof (context as { today?: unknown } | null)?.today === "string" ? String((context as { today: string }).today) : undefined;
   return {
     reply: data.reply,
     changes: mapChanges(data.changes || [], { message, today: contextToday }),
     appChanges: allowAppChanges ? mergePlannerAppChangesFromText(message, mappedAppChanges, contextToday) : mappedAppChanges,
+    plannerReply: sanitizePlannerReply(data.plannerReply),
     fallback: data.fallback === true,
   };
 }

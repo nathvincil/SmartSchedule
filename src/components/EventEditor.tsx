@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useMemo, useState, useEffect } from "react";
 import dayjs from "dayjs";
 import { Trash2, Lock, Link2, ArrowRight, X, Plus, Ban, GraduationCap, Repeat, Layers, CalendarClock, Search, MapPin, AlertTriangle, ChevronDown, Check, ImagePlus, Palette, ListChecks, BriefcaseBusiness } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -63,6 +63,7 @@ export default function EventEditor({
   const [conflictPrompt, setConflictPrompt] = useState(false);
   const [deleteScopePrompt, setDeleteScopePrompt] = useState(false);
   const [e, setE] = useState<Omit<SchedEvent, "id">>(blank());
+  const initialResetKey = useMemo(() => editorInitialKey(initial), [initial]);
   useEffect(() => {
     if (open) {
       // Drop the stored `deviceDirty` flag when loading an event to edit. If the synced value
@@ -79,7 +80,7 @@ export default function EventEditor({
       setConflictPrompt(false);
       setDeleteScopePrompt(false);
     }
-  }, [open, initial]);
+  }, [open, initialResetKey]);
 
   const set = <K extends keyof SchedEvent>(k: K, v: SchedEvent[K]) => setE((p) => ({ ...p, [k]: v }));
 
@@ -1193,6 +1194,28 @@ function blank(): Omit<SchedEvent, "id"> {
     notes: "",
     recurrence: "none",
   };
+}
+
+function editorInitialKey(initial?: Partial<SchedEvent> | null): string {
+  if (!initial) return "blank";
+  return [
+    initial.id || "new",
+    initial.title || "",
+    initial.category || "",
+    initial.date || "",
+    initial.start || "",
+    initial.end || "",
+    initial.allDay ? "allDay" : "",
+    initial.reminder ? "reminder" : "",
+    initial.location || "",
+    initial.notes || "",
+    initial.recurrence || "",
+    initial.recurrenceEnd || "",
+    initial.recurrenceStepDays || "",
+    initial.seriesKey || "",
+    initial.importLabel || "",
+    initial.courseId || "",
+  ].join("\u001f");
 }
 
 type LinkMode = "thisNeeds" | "itNeeds" | "justRelated";

@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.getfasti.app",
+      "sha256_cert_fingerprints": [
+        "0C:4F:28:5D:B2:D8:08:73:3F:87:FD:F6:A3:81:13:38:4B:5D:F5:D5:6B:AD:68:1B:6A:42:74:20:61:FF:87:D7"
+      ]
+    }
+  }
+]

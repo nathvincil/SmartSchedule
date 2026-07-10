@@ -45,6 +45,12 @@ export default function NotificationController() {
             window.dispatchEvent(new CustomEvent("fasti-open-checkin"));
             return;
           }
+          // A tapped sharing notification (new message/proposal) opens the People hub.
+          if (typeof extra?.kind === "string" && extra.kind.startsWith("sharing:")) {
+            useStore.getState().touchRetentionDay();
+            window.dispatchEvent(new CustomEvent("fasti-open-people"));
+            return;
+          }
           if (extra?.kind !== "retention") return;
           useStore.getState().touchRetentionDay();
           if (action.actionId === "done" && typeof extra.actionId === "string") {

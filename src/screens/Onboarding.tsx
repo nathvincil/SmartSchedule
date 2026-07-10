@@ -19,6 +19,7 @@ import { syncAccountBillingIdentity } from "../lib/accountBilling";
 import { authErrorMessage, completeRedirectSignIn, pullCloudState, signInWithApple, signInWithGoogle, signOutCloud } from "../lib/cloudSync";
 import { checkPermission, requestPermission, type PermKey, type PermState } from "../lib/permissions";
 import { detectRegionFromLocation, defaultRegionFromLocale, regionLabel, type RegionDetectionSource } from "../lib/region";
+import { trackAnalyticsEvent } from "../lib/analytics";
 
 // Named step indices — a calm Apple-style arc. The import is placed EARLY (right after
 // the first two value beats) on purpose: the read runs in the background while the user
@@ -39,6 +40,19 @@ const STEP = {
   ready: 10,
 } as const;
 const STEPS = 11;
+const ONBOARDING_STEP_KEYS = [
+  "welcome",
+  "story_import",
+  "story_today",
+  "import",
+  "story_ahead",
+  "role",
+  "areas",
+  "features",
+  "profile",
+  "permission",
+  "ready",
+] as const;
 
 const ROLES = [
   { key: "student", emoji: "🎓", labelKey: "onboard.role.student" },
@@ -203,6 +217,10 @@ type OnboardingImportInput = (
   { source: "file"; file: File } | { source: "text"; text: string }
 ) & Omit<BackgroundImportInput, "source">;
 
+function onboardingStepKey(step: number): string {
+  return ONBOARDING_STEP_KEYS[step] || `step_${step + 1}`;
+}
+
 export default function Onboarding({
   onStartImport,
 }: {
@@ -219,6 +237,10 @@ export default function Onboarding({
   const setNotifPrefs = useStore((s) => s.setNotifPrefs);
   const tier = useStore((s) => s.tier);
   const fileRef = useRef<HTMLInputElement>(null);
+  const onboardingStartedTrackedRef = useRef(false);
+  const lastTrackedStepRef = useRef<number | null>(null);
+  const readyTrackedRef = useRef(false);
+  const completionTrackedRef = useRef(false);
   const [step, setStep] = useState(0);
   const [role, setRole] = useState<Persona>("general");
   const [areas, setAreas] = useState<Category[]>(["personal", "work"]);
@@ -371,6 +393,55 @@ export default function Onboarding({
   const goals = useMemo(() => ({ sleepTarget: sleep, wage, studyTarget: study }), [sleep, wage, study]);
   const featurePicks = useMemo(() => recommendedFeatures(role, challenge, areas), [role, challenge, areas]);
 
+  const trackOnboarding = (
+    name: string,
+    target = onboardingStepKey(step),
+    meta: Record<string, string | number | boolean | null | undefined> = {},
+  ) => {
+    trackAnalyticsEvent({
+      name,
+      category: "growth",
+      feature: "onboarding",
+      screen: "onboarding",
+      target,
+      meta: {
+        step: onboardingStepKey(step),
+        stepIndex: step + 1,
+        role,
+        challenge,
+        importChoice: importChoice || "",
+        importStatus: firstImportJob?.status || "",
+        hasImport: !!firstImportId,
+        selectedImportCount: selectedCount,
+        areaCount: areas.length,
+        ...meta,
+      },
+    });
+  };
+
+  useEffect(() => {
+    if (onboardingStartedTrackedRef.current) return;
+    onboardingStartedTrackedRef.current = true;
+    trackAnalyticsEvent({
+      name: "onboarding_started",
+      category: "growth",
+      feature: "onboarding",
+      screen: "onboarding",
+      target: "welcome",
+      meta: { step: "welcome", stepIndex: 1 },
+    });
+  }, []);
+
+  useEffect(() => {
+    if (lastTrackedStepRef.current === step) return;
+    lastTrackedStepRef.current = step;
+    trackOnboarding("onboarding_step_view");
+    if (step === STEP.ready && !readyTrackedRef.current) {
+      readyTrackedRef.current = true;
+      trackOnboarding("onboarding_ready_reached", "ready", { source: "ready_screen" });
+    }
+  }, [step]);
+
   useEffect(() => {
     const timer = window.setInterval(() => setFactIndex((i) => (i + 1) % LOADING_FACTS.length), 2600);
     return () => window.clearInterval(timer);
@@ -490,6 +561,10 @@ export default function Onboarding({
   };
 
   const finishOnboarding = () => {
+    if (!completionTrackedRef.current) {
+      completionTrackedRef.current = true;
+      trackOnboarding("onboarding_completed", "enter_app", { source: trialOpen ? "paywall_close" : "start_free" });
+    }
     enterApp();
     import("../lib/review").then((m) => m.noteOnboardingCompleteForReview()).catch(() => {});
     window.setTimeout(() => tryApplyFirstImport(), 0);
@@ -500,6 +575,7 @@ export default function Onboarding({
     // one — every user can reach the Paywall and pick a plan whether or not they
     // uploaded a schedule. The "Start free" link below is the explicit Free opt-out.
     tryApplyFirstImport();
+    trackOnboarding("onboarding_paywall_shown", "paywall", { source: "onboarding", paywallSource: "onboarding" });
     setTrialOpen(true);
   };
 
@@ -982,7 +1058,7 @@ export default function Onboarding({
           setAuthRestoreFailed(false);
         }}
       />
-      <Paywall open={trialOpen} onClose={finishAfterTrialOffer} highlight="plus" />
+      <Paywall open={trialOpen} onClose={finishAfterTrialOffer} highlight="plus" source="onboarding" />
     </div>
   );
 }

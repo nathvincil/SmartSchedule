@@ -3,28 +3,35 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Fasti — one planner for your time and money</title>
-<meta name="description" content="Fasti brings your class schedule, work shifts, commutes and money into one place. Snap a photo to fill your week, forecast your pay, and always know what's next." />
+<title>Fasti — AI schedule planner for classes, shifts &amp; money</title>
+<meta name="description" content="Fasti is an AI schedule planner for students and busy workers. Import class schedules, shifts and syllabi, plan commutes, forecast pay, and know what is next." />
 <meta name="robots" content="index, follow, max-image-preview:large" />
-<meta name="keywords" content="schedule planner app, class schedule app, shift planner, student planner, work schedule import, pay forecast app, commute planner" />
+<meta name="keywords" content="AI schedule planner, student planner app, class schedule app, shift planner, work schedule import, syllabus planner, pay forecast app, commute planner" />
 <meta name="application-name" content="Fasti" />
 <meta name="apple-mobile-web-app-title" content="Fasti" />
+<meta name="author" content="Fasti" />
+<meta name="category" content="Productivity" />
+<meta name="format-detection" content="telephone=no" />
+<meta name="apple-itunes-app" content="app-id=6775917727" />
 <meta name="theme-color" content="#0a0a0f" />
 <link rel="canonical" href="https://getfasti.com/" />
+<script src="/canonical-host.js"></script>
 
 <!-- Open Graph / Twitter -->
 <meta property="og:type" content="website" />
+<meta property="og:locale" content="en_CA" />
 <meta property="og:site_name" content="Fasti" />
-<meta property="og:title" content="Fasti — one planner for your time and money" />
-<meta property="og:description" content="Class schedules, work shifts, commutes and money — all in one place that keeps you ahead." />
+<meta property="og:title" content="Fasti — AI schedule planner for classes, shifts &amp; money" />
+<meta property="og:description" content="Import schedules and syllabi, plan commutes, forecast pay, and keep your whole week in one calm place." />
 <meta property="og:url" content="https://getfasti.com/" />
 <meta property="og:image" content="https://getfasti.com/og-image.png" />
+<meta property="og:image:type" content="image/png" />
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />
 <meta property="og:image:alt" content="Fasti app preview showing a smart schedule, pay forecast, and commute planning." />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="Fasti — one planner for your time and money" />
-<meta name="twitter:description" content="Class schedules, work shifts, commutes and money — all in one place." />
+<meta name="twitter:title" content="Fasti — AI schedule planner for classes, shifts &amp; money" />
+<meta name="twitter:description" content="Import schedules and syllabi, plan commutes, forecast pay, and keep your whole week in one calm place." />
 <meta name="twitter:image" content="https://getfasti.com/og-image.png" />
 <meta name="twitter:image:alt" content="Fasti app preview showing schedule, money, and commute tools." />
 
@@ -37,6 +44,8 @@
 <link rel="preload" href="/styles.css?v=20260607" as="style" />
 <link rel="stylesheet" href="/styles.css?v=20260607" />
 <link rel="preload" href="/screenshots/landing/today-dashboard.png" as="image" />
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-X9PBNZHX1J"></script>
+<script src="/google-tag.js?v=20260703" defer></script>
 
 <!-- Structured data for Google -->
 <script type="application/ld+json">
@@ -44,9 +53,10 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Fasti",
+  "alternateName": "Fasti Planner",
   "operatingSystem": "iOS, Android",
   "applicationCategory": "ProductivityApplication",
-  "description": "Planner that brings class schedules, work shifts, commutes and money into one clear day.",
+  "description": "AI schedule planner that imports class schedules, work shifts, syllabi and routines, then connects calendar, commute, weather, money and planning help.",
   "url": "https://getfasti.com/",
   "image": "https://getfasti.com/og-image.png",
   "screenshot": [
@@ -58,12 +68,20 @@
     "https://getfasti.com/screenshots/landing/commute-check.png"
   ],
   "featureList": [
-    "Schedule import from screenshots and PDFs",
-    "Class and shift planning",
+    "AI schedule import from screenshots, PDFs and pasted text",
+    "Class schedule, syllabus and shift planning",
     "Pay forecasting and expense tracking",
-    "Commute and leave-by reminders"
+    "Commute, weather and leave-by reminders",
+    "Planner chat with reviewable calendar changes",
+    "Two-way calendar sync and cloud backup"
+  ],
+  "audience": [
+    { "@type": "Audience", "audienceType": "Students" },
+    { "@type": "Audience", "audienceType": "Shift workers" },
+    { "@type": "Audience", "audienceType": "Busy professionals" }
   ],
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CAD" },
+  "downloadUrl": "https://apps.apple.com/app/id6775917727",
   "publisher": { "@type": "Organization", "name": "Fasti", "url": "https://getfasti.com/", "email": "support@getfasti.com" }
 }
 </script>
@@ -72,11 +90,53 @@
   "@context": "https://schema.org",
   "@type": "WebSite",
   "name": "Fasti",
-  "url": "https://getfasti.com/"
+  "url": "https://getfasti.com/",
+  "description": "AI schedule planner for classes, shifts, commutes, money and everyday planning."
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "Organization",
+  "name": "Fasti",
+  "url": "https://getfasti.com/",
+  "logo": "https://getfasti.com/icon-512.png",
+  "email": "support@getfasti.com",
+  "sameAs": [
+    "https://apps.apple.com/app/id6775917727"
+  ]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "What can Fasti read?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Fasti can read screenshots, photos, PDFs and pasted text for schedules and syllabi, then turn them into editable calendar events." }
+    },
+    {
+      "@type": "Question",
+      "name": "Is Fasti only for students?",
+      "acceptedAnswer": { "@type": "Answer", "text": "No. Fasti adapts to students, working students, professionals, freelancers, parents and anyone managing changing schedules." }
+    },
+    {
+      "@type": "Question",
+      "name": "Does Fasti work with money and commutes?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Fasti connects calendar events with pay forecasting, expenses, weather, commute estimates and leave-by reminders." }
+    },
+    {
+      "@type": "Question",
+      "name": "Do I need an account?",
+      "acceptedAnswer": { "@type": "Answer", "text": "You can start on the mobile app without an account. Cloud backup and web access require sign-in so your subscription and data can be verified." }
+    }
+  ]
 }
 </script>
 </head>
-<body>
+<body data-page="landing">
 <a class="skip" href="#main">Skip to content</a>
 
 <header>
@@ -92,9 +152,9 @@
       <a href="#how">How it works</a>
       <a href="#pricing">Pricing</a>
       <a href="/app">Web app</a>
-      <a href="/creators.html">Creators</a>
+      <a href="/creators">Creators</a>
       <a href="/portal?role=partner">Partner sign in</a>
-      <a href="/support.html">Support</a>
+      <a href="/support">Support</a>
       <a class="nav-cta" href="/app">Open app</a>
     </nav>
   </div>
@@ -129,7 +189,7 @@
             <svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M16.36 1.43c.05 1.05-.34 2.08-1 2.84-.69.79-1.82 1.4-2.93 1.31-.06-1.02.4-2.07 1.04-2.78.71-.8 1.92-1.4 2.89-1.37zM20.5 17.2c-.55 1.27-.82 1.84-1.53 2.96-.99 1.56-2.38 3.5-4.11 3.51-1.53.02-1.93-.99-4.01-.98-2.08.01-2.52 1-4.05.97-1.73-.02-3.05-1.78-4.04-3.34C-.07 16.2-.36 11.1 1.34 8.36c1.21-1.96 3.12-3.1 4.91-3.1 1.83 0 2.98 1 4.49 1 1.47 0 2.36-1 4.48-1 1.6 0 3.3.87 4.5 2.38-3.96 2.17-3.32 7.82.78 9.56z"/></svg>
             <span><span class="small">Download on the</span><span class="big">App Store</span></span>
           </a>
-          <a class="badge" href="/android-beta.html" aria-label="Join the Android beta on Google Play">
+          <a class="badge" href="/android-beta" aria-label="Join the Android beta on Google Play">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#18E0C8" d="M3.6 2.3 13 11.7l-2.6 2.6z"/><path fill="#7C5CFF" d="M3.6 2.3c-.3.2-.5.6-.5 1v17.4c0 .4.2.8.5 1l7.8-9.7z"/><path fill="#ffd479" d="M16.9 8.5 13 11.7l3.9 3.9 3.1-1.8c.9-.5.9-1.8 0-2.3z"/><path fill="#ff6b9d" d="M3.6 21.7 13 12.3l2.6 2.6-9.5 5.5c-.7.4-1.6.3-2.5-.7z"/></svg>
             <span><span class="small">JOIN THE</span><span class="big">Android beta</span></span>
           </a>
@@ -358,12 +418,12 @@
       <p class="eyebrow">Good to know</p>
       <h2 class="h2">Questions, answered</h2>
       <div class="faq">
-        <details><summary>Is Fasti really private?</summary><p>Yes. Your schedule lives on your device by default. Imports are processed to extract events and then discarded — we don't keep your uploads, we don't sell data, and we don't use it for advertising or cross-app tracking. See our <a href="/privacy.html">Privacy Policy</a>.</p></details>
+        <details><summary>Is Fasti really private?</summary><p>Yes. Your schedule lives on your device by default. Imports are processed to extract events and then discarded — we don't keep your uploads, we don't sell data, and we don't use it for advertising or cross-app tracking. See our <a href="/privacy">Privacy Policy</a>.</p></details>
         <details><summary>Do I need an account?</summary><p>No for the mobile app. You can start on iOS without signing in. The web app at <a href="/app">getfasti.com/app</a> requires a signed-in Pro subscription so your plan can be verified before access.</p></details>
         <details><summary>What can Fasti read?</summary><p>Screenshots, photos, PDFs and pasted text of schedules and syllabi. Fasti reads them automatically, fills in your events, then forgets the file.</p></details>
         <details><summary>Is it only for students?</summary><p>No. Fasti tailors itself to students, working students, professionals, freelancers and parents — the suggestions and layout adapt to you.</p></details>
         <details><summary>How do I cancel?</summary><p>Manage or cancel in your App Store / Google Play subscription settings. The app shows the price and first renewal date before you subscribe, and you keep access until the end of the paid period.</p></details>
-        <details><summary>How do I delete my data?</summary><p>Clear everything in-app under Settings, or request account deletion any time. See <a href="/delete-account.html">Delete your account &amp; data</a>.</p></details>
+        <details><summary>How do I delete my data?</summary><p>Clear everything in-app under Settings, or request account deletion any time. See <a href="/delete-account">Delete your account &amp; data</a>.</p></details>
       </div>
     </div>
   </section>
@@ -377,7 +437,7 @@
         <div class="cta-actions">
           <a class="btn btn-primary webapp-cta" href="/app" aria-label="Open Fasti web app for Pro subscribers">Open Pro web app</a>
           <a class="badge" href="https://apps.apple.com/app/id6775917727" target="_blank" rel="noopener" aria-label="Download Fasti on the App Store"><svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M16.36 1.43c.05 1.05-.34 2.08-1 2.84-.69.79-1.82 1.4-2.93 1.31-.06-1.02.4-2.07 1.04-2.78.71-.8 1.92-1.4 2.89-1.37zM20.5 17.2c-.55 1.27-.82 1.84-1.53 2.96-.99 1.56-2.38 3.5-4.11 3.51-1.53.02-1.93-.99-4.01-.98-2.08.01-2.52 1-4.05.97-1.73-.02-3.05-1.78-4.04-3.34C-.07 16.2-.36 11.1 1.34 8.36c1.21-1.96 3.12-3.1 4.91-3.1 1.83 0 2.98 1 4.49 1 1.47 0 2.36-1 4.48-1 1.6 0 3.3.87 4.5 2.38-3.96 2.17-3.32 7.82.78 9.56z"/></svg><span><span class="small">Download on the</span><span class="big">App Store</span></span></a>
-          <a class="badge" href="/android-beta.html" aria-label="Join the Android beta on Google Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#18E0C8" d="M3.6 2.3 13 11.7l-2.6 2.6z"/><path fill="#7C5CFF" d="M3.6 2.3c-.3.2-.5.6-.5 1v17.4c0 .4.2.8.5 1l7.8-9.7z"/><path fill="#ffd479" d="M16.9 8.5 13 11.7l3.9 3.9 3.1-1.8c.9-.5.9-1.8 0-2.3z"/><path fill="#ff6b9d" d="M3.6 21.7 13 12.3l2.6 2.6-9.5 5.5c-.7.4-1.6.3-2.5-.7z"/></svg><span><span class="small">JOIN THE</span><span class="big">Android beta</span></span></a>
+          <a class="badge" href="/android-beta" aria-label="Join the Android beta on Google Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#18E0C8" d="M3.6 2.3 13 11.7l-2.6 2.6z"/><path fill="#7C5CFF" d="M3.6 2.3c-.3.2-.5.6-.5 1v17.4c0 .4.2.8.5 1l7.8-9.7z"/><path fill="#ffd479" d="M16.9 8.5 13 11.7l3.9 3.9 3.1-1.8c.9-.5.9-1.8 0-2.3z"/><path fill="#ff6b9d" d="M3.6 21.7 13 12.3l2.6 2.6-9.5 5.5c-.7.4-1.6.3-2.5-.7z"/></svg><span><span class="small">JOIN THE</span><span class="big">Android beta</span></span></a>
         </div>
       </div>
     </div>
@@ -398,20 +458,20 @@
           <a href="#how">How it works</a>
           <a href="#pricing">Pricing</a>
           <a href="/app">Web app</a>
-          <a href="/creators.html">Creator partners</a>
+          <a href="/creators">Creator partners</a>
           <a href="/portal?role=partner">Partner dashboard</a>
           <a href="/portal?role=admin">Admin dashboard</a>
         </div>
         <div class="foot-col">
           <h4>Support</h4>
-          <a href="/support.html">Help &amp; contact</a>
+          <a href="/support">Help &amp; contact</a>
           <a href="mailto:support@getfasti.com">support@getfasti.com</a>
-          <a href="/delete-account.html">Delete account</a>
+          <a href="/delete-account">Delete account</a>
         </div>
         <div class="foot-col">
           <h4>Legal</h4>
-          <a href="/privacy.html">Privacy Policy</a>
-          <a href="/terms.html">Terms of Use</a>
+          <a href="/privacy">Privacy Policy</a>
+          <a href="/terms">Terms of Use</a>
         </div>
       </div>
     </div>
@@ -422,7 +482,9 @@
   </div>
 </footer>
 
+<script src="/analytics-config.js?v=20260703" defer></script>
+<script src="/analytics.js?v=20260703" defer></script>
 <script src="/referrals.js?v=20260621-ledger" defer></script>
-<script src="/app.js?v=20260607" defer></script>
+<script src="/app.js?v=20260703" defer></script>
 </body>
 </html>

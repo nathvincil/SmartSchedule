@@ -4,7 +4,7 @@ import { ArrowUp, Check, ClipboardList, GraduationCap, Paperclip, RotateCcw, Sli
 import { useStore } from "../lib/store";
 import { computeWeek } from "../lib/diagnostics";
 import { ApiError, askAssistant, compactPlannerEventContext, generateGamePlan, isQuotaError, plannerSyncContext } from "../lib/ai";
-import type { AppChangeSet, ChatMessage, EventChange, PlannerAppChange } from "../lib/types";
+import type { AppChangeSet, ChatMessage, EventChange, PlannerAppChange, PlannerReply, PlannerLastApplyResult } from "../lib/types";
 import type { BackgroundImportInput } from "../lib/importJob";
 import { Tap, Spinner, spring } from "../components/ui";
 import Paywall from "../components/Paywall";
@@ -19,6 +19,14 @@ import { upcomingPaydays, debtSummary, affordability, moneyHealth, classifyRecur
 import { wantsPlannerAppMutation } from "../lib/plannerAppRepair";
 
 const SUGGESTION_KEYS = ["assist.s1", "assist.s2", "assist.s3", "assist.s4", "assist.gameplan"];
+// v3 contract: the calendar fields the client validates/coerces. Anything else
+// the server sends is stored and round-tripped (unknownCalendarFieldPolicy).
+const PLANNER_KNOWN_CALENDAR_FIELDS = [
+  "title", "category", "date", "start", "end", "allDay", "reminder", "location", "notes",
+  "recurrence", "recurrenceEnd", "recurrenceStepDays", "reminderLeadMinutes", "priority",
+  "tags", "tasks", "done", "cancelled", "commuteMethod", "payRate", "commission",
+  "actualPayReceived", "workProfileId",
+];
 const GAMEPLAN_RE = /\b(game ?plan|study plan|plan de estudio|plan d'?[ée]tude|lernplan|plano de estudo|cram|revisi|réviser)\b/i;
 type PlannerImportPayload = ({ source: "file"; file: File } | { source: "text"; text: string }) & Omit<BackgroundImportInput, "source">;
 
@@ -60,6 +68,8 @@ export default function AssistantScreen({
   const applyAppChanges = useStore((s) => s.applyAppChanges);
   const undoAppChangeSet = useStore((s) => s.undoAppChangeSet);
   const messages = useStore((s) => s.chatMessages);
+  const scheduleHistory = useStore((s) => s.history);
+  const appHistory = useStore((s) => s.appHistory);
   const addChatMessages = useStore((s) => s.addChatMessages);
   const updateChatMessage = useStore((s) => s.updateChatMessage);
   const clearChat = useStore((s) => s.clearChat);
@@ -95,6 +105,9 @@ export default function AssistantScreen({
   const lastPlan = useRef<{ courseName?: string; midtermDate?: string; sessions: any[]; csId?: string } | null>(null);
   // a request blocked by tier — auto-fulfilled once the user upgrades
   const pendingRetry = useRef<{ msg: string; kind: "gameplan" | "edit" | "app" } | null>(null);
+  // v3 self-correction: what actually applied vs failed last turn, echoed to the
+  // server next turn so the planner can fix its own mistakes without a developer.
+  const lastApplyResult = useRef<PlannerLastApplyResult | null>(null);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
@@ -119,6 +132,38 @@ export default function AssistantScreen({
       .filter((m) => !m.pending && m.text.trim())
       .slice(-10)
       .map((m) => ({ role: m.role, text: m.text }));
+
+  const recentPlannerActions = () => {
+    const byId = new Map(events.map((event) => [event.id, event]));
+    return messages
+      .filter((m) => m.role === "assistant" && (m.changeSetId || m.appChangeSetId))
+      .slice(-6)
+      .map((m) => {
+        const cs = m.changeSetId ? scheduleHistory.find((set) => set.id === m.changeSetId) : undefined;
+        const appCs = m.appChangeSetId ? appHistory.find((set) => set.id === m.appChangeSetId) : undefined;
+        return {
+          reply: m.text.slice(0, 500),
+          calendar: cs ? {
+            id: cs.id,
+            label: cs.label,
+            added: cs.addedIds.map((id) => byId.get(id)).filter(Boolean).map((event) => ({
+              id: event!.id,
+              title: event!.title,
+              date: event!.date,
+              start: event!.start,
+              end: event!.end,
+              recurrence: event!.recurrence || "none",
+              reminder: !!event!.reminder,
+              allDay: !!event!.allDay,
+              tasks: (event!.tasks || []).map((task) => ({ text: task.text, done: !!task.done })).slice(0, 8),
+            })),
+            affectedDates: cs.affectedDates,
+            undone: !!cs.undone,
+          } : null,
+          app: appCs ? { id: appCs.id, label: appCs.label, summaries: appCs.summaries.slice(0, 8), undone: !!appCs.undone } : null,
+        };
+      });
+  };
 
   const computeIntent = (msg: string) => {
     const REFINE_RE = /(cram|day|jour|d[ií]a|tag|weekend|week-end|finde|fin de semana|hour|heure|hora|stunde|monday|tuesday|wednesday|thursday|friday|saturday|sunday|lundi|mardi|lunes|montag|segunda|topic|sujet|tema|thema|more time|less time|instead|spread|move|earlier|later)/i;
@@ -257,6 +302,10 @@ export default function AssistantScreen({
     const { isGamePlan, isRefine } = computeIntent(msg);
     const requestTier = useStore.getState().tier;
     const requestLimits = TIERS[requestTier].limits;
+    const thinkingTimers = [
+      window.setTimeout(() => setMsg(pendingId, { text: t("assist.thinkingCheck") }), 3500),
+      window.setTimeout(() => setMsg(pendingId, { text: t("assist.thinkingDeep") }), 10000),
+    ];
     try {
       if (isGamePlan) {
         const syl = matchSyllabus(msg, syllabi);
@@ -339,6 +388,32 @@ export default function AssistantScreen({
             notifPrefs,
           },
           plannerState: {
+            clientContract: {
+              version: 3,
+              serverOwnedPlanner: true,
+              // Calendar: these are validated/coerced; ANY other field the server
+              // sends is stored + round-tripped (unknownCalendarFieldPolicy), so a
+              // new event field ships server-only. supportedCalendarFields kept for
+              // one build as a v2 alias.
+              knownCalendarFields: PLANNER_KNOWN_CALENDAR_FIELDS,
+              supportedCalendarFields: PLANNER_KNOWN_CALENDAR_FIELDS,
+              unknownCalendarFieldPolicy: "passthrough",
+              supportsRichEventPatch: true,
+              supportsUndoPreview: true,
+              rendersUnknownCalendarFields: true,
+              // App-data: the generic executor handles these ops on any registered
+              // domain; new domains/ops degrade gracefully with a coded failure.
+              registeredAppDomains: ["expense", "debt", "goal", "course", "courseItem", "courseSource", "workProfile", "investmentProfile", "settings"],
+              supportedAppOps: ["add", "edit", "delete", "set", "contribute", "merge", "append", "remove", "toggle", "increment", "setPath"],
+              unknownAppFieldPolicy: "passthrough",
+              // Conversation surface the server can drive without a rebuild.
+              supportsStructuredReply: true,
+              structuredReplyKinds: ["answer", "clarify", "confirm", "notice", "suggestions"],
+              supportsConfirmGate: true,
+              supportsFailureFeedback: true,
+            },
+            lastApplyResult: lastApplyResult.current,
+            recentPlannerActions: recentPlannerActions(),
             activeImports: importJobs
               .filter((job) => job.status === "uploading")
               .slice(0, 4)
@@ -357,7 +432,7 @@ export default function AssistantScreen({
         };
         const res = await askAssistant(msg, context, history, language, requestLimits.aiEdits, requestLimits.plannerAppEdits);
         if (!res.fallback) bumpAiAsks();
-        finishWithChanges(pendingId, msg, res.reply, res.changes, res.appChanges, t("assist.changeLabel"));
+        finishWithChanges(pendingId, msg, res.reply, res.changes, res.appChanges, t("assist.changeLabel"), res.plannerReply);
       }
       haptics.success();
     } catch (err) {
@@ -377,6 +452,7 @@ export default function AssistantScreen({
         setMsg(pendingId, { pending: false, text: configError ? t("assist.configError") : t("assist.error") });
       }
     } finally {
+      thinkingTimers.forEach((timer) => window.clearTimeout(timer));
       setBusy(false);
     }
   };
@@ -401,15 +477,41 @@ export default function AssistantScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tier]);
 
-  const finishWithChanges = (msgId: string, userText: string, reply: string, changes: EventChange[], appChanges: PlannerAppChange[] = [], label: string) => {
-    const patch: Partial<ChatMessage> = { pending: false, text: reply };
+  const finishWithChanges = (
+    msgId: string,
+    userText: string,
+    reply: string,
+    changes: EventChange[],
+    appChanges: PlannerAppChange[] = [],
+    label: string,
+    plannerReply?: PlannerReply,
+    confirmed = false,
+  ) => {
+    const patch: Partial<ChatMessage> = { pending: false, text: plannerReply?.body || reply };
+    if (plannerReply) patch.plannerReply = plannerReply;
+
+    // Confirm-gate (v3 safety): a reply that asks to hold changes withholds
+    // application until the user taps Apply. Keyed on the GENERIC holdChanges flag
+    // (set for kind "confirm" today, and for any future gating kind) — NOT on the
+    // literal kind — so new gating patterns ship server-only. Shipping this
+    // suppression is load-bearing: a high-blast-radius plan must not execute before
+    // review, and that can't be fixed server-side later.
+    if (plannerReply?.holdChanges && !confirmed && (changes.length > 0 || appChanges.length > 0)) {
+      patch.pendingConfirm = { changes, appChanges, label };
+      setMsg(msgId, patch);
+      return;
+    }
+
+    const result: PlannerLastApplyResult = { turnId: msgId };
     if (changes.length > 0) {
       const cs = applyChanges(changes, label);
       patch.changeSetId = cs.id;
+      result.calendar = { appliedIds: cs.addedIds, editedIds: cs.before.map((b) => b.id) };
     }
     if (appChanges.length > 0) {
-      const { set: appCs, failures } = applyAppChanges(appChanges, t("assist.appChangeLabel"));
+      const { set: appCs, failures, applied, failedOps } = applyAppChanges(appChanges, t("assist.appChangeLabel"));
       if (appCs) patch.appChangeSetId = appCs.id;
+      result.app = { appliedIds: applied, appliedSummaries: appCs?.summaries || [], failedOps };
       if (!appCs) {
         patch.text = failures.length
           ? `I couldn't make that change yet.\n\n${failures.join(" ")}`
@@ -420,11 +522,26 @@ export default function AssistantScreen({
         patch.text = `I made ${count} app update${count === 1 ? "" : "s"}, but not everything applied.\n\nHeads up: ${failures.join(" ")}`;
         haptics.warning();
       }
-    } else if (!changes.length && wantsPlannerAppMutation(userText)) {
+    } else if (!changes.length && !plannerReply && wantsPlannerAppMutation(userText)) {
       patch.text = "I couldn't make that app change in the app yet. If your Pro plan is active, open Settings and restore/manage your plan, then try again.";
       haptics.warning();
     }
+    if (result.calendar || result.app) lastApplyResult.current = result;
     setMsg(msgId, patch);
+  };
+
+  // Confirm-gate: apply the plan the user just reviewed and tapped Apply on.
+  const applyPendingConfirm = (msgId: string) => {
+    const m = messages.find((x) => x.id === msgId);
+    if (!m?.pendingConfirm) return;
+    const { changes, appChanges, label } = m.pendingConfirm;
+    setMsg(msgId, { pendingConfirm: undefined, plannerReply: undefined });
+    finishWithChanges(msgId, "", m.text, changes, appChanges, label, undefined, true);
+    haptics.success();
+  };
+  const cancelPendingConfirm = (msgId: string) => {
+    setMsg(msgId, { pendingConfirm: undefined, plannerReply: undefined, text: "Okay — I won't make those changes." });
+    haptics.impact("light");
   };
 
   return (
@@ -475,7 +592,7 @@ export default function AssistantScreen({
         ) : (
           <div className="space-y-3 pt-2">
             {messages.map((m) => (
-              <Bubble key={m.id} m={m} onRewind={(id) => undoChangeSet(id)} onAppRewind={(id) => undoAppChangeSet(id)} onUpgrade={(tt) => setPaywall(tt)} />
+              <Bubble key={m.id} m={m} onRewind={(id) => undoChangeSet(id)} onAppRewind={(id) => undoAppChangeSet(id)} onUpgrade={(tt) => setPaywall(tt)} onSend={(text) => send(text)} onConfirmApply={applyPendingConfirm} onConfirmCancel={cancelPendingConfirm} />
             ))}
           </div>
         )}
@@ -529,12 +646,12 @@ export default function AssistantScreen({
         </div>
       </div>
 
-      <Paywall open={!!paywall} onClose={() => setPaywall(null)} highlight={paywall || "plus"} />
+      <Paywall open={!!paywall} onClose={() => setPaywall(null)} highlight={paywall || "plus"} source="assistant" />
     </motion.div>
   );
 }
 
-function Bubble({ m, onRewind, onAppRewind, onUpgrade }: { m: ChatMessage; onRewind: (id: string) => void; onAppRewind: (id: string) => void; onUpgrade: (t: "plus" | "pro") => void }) {
+function Bubble({ m, onRewind, onAppRewind, onUpgrade, onSend, onConfirmApply, onConfirmCancel }: { m: ChatMessage; onRewind: (id: string) => void; onAppRewind: (id: string) => void; onUpgrade: (t: "plus" | "pro") => void; onSend: (text: string) => void; onConfirmApply: (id: string) => void; onConfirmCancel: (id: string) => void }) {
   const t = useT();
   const isUser = m.role === "user";
   const changeSet = useStore((s) => (m.changeSetId ? s.history.find((c) => c.id === m.changeSetId) : undefined));
@@ -545,8 +662,11 @@ function Bubble({ m, onRewind, onAppRewind, onUpgrade }: { m: ChatMessage; onRew
       <div className="max-w-[88%]">
         <div className="rounded-3xl px-4 py-3 text-[14.5px] leading-relaxed"
           style={isUser ? { background: "var(--grad)", color: "#fff", borderBottomRightRadius: 8 } : { background: "var(--card)", border: "1px solid var(--card-border)", borderBottomLeftRadius: 8 }}>
-          {m.pending ? <TypingDots /> : <span style={{ whiteSpace: "pre-wrap" }}>{m.text}</span>}
+          {m.pending ? <PendingPlannerText text={m.text} /> : <span style={{ whiteSpace: "pre-wrap" }}>{m.text}</span>}
         </div>
+        {m.plannerReply && !m.pending && (
+          <PlannerReplyView m={m} onSend={onSend} onConfirmApply={() => onConfirmApply(m.id)} onConfirmCancel={() => onConfirmCancel(m.id)} />
+        )}
         {changeSet && <SchedulePreview changeSet={changeSet} onRewind={() => onRewind(changeSet.id)} />}
         {appChangeSet && <AppChangePreview changeSet={appChangeSet} onRewind={() => onAppRewind(appChangeSet.id)} />}
         {m.upsell && (
@@ -558,6 +678,68 @@ function Bubble({ m, onRewind, onAppRewind, onUpgrade }: { m: ChatMessage; onRew
           />
         )}
       </div>
+    </motion.div>
+  );
+}
+
+// v3 generic structured-reply renderer. The client never interprets plan/option
+// semantics — it relays label/prompt text back — so new conversational patterns
+// ship server-only. Confirm shows a review gate; nothing applies until Apply.
+function PlannerReplyView({ m, onSend, onConfirmApply, onConfirmCancel }: { m: ChatMessage; onSend: (text: string) => void; onConfirmApply: () => void; onConfirmCancel: () => void }) {
+  const pr = m.plannerReply;
+  if (!pr) return null;
+  // Presence-driven, not kind-driven: options/plan/chips/gate render whenever the
+  // envelope carries them, so a NEW server-only kind still renders + gates.
+  const showConfirmGate = !!m.pendingConfirm;
+  return (
+    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="mt-2 space-y-2">
+      {pr.question && <div className="text-[13px] font-medium px-1" style={{ color: "var(--text-dim)" }}>{pr.question}</div>}
+      {!showConfirmGate && !!pr.options?.length && (
+        <div className="flex flex-wrap gap-2">
+          {pr.options.map((opt) => (
+            <Tap key={opt.id} haptic="selection" onClick={() => onSend(opt.label)}
+              className="px-3.5 py-2 rounded-full text-[13px] font-semibold"
+              style={{ background: "color-mix(in srgb, var(--accent) 12%, transparent)", color: "var(--accent-soft)", border: "1px solid color-mix(in srgb, var(--accent) 30%, transparent)" }}>
+              {opt.label}
+            </Tap>
+          ))}
+        </div>
+      )}
+      {showConfirmGate && (
+        <div className="glass rounded-2xl p-3.5">
+          {!!pr.plan?.steps?.length && (
+            <div className="space-y-1.5 mb-3">
+              {pr.plan.steps.map((step, i) => (
+                <div key={i} className="flex items-start gap-2 text-[13px]">
+                  <div className="w-4 h-4 rounded-full flex items-center justify-center shrink-0 mt-0.5" style={{ background: "var(--fill-2)" }}>
+                    <Check size={10} color="var(--text-dim)" strokeWidth={3} />
+                  </div>
+                  <span style={{ color: "var(--text)" }}>{step.label}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex gap-2">
+            <Tap haptic="medium" onClick={onConfirmApply} className="flex-1 py-2.5 rounded-xl text-[13px] font-bold text-center" style={{ background: "var(--grad)", color: "#fff" }}>
+              Apply
+            </Tap>
+            <Tap haptic="light" onClick={onConfirmCancel} className="flex-1 py-2.5 rounded-xl text-[13px] font-semibold text-center glass" style={{ color: "var(--text-dim)" }}>
+              Cancel
+            </Tap>
+          </div>
+        </div>
+      )}
+      {!showConfirmGate && !!pr.chips?.length && (
+        <div className="flex flex-wrap gap-2">
+          {pr.chips.map((chip, i) => (
+            <Tap key={i} haptic="selection" onClick={() => onSend(chip.sendPromptText)}
+              className="px-3 py-1.5 rounded-full text-[12.5px] font-medium"
+              style={{ background: "var(--fill)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+              {chip.label}
+            </Tap>
+          ))}
+        </div>
+      )}
     </motion.div>
   );
 }
@@ -610,6 +792,15 @@ function TypingDots() {
       ))}
     </div>
   );
+}
+
+function PendingPlannerText({ text }: { text?: string }) {
+  return text ? (
+    <div className="space-y-2">
+      <span style={{ whiteSpace: "pre-wrap" }}>{text}</span>
+      <TypingDots />
+    </div>
+  ) : <TypingDots />;
 }
 
 const rid = () => Math.random().toString(36).slice(2);

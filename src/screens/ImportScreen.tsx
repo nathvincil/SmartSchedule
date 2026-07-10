@@ -563,7 +563,7 @@ export default function ImportScreen({
         </>
       )}
 
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="import" />
       <Sheet open={!!deletePromptJob} onClose={() => setDeletePromptJobId(null)} title={t("import.deletePromptTitle")}>
         {deletePromptJob && (
           <div className="pb-1">

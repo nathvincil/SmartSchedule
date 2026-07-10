@@ -1,5 +1,15 @@
 {
   "projects": {
     "default": "ai-studio-applet-webapp-b5618"
-  }
+  },
+  "targets": {
+    "ai-studio-applet-webapp-b5618": {
+      "hosting": {
+        "fasti": [
+          "ai-studio-applet-webapp-b5618"
+        ]
+      }
+    }
+  },
+  "etags": {}
 }

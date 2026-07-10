@@ -59,3 +59,29 @@ export function detachRecurringOccurrencePatch(
     undoneDates: uniqueDates((series.undoneDates || []).filter((value) => value !== date)),
   };
 }
+
+export function detachedRecurringOccurrenceDraft(
+  event: SchedEvent,
+  patch: Partial<SchedEvent> = {},
+): Omit<SchedEvent, "id"> {
+  const {
+    id: _id,
+    recurrence: _recurrence,
+    recurrenceEnd: _recurrenceEnd,
+    recurrenceStepDays: _recurrenceStepDays,
+    exDates: _exDates,
+    doneDates: _doneDates,
+    undoneDates: _undoneDates,
+    deviceSyncIds: _deviceSyncIds,
+    extId: _extId,
+    deviceDirty: _deviceDirty,
+    deviceDeletePending: _deviceDeletePending,
+    deviceLocalEditAt: _deviceLocalEditAt,
+    deviceLocalRevision: _deviceLocalRevision,
+    deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
+    deviceSyncBaseline: _deviceSyncBaseline,
+    origin: _origin,
+    ...rest
+  } = event;
+  return { ...rest, ...patch, date: patch.date || event.date, recurrence: "none" };
+}

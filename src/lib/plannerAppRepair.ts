@@ -1,11 +1,16 @@
 import dayjs from "dayjs";
-import type { Expense, PlannerAppChange } from "./types";
+import type { Expense, PayFrequency, PlannerAppChange } from "./types";
 
 type ExpenseRecurring = NonNullable<Expense["recurring"]>;
 
-const MONEY_ACTION_RE = /\b(add|log|record|track|remember|save|put|create|set up|expense|expenses|subscription|subscriptions|payment|payments|bill|bills)\b/i;
-const MONEY_SECTION_RE = /\b(subscription|subscriptions|payment|payments|bill|bills|expense|expenses)\b/i;
+const MONEY_ACTION_RE = /\b(add|log|record|track|remember|save|put|create|set up|expense|expenses|subscription|subscriptions|payment|payments|bill|bills|spent|spend|dropped|paid|bought|ordered|got|received|earned|made|sold|sale|refund|income|paycheck|payday|salary|wage)\b/i;
+const MONEY_SECTION_RE = /\b(subscription|subscriptions|payment|payments|bill|bills|expense|expenses|income|incomes|money)\b/i;
+const MONEY_DECLARATIVE_RE = /\b(rent|mortgage|loan|credit card|bill|bills|subscription|membership|payment|payments|due|renews?|renewal|costs?|charged|charge)\b/i;
 const CURRENCY_RE = /(?:\b(?:ca|cad|us|usd)\s*)?\$\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)|([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:cad|usd|dollars?|bucks)\b/i;
+const CURRENCY_GLOBAL_RE = /(?:\b(?:ca|cad|us|usd)\s*)?\$\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?|[0-9][0-9,]*(?:\.[0-9]{1,2})?\s*(?:cad|usd|dollars?|bucks)\b/ig;
+const READ_ONLY_APP_RE = /\b(can i|can we|could i|could we|should i|should we|do i|do we|will i|will we|am i able|are we able|afford|recommend|suggest|advice|strategy|strategies|analy[sz]e|forecast|how much|what should|is it safe|do you think|tell me)\b/i;
+const DECISION_ADVICE_RE = /\b(should i|should we|do you think i should|would it be smart to|is it worth|shouldn'?t i|shouldn'?t we)\b/i;
+const EXPLICIT_APP_MUTATION_RE = /\b(add|create|set up|log|record|track|remember|save|delete|remove|mark|switch|turn on|turn off|rename|cancel|bump|raise|lower|drop|dropped|spent|paid|owe|put|bought|ordered|got|received|earned|made|sold)\b|\b(change|update|edit|set)\b.{0,80}\b(to|as|from)\b/i;
 
 function normalizeDashes(text: string): string {
   return text.replace(/[\u2010-\u2015]/g, "-");
@@ -15,6 +20,13 @@ function cleanLine(line: string): string {
   return normalizeDashes(line)
     .replace(/^\s*(?:[-*]|\d+[.)])\s+/, "")
     .trim();
+}
+
+function splitMoneySegments(message: string): string[] {
+  return normalizeDashes(message)
+    .split(/\r?\n|[;•]+/g)
+    .map(cleanLine)
+    .filter(Boolean);
 }
 
 function titleKey(value: unknown): string {
@@ -99,6 +111,17 @@ function parseDueDate(text: string, today: string): string {
   if (/\bnext week\b/.test(lower)) return base.add(1, "week").format("YYYY-MM-DD");
   if (/\bnext month\b/.test(lower)) return base.add(1, "month").format("YYYY-MM-DD");
 
+  const slash = lower.match(/\b(0?[1-9]|1[0-2])\/(0?[1-9]|[12][0-9]|3[01])(?:\/(20[0-9]{2}|[0-9]{2}))?\b/);
+  if (slash) {
+    const month = Number(slash[1]) - 1;
+    const day = Number(slash[2]);
+    const yearRaw = slash[3];
+    const year = yearRaw ? (yearRaw.length === 2 ? 2000 + Number(yearRaw) : Number(yearRaw)) : base.year();
+    let out = dayjs().year(year).month(month).date(day);
+    if (!yearRaw && !out.isAfter(base, "day") && !/\b(paid|spent|bought|ordered|yesterday|last)\b/.test(lower)) out = out.add(1, "year");
+    return out.format("YYYY-MM-DD");
+  }
+
   const month = lower.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+([0-9]{1,2})(?:,\s*(20[0-9]{2}))?\b/);
   if (month) {
     const monthIdx = MONTH_INDEX[month[1].replace(".", "")];
@@ -129,9 +152,108 @@ function inferCategory(title: string, detail: string, section: string): Expense[
   return "other";
 }
 
+function inferIncomeCategory(text: string): Expense["category"] {
+  const lower = text.toLowerCase();
+  if (/\b(refund|returned|cashback)\b/.test(lower)) return "refund";
+  if (/\b(tips?|tipout|gratuity)\b/.test(lower)) return "tips";
+  if (/\bbonus\b/.test(lower)) return "bonus";
+  if (/\bcommission\b/.test(lower)) return "commission";
+  if (/\b(sold|sale|sold my|marketplace|kijiji|facebook marketplace)\b/.test(lower)) return "sale";
+  if (/\b(gift|gifted)\b/.test(lower)) return "gift";
+  if (/\b(paycheck|salary|wage|got paid|earned)\b/.test(lower)) return "wage";
+  return "other";
+}
+
 function isIncomeLine(text: string): boolean {
   return /\b(income|paycheck|paid me|got paid|refund|bonus|tips?|commission|gift|sold|sale|earned)\b/i.test(text) &&
     !/\b(subscription|bill|expense|rent|due|payment)\b/i.test(text);
+}
+
+function isRecurringPayIntent(text: string): boolean {
+  return /\b(paycheck|payday|pay day|salary|wage|wages|get paid|got paid|paid every|paid biweekly|paid weekly|paid monthly)\b/i.test(text) &&
+    /\b(weekly|bi[-\s]?weekly|every\s+(?:2|two)\s+weeks?|fortnightly|semi[-\s]?monthly|twice\s+a\s+month|monthly|every\s+month)\b/i.test(text);
+}
+
+function payFrequency(text: string): PayFrequency {
+  const lower = text.toLowerCase();
+  if (/\b(semi[-\s]?monthly|twice\s+a\s+month|15th\s+and\s+(?:last|30|31)|1st\s+and\s+15th)\b/.test(lower)) return "semimonthly";
+  if (/\b(bi[-\s]?weekly|every\s+(?:2|two)\s+weeks?|fortnightly)\b/.test(lower)) return "biweekly";
+  if (/\b(monthly|every\s+month)\b/.test(lower)) return "monthly";
+  return "weekly";
+}
+
+function recurringPayChangeFromText(text: string, today: string): PlannerAppChange | null {
+  if (!isRecurringPayIntent(text)) return null;
+  const frequency = payFrequency(text);
+  const anchorDate = parseDueDate(text, today);
+  const data: Record<string, unknown> = {
+    paySchedule: {
+      enabled: true,
+      frequency,
+      anchorDate,
+      semiDays: [15, 31],
+      monthlyDay: dayjs(anchorDate).date(),
+      lagDays: 0,
+    },
+  };
+  return { domain: "investmentProfile", op: "edit", data };
+}
+
+function stripMoneyMeta(text: string): string {
+  return normalizeDashes(text)
+    .replace(CURRENCY_GLOBAL_RE, " ")
+    .replace(/\b(?:please|can you|could you|for me|i|me|my|a|an|the)\b/gi, " ")
+    .replace(/\b(?:add|log|record|track|remember|save|put|create|set up|expense|expenses|subscription|subscriptions|payment|payments|bill|bills|spent|spend|dropped|paid|bought|ordered|got|received|earned|made|costs?|is|was|were)\b/gi, " ")
+    .replace(/\b(?:due|renews?|renewal|charged|charge|already paid|paid yesterday|spent yesterday|today|tomorrow|yesterday|next week|next month|last week|last month)\b/gi, " ")
+    .replace(/\bin\s+[0-9]{1,3}\s*(?:day|days|week|weeks|month|months)\b/gi, " ")
+    .replace(/\b(?:daily|weekly|bi[-\s]?weekly|fortnightly|monthly|quarterly|annual|annually|yearly|per\s+(?:day|week|month|quarter|year)|each\s+(?:day|week|month)|every\s+2\s+weeks?|every\s+month)\b/gi, " ")
+    .replace(/\b(?:on|for|from|at|to|by|of|with)\b/gi, " ")
+    .replace(/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+[0-9]{1,2}(?:,\s*20[0-9]{2})?\b/gi, " ")
+    .replace(/\b(?:20[0-9]{2}-[0-9]{1,2}-[0-9]{1,2}|[0-9]{1,2}\/[0-9]{1,2}(?:\/(?:20[0-9]{2}|[0-9]{2}))?)\b/gi, " ")
+    .replace(/\b(?:the\s+)?[0-9]{1,2}(?:st|nd|rd|th)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^(?:on|for|at|from)\s+/i, "")
+    .replace(/\s+(?:on|for|at|from)$/i, "")
+    .trim();
+}
+
+function naturalTitle(line: string, section: string): string {
+  const patterns = [
+    /\b(?:spent|spend|dropped|paid|bought|ordered)\b.{0,30}?\b(?:on|for|at)\s+(.+?)$/i,
+    /\b(?:got|received)\b.{0,30}?\b(?:from|for)\s+(.+?)$/i,
+    /\b(?:refund)\b.{0,20}?\b(?:from|for)\s+(.+?)$/i,
+    /\b(?:add|log|record|track|remember|save|put|create|set up)\b\s+(.+?)$/i,
+  ];
+  for (const pattern of patterns) {
+    const m = line.match(pattern);
+    if (m?.[1]) {
+      const title = stripMoneyMeta(m[1]);
+      if (title) return title;
+    }
+  }
+  const fallback = stripMoneyMeta(line);
+  if (fallback) return fallback;
+  const sectionTitle = stripMoneyMeta(section);
+  return sectionTitle || "Money";
+}
+
+function titleFromIncome(line: string): string {
+  const lower = line.toLowerCase();
+  if (/\brefund\b/.test(lower)) {
+    const from = line.match(/\b(?:from|for)\s+(.+?)$/i)?.[1];
+    const merchant = from ? stripMoneyMeta(from) : "";
+    return merchant ? `${merchant} refund` : "Refund";
+  }
+  if (/\btips?\b/.test(lower)) return "Tips";
+  if (/\bbonus\b/.test(lower)) return "Bonus";
+  if (/\bcommission\b/.test(lower)) return "Commission";
+  if (/\b(gift|gifted)\b/.test(lower)) return "Gift";
+  if (/\b(sold|sale)\b/.test(lower)) {
+    const item = stripMoneyMeta(line.replace(/\b(?:sold|sale|from)\b/gi, " "));
+    return item ? `Sold ${item}` : "Sale";
+  }
+  return naturalTitle(line, "") || "Income";
 }
 
 function parseMoneyLine(line: string, section: string, today: string): PlannerAppChange | null {
@@ -143,7 +265,7 @@ function parseMoneyLine(line: string, section: string, today: string): PlannerAp
   const adjustedAmount = Math.round((amount / cadence.divisor) * 100) / 100;
   const full = `${parts.title} ${parts.detail} ${section}`;
   const flow = isIncomeLine(full) ? "income" : "expense";
-  const category = flow === "income" ? "other" : inferCategory(parts.title, parts.detail, section);
+  const category = flow === "income" ? inferIncomeCategory(full) : inferCategory(parts.title, parts.detail, section);
   return {
     domain: "expense",
     op: "add",
@@ -152,6 +274,31 @@ function parseMoneyLine(line: string, section: string, today: string): PlannerAp
       amount: adjustedAmount,
       category,
       date: parseDueDate(parts.detail, today),
+      recurring: cadence.recurring,
+      flow,
+      essential: ["housing", "bills", "transport", "health", "school"].includes(String(category)),
+    },
+  };
+}
+
+function parseNaturalMoneySegment(line: string, section: string, today: string): PlannerAppChange | null {
+  if (!CURRENCY_RE.test(line)) return null;
+  const amount = parseAmount(line);
+  if (amount == null) return null;
+  const cadence = cadenceInfo(line);
+  const adjustedAmount = Math.round((amount / cadence.divisor) * 100) / 100;
+  const flow = isIncomeLine(line) ? "income" : "expense";
+  const title = flow === "income" ? titleFromIncome(line) : naturalTitle(line, section);
+  if (!title || /^\d+$/.test(title)) return null;
+  const category = flow === "income" ? inferIncomeCategory(line) : inferCategory(title, line, section);
+  return {
+    domain: "expense",
+    op: "add",
+    data: {
+      title: title.replace(/\bsubscription$/i, "").trim() || title,
+      amount: adjustedAmount,
+      category,
+      date: parseDueDate(line, today),
       recurring: cadence.recurring,
       flow,
       essential: ["housing", "bills", "transport", "health", "school"].includes(String(category)),
@@ -170,8 +317,13 @@ function shouldParseMoneyList(message: string, lines: string[]): boolean {
 }
 
 export function extractMoneyAppChangesFromText(message: string, today = dayjs().format("YYYY-MM-DD")): PlannerAppChange[] {
-  const rawLines = normalizeDashes(message).split(/\r?\n/).map(cleanLine).filter(Boolean);
-  if (!shouldParseMoneyList(message, rawLines)) return [];
+  const rawLines = splitMoneySegments(message);
+  if (DECISION_ADVICE_RE.test(message)) return [];
+  if (READ_ONLY_APP_RE.test(message) && !EXPLICIT_APP_MUTATION_RE.test(message)) return [];
+  const payChange = recurringPayChangeFromText(message, today);
+  if (payChange) return [payChange];
+  const shouldParseList = shouldParseMoneyList(message, rawLines);
+  if (!shouldParseList && !((MONEY_ACTION_RE.test(message) || MONEY_DECLARATIVE_RE.test(message)) && CURRENCY_RE.test(message))) return [];
   let section = "";
   const out: PlannerAppChange[] = [];
   for (const line of rawLines) {
@@ -180,23 +332,22 @@ export function extractMoneyAppChangesFromText(message: string, today = dayjs().
       section = header[1];
       continue;
     }
-    const parsed = parseMoneyLine(line, section, today);
+    const parsed = parseMoneyLine(line, section, today) || parseNaturalMoneySegment(line, section, today);
     if (parsed) out.push(parsed);
   }
   return out;
 }
 
 export function wantsPlannerAppMutation(message: string): boolean {
-  const rawLines = normalizeDashes(String(message || "")).split(/\r?\n/).map(cleanLine).filter(Boolean);
+  const rawLines = splitMoneySegments(String(message || ""));
   if (shouldParseMoneyList(message, rawLines)) return true;
 
-  const readOnlyAdvice = /\b(can i|can we|could i|could we|should i|should we|do i|do we|will i|will we|am i able|are we able|afford|recommend|suggest|advice|strategy|strategies|analy[sz]e|forecast|how much|what should|is it safe|do you think|tell me)\b/i;
-  const explicitMutation = /\b(add|create|set up|log|record|track|remember|save|delete|remove|mark|switch|turn on|turn off|rename|cancel|bump|raise|lower|drop|dropped|spent|paid|owe|put)\b|\b(change|update|edit|set)\b.{0,80}\b(to|as|from)\b/i;
-  if (readOnlyAdvice.test(message) && !explicitMutation.test(message)) return false;
+  if (DECISION_ADVICE_RE.test(message)) return false;
+  if (READ_ONLY_APP_RE.test(message) && !EXPLICIT_APP_MUTATION_RE.test(message)) return false;
 
-  const action = /\b(add|create|make|set|change|update|edit|delete|remove|track|log|record|mark|switch|turn on|turn off|drop|dropped|spent|put|bump|raise|lower|paid|owe|save|saved|budget|rename|cancel)\b/i;
+  const action = /\b(add|create|make|set|change|update|edit|delete|remove|track|log|record|remember|mark|switch|turn on|turn off|drop|dropped|spent|put|bump|raise|lower|paid|owe|save|saved|budget|rename|cancel)\b/i;
   const domain = /\b(expense|expenses|income|spend|spent|cost|rent|bill|bills|debt|loan|credit card|money goal|saving|savings|paycheck|pay ?day|pay schedule|pay profile|payment|payments|recurring|due|job|job profile|salary|wage|course|class|workspace|syllabus|deadline|assignment|homework|exam|midterm|final|quiz|lecture|lab|reading|grade|theme|accent|dark mode|light mode|color mode|settings|widget|today card|dock|tab|language|maps|notifications?|sound effects?|subscription|subscriptions|membership|netflix|spotify|disney|amazon|gym|coffee|groceries)\b/i;
-  return action.test(message) && domain.test(message);
+  return (action.test(message) && domain.test(message)) || (MONEY_DECLARATIVE_RE.test(message) && CURRENCY_RE.test(message));
 }
 
 export function mergePlannerAppChangesFromText(message: string, appChanges: PlannerAppChange[], today = dayjs().format("YYYY-MM-DD")): PlannerAppChange[] {

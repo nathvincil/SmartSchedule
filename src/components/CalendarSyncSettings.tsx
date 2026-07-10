@@ -143,7 +143,7 @@ export default function CalendarSyncSettings() {
           <div className="text-[11.5px] pt-1 pl-9" style={{ color: "var(--text-dim)" }}>{t("calsync.webOnly")}</div>
         )}
       </div>
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="calendar_sync_settings" />
     </div>
   );
 }

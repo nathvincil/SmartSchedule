@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Capacitor } from "@capacitor/core";
 import type { User } from "firebase/auth";
@@ -7,8 +7,8 @@ import "dayjs/locale/de";
 import "dayjs/locale/es";
 import "dayjs/locale/fr";
 import "dayjs/locale/pt";
-import { Apple, CalendarPlus, CheckCircle2, House, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, LogIn, LogOut, Lock, RefreshCw, ShieldCheck, ExternalLink, type LucideIcon } from "lucide-react";
-import { useStore } from "./lib/store";
+import { Apple, CalendarPlus, CheckCircle2, House, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, LogIn, LogOut, Lock, RefreshCw, ShieldCheck, ExternalLink, UsersRound, type LucideIcon } from "lucide-react";
+import { useStore, visibleBottomTabsForSharing } from "./lib/store";
 import { useT } from "./lib/useT";
 import { haptics } from "./lib/haptics";
 import { PrimaryButton, Sheet, Spinner, Tap, spring } from "./components/ui";
@@ -47,8 +47,15 @@ import { authErrorMessage, completeRedirectSignIn, signInWithApple, signInWithGo
 import { fetchWebBillingStatus, type WebBillingStatus } from "./lib/webAccess";
 import { syncAccountBillingIdentity } from "./lib/accountBilling";
 import { initAnalyticsTracking, setAnalyticsScreen, trackAnalyticsEvent } from "./lib/analytics";
+import { fetchSharingConfig } from "./lib/sharingConfig";
+import { shareLinkTokenFromUrl } from "./lib/shareLink";
+import { groupInviteTokenFromUrl } from "./lib/groups";
+import ShareLinkClaimScreen from "./components/ShareLinkClaimScreen";
+import GroupInviteClaimScreen from "./components/GroupInviteClaimScreen";
+import SharingNotifyController from "./components/SharingNotifyController";
+import ShareSyncController from "./components/ShareSyncController";
 
-export type Tab = "home" | "calendar" | "assistant" | "import" | "settings" | "courses" | "money";
+export type Tab = "home" | "calendar" | "assistant" | "import" | "settings" | "courses" | "money" | "people";
 type ImportRunInput = ({ source: "file"; file: File } | { source: "text"; text: string } | { source: "server"; serverJobId: string }) & Omit<BackgroundImportInput, "source">;
 const MAX_ENTITLEMENT_RETRY_ATTEMPTS = 3;
 const WEB_APP_REQUIRES_CLOUD_SYNC =
@@ -69,12 +76,14 @@ const ImportScreen = lazy(() => import("./screens/ImportScreen"));
 const SettingsScreen = lazy(() => import("./screens/SettingsScreen"));
 const CourseHubScreen = lazy(() => import("./screens/CourseHubScreen"));
 const MoneyScreen = lazy(() => import("./screens/MoneyScreen"));
+const PeopleScreen = lazy(() => import("./screens/PeopleScreen"));
 
 const TABS: { key: Tab; icon: LucideIcon; labelKey?: string; label?: string }[] = [
   { key: "home", icon: House, labelKey: "nav.today", label: "Today" },
   { key: "calendar", icon: CalendarDays, labelKey: "nav.calendar", label: "Calendar" },
   { key: "courses", icon: GraduationCap, labelKey: "nav.courses", label: "Workspace" },
   { key: "money", icon: WalletCards, labelKey: "money.title", label: "Money" },
+  { key: "people", icon: UsersRound, labelKey: "nav.people", label: "People" },
   { key: "assistant", icon: ClipboardList, labelKey: "nav.planner", label: "Planner" },
 ];
 
@@ -423,11 +432,28 @@ export default function App() {
   const [webAuthReady, setWebAuthReady] = useState(!WEB_APP_REQUIRES_CLOUD_SYNC);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [pendingShareLinkToken, setPendingShareLinkToken] = useState<string | null>(null);
+  const [pendingGroupInviteToken, setPendingGroupInviteToken] = useState<string | null>(null);
   const runningImportIds = useRef<Set<string>>(new Set());
   // When the app was last backgrounded. An import whose run started before this was
   // suspended mid-fetch by the OS, so on resume we force-restart it (its in-memory
   // "running" flag is stale) instead of waiting on a dead promise forever.
   const backgroundedAtRef = useRef<number | null>(null);
+  const sharingConfig = useStore((s) => s.sharingConfig);
+  const sharingEnabled = sharingConfig?.sharing.enabled === true;
+
+  useEffect(() => {
+    if (!onboarded) return;
+    let alive = true;
+    fetchSharingConfig()
+      .then(() => { if (!alive) return; })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [onboarded, webCloudUser?.uid]);
+
+  useEffect(() => {
+    if (tab === "people" && !sharingEnabled) setTab("home");
+  }, [tab, sharingEnabled]);
   useThemeController();
   useLocaleController();
 
@@ -553,6 +579,9 @@ export default function App() {
     reconcileBilling();
     failStaleImports();
     if (onboarded && notifEnabled) notifPermission().catch(() => {});
+    if (onboarded && notifEnabled && sharingEnabled) {
+      import("./lib/pushNotify").then((m) => m.registerForPushNotifications()).catch(() => {});
+    }
     // general "rate the app" trigger (day-1, then weekly) — gated & spaced so it
     // never collides with the tune-in prompt. Delay so it never interrupts launch.
     if (onboarded) {
@@ -679,12 +708,19 @@ export default function App() {
     const route = (url?: string | null) => {
       if (!url) return;
       rememberPartnerReferralFromUrl(url);
+      const shareToken = shareLinkTokenFromUrl(url);
+      if (shareToken) { setPendingShareLinkToken(shareToken); return; }
+      const groupToken = groupInviteTokenFromUrl(url);
+      if (groupToken) { setPendingGroupInviteToken(groupToken); return; }
       const u = url.toLowerCase();
       if (u.includes("planner") || u.includes("assistant")) setTab("assistant");
       else if (u.includes("calendar")) setTab("calendar");
       else if (u.includes("import")) setTab("import");
       else setTab("home");
     };
+    // Web: the app can also be opened directly at https://getfasti.com/s/<token>
+    // before any install happens — no native deep-link event fires for that case.
+    if (!Capacitor.isNativePlatform()) route(window.location.href);
     (async () => {
       try {
         const { App: CapApp } = await import("@capacitor/app");
@@ -715,6 +751,10 @@ export default function App() {
       setTab("home");
       setCheckInJump((n) => n + 1);
     };
+    const onOpenPeople = () => {
+      setActionMenuOpen(false);
+      setTab("people");
+    };
     // The product tour drives navigation through these events (the tour engine lives
     // outside React, so it can't call setTab directly).
     const onTourNav = (event: Event) => {
@@ -729,18 +769,21 @@ export default function App() {
     window.addEventListener("fasti-open-day", onOpenDay);
     window.addEventListener("fasti-open-weekly-review", onOpenWeeklyReview);
     window.addEventListener("fasti-open-checkin", onOpenCheckin);
+    window.addEventListener("fasti-open-people", onOpenPeople);
     window.addEventListener("fasti-tour-nav", onTourNav);
     window.addEventListener("fasti-tour-action-menu", onTourActionMenu);
     return () => {
       window.removeEventListener("fasti-open-day", onOpenDay);
       window.removeEventListener("fasti-open-weekly-review", onOpenWeeklyReview);
       window.removeEventListener("fasti-open-checkin", onOpenCheckin);
+      window.removeEventListener("fasti-open-people", onOpenPeople);
       window.removeEventListener("fasti-tour-nav", onTourNav);
       window.removeEventListener("fasti-tour-action-menu", onTourActionMenu);
     };
   }, []);
 
   const quickAddDate = tab === "calendar" ? calendarDate : todayISO();
+  const quickAddInitial = useMemo(() => ({ date: quickAddDate }), [quickAddDate]);
   const onQuickSave = async (e: Omit<SchedEvent, "id">) => {
     let currentTier = tier;
     let limits = TIERS[currentTier].limits;
@@ -1084,6 +1127,7 @@ export default function App() {
           <div className="app-web-shell h-full">
             <DesktopSidebar
               tab={tab}
+              sharingEnabled={sharingEnabled}
               setTab={(next) => {
                 setActionMenuOpen(false);
                 setTab(next);
@@ -1125,6 +1169,7 @@ export default function App() {
                       {tab === "calendar" && <CalendarScreen onSelectedDateChange={setCalendarDate} />}
                       {tab === "courses" && <CourseHubScreen />}
                       {tab === "money" && <MoneyScreen />}
+                      {tab === "people" && sharingEnabled && <PeopleScreen />}
                       {tab === "import" && (
                         <ImportScreen
                           onStartImport={startBackgroundImport}
@@ -1145,7 +1190,7 @@ export default function App() {
                   </Suspense>
                 </ErrorBoundary>
               )}
-              <EventEditor open={editorOpen} onClose={() => setEditorOpen(false)} initial={{ date: quickAddDate }} onSave={onQuickSave} />
+              <EventEditor open={editorOpen} onClose={() => setEditorOpen(false)} initial={quickAddInitial} onSave={onQuickSave} />
               <GoalEditor open={goalOpen} onClose={() => setGoalOpen(false)} />
               <Paywall open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" />
               <TourOverlay />
@@ -1181,6 +1226,7 @@ export default function App() {
                 }}
                 hidden={keyboardOpen}
                 bottomTabs={bottomTabs}
+                sharingEnabled={sharingEnabled}
               />
               {!keyboardOpen && <BackgroundImportIndicator onOpen={() => setTab("import")} />}
               <LinkDetector />
@@ -1192,6 +1238,22 @@ export default function App() {
               <WidgetController />
               <CourseSyncController />
               <AccountSyncController onOpenCalendar={() => setTab("calendar")} />
+              {sharingEnabled && <ShareSyncController sharingEnabled={sharingEnabled} />}
+              {sharingEnabled && <SharingNotifyController sharingEnabled={sharingEnabled} />}
+              {pendingShareLinkToken && (
+                <ShareLinkClaimScreen
+                  token={pendingShareLinkToken}
+                  onClose={() => setPendingShareLinkToken(null)}
+                  onClaimed={() => { setPendingShareLinkToken(null); setTab("people"); }}
+                />
+              )}
+              {pendingGroupInviteToken && (
+                <GroupInviteClaimScreen
+                  token={pendingGroupInviteToken}
+                  onClose={() => setPendingGroupInviteToken(null)}
+                  onClaimed={() => { setPendingGroupInviteToken(null); setTab("people"); }}
+                />
+              )}
               <AnimatePresence>
                 {launchOpen && (
                   <motion.div
@@ -1317,6 +1379,7 @@ function BackgroundImportIndicator({ onOpen }: { onOpen: () => void }) {
 function DesktopSidebar({
   tab,
   setTab,
+  sharingEnabled,
   onAdd,
   onAddGoal,
   onImport,
@@ -1325,6 +1388,7 @@ function DesktopSidebar({
 }: {
   tab: Tab;
   setTab: (t: Tab) => void;
+  sharingEnabled: boolean;
   onAdd: () => void;
   onAddGoal: () => void;
   onImport: () => void;
@@ -1332,7 +1396,7 @@ function DesktopSidebar({
   onSignOut?: () => void;
 }) {
   const t = useT();
-  const navItems = TABS;
+  const navItems = TABS.filter((item) => item.key !== "people" || sharingEnabled);
   const actions = [
     { key: "add", label: t("add.event"), icon: CalendarPlus, onClick: onAdd, primary: true },
     { key: "import", label: t("nav.import"), icon: Upload, onClick: onImport },
@@ -1397,6 +1461,7 @@ function BottomDock({
   onAddGoal,
   hidden,
   bottomTabs,
+  sharingEnabled,
 }: {
   tab: Tab;
   setTab: (t: Tab) => void;
@@ -1406,14 +1471,18 @@ function BottomDock({
   onAddGoal: () => void;
   hidden?: boolean;
   bottomTabs: BottomDockTab[];
+  sharingEnabled: boolean;
 }) {
   const t = useT();
   const actionMenuId = "app-action-menu";
   const menuButtonRef = useRef<HTMLButtonElement>(null);
-  const visibleTabs = bottomTabs
+  const visibleTabs = visibleBottomTabsForSharing(bottomTabs, sharingEnabled)
     .map((id) => TABS.find((item) => item.key === id))
     .filter((item): item is (typeof TABS)[number] => Boolean(item));
-  const hiddenPrimary = TABS.filter((item) => (item.key === "courses" || item.key === "money") && !bottomTabs.includes(item.key as BottomDockTab));
+  const hiddenPrimary = TABS.filter((item) =>
+    (item.key === "courses" || item.key === "money" || (item.key === "people" && sharingEnabled)) &&
+    !bottomTabs.includes(item.key as BottomDockTab)
+  );
   const actions = [
     { key: "add", label: t("add.event"), icon: CalendarPlus, onClick: onAdd },
     { key: "goal", label: t("add.goal"), icon: Target, onClick: onAddGoal },

@@ -8,9 +8,14 @@ android
 src/*
 !src/lib
 src/lib/*
+!src/lib/date.ts
+!src/lib/eventIdentity.ts
+!src/lib/eventSanitize.ts
 !src/lib/plannerAppRepair.ts
 !src/lib/plannerDateGuard.ts
 !src/lib/plannerRequestBudget.ts
+!src/lib/recurrenceScope.ts
+!src/lib/shareProjection.ts
 !src/lib/types.ts
 public
 *.png

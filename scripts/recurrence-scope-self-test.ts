@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import dayjs from "dayjs";
 import type { SchedEvent } from "../src/lib/types";
 import { expandEvents } from "../src/lib/date";
-import { detachRecurringOccurrencePatch, recurringOccurrenceDonePatch, recurringSeriesDonePatch } from "../src/lib/recurrenceScope";
+import { detachedRecurringOccurrenceDraft, detachRecurringOccurrencePatch, recurringOccurrenceDonePatch, recurringSeriesDonePatch } from "../src/lib/recurrenceScope";
 
 const start = "2026-06-01";
 const second = "2026-06-08";
@@ -81,5 +81,14 @@ assert(!expanded.some((occurrence) => occurrence.id === "series" && occurrence.d
 assert(expanded.some((occurrence) => occurrence.id === "detached" && occurrence.date === second && occurrence.cancelled), "detached cancelled occurrence should remain visible as its own event");
 assert(!series.doneDates?.includes(second), "detaching should remove stale done override for the detached date");
 assert(!series.undoneDates?.includes(second), "detaching should remove stale not-done override for the detached date");
+
+const cancelledOneOff = detachedRecurringOccurrenceDraft(event(), { date: second, cancelled: true, done: false });
+assert.equal(cancelledOneOff.date, second, "detached one-off keeps the selected occurrence date");
+assert.equal(cancelledOneOff.recurrence, "none", "detached one-off must not keep the series recurrence");
+assert.equal(cancelledOneOff.cancelled, true, "detached one-off carries the selected status patch");
+assert.equal("id" in cancelledOneOff, false, "detached one-off should not reuse the series id");
+assert.equal("exDates" in cancelledOneOff, false, "detached one-off should not carry series exclusion dates");
+assert.equal("doneDates" in cancelledOneOff, false, "detached one-off should not carry series done overrides");
+assert.equal("undoneDates" in cancelledOneOff, false, "detached one-off should not carry series undone overrides");
 
 console.log("recurrence-scope self-test passed");

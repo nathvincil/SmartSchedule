@@ -12,10 +12,23 @@ import { getFirestore, type Firestore } from "firebase/firestore";
 import firebaseAppletConfig from "../../firebase-applet-config.json";
 
 const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env || {};
+const FIREBASE_WEB_APP_DOMAIN = "ai-studio-applet-webapp-b5618.web.app";
+const customWebAuthDomains = new Set(["getfasti.com", "www.getfasti.com"]);
+
+function sameSiteWebAuthDomain(): string | undefined {
+  if (Capacitor.isNativePlatform() || typeof window === "undefined") return undefined;
+  const host = window.location?.hostname?.trim().toLowerCase();
+  return host && customWebAuthDomains.has(host) ? host : undefined;
+}
+
+function configuredAuthDomain(): string | undefined {
+  const configured = env.VITE_FIREBASE_AUTH_DOMAIN || firebaseAppletConfig.authDomain;
+  return configured === FIREBASE_WEB_APP_DOMAIN ? firebaseAppletConfig.authDomain : configured;
+}
 
 const firebaseConfig = {
   apiKey: env.VITE_FIREBASE_API_KEY || firebaseAppletConfig.apiKey,
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || firebaseAppletConfig.authDomain,
+  authDomain: sameSiteWebAuthDomain() || configuredAuthDomain(),
   projectId: env.VITE_FIREBASE_PROJECT_ID || firebaseAppletConfig.projectId,
   storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || firebaseAppletConfig.storageBucket,
   messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || firebaseAppletConfig.messagingSenderId,

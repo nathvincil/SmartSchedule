@@ -9,10 +9,121 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid == userId;
     }
 
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isConnectionParticipant() {
+      return signedIn() && (request.auth.uid == resource.data.a || request.auth.uid == resource.data.b);
+    }
+
+    function isShareGrantParticipant() {
+      return signedIn()
+        && (request.auth.uid == resource.data.ownerUid
+          || (resource.data.audience.uids is list && request.auth.uid in resource.data.audience.uids));
+    }
+
+    function isShareMaterializedParticipant() {
+      return signedIn()
+        && (request.auth.uid == resource.data.ownerUid
+          || (resource.data.recipientUids is list && request.auth.uid in resource.data.recipientUids));
+    }
+
+    function isChatParticipant() {
+      return signedIn() && (resource.data.memberUids is list && request.auth.uid in resource.data.memberUids);
+    }
+
+    function isProposalParticipant() {
+      return signedIn() && (resource.data.participantUids is list && request.auth.uid in resource.data.participantUids);
+    }
+
+    function isGroupMember() {
+      return signedIn() && (resource.data.memberUids is list && request.auth.uid in resource.data.memberUids);
+    }
+
     // App data is namespaced under /apps/smartschedule/users/{uid}/...
     // The client writes the synced blob to: apps/smartschedule/users/{uid}/sync/state
     match /apps/smartschedule/users/{userId}/{document=**} {
       allow read, write: if isOwner(userId);
+    }
+
+    match /social_profiles/{userId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    match /social_connections/{pairId} {
+      allow read: if isConnectionParticipant();
+      allow write: if false;
+    }
+
+    match /social_inbox/{userId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+
+    match /social_contact_index/{hash} {
+      allow read, write: if false;
+    }
+
+    match /social_handles/{handle} {
+      allow read, write: if false;
+    }
+
+    match /share_config/{docId} {
+      allow read, write: if false;
+    }
+
+    match /share_grants/{shareId} {
+      allow read: if isShareGrantParticipant();
+      allow write: if false;
+    }
+
+    match /share_offers/{offerId} {
+      allow read: if signedIn() && request.auth.uid == resource.data.recipientUid;
+      allow write: if false;
+    }
+
+    match /share_events/{eventDocId} {
+      allow read: if isShareMaterializedParticipant();
+      allow write: if false;
+    }
+
+    match /share_tombstones/{eventDocId} {
+      allow read: if isShareMaterializedParticipant();
+      allow write: if false;
+    }
+
+    match /share_audit/{auditId} {
+      allow read, write: if false;
+    }
+
+    match /chat_threads/{chatId} {
+      allow read: if isChatParticipant();
+      allow write: if false;
+    }
+
+    match /chat_messages/{messageId} {
+      allow read: if isChatParticipant();
+      allow write: if false;
+    }
+
+    match /share_proposals/{proposalId} {
+      allow read: if isProposalParticipant();
+      allow write: if false;
+    }
+
+    match /share_groups/{groupId} {
+      allow read: if isGroupMember();
+      allow write: if false;
+    }
+
+    match /group_invites/{token} {
+      allow read, write: if false;
+    }
+
+    match /share_link_tokens/{token} {
+      allow read, write: if false;
     }
   }
 }

@@ -192,7 +192,7 @@ export default function AccountSyncSettings() {
 
         {visibleMessage && <div className="text-[11.5px] text-center" style={{ color: "var(--text-dim)" }}>{visibleMessage}</div>}
       </div>
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="account_sync_settings" />
     </div>
   );
 }

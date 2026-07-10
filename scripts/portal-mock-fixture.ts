@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 process.env.PORT = "0";
 process.env.ALLOW_UNAUTHENTICATED_API = "1";
 
-const { buildAnalyticsDashboard, buildRevenueSummary, buildAlerts } = await import("../server.ts");
+const { buildAnalyticsDashboard, buildRevenueSummary, buildAlerts, classifyAnalyticsEnvironments } = await import("../server.ts");
 
 const now = Date.now();
 const DAY = 86_400_000;
@@ -41,7 +41,9 @@ function event(overrides: Record<string, unknown> = {}) {
     tier: "free",
     authSource: "install",
     platform: "ios",
-    appVersion: "1.4.0",
+    appVersion: "1.6.2 (37)",
+    appMarketingVersion: "1.6.2",
+    appBuild: "37",
     locale: "en-CA",
     country: "CA",
     timezone: "America/Toronto",
@@ -122,8 +124,6 @@ for (let i = 0; i < 60; i++) {
   if (i % 4 === 0) events.push(event({ name: "site_cta_click", category: "site", feature: "marketing", screen: "marketing", platform: "web", authSource: "ip", installHash: "", hasInstallId: false, sessionId: sid, target: "hero_download", createdAt: iso(day, 15), meta: source, ipHash: `sip_${i}` }));
 }
 
-const dashboard = buildAnalyticsDashboard(events as any, 30, { truncated: false });
-
 const entitlement = (overrides: Record<string, unknown> = {}) => ({
   id: `rc_${Math.random().toString(36).slice(2)}`,
   appUserIdHash: `rcu_${Math.random().toString(36).slice(2)}`,
@@ -137,19 +137,51 @@ const entitlement = (overrides: Record<string, unknown> = {}) => ({
   updatedAt: new Date(now - 2 * DAY).toISOString(),
   ...overrides,
 });
-const revenue = buildRevenueSummary([
+const entitlements = [
   entitlement({ environment: "PRODUCTION", appUserIdHash: "rcu_prod_plus" }),
   entitlement({ environment: "PRODUCTION", appUserIdHash: "rcu_prod_pro", tier: "pro", productId: "fasti_pro_yearly", expiresAt: new Date(now + 200 * DAY).toISOString() }),
   entitlement({ environment: "PRODUCTION", appUserIdHash: "rcu_prod_cancel", lastEventType: "CANCELLATION", expiresAt: new Date(now + 8 * DAY).toISOString() }),
   entitlement({ appUserIdHash: "rcu_sb_1" }),
   entitlement({ appUserIdHash: "rcu_sb_2", tier: "pro", productId: "fasti_pro_monthly" }),
   entitlement({ appUserIdHash: "rcu_sb_3", expiresAt: new Date(now - 1 * DAY).toISOString(), lastEventType: "EXPIRATION" }),
-], [], now, new Date(now - 30 * DAY).toISOString());
-dashboard.revenue = revenue;
-dashboard.alerts = buildAlerts(dashboard, revenue);
+];
 
-const outPath = join(dirname(fileURLToPath(import.meta.url)), "..", "web", "portal-fixture.mock.json");
-writeFileSync(outPath, JSON.stringify(dashboard, null, 1));
-console.log(`fixture written: ${outPath}`);
-console.log(`  events: ${events.length}, alerts: ${dashboard.alerts?.length}, MRR: CA$${revenue.estMrr}, payers: ${revenue.productionActive}, sandbox: ${revenue.sandboxActive}`);
+// Wire a few installs to their RevenueCat identity so the sandbox/real classifier
+// has something to join, and hand-tag a couple of anonymous testers.
+// Map RECENT installs (firstDay = 44 - u, so high u = within the 30-day window)
+// so the segment split is visible in the default view.
+const rcByInstall: Record<string, string> = {
+  install_u33: "rcu_prod_pro",  // real Pro payer (PRODUCTION join)
+  install_u30: "rcu_sb_1",      // sandbox tester (SANDBOX join)
+  install_u35: "rcu_sb_2",      // sandbox tester (SANDBOX join)
+};
+for (const e of events) {
+  const rc = rcByInstall[String((e as any).installHash)];
+  if (rc) (e as any).rcUserHash = rc;
+  // every 9th install is a client-tagged sandbox tester with no entitlement at all
+  if (/^install_u(\d+)$/.test(String((e as any).installHash)) && Number(String((e as any).installHash).slice(9)) % 9 === 4) {
+    (e as any).environment = "sandbox";
+  }
+}
+
+const classifier = classifyAnalyticsEnvironments(events as any, entitlements as any);
+const revenue = buildRevenueSummary(entitlements as any, [], now, new Date(now - 30 * DAY).toISOString());
+const webDir = join(dirname(fileURLToPath(import.meta.url)), "..", "web");
+
+// One fixture per segment so the preview toggle re-fetches faithful data
+// (mockApi in portal.js picks the file by ?segment=).
+for (const segment of ["real", "sandbox", "all"] as const) {
+  const dashboard = buildAnalyticsDashboard(events as any, 30, {
+    truncated: false,
+    segment,
+    envOf: classifier.ofEvent,
+    envOfKey: classifier.ofKey,
+  });
+  dashboard.revenue = revenue;
+  dashboard.alerts = buildAlerts(dashboard, revenue);
+  const file = segment === "real" ? "portal-fixture.mock.json" : `portal-fixture.${segment}.mock.json`;
+  writeFileSync(join(webDir, file), JSON.stringify(dashboard, null, 1));
+  console.log(`  ${segment.padEnd(7)} → ${file} (users: ${dashboard.users.length}, real ${dashboard.segments.real.users} / sandbox ${dashboard.segments.sandbox.users} / unknown ${dashboard.segments.unknown.users})`);
+}
+console.log(`fixtures written to ${webDir} — events: ${events.length}, MRR: CA$${revenue.estMrr}, payers: ${revenue.productionActive}`);
 process.exit(0);

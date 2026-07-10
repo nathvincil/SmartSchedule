@@ -140,7 +140,7 @@ export default function OverlapFixSheet({
         </div>
         <style>{`.ovl-input{width:100%;background:var(--fill);border:1px solid var(--card-border);border-radius:14px;padding:12px 14px;color:var(--text);font-size:15px;outline:none}.ovl-input:focus{border-color:var(--accent)}`}</style>
       </Sheet>
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="overlap_fix" />
     </>
   );
 }

@@ -20,7 +20,7 @@ export type EventPriority = "urgent" | "important" | "normal";
 
 // A few first-class tag presets shown as quick chips; users can also add free-form tags.
 export const TAG_PRESETS = ["work", "project", "study", "personal", "health", "errand"] as const;
-export type BottomDockTab = "home" | "calendar" | "courses" | "money" | "assistant";
+export type BottomDockTab = "home" | "calendar" | "courses" | "money" | "people" | "assistant";
 
 export interface EventTask {
   id: string;
@@ -303,6 +303,34 @@ export interface ExtractedEvent extends Omit<SchedEvent, "id"> {
   _selected?: boolean;
 }
 
+// ── Person-to-person chat (sharing feature) — distinct from the planner's
+// own ChatMessage below, which is a single-user assistant transcript.
+export type SocialChatMessageType = "text" | "system" | "proposal" | "planner";
+export interface SocialChatMessage {
+  id: string;
+  chatId: string;
+  senderUid: string;
+  type: SocialChatMessageType;
+  text: string;
+  ts: string;
+  replyToId?: string;
+  replyPreview?: { senderUid: string; text: string };
+  reactions?: Record<string, string>;
+  editedAt?: string;
+  deletedAt?: string;
+  card?: Record<string, unknown>;
+}
+export interface SocialChatThread {
+  chatId: string;
+  kind: "dm" | "group";
+  memberUids: string[];
+  groupId?: string;
+  lastMessageAt?: string;
+  lastMessagePreview?: string;
+  profiles: SocialProfile[];
+  unread: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -312,6 +340,10 @@ export interface ChatMessage {
   appChangeSetId?: string; // preview of non-calendar app changes applied by this message
   upsell?: "plus" | "pro"; // show an upgrade card for this tier
   upsellAbility?: string; // i18n key of the specific ability the user asked for
+  // v3 structured reply (clarify / confirm / notice / suggestions) rendered generically.
+  plannerReply?: PlannerReply;
+  // For a confirm-gated turn: the changes to apply only after the user taps Apply.
+  pendingConfirm?: { changes: EventChange[]; appChanges: PlannerAppChange[]; label: string };
 }
 
 export interface AssistantAction {
@@ -393,7 +425,11 @@ export type PlannerAppDomain =
   | "investmentProfile"
   | "settings";
 
-export type PlannerAppOperation = "add" | "edit" | "delete" | "set" | "contribute";
+// Legacy ops (unchanged behavior) + v3 generic ops. The generic ops let the
+// server mutate any registered slice/field without a client rebuild.
+export type PlannerAppOperation =
+  | "add" | "edit" | "delete" | "set" | "contribute"
+  | "merge" | "append" | "remove" | "toggle" | "increment" | "setPath";
 
 export interface PlannerAppChange {
   domain: PlannerAppDomain;
@@ -402,6 +438,66 @@ export interface PlannerAppChange {
   data?: Record<string, unknown>;
   patch?: Record<string, unknown>;
   reason?: string;
+}
+
+// ── v3 apply-result feedback (client → server) ─────────────────────────────
+// So the planner sees what actually applied vs failed last turn and can fix
+// itself without a developer. Machine code + human message on every failure.
+export type PlannerFailureCode =
+  | "UNKNOWN_DOMAIN" | "UNKNOWN_OP" | "TARGET_NOT_FOUND"
+  | "MISSING_REQUIRED" | "VALIDATION_REJECTED" | "FORBIDDEN" | "NO_EFFECT"
+  // A change that threw while applying — isolated so it can't crash the batch.
+  | "INTERNAL_ERROR" | "TOO_MANY";
+
+export interface PlannerStructuredFailure {
+  domain: string;
+  op: string;
+  id?: string;
+  code: PlannerFailureCode;
+  message: string;
+}
+
+export interface PlannerLastApplyResult {
+  turnId?: string;
+  calendar?: {
+    appliedIds: string[];
+    editedIds: string[];
+    repaired?: boolean;
+    workdayExpanded?: boolean;
+    blockedUnsafeDelete?: boolean;
+  };
+  app?: {
+    appliedIds: Array<{ domain: string; id?: string }>;
+    appliedSummaries: string[];
+    failedOps: PlannerStructuredFailure[];
+  };
+  undoneChangeSetIds?: string[];
+}
+
+// ── v3 structured reply (server → client) ──────────────────────────────────
+// A generic conversational envelope the client renders without knowing the
+// specifics, so new dialog patterns (clarify / confirm / suggestions) ship
+// server-only. All fields optional; absent → plain `reply` text as today.
+export type PlannerReplyKind = "answer" | "clarify" | "confirm" | "notice" | "suggestions";
+
+export interface PlannerReplyOption { id: string; label: string; }
+export interface PlannerReplyStep { label: string; }
+export interface PlannerReplyChip { label: string; sendPromptText: string; }
+
+export interface PlannerReply {
+  // Known kinds get bespoke rendering; any other string renders generically and
+  // is preserved so a future dialog pattern ships server-only.
+  kind: PlannerReplyKind | (string & {});
+  // Generic apply-gate: when true the client withholds changes/appChanges until
+  // the user confirms — regardless of `kind`. This is what future gating kinds use.
+  holdChanges?: boolean;
+  title?: string;
+  body?: string;
+  question?: string;
+  options?: PlannerReplyOption[];
+  plan?: { steps: PlannerReplyStep[] };
+  chips?: PlannerReplyChip[];
+  pendingActionToken?: string;
 }
 
 export interface AppChangeSnapshot {
@@ -468,4 +564,80 @@ export interface NotifPrefs {
   // Optional so existing persisted prefs default to enabled at 8pm.
   predayReminders?: boolean;
   predayHour?: number; // 0-23, when the night-before nudge fires (default 20)
+}
+
+export interface SocialProfile {
+  uid: string;
+  displayName: string;
+  handle?: string;
+  photoRef?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SocialConnection {
+  pairId: string;
+  otherUid: string;
+  status: "pending_in" | "pending_out" | "accepted";
+  profile: SocialProfile;
+}
+
+export interface SharePermissions {
+  edit: boolean;
+  del: boolean;
+}
+
+export interface ShareAudience {
+  type: "user" | "group";
+  uids: string[];
+  groupId?: string;
+}
+
+export interface ShareGrantSummary {
+  shareId: string;
+  ownerUid: string;
+  audience: ShareAudience;
+  filter: unknown;
+  permissions: SharePermissions;
+  autoSync: boolean;
+  status: "active" | "revoked";
+  rev: number;
+  eventCount: number;
+  createdAt: string;
+  updatedAt: string;
+  revokedAt?: string;
+  ownerProfile?: SocialProfile;
+  recipientProfiles?: SocialProfile[];
+  offerStatus?: "pending" | "accepted" | "declined";
+}
+
+export interface SharedSchedEvent extends SchedEvent {
+  shareId: string;
+  shareOwnerUid: string;
+  shareOwnerName: string;
+  shareOwnerHandle?: string;
+  shareRev?: number;
+  sharePermissions?: SharePermissions;
+}
+
+export interface ShareViewState {
+  hiddenShareIds: string[];
+  hiddenEventIds: string[];
+}
+
+export interface SharingConfig {
+  ok: true;
+  sharing: {
+    enabled: boolean;
+    chat: boolean;
+    groups: boolean;
+    proposals: boolean;
+    plannerChat: boolean;
+    icsFeed: boolean;
+  };
+  limits: {
+    maxRecipientsPerShare: number;
+    maxEventsPerShare: number;
+    maxActiveSharesFree: number;
+  };
 }

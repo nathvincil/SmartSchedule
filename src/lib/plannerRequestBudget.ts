@@ -38,6 +38,7 @@ export function assistantRequestLooksComplex(input: AssistantBudgetInput): boole
   const actionCount = countMatches(text, /\b(add|create|schedule|move|reschedule|delete|remove|change|edit|update|mark|set|plan|organize|optimise|optimize|shift|ajoute|deplace|supprime|agrega|mueve|elimina|adiciona|remarca|fuge|verschieb|losche)\b/g);
 
   if (input.allowAppChanges && input.requestedAppMutation) return true;
+  if (input.allowEdits && /\b(it|that|this|same|last|previous|one you just|just added|earlier|later|instead|again|also|too)\b/.test(text)) return true;
   if (raw.length > 650) return true;
   if ((input.contextSize || 0) > 120_000) return true;
   if (lines.length >= 4 || listLikeLines.length >= 3) return true;

@@ -3,7 +3,7 @@ import type { MutableRefObject, PointerEvent as ReactPointerEvent, TouchEvent as
 import { AnimatePresence, motion, useMotionValue } from "motion/react";
 import dayjs from "dayjs";
 import { ChevronLeft, ChevronRight, Check, ArrowLeftRight, Trash2, CheckSquare, Repeat, AlertTriangle, Tag, DollarSign, CalendarDays, CalendarClock, Pencil, Plus, Layers, Maximize2, Minimize2, type LucideIcon } from "lucide-react";
-import { useStore } from "../lib/store";
+import { selectVisibleEvents, useStore } from "../lib/store";
 import { CATEGORY_META } from "../lib/theme";
 import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, shiftTime, overlapMinutes, isTimedEvent } from "../lib/date";
 import type { SchedEvent, Expense, Goal, Category, Recurrence, UserProfile } from "../lib/types";
@@ -22,10 +22,20 @@ import WeatherChip from "../components/WeatherChip";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
 import { specialDayLabel } from "../lib/launchGreeting";
-import { detachRecurringOccurrencePatch, recurringOccurrenceDonePatch, recurringSeriesDonePatch } from "../lib/recurrenceScope";
+import { detachedRecurringOccurrenceDraft, detachRecurringOccurrencePatch, recurringOccurrenceDonePatch, recurringSeriesDonePatch } from "../lib/recurrenceScope";
+import { canDeleteShared, canEditShared, isSharedEvent, mutateSharedEvent } from "../lib/shareSync";
+import { shareOwnerAccent } from "../lib/shareScope";
 
 const isRecurring = (e?: SchedEvent | null) => !!e && !!e.recurrence && e.recurrence !== "none";
 const overlaps = (aS: string, aE: string, bS: string, bE: string) => toMin(aS) < toMin(bE) && toMin(bS) < toMin(aE);
+function eventAccentColor(event: SchedEvent): string {
+  if (isSharedEvent(event)) return shareOwnerAccent(event.shareOwnerUid).border;
+  return event.color || (CATEGORY_META[event.category] || CATEGORY_META.other).color;
+}
+function sharedOwnerInitials(event: SchedEvent): string {
+  if (!isSharedEvent(event)) return "";
+  return (event.shareOwnerName || event.shareOwnerHandle || "S").trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "S";
+}
 type CalendarView = "day" | "week" | "month";
 type PendingSwap = { draggedId: string; targetId: string; groupIds?: string[] };
 type PendingDelete = { events: SchedEvent[] };
@@ -33,33 +43,10 @@ type PendingBulkPatch = { events: SchedEvent[]; patch: Partial<SchedEvent> };
 const HOLD_TO_DRAG_MS = 650;
 const HOLD_CANCEL_PX = 20;
 
-function detachOccurrenceDraft(ev: SchedEvent, patch: Partial<SchedEvent> = {}): Omit<SchedEvent, "id"> {
-  const {
-    id: _id,
-    recurrence: _recurrence,
-    recurrenceEnd: _recurrenceEnd,
-    recurrenceStepDays: _recurrenceStepDays,
-    exDates: _exDates,
-    doneDates: _doneDates,
-    undoneDates: _undoneDates,
-    deviceSyncIds: _deviceSyncIds,
-    extId: _extId,
-    deviceDirty: _deviceDirty,
-    deviceDeletePending: _deviceDeletePending,
-    deviceLocalEditAt: _deviceLocalEditAt,
-    deviceLocalRevision: _deviceLocalRevision,
-    deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
-    deviceSyncBaseline: _deviceSyncBaseline,
-    origin: _origin,
-    ...rest
-  } = ev;
-  return { ...rest, ...patch, date: patch.date || ev.date, recurrence: "none" };
-}
-
 export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDateChange?: (date: string) => void }) {
   const t = useT();
-  const events = useStore((s) => s.events);
-  const rawEvents = events;
+  const events = useStore((s) => selectVisibleEvents(s));
+  const rawEvents = useStore((s) => s.events);
   const addEvent = useStore((s) => s.addEvent);
   const updateEvent = useStore((s) => s.updateEvent);
   const deleteEvent = useStore((s) => s.deleteEvent);
@@ -160,6 +147,22 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
 
   const evById = (id: string) => dayEventsRef.current.find((e) => e.id === id);
   const selectedEvents = () => dayEventsRef.current.filter((e) => pickedRef.current.has(e.id));
+  const routeUpdateEvent = (event: SchedEvent, patch: Partial<SchedEvent>) => {
+    if (isSharedEvent(event)) {
+      if (!canEditShared(event)) { haptics.warning(); return; }
+      void mutateSharedEvent(event.shareId, event.id, "edit", patch).catch(() => haptics.error());
+      return;
+    }
+    updateEvent(event.id, patch);
+  };
+  const routeDeleteEvent = (event: SchedEvent) => {
+    if (isSharedEvent(event)) {
+      if (!canDeleteShared(event)) { haptics.warning(); return; }
+      void mutateSharedEvent(event.shareId, event.id, "delete").catch(() => haptics.error());
+      return;
+    }
+    deleteEvent(event.id);
+  };
 
   const excludeOccurrence = (ev: SchedEvent) => {
     const base = rawEvents.find((x) => x.id === ev.id);
@@ -168,20 +171,28 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
   };
 
   const updateOccurrenceOrSeries = (ev: SchedEvent, patch: Partial<SchedEvent>, scope: "this" | "all") => {
+    if (isSharedEvent(ev)) {
+      routeUpdateEvent(ev, patch);
+      return;
+    }
     if (scope === "this" && isRecurring(ev)) {
-      addEvent(detachOccurrenceDraft(ev, patch));
+      addEvent(detachedRecurringOccurrenceDraft(ev, patch));
       excludeOccurrence(ev);
       return;
     }
-    updateEvent(ev.id, patch);
+    routeUpdateEvent(ev, patch);
   };
 
   const deleteOccurrenceOrSeries = (ev: SchedEvent, scope: "this" | "all") => {
+    if (isSharedEvent(ev)) {
+      routeDeleteEvent(ev);
+      return;
+    }
     if (scope === "this" && isRecurring(ev)) {
       excludeOccurrence(ev);
       return;
     }
-    deleteEvent(ev.id);
+    routeDeleteEvent(ev);
   };
 
   const onCardClick = (e: SchedEvent) => {
@@ -231,14 +242,14 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
       const delta = toMin(target.start) - toMin(dragged.start);
       const oldDragged = { start: dragged.start, end: dragged.end };
       const snapshot = [...activePicked].map((id) => evById(id)).filter(Boolean) as SchedEvent[];
-      updateEvent(target.id, { start: oldDragged.start, end: oldDragged.end });
+      routeUpdateEvent(target, { start: oldDragged.start, end: oldDragged.end });
       for (const ev of snapshot) {
-        updateEvent(ev.id, { start: shiftTime(ev.start, delta), end: shiftTime(ev.end, delta) });
+        routeUpdateEvent(ev, { start: shiftTime(ev.start, delta), end: shiftTime(ev.end, delta) });
       }
     } else {
       // simple two-block swap of time slots
-      updateEvent(dragged.id, { start: target.start, end: target.end });
-      updateEvent(target.id, { start: dragged.start, end: dragged.end });
+      routeUpdateEvent(dragged, { start: target.start, end: target.end });
+      routeUpdateEvent(target, { start: dragged.start, end: dragged.end });
     }
     haptics.success();
   };
@@ -338,7 +349,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
       return;
     }
     haptics.warning();
-    selection.forEach((event) => deleteEvent(event.id));
+    selection.forEach((event) => routeDeleteEvent(event));
     exitSelect();
   };
 
@@ -350,7 +361,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
       setPendingBulkPatch({ events: selection, patch });
       return;
     }
-    selection.forEach((event) => updateEvent(event.id, patch));
+    selection.forEach((event) => routeUpdateEvent(event, patch));
     haptics.success();
     setBulkEditOpen(false);
     exitSelect();
@@ -501,7 +512,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
       </AnimatePresence>
       </motion.div>)}
 
-      <EventEditor open={!!editing} onClose={() => setEditing(null)} initial={editing} onSave={(e) => editing && updateEvent(editing.id, e)} onDelete={() => { if (editing) { deleteEvent(editing.id); haptics.warning(); } }} />
+      <EventEditor open={!!editing} onClose={() => setEditing(null)} initial={editing} onSave={(e) => editing && routeUpdateEvent(editing, e)} onDelete={() => { if (editing) { routeDeleteEvent(editing); haptics.warning(); } }} />
       <EventDetailSheet event={detailEvent} onClose={() => setDetailEvent(null)} onEdit={(e) => { setDetailEvent(null); setEditing(e); }} />
       <OverlapFixSheet open={!!fixPair} first={fixPair?.first} second={fixPair?.second} onClose={() => setFixPair(null)} />
       <EventEditor open={!!insertSeed} initial={insertSeed || undefined} onClose={() => setInsertSeed(null)} onSave={(e) => { addEvent(e); haptics.success(); setInsertSeed(null); }} />
@@ -509,7 +520,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
         onSave={(e) => { if (expenseEditing) updateExpense(expenseEditing.id, e); else addExpense(e); haptics.success(); }}
         onDelete={expenseEditing ? () => { deleteExpense(expenseEditing.id); haptics.warning(); } : undefined} />
       <GoalEditor open={goalOpen} onClose={() => { setGoalOpen(false); setGoalEditing(null); }} initial={goalEditing} />
-      <Paywall open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" />
+      <Paywall open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" source="calendar" />
       <BulkEventEditor open={bulkEditOpen} count={picked.size} onClose={() => setBulkEditOpen(false)} onApply={applyBulkEdit} />
 
       {/* Recurring move scope prompt */}
@@ -861,7 +872,10 @@ function CalendarEventCard({
   const updateEvent = useStore((s) => s.updateEvent);
   const series = useStore((s) => s.events.find((x) => x.id === event.id));
   const m = CATEGORY_META[event.category];
-  const eventColor = event.color || m.color;
+  const shared = isSharedEvent(event);
+  const sharedEditable = canEditShared(event);
+  const canEditThis = !shared || sharedEditable;
+  const eventColor = eventAccentColor(event);
   const totalTasks = event.tasks?.length || 0;
   const doneTasks = event.tasks?.filter((task) => task.done).length || 0;
   const dragX = useMotionValue(0);
@@ -1037,6 +1051,7 @@ function CalendarEventCard({
     stopPropagation: () => void;
     capturePointer?: () => void;
   }) => {
+    if (!canEditThis) return;
     if (hold.current) {
       stopPropagation();
       return;
@@ -1116,10 +1131,14 @@ function CalendarEventCard({
   const applyDoneScope = (scope: "this" | "series") => {
     const nextDone = !event.done;
     const master = series || event;
-    if (scope === "this") {
-      updateEvent(event.id, recurringOccurrenceDonePatch(master, event.date, nextDone));
+    const patch = scope === "this"
+      ? recurringOccurrenceDonePatch(master, event.date, nextDone)
+      : recurringSeriesDonePatch(nextDone);
+    if (shared) {
+      if (!sharedEditable) { haptics.warning(); return; }
+      void mutateSharedEvent(event.shareId, event.id, "edit", patch).catch(() => haptics.error());
     } else {
-      updateEvent(event.id, recurringSeriesDonePatch(nextDone));
+      updateEvent(event.id, patch);
     }
     setDoneScopePrompt(false);
     haptics.success();
@@ -1152,13 +1171,14 @@ function CalendarEventCard({
       initial={{ opacity: 0, scale: 0.98 }}
       animate={{ opacity: 1, scale: dragActive ? 1.04 : isHover ? 0.97 : 1 }}
       transition={spring}
-      className={`w-full text-left glass rounded-3xl p-4 flex gap-3 items-stretch relative overflow-hidden cursor-grab active:cursor-grabbing select-none${dragActive ? " cursor-grabbing" : ""}`}
+      className={`w-full text-left glass rounded-3xl p-4 flex gap-3 items-stretch relative overflow-hidden select-none ${canEditThis ? "cursor-grab active:cursor-grabbing" : "cursor-default"}${dragActive ? " cursor-grabbing" : ""}`}
       style={{
         x: dragX,
         y: dragY,
         zIndex: dragActive ? 90 : undefined,
         touchAction: dragActive ? "none" : "pan-y",
         border: isHover ? "1.5px solid var(--accent)" : isPicked ? "1.5px solid var(--accent-soft)" : overlapping ? "1.5px solid #ffb454" : event.done ? "1px solid rgba(52, 211, 153, 0.45)" : "1px solid var(--card-border)",
+        borderLeft: shared ? `4px solid ${eventColor}` : undefined,
         boxShadow: isDragging ? "0 18px 40px -12px rgba(0,0,0,0.6)" : overlapping ? "0 10px 28px -12px rgba(0,0,0,0.7)" : "none",
         opacity: event.cancelled ? 0.55 : event.done ? 0.76 : 1,
       }}
@@ -1180,6 +1200,11 @@ function CalendarEventCard({
         <div className="flex items-center gap-1.5 min-w-0">
           <span>{m.emoji}</span>
           <span className="font-semibold truncate" style={{ textDecoration: event.cancelled || event.done ? "line-through" : "none", opacity: event.cancelled ? 0.6 : 1 }}>{event.title}</span>
+          {shared && (
+            <span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-black text-white" style={{ background: eventColor }}>
+              {sharedOwnerInitials(event)}
+            </span>
+          )}
           {isRecurring(event) && <Repeat size={12} color="var(--text-dim)" className="shrink-0" />}
           {event.cancelled && <span className="text-[9px] px-1.5 py-0.5 rounded shrink-0" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>{t("event.cancelled")}</span>}
           {event.done && <span className="text-[9px] px-1.5 py-0.5 rounded shrink-0" style={{ background: "rgba(52,211,153,0.13)", color: "#34d399" }}>Done</span>}
@@ -1209,17 +1234,21 @@ function CalendarEventCard({
           onPointerDown={(ev) => ev.stopPropagation()}
           onClick={(ev) => {
             ev.stopPropagation();
+            if (!canEditThis) { haptics.warning(); return; }
             const recurs = event.recurrence && event.recurrence !== "none";
             if (recurs) {
               haptics.warning();
               setDoneScopePrompt(true);
+            } else if (shared) {
+              void mutateSharedEvent(event.shareId, event.id, "edit", { done: !event.done }).catch(() => haptics.error());
+              haptics.selection();
             } else {
               updateEvent(event.id, { done: !event.done });
               haptics.selection();
             }
           }}
           className="w-8 h-8 rounded-xl shrink-0 flex items-center justify-center self-center"
-          style={{ background: event.done ? "rgba(52,211,153,0.16)" : "var(--fill)", border: event.done ? "1px solid rgba(52,211,153,0.42)" : "1px solid var(--card-border)", color: event.done ? "#34d399" : "var(--text-dim)" }}
+          style={{ background: event.done ? "rgba(52,211,153,0.16)" : "var(--fill)", border: event.done ? "1px solid rgba(52,211,153,0.42)" : "1px solid var(--card-border)", color: event.done ? "#34d399" : "var(--text-dim)", opacity: canEditThis ? 1 : 0.45 }}
         >
           <Check size={15} strokeWidth={3} />
         </button>
@@ -1354,12 +1383,12 @@ function WeekOverview({
             </div>
             <div className="mt-3 space-y-1.5">
               {evs.slice(0, 3).map((e) => {
-                const m = CATEGORY_META[e.category];
                 return (
                   <div key={e.id + e.date} className="flex items-center gap-2 text-[12px] min-w-0" style={{ opacity: e.done ? 0.68 : 1 }}>
-                    <div className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: e.color || m.color }} />
+                    <div className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: eventAccentColor(e) }} />
                     <span className="font-semibold tabular-nums">{fmtTime(e.start)}</span>
                     <span className="truncate" style={{ color: "var(--text-dim)", textDecoration: e.done ? "line-through" : "none" }}>{e.title}</span>
+                    {isSharedEvent(e) && <span className="shrink-0 px-1.5 py-0.5 rounded-md text-[9px] font-black text-white" style={{ background: eventAccentColor(e) }}>{sharedOwnerInitials(e)}</span>}
                     {e.importLabel && <span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold" style={{ background: "var(--fill)", color: "var(--accent-soft)" }}><Tag size={9} />{e.importLabel}</span>}
                   </div>
                 );
@@ -1578,7 +1607,6 @@ function MonthDayCell({
           {expanded ? visibleEvents.map((event) => (
             <MonthEventPill key={event.id + event.date} event={event} onOpen={onOpenEvent} />
           )) : visibleEvents.map((event) => {
-            const m = CATEGORY_META[event.category];
             return (
               <motion.div
                 key={event.id + event.date}
@@ -1587,7 +1615,7 @@ function MonthDayCell({
                 animate={{ scaleX: 1, opacity: event.done ? 0.42 : 0.9 }}
                 exit={{ scaleX: 0, opacity: 0 }}
                 className="h-1.5 rounded-full origin-left"
-                style={{ background: event.color || m.color }}
+                style={{ background: eventAccentColor(event) }}
                 transition={spring}
               />
             );
@@ -1605,8 +1633,7 @@ function MonthDayCell({
 
 function MonthEventPill({ event, onOpen }: { event: SchedEvent; onOpen: (event: SchedEvent) => void }) {
   const t = useT();
-  const m = CATEGORY_META[event.category] || CATEGORY_META.other;
-  const eventColor = event.color || m.color;
+  const eventColor = eventAccentColor(event);
   const fullTimeLabel = event.allDay ? t("overlap.allDay") : fmtTime(event.start);
   const timeLabel = event.allDay ? fullTimeLabel : fullTimeLabel.replace(":00", "").replace(" AM", "a").replace(" PM", "p");
 
@@ -1637,6 +1664,7 @@ function MonthEventPill({ event, onOpen }: { event: SchedEvent; onOpen: (event: 
       <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: eventColor, boxShadow: `0 0 10px ${eventColor}` }} />
       <span className="shrink-0 text-[9.5px] font-black tabular-nums leading-none" style={{ color: eventColor }}>{timeLabel}</span>
       <span className="min-w-0 flex-1 truncate text-[10.5px] font-semibold leading-none" style={{ textDecoration: event.cancelled || event.done ? "line-through" : "none" }}>{event.title}</span>
+      {isSharedEvent(event) && <span className="shrink-0 px-1 py-0.5 rounded text-[8px] font-black text-white" style={{ background: eventColor }}>{sharedOwnerInitials(event)}</span>}
       {isRecurring(event) && <Repeat size={9} color="var(--text-dim)" className="shrink-0" />}
     </motion.button>
   );

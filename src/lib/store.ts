@@ -15,6 +15,9 @@ import type {
   AppChangeSnapshot,
   PlannerAppChange,
   PlannerAppDomain,
+  PlannerAppOperation,
+  PlannerStructuredFailure,
+  PlannerFailureCode,
   CheckIn,
   CheckInAnswers,
   ChatMessage,
@@ -28,6 +31,9 @@ import type {
   CalendarSyncPrefs,
   UserProfile,
   BottomDockTab,
+  SharedSchedEvent,
+  ShareViewState,
+  SharingConfig,
   Course,
   CourseSource,
   CourseItem,
@@ -186,6 +192,8 @@ interface State {
   userProfile: UserProfile;
   goals: Goals;
   events: SchedEvent[];
+  sharedEvents: Record<string, SharedSchedEvent>;
+  shareView: ShareViewState;
   expenses: Expense[];
   debts: Debt[];
   userGoals: Goal[];
@@ -226,6 +234,8 @@ interface State {
   seenFlows: Record<string, boolean>; // guided-tour flow ids the user has completed (for Guide badges)
   pendingImportDemo: boolean; // tour deferred the import walkthrough; run it when the import is ready
   bottomTabs: BottomDockTab[]; // user-customized main bottom dock tabs
+  sharingConfig: SharingConfig | null; // remote sharing/chat rollout flags, stale-ok cached
+  sharingConfigFetchedAt: number | null;
   mapsSheetLocation: string | null; // transient (not persisted)
   retentionLaunchActionId: string | null; // transient notification/action deep link
   // actions
@@ -262,6 +272,9 @@ interface State {
   syncCoursesFromSchedule: () => void; // auto-derive/link courses from school events
 
   updateEvent: (id: string, patch: Partial<SchedEvent>) => void;
+  setSharedEvents: (events: SharedSchedEvent[]) => void;
+  removeSharedEvents: (keys: string[]) => void;
+  toggleShareHidden: (scope: "share" | "event", id: string, hidden?: boolean) => void;
   deleteEvent: (id: string, opts?: { localOnly?: boolean }) => void;
   deleteEventsByImportJob: (jobId: string, fallbackLabel?: string) => void;
   deleteEventsByImportLabel: (label: string) => void;
@@ -302,6 +315,7 @@ interface State {
   markFlowSeen: (id: string) => void;
   setPendingImportDemo: (v: boolean) => void;
   setBottomTabs: (ids: BottomDockTab[]) => void;
+  setSharingConfig: (config: SharingConfig | null, fetchedAt?: number | null) => void;
   setLanguage: (l: Lang) => void;
   setLanguageAuto: (enabled: boolean) => void;
   syncLanguageFromDevice: (region?: string | null) => void;
@@ -320,7 +334,7 @@ interface State {
   closeMaps: () => void;
   applyChanges: (changes: EventChange[], label: string) => ChangeSet;
   undoChangeSet: (id: string) => void;
-  applyAppChanges: (changes: PlannerAppChange[], label: string) => { set: AppChangeSet | null; failures: string[] };
+  applyAppChanges: (changes: PlannerAppChange[], label: string) => { set: AppChangeSet | null; failures: string[]; applied: Array<{ domain: string; id?: string }>; failedOps: PlannerStructuredFailure[] };
   undoAppChangeSet: (id: string) => void;
   setSyllabus: (course: string, text: string) => void;
   addCheckIn: (date: string, answers: CheckInAnswers) => void;
@@ -346,6 +360,7 @@ const DEFAULT_RETENTION: RetentionProgress = {
 };
 const DEFAULT_NOTIF_PREFS: NotifPrefs = { enabled: false, eventReminders: true, leadMinutes: 30, dailyCheckin: true, checkinHour: 20, morningSummary: false, summaryHour: 7, predayReminders: true, predayHour: 20 };
 const DEFAULT_CALENDAR_SYNC: CalendarSyncPrefs = { enabled: false, auto: true, lastSync: null };
+const DEFAULT_SHARE_VIEW: ShareViewState = { hiddenShareIds: [], hiddenEventIds: [] };
 const DEFAULT_WIDGET_ORDER = ["health", "today", "next", "ring", "study", "ask"];
 // Toggleable cards on the Today tab, in display order (structural bits like the header and the
 // event list are always shown and not listed here). Customized from the Widgets tab.
@@ -408,13 +423,93 @@ function tierFromPersistedAccess(p: Partial<State>, _fallback: Tier): Tier {
 }
 
 const DEFAULT_BOTTOM_TABS: BottomDockTab[] = ["home", "calendar", "assistant"];
-const VALID_BOTTOM_TABS = new Set<BottomDockTab>(["home", "calendar", "courses", "money", "assistant"]);
+const VALID_BOTTOM_TABS = new Set<BottomDockTab>(["home", "calendar", "courses", "money", "people", "assistant"]);
 
 function sanitizeBottomTabs(ids?: BottomDockTab[] | string[]): BottomDockTab[] {
   const out = (ids || []).filter((id): id is BottomDockTab => VALID_BOTTOM_TABS.has(id as BottomDockTab));
   const uniqTabs = uniq(out);
   const required = DEFAULT_BOTTOM_TABS.filter((id) => !uniqTabs.includes(id));
   return [...uniqTabs, ...required].slice(0, 5);
+}
+
+export function visibleBottomTabsForSharing(ids: BottomDockTab[], sharingEnabled: boolean): BottomDockTab[] {
+  return sanitizeBottomTabs(ids).filter((id) => id !== "people" || sharingEnabled);
+}
+
+export function isValidBottomDockTab(id: unknown): id is BottomDockTab {
+  return VALID_BOTTOM_TABS.has(id as BottomDockTab);
+}
+
+function normalizeSharingConfigForStore(value: unknown): SharingConfig | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Partial<SharingConfig>;
+  const sharing = raw.sharing && typeof raw.sharing === "object" ? raw.sharing as Partial<SharingConfig["sharing"]> : {};
+  const limits = raw.limits && typeof raw.limits === "object" ? raw.limits as Partial<SharingConfig["limits"]> : {};
+  const posInt = (n: unknown) => {
+    const v = Number(n);
+    return Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
+  };
+  return {
+    ok: true,
+    sharing: {
+      enabled: sharing.enabled === true,
+      chat: sharing.chat === true,
+      groups: sharing.groups === true,
+      proposals: sharing.proposals === true,
+      plannerChat: sharing.plannerChat === true,
+      icsFeed: sharing.icsFeed === true,
+    },
+    limits: {
+      maxRecipientsPerShare: posInt(limits.maxRecipientsPerShare),
+      maxEventsPerShare: posInt(limits.maxEventsPerShare),
+      maxActiveSharesFree: posInt(limits.maxActiveSharesFree),
+    },
+  };
+}
+
+export function sharedEventStoreKey(shareId: string, eventId: string): string {
+  return `${shareId}__${eventId}`;
+}
+
+function normalizeShareView(value: unknown): ShareViewState {
+  const raw = value && typeof value === "object" ? value as Partial<ShareViewState> : {};
+  return {
+    hiddenShareIds: asArray<string>(raw.hiddenShareIds).filter((id) => typeof id === "string").slice(0, 500),
+    hiddenEventIds: asArray<string>(raw.hiddenEventIds).filter((id) => typeof id === "string").slice(0, 1000),
+  };
+}
+
+function normalizeSharedEvents(value: unknown): Record<string, SharedSchedEvent> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, SharedSchedEvent> = {};
+  for (const [key, event] of Object.entries(value as Record<string, unknown>)) {
+    const e = event as Partial<SharedSchedEvent>;
+    if (!e || typeof e !== "object" || !e.id || !e.title || !e.date || !e.start || !e.end || !e.shareId || !e.shareOwnerUid || !e.shareOwnerName) continue;
+    out[key] = e as SharedSchedEvent;
+  }
+  return out;
+}
+
+// Single-entry memoized selector (reselect-style): without this, the array spread
+// below returned a brand-new reference on EVERY call, and since this store uses
+// plain zustand `create()` (no shallow-equality wrapper), every `useStore(selectVisibleEvents)`
+// subscriber — 5 of them in HomeScreen.tsx — re-rendered on literally any store
+// change anywhere in the app, not just when events/sharing actually changed. Keyed
+// on the three input references, which stay stable across unrelated updates.
+let _visibleEventsCache: { events: SchedEvent[]; sharedEvents: Record<string, SharedSchedEvent>; shareView: ShareViewState; result: SchedEvent[] } | null = null;
+export function selectVisibleEvents(state: { events: SchedEvent[]; sharedEvents: Record<string, SharedSchedEvent>; shareView: ShareViewState }): SchedEvent[] {
+  const cache = _visibleEventsCache;
+  if (cache && cache.events === state.events && cache.sharedEvents === state.sharedEvents && cache.shareView === state.shareView) {
+    return cache.result;
+  }
+  const hiddenShares = new Set(state.shareView.hiddenShareIds);
+  const hiddenEvents = new Set(state.shareView.hiddenEventIds);
+  const shared = Object.entries(state.sharedEvents)
+    .filter(([key, event]) => !hiddenShares.has(event.shareId) && !hiddenEvents.has(key) && !hiddenEvents.has(event.id))
+    .map(([, event]) => event);
+  const result = [...state.events, ...shared];
+  _visibleEventsCache = { events: state.events, sharedEvents: state.sharedEvents, shareView: state.shareView, result };
+  return result;
 }
 
 const COURSE_PRIORITIES = new Set<CoursePriority>(["low", "normal", "high"]);
@@ -934,7 +1029,118 @@ function restoreSnapshot(s: State, snap: AppChangeSnapshot): State {
   return s;
 }
 
+// ── v3 generic-op layer ────────────────────────────────────────────────────
+// The 6 generic ops let the server mutate any registered slice/known field
+// without a client rebuild. They are translated into a computed `edit` and run
+// through the SAME validated per-domain edit path, so money math and record
+// integrity stay behind the existing tested validators (no raw writeback).
+const GENERIC_APP_OPS = new Set<PlannerAppOperation>(["merge", "append", "remove", "toggle", "increment", "setPath"]);
+const LEGACY_APP_OPS = new Set<PlannerAppOperation>(["add", "edit", "delete", "set", "contribute"]);
+const KNOWN_APP_DOMAINS = new Set<PlannerAppDomain>(["expense", "debt", "goal", "course", "courseItem", "courseSource", "workProfile", "investmentProfile", "settings"]);
+// Roots the generic engine must never write (identity / billing / timestamps /
+// prototype-pollution vectors).
+const FORBIDDEN_GENERIC_KEYS = new Set(["id", "createdAt", "updatedAt", "tier", "billing", "entitlement", "subscription", "productId", "appUserId", "__proto__", "constructor", "prototype"]);
+// Domains whose record is a whole-state singleton (no id lookup). workProfile is
+// NOT here — it is a COLLECTION (investmentProfile.workProfiles[]) addressed by id.
+const SINGLETON_APP_DOMAINS = new Set<PlannerAppDomain>(["investmentProfile", "settings"]);
+
+/** Build a nested patch object from a dotted path ("goals.studyTarget" → {goals:{studyTarget:v}}). Depth-capped. */
+function buildNestedPatch(path: string, value: unknown, maxDepth = 6): Record<string, unknown> | null {
+  const parts = String(path || "").split(".").map((p) => p.trim()).filter(Boolean);
+  if (!parts.length || parts.length > maxDepth) return null;
+  if (parts.some((p) => FORBIDDEN_GENERIC_KEYS.has(p))) return null;
+  const root: Record<string, unknown> = {};
+  let cursor = root;
+  parts.forEach((part, i) => {
+    if (i === parts.length - 1) cursor[part] = value;
+    else { const next: Record<string, unknown> = {}; cursor[part] = next; cursor = next; }
+  });
+  return root;
+}
+
+/** The current record for a generic op that needs to read state (increment/toggle/append/remove). */
+function genericOpRecord(s: State, change: PlannerAppChange): Record<string, unknown> | null {
+  // workProfile is a collection inside investmentProfile.workProfiles — look up
+  // the specific profile by id (NOT the whole investmentProfile singleton).
+  if (change.domain === "workProfile") {
+    if (!change.id) return null;
+    const wp = (s.investmentProfile.workProfiles || []).find((x) => x.id === change.id);
+    return wp ? { ...(wp as unknown as Record<string, unknown>) } : null;
+  }
+  if (change.domain === "investmentProfile") return { ...(s.investmentProfile as unknown as Record<string, unknown>) };
+  // settings fields live on the state root (themeMode, accent, soundEffectsEnabled,
+  // notifPrefs, goals, …) — read from there so toggle/increment see live values.
+  if (change.domain === "settings") return s as unknown as Record<string, unknown>;
+  const rec = appSnapshotValue(s, change.domain, change.id);
+  return rec && typeof rec === "object" ? { ...(rec as Record<string, unknown>) } : null;
+}
+
+/** Translate a generic op into an `edit` patch and run it through the validated
+ * edit path. Returns the new state; pushes a structured-ish failure string on
+ * problems (the wrapper maps it to a machine code for the server feedback loop). */
+function applyGenericAppOp(s: State, change: PlannerAppChange, before: AppChangeSnapshot[], added: AppChangeSnapshot[], summaries: string[], failures: string[]): State {
+  // Every generic op targets an EXISTING record. Collection domains need an id;
+  // singletons (investmentProfile/settings) don't. Without this, merge/setPath on
+  // a record domain with no id would silently no-op.
+  if (!SINGLETON_APP_DOMAINS.has(change.domain) && !change.id) {
+    failures.push(`[MISSING_REQUIRED] I need to know which ${APP_DOMAIN_LABELS[change.domain] || "item"} to change.`);
+    return s;
+  }
+  const raw = payloadFor(change);
+  const field = textValue(raw.field ?? raw.key ?? raw.name, 80);
+  const path = textValue(raw.path, 200);
+  const value = raw.value;
+
+  let patch: Record<string, unknown> | null = null;
+
+  if (change.op === "merge") {
+    // merge: shallow-merge the provided object into the record via edit validators
+    const bag = obj(change.data) && Object.keys(obj(change.data)).length ? obj(change.data) : obj(raw);
+    patch = { ...bag };
+    delete (patch as any).field; delete (patch as any).path; delete (patch as any).key; delete (patch as any).value;
+    for (const k of Object.keys(patch)) if (FORBIDDEN_GENERIC_KEYS.has(k)) delete (patch as any)[k];
+  } else if (change.op === "setPath") {
+    if (path) patch = buildNestedPatch(path, value);
+    else if (field && !FORBIDDEN_GENERIC_KEYS.has(field)) patch = { [field]: value };
+  } else if (change.op === "toggle") {
+    if (!field || FORBIDDEN_GENERIC_KEYS.has(field)) patch = null;
+    else { const rec = genericOpRecord(s, change); if (!rec) { failures.push(`[TARGET_NOT_FOUND] I couldn't find that ${APP_DOMAIN_LABELS[change.domain] || "item"} to update.`); return s; } patch = { [field]: !boolValue(rec[field]) }; }
+  } else if (change.op === "increment") {
+    const by = numberValue(value ?? raw.amount ?? raw.by);
+    if (!field || by == null || FORBIDDEN_GENERIC_KEYS.has(field)) patch = null;
+    else { const rec = genericOpRecord(s, change); if (!rec) { failures.push(`[TARGET_NOT_FOUND] I couldn't find that ${APP_DOMAIN_LABELS[change.domain] || "item"} to update.`); return s; } patch = { [field]: (numberValue(rec[field]) ?? 0) + by }; }
+  } else if (change.op === "append" || change.op === "remove") {
+    if (!field || FORBIDDEN_GENERIC_KEYS.has(field)) patch = null;
+    else {
+      const rec = genericOpRecord(s, change);
+      if (!rec) { failures.push(`[TARGET_NOT_FOUND] I couldn't find that ${APP_DOMAIN_LABELS[change.domain] || "item"} to update.`); return s; }
+      const arr = Array.isArray(rec[field]) ? [...(rec[field] as unknown[])] : [];
+      if (change.op === "append") patch = { [field]: [...arr, value].slice(0, 200) };
+      else patch = { [field]: arr.filter((x) => JSON.stringify(x) !== JSON.stringify(value)) };
+    }
+  }
+
+  if (!patch || !Object.keys(patch).length) {
+    failures.push(`[VALIDATION_REJECTED] I couldn't apply that ${change.op} — the target field or value was missing or not allowed.`);
+    return s;
+  }
+  // Reuse the validated edit path (per-domain sanitizers keep records consistent).
+  return applyPlannerAppChange(s, { domain: change.domain, op: "edit", id: change.id, data: patch }, before, added, summaries, failures);
+}
+
 function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppChangeSnapshot[], added: AppChangeSnapshot[], summaries: string[], failures: string[]): State {
+  // v3: route generic ops + unknown domains before the legacy per-domain switch.
+  if (GENERIC_APP_OPS.has(change.op)) return applyGenericAppOp(s, change, before, added, summaries, failures);
+  if (!KNOWN_APP_DOMAINS.has(change.domain)) {
+    failures.push(`[UNKNOWN_DOMAIN] I don't know how to change "${change.domain}" in this app yet.`);
+    return s;
+  }
+  // A legacy (non-generic) op the client doesn't implement: report UNKNOWN_OP
+  // explicitly so the server can distinguish "unsupported op" from "not found".
+  if (!LEGACY_APP_OPS.has(change.op)) {
+    failures.push(`[UNKNOWN_OP] I can't "${change.op}" a ${APP_DOMAIN_LABELS[change.domain] || "record"} yet.`);
+    return s;
+  }
   const raw = payloadFor(change);
   if (change.domain === "expense") {
     if (change.op === "add") {
@@ -1182,7 +1388,7 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
   return s;
 }
 
-const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "category", "date", "start", "end", "allDay", "reminder", "location", "notes", "cancelled", "priority", "tags", "color", "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates"];
+const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "category", "date", "start", "end", "allDay", "reminder", "location", "notes", "cancelled", "done", "doneDates", "undoneDates", "tasks", "priority", "tags", "color", "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates"];
 
 function eventPatchMarksDeviceDirty(event: SchedEvent, patch: Partial<SchedEvent>): boolean {
   if (!(event.extId || Object.keys(event.deviceSyncIds || {}).length)) return false;
@@ -1372,6 +1578,8 @@ export const useStore = create<State>()(
       userProfile: {},
       goals: DEFAULT_GOALS,
       events: [],
+      sharedEvents: {},
+      shareView: DEFAULT_SHARE_VIEW,
       expenses: [],
       debts: [],
       userGoals: [],
@@ -1412,6 +1620,8 @@ export const useStore = create<State>()(
       seenFlows: {},
       pendingImportDemo: false,
       bottomTabs: DEFAULT_BOTTOM_TABS,
+      sharingConfig: null,
+      sharingConfigFetchedAt: null,
       mapsSheetLocation: null,
       retentionLaunchActionId: null,
 
@@ -1693,6 +1903,35 @@ export const useStore = create<State>()(
             notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
           };
         }),
+      setSharedEvents: (events) =>
+        set((s) => {
+          const next = { ...s.sharedEvents };
+          for (const event of events) {
+            if (!event.shareId || !event.id) continue;
+            next[sharedEventStoreKey(event.shareId, event.id)] = event;
+          }
+          return { sharedEvents: next };
+        }),
+      removeSharedEvents: (keys) =>
+        set((s) => {
+          const remove = new Set(keys);
+          if (!remove.size) return s;
+          const next: Record<string, SharedSchedEvent> = {};
+          for (const [key, event] of Object.entries(s.sharedEvents)) {
+            if (remove.has(key) || remove.has(event.id) || remove.has(sharedEventStoreKey(event.shareId, event.id))) continue;
+            next[key] = event;
+          }
+          return { sharedEvents: next };
+        }),
+      toggleShareHidden: (scope, id, hidden) =>
+        set((s) => {
+          const key = scope === "share" ? "hiddenShareIds" : "hiddenEventIds";
+          const current = new Set(s.shareView[key]);
+          const nextHidden = hidden ?? !current.has(id);
+          if (nextHidden) current.add(id);
+          else current.delete(id);
+          return { shareView: { ...s.shareView, [key]: [...current] } };
+        }),
       deleteEvent: (id, opts) =>
         set((s) => {
           const events = s.events.flatMap((e) => {
@@ -1795,8 +2034,15 @@ export const useStore = create<State>()(
             ...tierStatePatch("pro", s),
           };
         }),
-      applyStoreEntitlement: (entitlement) =>
-        set((s) => {
+      applyStoreEntitlement: (entitlement) => {
+        // Tag this install real vs sandbox for analytics the moment RevenueCat
+        // reveals it (dynamic import keeps the store free of an analytics cycle).
+        if (typeof entitlement.isSandbox === "boolean") {
+          void import("./analytics")
+            .then((m) => m.setAnalyticsEnvironment(entitlement.isSandbox ? "sandbox" : "production"))
+            .catch(() => {});
+        }
+        return set((s) => {
           const now = Date.now();
           const promoActive = !!s.promo && now < s.promo.until;
           const existingStoreSub = s.subscription?.source === "store" ? s.subscription : null;
@@ -1878,7 +2124,8 @@ export const useStore = create<State>()(
             },
             ...tierStatePatch(effectiveTier, s),
           };
-        }),
+        });
+      },
       syncStoreEntitlement: async (opts = {}) => {
         if (storeEntitlementSyncInFlight && !opts.force) return storeEntitlementSyncInFlight;
         const run = (async () => {
@@ -2034,6 +2281,8 @@ export const useStore = create<State>()(
       markFlowSeen: (id) => set((s) => ({ seenFlows: { ...s.seenFlows, [id]: true } })),
       setPendingImportDemo: (v) => set({ pendingImportDemo: !!v }),
       setBottomTabs: (ids) => set({ bottomTabs: sanitizeBottomTabs(ids) }),
+      setSharingConfig: (config, fetchedAt = Date.now()) =>
+        set({ sharingConfig: normalizeSharingConfigForStore(config), sharingConfigFetchedAt: config ? fetchedAt : null }),
       setLanguage: (l) => set({ language: l, languageAuto: false }),
       setLanguageAuto: (enabled) =>
         set((s) => ({ languageAuto: !!enabled, ...(enabled ? { language: detectLang(s.userProfile.region) } : {}) })),
@@ -2071,27 +2320,38 @@ export const useStore = create<State>()(
         const before: SchedEvent[] = [];
         const addedIds: string[] = [];
         const touch = (d?: string) => { if (d) affected.add(d); };
+        // Defensive ceiling: never let a runaway response mutate an unbounded
+        // number of events. Generous enough to never clip a real import/plan.
+        const cappedChanges = changes.length > 1000 ? changes.slice(0, 1000) : changes;
 
-        for (const ch of changes) {
-          if (ch.type === "add") touch(ch.event.date);
-          else {
-            const ev = events.find((e) => e.id === ch.id);
-            if (ev) { touch(ev.date); before.push({ ...ev }); }
-            if (ch.type === "edit" && ch.patch.date) touch(ch.patch.date);
-          }
+        for (const ch of cappedChanges) {
+          try {
+            if (ch.type === "add") touch(ch.event?.date);
+            else {
+              const ev = events.find((e) => e.id === ch.id);
+              if (ev) { touch(ev.date); before.push({ ...ev }); }
+              if (ch.type === "edit" && ch.patch?.date) touch(ch.patch.date);
+            }
+          } catch { /* malformed change — skip in the apply loop below too */ }
         }
         const beforeByDate: Record<string, SchedEvent[]> = {};
         for (const d of affected) beforeByDate[d] = events.filter((e) => e.date === d).map((e) => ({ ...e }));
 
-        for (const ch of changes) {
-          if (ch.type === "add") { const nid = uid(); events.push({ ...sanitizeEventDraft(ch.event), id: nid }); addedIds.push(nid); aiAddedIds.add(nid); }
-          else if (ch.type === "edit") events = events.map((e) => (e.id === ch.id ? applyEventPatch(e, ch.patch) : e));
-          else if (ch.type === "delete") {
-            const target = events.find((e) => e.id === ch.id);
-            events = events.flatMap((e) => {
-              if (e.id !== ch.id) return [e];
-              return target && shouldTombstoneForDeviceDelete(events, target) ? [deviceDeleteTombstone(e)] : [];
-            });
+        for (const ch of cappedChanges) {
+          // Crash isolation: a single malformed calendar change can never crash the
+          // whole apply / assistant turn — it is skipped, the rest still land.
+          try {
+            if (ch.type === "add") { const nid = uid(); events.push({ ...sanitizeEventDraft(ch.event), id: nid }); addedIds.push(nid); aiAddedIds.add(nid); }
+            else if (ch.type === "edit") events = events.map((e) => (e.id === ch.id ? applyEventPatch(e, ch.patch) : e));
+            else if (ch.type === "delete") {
+              const target = events.find((e) => e.id === ch.id);
+              events = events.flatMap((e) => {
+                if (e.id !== ch.id) return [e];
+                return target && shouldTombstoneForDeviceDelete(events, target) ? [deviceDeleteTombstone(e)] : [];
+              });
+            }
+          } catch (err) {
+            if (typeof console !== "undefined") console.warn("[planner] calendar change threw:", (err as any)?.message || err);
           }
         }
         const repaired = repairEventCollection(events);
@@ -2135,7 +2395,18 @@ export const useStore = create<State>()(
         }),
       applyAppChanges: (changes, label) => {
         let created: AppChangeSet | null = null;
+        const applied: Array<{ domain: string; id?: string }> = [];
         const failures: string[] = [];
+        const failedOps: PlannerStructuredFailure[] = [];
+        // Parse a failure string into a machine code (from a "[CODE] msg" prefix
+        // emitted by the generic layer, else inferred from the op) + clean text
+        // for display. Powers the v3 self-correction feedback loop.
+        const codeFor = (change: PlannerAppChange, raw: string): PlannerStructuredFailure => {
+          const m = raw.match(/^\[([A-Z_]+)\]\s*(.*)$/);
+          if (m) return { domain: change.domain, op: change.op, id: change.id, code: m[1] as PlannerFailureCode, message: m[2] };
+          const code: PlannerFailureCode = change.op === "add" ? "MISSING_REQUIRED" : "TARGET_NOT_FOUND";
+          return { domain: change.domain, op: change.op, id: change.id, code, message: raw };
+        };
         set((s) => {
           // Defense-in-depth: non-calendar app mutations are a Pro-only capability.
           // The server already strips appChanges for non-Pro users; this guards the
@@ -2145,16 +2416,42 @@ export const useStore = create<State>()(
           const before: AppChangeSnapshot[] = [];
           const added: AppChangeSnapshot[] = [];
           const summaries: string[] = [];
-          for (const change of changes) {
+          // Defensive ceiling: a buggy/runaway server response can't flood the
+          // store. Generous enough that no legitimate paste/import is ever clipped.
+          const MAX_APP_CHANGES = 1000;
+          const capped = changes.length > MAX_APP_CHANGES ? changes.slice(0, MAX_APP_CHANGES) : changes;
+          if (changes.length > MAX_APP_CHANGES) {
+            for (const change of changes.slice(MAX_APP_CHANGES)) {
+              failedOps.push({ domain: change.domain, op: change.op, id: change.id, code: "TOO_MANY", message: "Skipped — too many changes in one request." });
+            }
+          }
+          for (const change of capped) {
             const prev = next;
             const sBefore = summaries.length;
             const fBefore = failures.length;
-            next = applyPlannerAppChange(next, change, before, added, summaries, failures);
+            // Crash isolation: a single malformed change can never crash the batch
+            // or the assistant turn — it becomes an INTERNAL_ERROR fed back to the
+            // server, and the remaining changes still apply. Unfixable-later safety.
+            try {
+              next = applyPlannerAppChange(next, change, before, added, summaries, failures);
+            } catch (err) {
+              next = prev;
+              const msg = `I couldn't apply that ${APP_DOMAIN_LABELS[change.domain] || "change"} — it hit an unexpected error.`;
+              failures.push(msg);
+              failedOps.push({ domain: change.domain, op: change.op, id: change.id, code: "INTERNAL_ERROR", message: msg });
+              if (typeof console !== "undefined") console.warn("[planner] app change threw:", (err as any)?.message || err);
+              continue;
+            }
+            const newFailures = failures.slice(fBefore);
             // Central silent-failure detection: a change that neither mutated state nor
             // recorded a summary/failure had no effect — surface it so the planner can
             // tell the truth instead of falsely claiming success.
-            if (next === prev && summaries.length === sBefore && failures.length === fBefore) {
-              failures.push(describeFailedChange(change));
+            if (next === prev && summaries.length === sBefore && newFailures.length === 0) {
+              const msg = describeFailedChange(change);
+              failures.push(msg);
+              failedOps.push({ domain: change.domain, op: change.op, id: change.id, code: "NO_EFFECT", message: msg });
+            } else {
+              for (const f of newFailures) failedOps.push(codeFor(change, f));
             }
           }
           if (!summaries.length) return s;
@@ -2166,6 +2463,7 @@ export const useStore = create<State>()(
             before,
             added,
           };
+          for (const snap of added) applied.push({ domain: snap.domain as string, id: snap.id });
           const events = sanitizeReminderImportEvents(next.events, next.importJobs, next.courses, next.cancelledImportJobIds);
           return {
             ...next,
@@ -2174,7 +2472,9 @@ export const useStore = create<State>()(
             appHistory: [created, ...next.appHistory].slice(0, APP_HISTORY_LIMIT),
           };
         });
-        return { set: created, failures };
+        // Display strings never leak the "[CODE]" prefix; structured codes ride in failedOps.
+        const cleanFailures = failures.map((f) => f.replace(/^\[[A-Z_]+\]\s*/, ""));
+        return { set: created, failures: cleanFailures, applied, failedOps };
       },
       undoAppChangeSet: (id) =>
         set((s) => {
@@ -2209,6 +2509,8 @@ export const useStore = create<State>()(
           userProfile: {},
           goals: DEFAULT_GOALS,
           events: [],
+          sharedEvents: {},
+          shareView: DEFAULT_SHARE_VIEW,
           expenses: [],
           debts: [],
           userGoals: [],
@@ -2248,6 +2550,8 @@ export const useStore = create<State>()(
           mapsSheetLocation: null,
           retentionLaunchActionId: null,
           bottomTabs: DEFAULT_BOTTOM_TABS,
+          sharingConfig: null,
+          sharingConfigFetchedAt: null,
         }),
     }),
     {
@@ -2322,6 +2626,8 @@ export const useStore = create<State>()(
           goals: normalizeGoals(preferLiveOnboarding ? current.goals : { ...current.goals, ...(p.goals || {}) }),
           areas: normalizeAreas(preferLiveOnboarding ? current.areas : p.areas ?? current.areas),
           events,
+          sharedEvents: normalizeSharedEvents(p.sharedEvents ?? current.sharedEvents),
+          shareView: normalizeShareView(p.shareView ?? current.shareView),
           // resolved-duplicate decisions persist; pendingCalMatches stays transient (re-derived each sync)
           dismissedMatchKeys: asArray<string>(p.dismissedMatchKeys ?? current.dismissedMatchKeys).slice(-200),
           pendingCalMatches: [],
@@ -2351,6 +2657,10 @@ export const useStore = create<State>()(
           seenFlows: p.seenFlows && typeof p.seenFlows === "object" ? (p.seenFlows as Record<string, boolean>) : {},
           pendingImportDemo: !!p.pendingImportDemo,
           bottomTabs: sanitizeBottomTabs(p.bottomTabs as BottomDockTab[] | undefined),
+          sharingConfig: normalizeSharingConfigForStore(p.sharingConfig ?? current.sharingConfig),
+          sharingConfigFetchedAt: typeof p.sharingConfigFetchedAt === "number" && Number.isFinite(p.sharingConfigFetchedAt)
+            ? p.sharingConfigFetchedAt
+            : null,
           calendarSync,
           retentionLaunchActionId: null,
           retention: normalizeRetention(p.retention),

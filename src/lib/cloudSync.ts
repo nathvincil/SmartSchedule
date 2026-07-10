@@ -29,7 +29,9 @@ const DELETED_RECORD_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 // Excluded on purpose: calendarSync + notifPrefs (per-device: each device has its own calendar
 // links and notification permissions — these must never be clobbered by another device), and
 // language/themeMode/accent/mapsProvider/widgetOrder (UI presets that should feel stable and
-// instant from local storage, never reverted by a cloud round-trip).
+// instant from local storage, never reverted by a cloud round-trip), and sharedEvents/shareView
+// (recipient-side share materialization + local hide state; never part of the owner's canonical
+// events and never echoed into another user's reprojection).
 const SYNC_KEYS = [
   "onboarded",
   "areas",
@@ -228,6 +230,15 @@ export async function signInWithApple(): Promise<User> {
 
 export async function signOutCloud() {
   if (!auth) return;
+  // Must run before signOut(auth) below — the unregister call needs the still-live
+  // ID token, and a stale push token pointing at a signed-out account is exactly
+  // the kind of leak this cleanup exists to prevent.
+  try {
+    const { unregisterPushNotifications } = await import("./pushNotify");
+    await unregisterPushNotifications();
+  } catch {
+    /* best-effort */
+  }
   if (Capacitor.isNativePlatform()) {
     try {
       const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
@@ -593,6 +604,9 @@ async function pushLocalStateUnsafe(user: User, expectedRemoteRevision = getSync
   pausedForConflict = false;
   setSyncMetaFromPayload(payload, revision, hash);
   emitStatus({ active: true, syncing: false, paused: false, lastSyncedAt: Date.now(), message: "Synced", error: undefined });
+  void import("./shareSync")
+    .then((m) => m.pingReproject(user))
+    .catch(() => {});
 }
 
 export async function pushIfChanged(user: User) {
@@ -1427,6 +1441,7 @@ export const __cloudSyncInternalsForTests = {
   getSyncMeta,
   mergePayloads,
   parsePayload,
+  syncKeys: SYNC_KEYS,
   setSyncMeta,
   clearSyncMeta,
 };

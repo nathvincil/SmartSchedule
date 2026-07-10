@@ -19,17 +19,66 @@ type QueuedAnalyticsEvent = Required<Pick<AnalyticsEventInput, "name">> &
     at: string;
   };
 
-const APP_VERSION = (import.meta as any).env?.VITE_APP_VERSION || "1.0.0";
+const APP_VERSION = (import.meta as any).env?.VITE_APP_VERSION || "1.6.1";
+const APP_MARKETING_VERSION = (import.meta as any).env?.VITE_APP_MARKETING_VERSION || APP_VERSION;
+const APP_BUILD = (import.meta as any).env?.VITE_APP_BUILD || "";
+const GA_MEASUREMENT_ID = String((import.meta as any).env?.VITE_GA_MEASUREMENT_ID || "").trim();
 const MAX_BATCH = 24;
-const MAX_QUEUE = 80;
+const MAX_QUEUE = 160;
+const MAX_PERSISTED_QUEUE = 160;
 const FLUSH_DELAY_MS = 2500;
+const RETRY_BASE_MS = 5000;
+const RETRY_MAX_MS = 60000;
+const ATTRIBUTION_KEY = "fasti-attribution";
+const ENVIRONMENT_KEY = "fasti-analytics-env";
+const QUEUE_STORAGE_KEY = "fasti-analytics-queue-v1";
+const GA_ID_RE = /^G-[A-Z0-9]+$/i;
+
+// The build's store environment ("sandbox" = TestFlight/sandbox tester, which
+// the admin dashboard hides from real-user metrics). Learned from RevenueCat's
+// isSandbox flag and persisted, so it applies to this install's later events —
+// including app opens that happen before any purchase. Empty until known.
+let analyticsEnvironment: "sandbox" | "production" | "" = (() => {
+  try {
+    const stored = localStorage.getItem(ENVIRONMENT_KEY);
+    return stored === "sandbox" || stored === "production" ? stored : "";
+  } catch {
+    return "";
+  }
+})();
+
+/** Record the store environment for this install so every analytics event can be
+ * classified real vs sandbox/test. Sandbox is sticky — once an install is seen
+ * as a sandbox tester it stays flagged (a tester doesn't become a real user). */
+export function setAnalyticsEnvironment(env: "sandbox" | "production") {
+  if (analyticsEnvironment === "sandbox") return; // sandbox wins, never downgrade
+  if (env !== "sandbox" && env !== "production") return;
+  if (analyticsEnvironment === env) return;
+  analyticsEnvironment = env;
+  try {
+    localStorage.setItem(ENVIRONMENT_KEY, env);
+  } catch {
+    /* storage may be unavailable */
+  }
+}
 
 let initialized = false;
 let currentScreen = "unknown";
 let queue: QueuedAnalyticsEvent[] = [];
 let flushTimer: number | null = null;
+let flushing = false;
+let failedFlushes = 0;
 let lastClickKey = "";
 let lastClickAt = 0;
+let gaInitialized = false;
+
+declare global {
+  interface Window {
+    dataLayer?: unknown[];
+    gtag?: (...args: unknown[]) => void;
+    FASTI_GA_BOOTSTRAPPED?: boolean;
+  }
+}
 
 const sessionId = (() => {
   try {
@@ -51,6 +100,119 @@ function currentPath(): string {
   }
 }
 
+function currentUrlPath(): string {
+  try {
+    return `${location.pathname || "/"}${location.search || ""}${location.hash || ""}`.slice(0, 320);
+  } catch {
+    return "/";
+  }
+}
+
+function readStoredJson(key: string): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredJson(key: string, value: Record<string, string>) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+function isQueuedAnalyticsEvent(value: unknown): value is QueuedAnalyticsEvent {
+  if (!value || typeof value !== "object") return false;
+  const event = value as Partial<QueuedAnalyticsEvent>;
+  return !!cleanText(event.name, 80) && !!cleanText(event.at, 64);
+}
+
+function readPersistedQueue(): QueuedAnalyticsEvent[] {
+  try {
+    const raw = localStorage.getItem(QUEUE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isQueuedAnalyticsEvent).slice(-MAX_PERSISTED_QUEUE);
+  } catch {
+    return [];
+  }
+}
+
+function persistQueue() {
+  try {
+    const compact = queue.slice(-MAX_PERSISTED_QUEUE);
+    if (!compact.length) {
+      localStorage.removeItem(QUEUE_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(compact));
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+function hydratePersistedQueue() {
+  const persisted = readPersistedQueue();
+  if (!persisted.length) return;
+  const seen = new Set(queue.map((event) => `${event.at}:${event.name}:${event.screen || ""}:${event.target || ""}`));
+  queue = [
+    ...persisted.filter((event) => !seen.has(`${event.at}:${event.name}:${event.screen || ""}:${event.target || ""}`)),
+    ...queue,
+  ].slice(-MAX_PERSISTED_QUEUE);
+  persistQueue();
+}
+
+function attributionFromUrl(): Record<string, string> {
+  try {
+    const params = new URLSearchParams(location.search || "");
+    const out: Record<string, string> = {};
+    for (const key of ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "ref", "partner"]) {
+      const value = cleanText(params.get(key), 120);
+      if (value) out[key] = value;
+    }
+    if (params.has("gclid")) out.click_id_google = "present";
+    if (params.has("fbclid")) out.click_id_meta = "present";
+    if (params.has("ttclid")) out.click_id_tiktok = "present";
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function currentAttribution(): Record<string, string> {
+  const incoming = attributionFromUrl();
+  const stored = readStoredJson(ATTRIBUTION_KEY);
+  const now = new Date().toISOString();
+  const landing = currentUrlPath();
+  const next = { ...stored };
+  if (Object.keys(incoming).length) {
+    const touch = {
+      ...incoming,
+      landing,
+      touchedAt: now,
+    };
+    if (!stored.firstTouchedAt) {
+      next.firstTouchedAt = now;
+      next.firstLanding = landing;
+      for (const [key, value] of Object.entries(incoming)) next[`first_${key}`] = value;
+    }
+    for (const [key, value] of Object.entries(touch)) next[`last_${key}`] = value;
+    writeStoredJson(ATTRIBUTION_KEY, next);
+  }
+  const merged: Record<string, string> = {};
+  for (const [key, value] of Object.entries({ ...next, ...incoming })) {
+    if (value) merged[key] = cleanText(value, 160);
+  }
+  return merged;
+}
+
 function localeCountry(locale: string): string {
   try {
     return new Intl.Locale(locale).region || "";
@@ -70,6 +232,8 @@ function clientContext() {
   }
   return {
     appVersion: APP_VERSION,
+    appMarketingVersion: APP_MARKETING_VERSION,
+    appBuild: APP_BUILD,
     platform: cleanText(Capacitor.getPlatform?.() || "web", 32),
     locale,
     country: localeCountry(locale),
@@ -77,6 +241,7 @@ function clientContext() {
     viewport: typeof window !== "undefined" ? `${window.innerWidth}x${window.innerHeight}` : "",
     referrer: cleanText(typeof document !== "undefined" ? document.referrer : "", 240),
     userAgent: cleanText(typeof navigator !== "undefined" ? navigator.userAgent : "", 300),
+    environment: analyticsEnvironment,
   };
 }
 
@@ -93,12 +258,83 @@ function cleanMeta(meta?: Record<string, AnalyticsMetaValue>): Record<string, st
   return out;
 }
 
-function scheduleFlush() {
+function isNativeSurface(): boolean {
+  try {
+    return !!Capacitor.isNativePlatform?.();
+  } catch {
+    return false;
+  }
+}
+
+function initGoogleAnalytics() {
+  if (gaInitialized || typeof window === "undefined" || typeof document === "undefined") return;
+  if (!GA_ID_RE.test(GA_MEASUREMENT_ID) || isNativeSurface()) return;
+  gaInitialized = true;
+  window.dataLayer = window.dataLayer || [];
+  window.gtag = window.gtag || function gtagShim(...args: unknown[]) {
+    window.dataLayer?.push(args);
+  };
+  if (window.FASTI_GA_BOOTSTRAPPED) return;
+  window.FASTI_GA_BOOTSTRAPPED = true;
+  window.gtag("consent", "default", {
+    ad_storage: "denied",
+    ad_user_data: "denied",
+    ad_personalization: "denied",
+    analytics_storage: "granted",
+  });
+  window.gtag("js", new Date());
+  window.gtag("config", GA_MEASUREMENT_ID, {
+    allow_google_signals: false,
+    allow_ad_personalization_signals: false,
+    anonymize_ip: true,
+  });
+  const expectedSrc = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(GA_MEASUREMENT_ID)}`;
+  const hasScript = Array.from(document.scripts).some((script) => script.src === expectedSrc);
+  if (!hasScript) {
+    const script = document.createElement("script");
+    script.async = true;
+    script.src = expectedSrc;
+    document.head.appendChild(script);
+  }
+}
+
+function gaEventName(name: string): string {
+  return cleanText(name, 40).replace(/[^\w]/g, "_") || "event";
+}
+
+function gaParams(event: QueuedAnalyticsEvent): Record<string, string | number | boolean> {
+  const meta = cleanMeta(event.meta);
+  const params: Record<string, string | number | boolean> = {
+    event_category: cleanText(event.category || "event", 48),
+    event_label: cleanText(event.target || event.feature || event.screen || event.name, 100),
+    screen_name: cleanText(event.screen || currentScreen, 80),
+    feature: cleanText(event.feature || "", 80),
+    target: cleanText(event.target || "", 100),
+    page_path: cleanText(event.path || currentPath(), 240),
+    app_version: APP_VERSION,
+    app_build: APP_BUILD,
+    platform: cleanText(Capacitor.getPlatform?.() || "web", 32),
+  };
+  for (const [key, value] of Object.entries(meta)) {
+    const safeKey = cleanText(key, 40).replace(/[^\w]/g, "_");
+    if (!safeKey || safeKey in params) continue;
+    params[safeKey] = value;
+  }
+  return params;
+}
+
+function sendGoogleAnalyticsEvent(event: QueuedAnalyticsEvent) {
+  initGoogleAnalytics();
+  if (!gaInitialized || !window.gtag) return;
+  window.gtag("event", gaEventName(event.name), gaParams(event));
+}
+
+function scheduleFlush(delayMs = FLUSH_DELAY_MS) {
   if (flushTimer != null || !queue.length) return;
   flushTimer = window.setTimeout(() => {
     flushTimer = null;
     void flushAnalytics();
-  }, FLUSH_DELAY_MS);
+  }, delayMs);
 }
 
 export function setAnalyticsScreen(screen: string) {
@@ -108,7 +344,7 @@ export function setAnalyticsScreen(screen: string) {
 export function trackAnalyticsEvent(input: AnalyticsEventInput) {
   const name = cleanText(input.name, 80).replace(/[^\w:.-]/g, "_");
   if (!name) return;
-  queue.push({
+  const event = {
     name,
     at: new Date().toISOString(),
     category: cleanText(input.category || "event", 48),
@@ -116,15 +352,19 @@ export function trackAnalyticsEvent(input: AnalyticsEventInput) {
     screen: cleanText(input.screen || currentScreen, 80),
     target: cleanText(input.target || "", 120),
     path: cleanText(input.path || currentPath(), 240),
-    meta: cleanMeta(input.meta),
-  });
+    meta: cleanMeta({ ...currentAttribution(), ...input.meta }),
+  };
+  queue.push(event);
+  sendGoogleAnalyticsEvent(event);
   if (queue.length > MAX_QUEUE) queue = queue.slice(-MAX_QUEUE);
+  persistQueue();
   scheduleFlush();
 }
 
 export async function flushAnalytics() {
-  if (!queue.length) return;
-  const batch = queue.splice(0, MAX_BATCH);
+  if (flushing || !queue.length) return;
+  flushing = true;
+  const batch = queue.slice(0, MAX_BATCH);
   try {
     const res = await fetchWithTimeout(`${API_BASE}/api/analytics/track`, {
       method: "POST",
@@ -137,10 +377,22 @@ export async function flushAnalytics() {
       keepalive: batch.length <= 8,
     }, 12_000);
     if (!res.ok) throw new Error(`analytics ${res.status}`);
+    queue = queue.slice(batch.length);
+    failedFlushes = 0;
+    persistQueue();
   } catch {
-    // Analytics must never affect the product experience. Drop failed batches.
+    // Analytics must never affect the product experience. Keep failed batches
+    // locally and retry later so offline launches don't disappear.
+    failedFlushes += 1;
+    persistQueue();
   } finally {
-    if (queue.length) scheduleFlush();
+    flushing = false;
+    if (queue.length) {
+      const retryDelay = failedFlushes
+        ? Math.min(RETRY_MAX_MS, RETRY_BASE_MS * (2 ** Math.min(failedFlushes - 1, 4)))
+        : FLUSH_DELAY_MS;
+      scheduleFlush(retryDelay);
+    }
   }
 }
 
@@ -187,6 +439,9 @@ function onDocumentClick(event: MouseEvent) {
 export function initAnalyticsTracking(opts: { initialScreen?: string } = {}) {
   if (initialized || typeof window === "undefined" || typeof document === "undefined") return;
   initialized = true;
+  initGoogleAnalytics();
+  hydratePersistedQueue();
+  if (queue.length) scheduleFlush(400);
   if (opts.initialScreen) setAnalyticsScreen(opts.initialScreen);
   trackAnalyticsEvent({ name: "app_open", category: "lifecycle", feature: "app", screen: currentScreen });
   document.addEventListener("click", onDocumentClick, { capture: true, passive: true });
@@ -197,4 +452,5 @@ export function initAnalyticsTracking(opts: { initialScreen?: string } = {}) {
     }
   });
   window.addEventListener("pagehide", () => void flushAnalytics());
+  window.addEventListener("online", () => scheduleFlush(250));
 }

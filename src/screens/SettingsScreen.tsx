@@ -27,7 +27,7 @@ import { detectRegionFromLocation, regionLabel } from "../lib/region";
 // Leave it unset for App Store / Play release builds.
 const META_ENV = (import.meta as unknown as { env?: Record<string, string | undefined> & { DEV?: boolean } }).env || {};
 const DEBUG_TIERS = !!META_ENV.DEV || META_ENV.VITE_DEBUG_TIERS === "true";
-const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.0.0";
+const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.6.1";
 const SHOW_BILLING_DIAGNOSTICS = DEBUG_TIERS || META_ENV.VITE_DEBUG_BILLING === "true";
 export default function SettingsScreen() {
   const t = useT();
@@ -510,7 +510,7 @@ export default function SettingsScreen() {
       </div>
       <p className="text-center text-[11px] mt-3 mb-2" style={{ color: "var(--text-dim)" }}>{t("settings.madeWith")}</p>
 
-      <Paywall open={paywall} onClose={() => setPaywall(false)} />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} source="settings" />
       <Sheet open={cancelOpen} onClose={() => setCancelOpen(false)} title={t("billing.cancelConfirmTitle")}>
         <div className="space-y-4 pb-2">
           <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("billing.cancelConfirmBody")}</p>

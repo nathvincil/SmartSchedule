@@ -91,6 +91,10 @@ export interface StoreEntitlement {
   // account switch). The store applies it AUTHORITATIVELY — bypassing the
   // false-downgrade guards — so a signed-out account's paid access drops immediately.
   identityReset?: boolean;
+  // RevenueCat's sandbox flag for the active entitlement: true for TestFlight /
+  // StoreKit-test / Play-internal purchases. Feeds analytics real-vs-test split.
+  // undefined when there's no active entitlement to read it from.
+  isSandbox?: boolean;
 }
 
 export interface StorePlanPrice {
@@ -406,12 +410,17 @@ export function storeEntitlementFromCustomerInfo(ci: any): StoreEntitlement {
     !!ci.subscriptions_by_product_identifier
   );
   const transientEmpty = ent.tier === "free" && !hasReadablePlanShape;
+  const isSandbox =
+    typeof ent.info?.isSandbox === "boolean" ? ent.info.isSandbox :
+    typeof ent.info?.is_sandbox === "boolean" ? ent.info.is_sandbox :
+    undefined;
   return {
     tier: ent.tier,
     renewsAt: Number.isFinite(renewsAt) ? renewsAt : null,
     productIdentifier,
     willRenew,
     transientEmpty,
+    isSandbox,
   };
 }
 
@@ -544,6 +553,26 @@ function isPurchaseCancelledError(e: any): boolean {
     code === "purchase_cancelled_error" ||
     /\b(user\s*)?cancell?ed\b/.test(message)
   );
+}
+
+function purchaseFailureCode(e: any): string {
+  const rawCode = String(e?.code || e?.errorCode || "").trim();
+  if (rawCode && !["unknown", "undefined", "null"].includes(rawCode.toLowerCase())) return rawCode;
+  const haystack = `${e?.message || ""} ${e?.underlyingErrorMessage || ""} ${e?.readableErrorCode || ""}`.toLowerCase();
+  if (/\b(network|offline|internet|connection|could not connect)\b/.test(haystack)) return "network";
+  if (/\b(timed out|timeout)\b/.test(haystack)) return "store_timeout";
+  if (/\b(not allowed|not_authorized|not authorized|permission|restricted)\b/.test(haystack)) return "purchase_not_allowed";
+  if (/\b(payment|billing).{0,40}\b(invalid|declined|failed)\b/.test(haystack)) return "payment_failed";
+  if (/\b(receipt|verification|signature)\b/.test(haystack)) return "receipt_verification_failed";
+  if (
+    /\b(product|item|subscription).{0,80}\b(unavailable|not available|not found|could not be found|could not find)\b/.test(haystack) ||
+    /\b(unavailable|not available|not found|could not be found|could not find).{0,80}\b(product|item|subscription)\b/.test(haystack)
+  ) return "product_unavailable";
+  return "purchase_failed";
+}
+
+function purchaseFailureMessage(e: any): string {
+  return String(e?.message || e?.underlyingErrorMessage || "Purchase failed").trim() || "Purchase failed";
 }
 
 /** Keep RevenueCat's customer identity aligned with the signed-in Firebase user
@@ -865,7 +894,7 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
       if (/timed out/.test(e?.message || "")) {
         return { tier: null, error: storeTimeoutMessage(), errorCode: "store_timeout" };
       }
-      return { tier: null, error: e?.message || "Purchase failed", errorCode: String(e?.code || "purchase_failed") };
+      return { tier: null, error: purchaseFailureMessage(e), errorCode: purchaseFailureCode(e) };
     }
   }
 
