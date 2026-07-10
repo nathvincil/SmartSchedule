@@ -422,7 +422,11 @@ function tierFromPersistedAccess(p: Partial<State>, _fallback: Tier): Tier {
   return "free";
 }
 
-const DEFAULT_BOTTOM_TABS: BottomDockTab[] = ["home", "calendar", "assistant"];
+// "people" is filtered back out by visibleBottomTabsForSharing() for anyone
+// without sharing enabled, so including it here is safe for every existing user
+// and makes it a persistent tab (not buried in the "+" overflow menu) the moment
+// sharing rolls out for someone — same treatment as home/calendar/assistant.
+const DEFAULT_BOTTOM_TABS: BottomDockTab[] = ["home", "calendar", "people", "assistant"];
 const VALID_BOTTOM_TABS = new Set<BottomDockTab>(["home", "calendar", "courses", "money", "people", "assistant"]);
 
 function sanitizeBottomTabs(ids?: BottomDockTab[] | string[]): BottomDockTab[] {
