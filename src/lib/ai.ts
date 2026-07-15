@@ -482,19 +482,44 @@ export function apiHeaders(extra?: Record<string, string>): Record<string, strin
   };
 }
 
-async function currentAuthHeader(): Promise<Record<string, string>> {
-  const { auth } = await import("./firebase");
-  const user = auth?.currentUser;
-  if (!user?.getIdToken) return {};
+const AUTH_READY_TIMEOUT_MS = 8_000;
+const AUTH_TOKEN_TIMEOUT_MS = 8_000;
+
+async function authWithin<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
   try {
-    const token = await Promise.race([
-      user.getIdToken(false),
-      new Promise<string>((_, reject) => globalThis.setTimeout(() => reject(new Error("auth token timeout")), 3000)),
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = globalThis.setTimeout(() => reject(new Error(`${label} timeout`)), timeoutMs);
+      }),
     ]);
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  } catch {
-    return {};
+  } finally {
+    if (timer !== undefined) globalThis.clearTimeout(timer);
   }
+}
+
+/** Returns a bearer token only after persisted Firebase Auth has hydrated. */
+export async function currentFirebaseAuthToken(forceRefresh = false): Promise<string | null> {
+  try {
+    const { auth } = await import("./firebase");
+    if (!auth) return null;
+    const authWithReady = auth as typeof auth & { authStateReady?: () => Promise<void> };
+    if (typeof authWithReady.authStateReady === "function") {
+      await authWithin(authWithReady.authStateReady(), AUTH_READY_TIMEOUT_MS, "auth hydration");
+    }
+    const user = auth.currentUser;
+    if (!user?.getIdToken) return null;
+    const token = await authWithin(user.getIdToken(forceRefresh), AUTH_TOKEN_TIMEOUT_MS, "auth token");
+    return token || null;
+  } catch {
+    return null;
+  }
+}
+
+async function currentAuthHeader(forceRefresh = false): Promise<Record<string, string>> {
+  const token = await currentFirebaseAuthToken(forceRefresh);
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 async function currentRevenueCatHeader(): Promise<Record<string, string>> {
@@ -508,8 +533,8 @@ async function currentRevenueCatHeader(): Promise<Record<string, string>> {
 }
 
 /** Async version for server routes that can use Firebase claims for trusted entitlements. */
-export async function apiHeadersAsync(extra?: Record<string, string>): Promise<Record<string, string>> {
-  const [authHeader, revenueCatHeader] = await Promise.all([currentAuthHeader(), currentRevenueCatHeader()]);
+export async function apiHeadersAsync(extra?: Record<string, string>, options: { forceRefreshAuth?: boolean } = {}): Promise<Record<string, string>> {
+  const [authHeader, revenueCatHeader] = await Promise.all([currentAuthHeader(options.forceRefreshAuth === true), currentRevenueCatHeader()]);
   return { ...apiHeaders(extra), ...revenueCatHeader, ...authHeader };
 }
 

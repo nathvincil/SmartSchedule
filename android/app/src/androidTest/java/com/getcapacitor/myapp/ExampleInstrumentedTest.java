@@ -28,7 +28,7 @@ public class ExampleInstrumentedTest {
             : packageInfo.versionCode;
 
         assertEquals("com.getfasti.app", appContext.getPackageName());
-        assertEquals("1.6.3", packageInfo.versionName);
+        assertEquals("1.6.4", packageInfo.versionName);
         assertEquals(39L, versionCode);
     }
 }

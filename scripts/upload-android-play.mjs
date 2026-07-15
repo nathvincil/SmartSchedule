@@ -28,8 +28,8 @@ for (let index = 2; index < process.argv.length; index += 1) {
 }
 
 const packageName = args.get("package") || process.env.ANDROID_PACKAGE_NAME || "com.getfasti.app";
-const versionName = args.get("version") || process.env.ANDROID_VERSION_NAME || "1.6.3";
-const versionCode = args.get("version-code") || process.env.ANDROID_VERSION_CODE || "43";
+const versionName = args.get("version") || process.env.ANDROID_VERSION_NAME || "1.6.4";
+const versionCode = args.get("version-code") || process.env.ANDROID_VERSION_CODE || "44";
 const track = args.get("track") || process.env.GOOGLE_PLAY_TRACK || "internal";
 const status = args.get("status") || process.env.GOOGLE_PLAY_RELEASE_STATUS || "completed";
 const skipUpload = args.get("skip-upload") === "true";

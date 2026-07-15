@@ -1,5 +1,6 @@
 import { API_BASE, fetchWithTimeout } from "./apiBase";
-import { apiHeadersAsync } from "./ai";
+import { apiHeadersAsync, currentFirebaseAuthToken } from "./ai";
+import { retryUnauthorizedOnce } from "./authRetry";
 import { friendlyApiError } from "./apiErrors";
 import { fetchSharedEventsFromApi } from "./shareSync";
 import { useStore } from "./store";
@@ -20,12 +21,19 @@ export function invalidatePeopleHubCache(): void {
   hubCache = null;
 }
 
-export async function peopleHubApi<T>(path: string, init: RequestInit = {}, timeoutMs = 20_000): Promise<T> {
+async function requestPeopleHub(path: string, init: RequestInit, timeoutMs: number, forceRefreshAuth: boolean): Promise<Response> {
   const headers = await apiHeadersAsync({
     ...(init.body ? { "Content-Type": "application/json" } : {}),
     ...(init.headers as Record<string, string> | undefined),
-  });
-  const res = await fetchWithTimeout(`${API_BASE}${path}`, { ...init, headers }, timeoutMs);
+  }, { forceRefreshAuth });
+  return fetchWithTimeout(`${API_BASE}${path}`, { ...init, headers }, timeoutMs);
+}
+
+export async function peopleHubApi<T>(path: string, init: RequestInit = {}, timeoutMs = 20_000): Promise<T> {
+  const res = await retryUnauthorizedOnce(
+    (forceRefreshAuth) => requestPeopleHub(path, init, timeoutMs, forceRefreshAuth),
+    refreshPeopleHubAuthToken,
+  );
   if (!res.ok) {
     let data: any = null;
     try { data = await res.json(); } catch { /* non-json */ }
@@ -34,18 +42,25 @@ export async function peopleHubApi<T>(path: string, init: RequestInit = {}, time
   return res.json() as Promise<T>;
 }
 
-/** Force Firebase to mint a current bearer token after a server-side entitlement
- * grant. Callers retry once, never loop. */
+let authRefreshInFlight: Promise<boolean> | null = null;
+
+/** Force Firebase to mint a current bearer token. Concurrent cold-start requests
+ * share one refresh, and every caller retries at most once. */
 export async function refreshPeopleHubAuthToken(): Promise<boolean> {
+  if (authRefreshInFlight) return authRefreshInFlight;
+  const refresh = currentFirebaseAuthToken(true).then(Boolean).catch(() => false);
+  authRefreshInFlight = refresh;
   try {
-    const { auth } = await import("./firebase");
-    const user = auth?.currentUser;
-    if (!user?.getIdToken) return false;
-    await user.getIdToken(true);
-    return true;
-  } catch {
-    return false;
+    return await refresh;
+  } finally {
+    if (authRefreshInFlight === refresh) authRefreshInFlight = null;
   }
+}
+
+export function isPeopleHubAuthError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const candidate = error as { status?: unknown; code?: unknown };
+  return Number(candidate.status) === 401 || candidate.code === "sign_in_required";
 }
 
 export function cachedPeopleHubData(): PeopleHubData | null {
@@ -54,8 +69,8 @@ export function cachedPeopleHubData(): PeopleHubData | null {
 
 export async function fetchPeopleHubData(): Promise<PeopleHubData> {
   const [connections, shares] = await Promise.all([
-    peopleHubApi<ConnectionsResponse>("/api/social/connections").catch((): ConnectionsResponse => ({ ok: true, connections: [] })),
-    peopleHubApi<PeopleHubShares>("/api/share/mine").catch((): PeopleHubShares => ({ ok: true, owned: [], received: [] })),
+    peopleHubApi<ConnectionsResponse>("/api/social/connections"),
+    peopleHubApi<PeopleHubShares>("/api/share/mine"),
   ]);
   const data = {
     connections: connections.connections || [],

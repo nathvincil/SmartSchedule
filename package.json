@@ -1,7 +1,7 @@
 {
   "name": "fasti",
   "private": true,
-  "version": "1.6.3",
+  "version": "1.6.4",
   "type": "module",
   "scripts": {
     "dev": "concurrently -n web,api -c cyan,magenta \"vite\" \"tsx watch server.ts\"",
@@ -34,6 +34,7 @@
     "contact-invite:test": "node --import tsx scripts/contact-invite-self-test.ts",
     "social-invite:test": "node --import tsx scripts/social-profile-invite-self-test.ts",
     "people-sharing-matrix:test": "node --import tsx scripts/people-sharing-matrix-self-test.ts",
+    "people-auth-retry:test": "node --import tsx scripts/people-auth-retry-self-test.ts",
     "share-projection:test": "node --import tsx scripts/share-projection-matrix-self-test.ts",
     "share-grant:test": "node --import tsx scripts/share-grant-self-test.ts",
     "share-mutate:test": "node --import tsx scripts/share-mutate-self-test.ts",
@@ -77,7 +78,7 @@
     "weekly-review:test": "tsx scripts/weekly-review-self-test.ts",
     "referral:test": "tsx scripts/referral-self-test.ts",
     "referral-security:test": "tsx scripts/referral-security-self-test.ts",
-    "test": "npm run i18n:test && npm run money:test && npm run domain-release-gaps:test && npm run billing:test && npm run social:test && npm run moderation:test && npm run server-moderation:test && npm run account-deletion:test && npm run contact-invite:test && npm run social-invite:test && npm run people-sharing-matrix:test && npm run share-projection:test && npm run share-grant:test && npm run share-mutate:test && npm run share-store:test && npm run share-hub:test && npm run chat:test && npm run share-proposal:test && npm run chat-planner:test && npm run planner-sharing-edge-stress:test && npm run sharing-production-stress:test && npm run client-error:test && npm run push-notify:test && npm run share-group:test && npm run share-link:test && npm run sharing-simulation:test && npm run planner:test && npm run planner-v3:test && npm run planner-money-matrix:test && npm run planner-workspace-matrix:test && npm run goal-workspace-depth:test && npm run goal-workspace-adversarial:test && npm run system-integration-adversarial:test && npm run planner-cross-domain:test && npm run planner-budget:test && npm run planner-date:test && npm run planner-schedule:test && npm run planner-preview:test && npm run planner-vision:test && npm run notify:test && npm run native-controller:test && npm run calendar:test && npm run recurrence:test && npm run event-recurrence-ui:test && npm run cloud:test && npm run course:test && npm run weekly-review:test && npm run analytics:test && npm run onboarding-tour:test && npm run referral:test && npm run referral-security:test && npm run ai:test",
+    "test": "npm run i18n:test && npm run money:test && npm run domain-release-gaps:test && npm run billing:test && npm run social:test && npm run moderation:test && npm run server-moderation:test && npm run account-deletion:test && npm run contact-invite:test && npm run social-invite:test && npm run people-sharing-matrix:test && npm run people-auth-retry:test && npm run share-projection:test && npm run share-grant:test && npm run share-mutate:test && npm run share-store:test && npm run share-hub:test && npm run chat:test && npm run share-proposal:test && npm run chat-planner:test && npm run planner-sharing-edge-stress:test && npm run sharing-production-stress:test && npm run client-error:test && npm run push-notify:test && npm run share-group:test && npm run share-link:test && npm run sharing-simulation:test && npm run planner:test && npm run planner-v3:test && npm run planner-money-matrix:test && npm run planner-workspace-matrix:test && npm run goal-workspace-depth:test && npm run goal-workspace-adversarial:test && npm run system-integration-adversarial:test && npm run planner-cross-domain:test && npm run planner-budget:test && npm run planner-date:test && npm run planner-schedule:test && npm run planner-preview:test && npm run planner-vision:test && npm run notify:test && npm run native-controller:test && npm run calendar:test && npm run recurrence:test && npm run event-recurrence-ui:test && npm run cloud:test && npm run course:test && npm run weekly-review:test && npm run analytics:test && npm run onboarding-tour:test && npm run referral:test && npm run referral-security:test && npm run ai:test",
     "verify": "npm run lint && npm run test && npm run whole-app-release:gate",
     "clean:generated": "node scripts/clean-capacitor-generated.mjs",
     "clean:reset": "node scripts/clean-capacitor-generated.mjs --reset-web",

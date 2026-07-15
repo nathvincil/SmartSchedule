@@ -235,6 +235,10 @@ export default function Paywall({
   const selectedPlan = storePriceFor(picked);
   const freeTrialDays = selectedPlan?.introPrice?.freeTrialDays || null;
   const freeTrialLabel = freeTrialDays ? t("billing.freeTrialDays", { days: freeTrialDays }) : "";
+  const displayedTrialDays = picked === "free"
+    ? null
+    : trialDaysForPaywall(Capacitor.getPlatform(), interval, freeTrialDays);
+  const displayedTrialLabel = displayedTrialDays ? t("billing.freeTrialDays", { days: displayedTrialDays }) : "";
   const hasFreeTrial = picked !== "free" && !!freeTrialDays;
   const storeSettings = storeSettingsLabel();
   const subscribeLabel = hasFreeTrial
@@ -336,6 +340,21 @@ export default function Paywall({
           );
         })}
       </motion.div>
+
+      {Capacitor.getPlatform() === "android" && displayedTrialDays && (
+        <motion.div
+          key={`android-trial-${interval}`}
+          variants={paywallItem}
+          transition={playfulSpring}
+          initial={{ opacity: 0, y: 5 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 -mt-1 mb-4 text-[13px] font-bold"
+          style={{ background: "color-mix(in srgb, var(--accent) 15%, transparent)", color: "var(--accent-soft)", border: "1px solid color-mix(in srgb, var(--accent) 30%, transparent)" }}
+        >
+          <BadgeCheck size={15} />
+          {t("billing.trialIncluded", { trial: displayedTrialLabel })}
+        </motion.div>
+      )}
 
       <div className="space-y-3 pb-2">
         {ORDER.map((key) => {

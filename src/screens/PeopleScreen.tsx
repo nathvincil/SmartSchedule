@@ -16,6 +16,7 @@ import {
   connectSocialProfile,
   fetchPeopleHubData,
   fetchMySocialProfile,
+  isPeopleHubAuthError,
   lookupSocialProfile,
   matchSocialContacts,
   respondShare,
@@ -71,6 +72,18 @@ export default function PeopleScreen() {
   const myUid = cloudUser?.uid || "";
   const myEmail = cloudUser?.email?.trim().toLowerCase() || "";
 
+  const handlePeopleError = (error: unknown, fallbackKey: string): boolean => {
+    if (isPeopleHubAuthError(error)) {
+      const authExpired = t("people.error.auth");
+      setMessage(authExpired);
+      setAuthMessage(authExpired);
+      setCloudUser(null);
+      return true;
+    }
+    setMessage(t(fallbackKey));
+    return false;
+  };
+
   const refresh = async (forceConfig = false) => {
     if (forceConfig) {
       const cfg = await fetchSharingConfig(true).catch(() => null);
@@ -100,7 +113,10 @@ export default function PeopleScreen() {
       setLoading(false);
       return;
     }
-    void refresh(false).catch(() => setLoading(false));
+    void refresh(false).catch((error) => {
+      handlePeopleError(error, "people.error.action");
+      setLoading(false);
+    });
   }, [sharingEnabled, myUid]);
 
   useEffect(() => {
@@ -111,7 +127,11 @@ export default function PeopleScreen() {
     let alive = true;
     void fetchMySocialProfile()
       .then((profile) => { if (alive) setMyProfile(profile); })
-      .catch(() => { if (alive) setMyProfile(null); });
+      .catch((error) => {
+        if (!alive) return;
+        setMyProfile(null);
+        handlePeopleError(error, "people.profile.loadFailed");
+      });
     return () => { alive = false; };
   }, [sharingEnabled, myUid]);
 
@@ -162,8 +182,8 @@ export default function PeopleScreen() {
       }
       setFound(profile);
       haptics.selection();
-    } catch {
-      setMessage(t("people.search.notFound"));
+    } catch (error) {
+      handlePeopleError(error, "people.search.notFound");
       haptics.error();
     } finally {
       setBusy(null);
@@ -186,8 +206,8 @@ export default function PeopleScreen() {
       setMessage(t("people.search.sent"));
       await refresh(false);
       haptics.success();
-    } catch {
-      setMessage(t("people.error.connect"));
+    } catch (error) {
+      handlePeopleError(error, "people.error.connect");
       haptics.error();
     } finally {
       setBusy(null);
