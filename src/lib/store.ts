@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import dayjs from "dayjs";
 import { sanitizeEventDraft, sanitizeEventTasks, repairEventCollection, type EventRepairResult } from "./eventSanitize";
+import { isReceivedSharedProjection, preferredSharedProjection, sharedProjectionSourceKey } from "./sharedEventIdentity";
 import type {
   SchedEvent,
   Goals,
@@ -54,6 +55,7 @@ import type { RetentionProgress } from "./retention";
 import { normalizeHexColor } from "./calendarColors";
 import { wantsPlannerAppMutation } from "./plannerAppRepair";
 import { clearImportReminderOverride, detachReminderImportGroup, pruneImportReminderOverrides, sanitizeReminderImportEvents } from "./reminderGroups";
+import type { PeopleHubData } from "./peopleHub";
 
 const MAX_IMPORT_JOBS = 12;
 const IMPORT_STALE_MS = 10 * 60 * 1000;
@@ -97,6 +99,11 @@ function uniq<T>(values: T[]): T[] {
 
 function roundMoney(n: number) {
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
+function nextUpdatedAt(previous?: number) {
+  const prior = typeof previous === "number" && Number.isFinite(previous) ? previous : 0;
+  return Math.max(Date.now(), prior + 1);
 }
 
 function clampPercent(n: number | null | undefined) {
@@ -205,6 +212,7 @@ interface State {
   courseImports: CourseImportJob[]; // background syllabus reads in progress / recently done
   pendingCalMatches: CalMatch[]; // calendar-sync look-alikes awaiting a merge decision (transient)
   dismissedMatchKeys: string[]; // pairKeys the user chose to keep separate (transient)
+  mutedChatIds: string[]; // chat thread ids the user muted (no local notifications, badge dot still shows)
   // preferences
   tier: Tier;
   language: Lang;
@@ -234,11 +242,18 @@ interface State {
   seenFlows: Record<string, boolean>; // guided-tour flow ids the user has completed (for Guide badges)
   pendingImportDemo: boolean; // tour deferred the import walkthrough; run it when the import is ready
   bottomTabs: BottomDockTab[]; // user-customized main bottom dock tabs
+  peopleDockDefaultApplied: boolean; // one-time migration marker for making People visible on untouched docks
+  collapsedSettingsSections: string[]; // Settings screen section ids the user has minimized
+  settingsSectionDefaultsApplied: boolean; // protects a deliberate expanded/collapsed layout after the compact default ships
   sharingConfig: SharingConfig | null; // remote sharing/chat rollout flags, stale-ok cached
   sharingConfigFetchedAt: number | null;
   mapsSheetLocation: string | null; // transient (not persisted)
   retentionLaunchActionId: string | null; // transient notification/action deep link
+  peopleActivityCount: number; // transient (not persisted): pending requests/offers + unread chats, for the People tab dot
+  peopleHubData: PeopleHubData | null; // transient (not persisted): reactive mirror of peopleHub.ts's cache, so real-time listeners can push updates to mounted screens
   // actions
+  setPeopleActivityCount: (n: number) => void;
+  setPeopleHubData: (data: PeopleHubData) => void;
   completeOnboarding: (areas: Category[], goals: Partial<Goals>, persona?: Persona, profile?: UserProfile) => void;
   setUserProfile: (profile: Partial<UserProfile>) => void;
   setGoals: (g: Partial<Goals>) => void;
@@ -273,6 +288,8 @@ interface State {
 
   updateEvent: (id: string, patch: Partial<SchedEvent>) => void;
   setSharedEvents: (events: SharedSchedEvent[]) => void;
+  updateSharedEventDeviceState: (shareId: string, eventId: string, patch: Partial<SchedEvent>) => void;
+  queueSharedEventDeviceLinkCleanup: (shareId: string, eventId: string) => void;
   removeSharedEvents: (keys: string[]) => void;
   toggleShareHidden: (scope: "share" | "event", id: string, hidden?: boolean) => void;
   deleteEvent: (id: string, opts?: { localOnly?: boolean }) => void;
@@ -315,6 +332,8 @@ interface State {
   markFlowSeen: (id: string) => void;
   setPendingImportDemo: (v: boolean) => void;
   setBottomTabs: (ids: BottomDockTab[]) => void;
+  toggleSettingsSection: (id: string) => void;
+  toggleChatMute: (chatId: string) => void;
   setSharingConfig: (config: SharingConfig | null, fetchedAt?: number | null) => void;
   setLanguage: (l: Lang) => void;
   setLanguageAuto: (enabled: boolean) => void;
@@ -334,7 +353,10 @@ interface State {
   closeMaps: () => void;
   applyChanges: (changes: EventChange[], label: string) => ChangeSet;
   undoChangeSet: (id: string) => void;
+  /** Re-applies a reverted calendar change when nothing in its affected window changed since. */
+  redoChangeSet: (id: string) => boolean;
   applyAppChanges: (changes: PlannerAppChange[], label: string) => { set: AppChangeSet | null; failures: string[]; applied: Array<{ domain: string; id?: string }>; failedOps: PlannerStructuredFailure[] };
+  previewAppChanges: (changes: PlannerAppChange[], label: string) => AppChangeSet | null;
   undoAppChangeSet: (id: string) => void;
   setSyllabus: (course: string, text: string) => void;
   addCheckIn: (date: string, answers: CheckInAnswers) => void;
@@ -361,6 +383,23 @@ const DEFAULT_RETENTION: RetentionProgress = {
 const DEFAULT_NOTIF_PREFS: NotifPrefs = { enabled: false, eventReminders: true, leadMinutes: 30, dailyCheckin: true, checkinHour: 20, morningSummary: false, summaryHour: 7, predayReminders: true, predayHour: 20 };
 const DEFAULT_CALENDAR_SYNC: CalendarSyncPrefs = { enabled: false, auto: true, lastSync: null };
 const DEFAULT_SHARE_VIEW: ShareViewState = { hiddenShareIds: [], hiddenEventIds: [] };
+// Keep the frequently-needed account, permission, notification, and calendar controls
+// in reach while letting the long tail of Settings start as a calm, scannable list.
+const DEFAULT_COLLAPSED_SETTINGS_SECTIONS = [
+  "referral",
+  "guide",
+  "bottomBar",
+  "socialProfile",
+  "presets",
+  "personalization",
+  "appearance",
+  "feedback",
+  "maps",
+  "language",
+  "about",
+  "devTierOverride",
+  "devBilling",
+];
 const DEFAULT_WIDGET_ORDER = ["health", "today", "next", "ring", "study", "ask"];
 // Toggleable cards on the Today tab, in display order (structural bits like the header and the
 // event list are always shown and not listed here). Customized from the Widgets tab.
@@ -422,18 +461,23 @@ function tierFromPersistedAccess(p: Partial<State>, _fallback: Tier): Tier {
   return "free";
 }
 
-// "people" is filtered back out by visibleBottomTabsForSharing() for anyone
-// without sharing enabled, so including it here is safe for every existing user
-// and makes it a persistent tab (not buried in the "+" overflow menu) the moment
-// sharing rolls out for someone — same treatment as home/calendar/assistant.
+const REQUIRED_BOTTOM_TABS: BottomDockTab[] = ["home", "calendar", "assistant"];
 const DEFAULT_BOTTOM_TABS: BottomDockTab[] = ["home", "calendar", "people", "assistant"];
 const VALID_BOTTOM_TABS = new Set<BottomDockTab>(["home", "calendar", "courses", "money", "people", "assistant"]);
 
 function sanitizeBottomTabs(ids?: BottomDockTab[] | string[]): BottomDockTab[] {
   const out = (ids || []).filter((id): id is BottomDockTab => VALID_BOTTOM_TABS.has(id as BottomDockTab));
   const uniqTabs = uniq(out);
-  const required = DEFAULT_BOTTOM_TABS.filter((id) => !uniqTabs.includes(id));
+  const required = REQUIRED_BOTTOM_TABS.filter((id) => !uniqTabs.includes(id));
   return [...uniqTabs, ...required].slice(0, 5);
+}
+
+export function migrateLegacyBottomTabs(ids: BottomDockTab[] | undefined, migrationApplied: boolean): BottomDockTab[] {
+  const tabs = sanitizeBottomTabs(ids);
+  if (migrationApplied) return tabs;
+  const isUntouchedLegacyDock = tabs.length === REQUIRED_BOTTOM_TABS.length
+    && REQUIRED_BOTTOM_TABS.every((id) => tabs.includes(id));
+  return isUntouchedLegacyDock ? [...DEFAULT_BOTTOM_TABS] : tabs;
 }
 
 export function visibleBottomTabsForSharing(ids: BottomDockTab[], sharingEnabled: boolean): BottomDockTab[] {
@@ -475,6 +519,89 @@ export function sharedEventStoreKey(shareId: string, eventId: string): string {
   return `${shareId}__${eventId}`;
 }
 
+const SHARED_DEVICE_CONTENT_KEYS: (keyof SchedEvent)[] = [
+  "title", "category", "date", "start", "end", "allDay", "reminder", "location", "notes",
+  "cancelled", "done", "doneDates", "undoneDates", "tasks", "priority", "tags", "color",
+  "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates",
+];
+
+function sharedDeviceContentChanged(previous: SharedSchedEvent, incoming: SharedSchedEvent): boolean {
+  return SHARED_DEVICE_CONTENT_KEYS.some((key) => JSON.stringify(previous[key]) !== JSON.stringify(incoming[key]));
+}
+
+/** Native calendar ids are device-local and never arrive from the sharing API. Keep them
+ * attached while replacing the authoritative shared payload, and mark changed projections
+ * for the native sync controller without mutating the owner's data. */
+export function mergeSharedEventDeviceState(incoming: SharedSchedEvent, previous?: SharedSchedEvent): SharedSchedEvent {
+  if (!previous) return { ...incoming, deviceDirty: true, deviceLocalRevision: 1 };
+  const changed = sharedDeviceContentChanged(previous, incoming);
+  return {
+    ...incoming,
+    extId: previous.extId,
+    deviceSyncIds: previous.deviceSyncIds,
+    deviceDirty: changed ? true : previous.deviceDirty,
+    deviceDeletePending: undefined,
+    deviceLocalEditAt: changed ? Date.now() : previous.deviceLocalEditAt,
+    deviceLocalRevision: changed ? (previous.deviceLocalRevision || 0) + 1 : previous.deviceLocalRevision,
+    deviceRemoteModifiedAt: previous.deviceRemoteModifiedAt,
+    deviceSyncBaseline: previous.deviceSyncBaseline,
+  };
+}
+
+function sharedDeviceTombstoneId(event: SharedSchedEvent): string {
+  return `shared-device-tombstone:${encodeURIComponent(event.shareId)}:${encodeURIComponent(event.id)}`;
+}
+
+function sharedDeviceDeleteTombstone(event: SharedSchedEvent): SharedSchedEvent {
+  return {
+    ...event,
+    id: sharedDeviceTombstoneId(event),
+    cancelled: true,
+    done: false,
+    deviceDirty: true,
+    deviceDeletePending: true,
+    deviceLocalEditAt: Date.now(),
+    deviceLocalRevision: (event.deviceLocalRevision || 0) + 1,
+  };
+}
+
+function sharedEventsRepresentSameSource(a: SharedSchedEvent, b: SharedSchedEvent): boolean {
+  return sharedProjectionSourceKey(a) === sharedProjectionSourceKey(b)
+    || (!!a.sharedPlanId && a.sharedPlanId === b.sharedPlanId);
+}
+
+function hasSharedDeviceLink(event: Pick<SchedEvent, "extId" | "deviceSyncIds">): boolean {
+  return !!event.extId || Object.keys(event.deviceSyncIds || {}).length > 0;
+}
+
+function sharedDeviceLinkPatch(event: SharedSchedEvent): Partial<SchedEvent> {
+  return {
+    extId: event.extId,
+    deviceSyncIds: event.deviceSyncIds,
+    deviceDirty: true,
+    deviceLocalEditAt: Date.now(),
+    deviceLocalRevision: (event.deviceLocalRevision || 0) + 1,
+    deviceRemoteModifiedAt: event.deviceRemoteModifiedAt,
+    deviceSyncBaseline: event.deviceSyncBaseline,
+  };
+}
+
+function sharedDeviceNativeId(link: string): string {
+  const match = link.match(/^v2:([^:]+):/);
+  if (!match) return link;
+  try { return decodeURIComponent(match[1]); } catch { return match[1]; }
+}
+
+function enqueueSharedDeviceTombstones(events: SchedEvent[], removed: SharedSchedEvent[]): SchedEvent[] {
+  const next = new Map(events.map((event) => [event.id, event]));
+  for (const event of removed) {
+    if (!event.extId && !Object.keys(event.deviceSyncIds || {}).length) continue;
+    const tombstone = sharedDeviceDeleteTombstone(event);
+    next.set(tombstone.id, tombstone);
+  }
+  return [...next.values()];
+}
+
 function normalizeShareView(value: unknown): ShareViewState {
   const raw = value && typeof value === "object" ? value as Partial<ShareViewState> : {};
   return {
@@ -488,8 +615,13 @@ function normalizeSharedEvents(value: unknown): Record<string, SharedSchedEvent>
   const out: Record<string, SharedSchedEvent> = {};
   for (const [key, event] of Object.entries(value as Record<string, unknown>)) {
     const e = event as Partial<SharedSchedEvent>;
-    if (!e || typeof e !== "object" || !e.id || !e.title || !e.date || !e.start || !e.end || !e.shareId || !e.shareOwnerUid || !e.shareOwnerName) continue;
-    out[key] = e as SharedSchedEvent;
+    if (!e || typeof e !== "object" || !e.id || !e.title || !e.date || !e.shareId || !e.shareOwnerUid || !e.shareOwnerName) continue;
+    const reminder = e.reminder === true;
+    const allDay = e.allDay === true && !reminder;
+    const start = typeof e.start === "string" && e.start ? e.start : (allDay || reminder ? "00:00" : "");
+    const end = typeof e.end === "string" && e.end ? e.end : (allDay ? "23:59" : reminder ? start : "");
+    if (!start || !end) continue;
+    out[key] = { ...(e as SharedSchedEvent), start, end, allDay, reminder };
   }
   return out;
 }
@@ -508,10 +640,25 @@ export function selectVisibleEvents(state: { events: SchedEvent[]; sharedEvents:
   }
   const hiddenShares = new Set(state.shareView.hiddenShareIds);
   const hiddenEvents = new Set(state.shareView.hiddenEventIds);
-  const shared = Object.entries(state.sharedEvents)
-    .filter(([key, event]) => !hiddenShares.has(event.shareId) && !hiddenEvents.has(key) && !hiddenEvents.has(event.id))
-    .map(([, event]) => event);
-  const result = [...state.events, ...shared];
+  const own = state.events.filter((event) => !isReceivedSharedProjection(event) && !event.deviceDeletePending);
+  const ownPlanIds = new Set(own.map((event) => event.sharedPlanId).filter(Boolean));
+  const bySource = new Map<string, SharedSchedEvent>();
+  for (const [key, event] of Object.entries(state.sharedEvents)) {
+    if (hiddenShares.has(event.shareId) || hiddenEvents.has(key) || hiddenEvents.has(event.id)) continue;
+    if (event.sharedPlanId && ownPlanIds.has(event.sharedPlanId)) continue;
+    const sourceKey = sharedProjectionSourceKey(event);
+    const existing = bySource.get(sourceKey);
+    bySource.set(sourceKey, existing ? preferredSharedProjection(existing, event) : event);
+  }
+  const byPlan = new Map<string, SharedSchedEvent>();
+  const shared: SharedSchedEvent[] = [];
+  for (const event of bySource.values()) {
+    if (!event.sharedPlanId) { shared.push(event); continue; }
+    const existing = byPlan.get(event.sharedPlanId);
+    byPlan.set(event.sharedPlanId, existing ? preferredSharedProjection(existing, event) : event);
+  }
+  shared.push(...byPlan.values());
+  const result = [...own, ...shared];
   _visibleEventsCache = { events: state.events, sharedEvents: state.sharedEvents, shareView: state.shareView, result };
   return result;
 }
@@ -829,6 +976,25 @@ function sanitizeCourseSourceDraft(courseId: string, raw: Record<string, unknown
   };
 }
 
+function duplicateCourseItem(items: CourseItem[], draft: Pick<CourseItem, "courseId" | "type" | "title" | "date" | "start" | "sourceId">): CourseItem | undefined {
+  const title = draft.title.trim().toLowerCase();
+  return items.find((item) => item.courseId === draft.courseId
+    && item.type === draft.type
+    && item.title.trim().toLowerCase() === title
+    && (item.date || "") === (draft.date || "")
+    && (item.start || "") === (draft.start || "")
+    && (item.sourceId || "") === (draft.sourceId || ""));
+}
+
+function duplicateCourseSource(sources: CourseSource[], draft: Pick<CourseSource, "courseId" | "type" | "title" | "fileName">): CourseSource | undefined {
+  const title = draft.title.trim().toLowerCase();
+  const fileName = (draft.fileName || "").trim().toLowerCase();
+  return sources.find((source) => source.courseId === draft.courseId
+    && source.type === draft.type
+    && source.title.trim().toLowerCase() === title
+    && (source.fileName || "").trim().toLowerCase() === fileName);
+}
+
 function sanitizeUserGoal(raw: Record<string, unknown>): Omit<Goal, "id" | "createdAt"> | null {
   const title = textValue(raw.title, 120);
   if (!title) return null;
@@ -863,7 +1029,54 @@ function userGoalPatch(raw: Record<string, unknown>): Partial<Goal> {
   if (Object.prototype.hasOwnProperty.call(raw, "deadline")) patch.deadline = isoDateValue(raw.deadline);
   if (Object.prototype.hasOwnProperty.call(raw, "destination")) patch.destination = textValue(raw.destination, 120);
   if (Object.prototype.hasOwnProperty.call(raw, "startDate")) patch.startDate = isoDateValue(raw.startDate);
-  if (raw.cadence === "daily" || raw.cadence === "weekly") patch.cadence = raw.cadence;
+  if (Object.prototype.hasOwnProperty.call(raw, "cadence")) {
+    patch.cadence = raw.cadence === "daily" || raw.cadence === "weekly" ? raw.cadence : undefined;
+  }
+  return patch;
+}
+
+function normalizeUserGoalRecord(raw: Partial<Goal> & Record<string, unknown>, now = Date.now()): Goal | null {
+  const title = textValue(raw.title, 120);
+  if (!title) return null;
+  const kind: Goal["kind"] = raw.kind === "event" ? "event" : "money";
+  const createdAt = numberValue(raw.createdAt) != null && numberValue(raw.createdAt)! >= 0 ? numberValue(raw.createdAt)! : now;
+  const updatedAt = Math.max(createdAt, numberValue(raw.updatedAt) ?? now);
+  const base: Goal = {
+    id: textValue(raw.id, 100) || uid(),
+    kind,
+    title,
+    emoji: textValue(raw.emoji, 8) || (kind === "money" ? "💰" : "🎯"),
+    createdAt,
+    updatedAt,
+  };
+  if (kind === "event") {
+    return {
+      ...base,
+      ...(isoDateValue(raw.startDate) ? { startDate: isoDateValue(raw.startDate) } : {}),
+      ...(raw.cadence === "daily" || raw.cadence === "weekly" ? { cadence: raw.cadence } : {}),
+    };
+  }
+  const targetAmount = roundMoney(safeNonNegative(numberValue(raw.targetAmount) ?? 0));
+  if (!(targetAmount > 0)) return null;
+  return {
+    ...base,
+    targetAmount,
+    savedAmount: roundMoney(safeNonNegative(numberValue(raw.savedAmount) ?? 0)),
+    ...(isoDateValue(raw.deadline) ? { deadline: isoDateValue(raw.deadline) } : {}),
+    ...(textValue(raw.destination, 120) ? { destination: textValue(raw.destination, 120) } : {}),
+  };
+}
+
+function courseSourcePatch(raw: Record<string, unknown>): Partial<CourseSource> {
+  const patch: Partial<CourseSource> = {};
+  const type = textValue(raw.type, 24) as CourseSource["type"] | undefined;
+  if (type && COURSE_SOURCE_TYPES.has(type)) patch.type = type;
+  if (Object.prototype.hasOwnProperty.call(raw, "title")) {
+    const title = textValue(raw.title, 160);
+    if (title) patch.title = title;
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, "fileName")) patch.fileName = textValue(raw.fileName, 180);
+  if (Object.prototype.hasOwnProperty.call(raw, "rawText")) patch.rawText = multilineValue(raw.rawText, 8000);
   return patch;
 }
 
@@ -962,6 +1175,28 @@ function appSnapshotValue(s: State, domain: PlannerAppDomain, id?: string): unkn
   }
   if (domain === "investmentProfile" || domain === "workProfile") return s.investmentProfile;
   return undefined;
+}
+
+function appPreviewSnapshotValue(s: State, snap: AppChangeSnapshot): unknown {
+  if (snap.domain === "settings") {
+    const keys = Object.keys((snap.value && typeof snap.value === "object" ? snap.value : {}) as Record<string, unknown>);
+    return Object.fromEntries(keys.map((key) => [key, (s as unknown as Record<string, unknown>)[key]]));
+  }
+  if (snap.domain === "workProfile") return (s.investmentProfile.workProfiles || []).find((profile) => profile.id === snap.id);
+  return appSnapshotValue(s, snap.domain, snap.id);
+}
+
+function appAfterSnapshots(s: State, before: AppChangeSnapshot[], added: AppChangeSnapshot[]): AppChangeSnapshot[] {
+  const refs = new Map<string, AppChangeSnapshot>();
+  for (const snap of [...before, ...added]) {
+    const key = `${snap.domain}:${snap.id || "singleton"}`;
+    if (!refs.has(key)) refs.set(key, snap);
+  }
+  return [...refs.values()].map((snap) => ({
+    domain: snap.domain,
+    ...(snap.id ? { id: snap.id } : {}),
+    value: appPreviewSnapshotValue(s, snap),
+  }));
 }
 
 function removeAddedSnapshot(s: State, snap: AppChangeSnapshot): State {
@@ -1228,7 +1463,9 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
       const draft = sanitizeUserGoal(raw);
       if (!draft) return s;
       const id = uid();
-      const goal = { ...draft, id, createdAt: Date.now() };
+      const now = Date.now();
+      const goal = normalizeUserGoalRecord({ ...draft, id, createdAt: now, updatedAt: now });
+      if (!goal) { failures.push(describeFailedChange(change)); return s; }
       added.push({ domain: "goal", id, value: goal });
       summaries.push(`Added goal: ${goal.title}`);
       return { ...s, userGoals: [goal, ...s.userGoals] };
@@ -1236,12 +1473,16 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
     if ((change.op === "edit" || change.op === "set" || change.op === "contribute") && change.id) {
       const prev = s.userGoals.find((x) => x.id === change.id);
       if (!prev) return s;
-      before.push({ domain: "goal", id: prev.id, value: prev });
+      const contribution = numberValue(raw.amount);
+      if (change.op === "contribute" && (prev.kind !== "money" || contribution == null || contribution === 0)) return s;
       const patch = change.op === "contribute"
-        ? { savedAmount: Math.max(0, (prev.savedAmount || 0) + (numberValue(raw.amount) ?? 0)) }
+        ? { savedAmount: Math.max(0, (prev.savedAmount || 0) + contribution!) }
         : userGoalPatch(raw);
+      const nextGoal = normalizeUserGoalRecord({ ...prev, ...patch, updatedAt: nextUpdatedAt(prev.updatedAt) });
+      if (!nextGoal) return s;
+      before.push({ domain: "goal", id: prev.id, value: prev });
       summaries.push(`Updated goal: ${prev.title}`);
-      return { ...s, userGoals: s.userGoals.map((x) => x.id === prev.id ? { ...x, ...patch } : x) };
+      return { ...s, userGoals: s.userGoals.map((x) => x.id === prev.id ? nextGoal : x) };
     }
     if (change.op === "delete" && change.id) {
       const prev = s.userGoals.find((x) => x.id === change.id);
@@ -1262,7 +1503,7 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
         if (!Object.keys(patch).length) return s;
         before.push({ domain: "course", id: existingCourse.id, value: appSnapshotValue(s, "course", existingCourse.id) });
         summaries.push(`Updated course: ${existingCourse.code || existingCourse.name}`);
-        return { ...s, courses: s.courses.map((x) => x.id === existingCourse.id ? { ...x, ...patch, updatedAt: Date.now() } : x) };
+        return { ...s, courses: s.courses.map((x) => x.id === existingCourse.id ? { ...x, ...patch, updatedAt: nextUpdatedAt(x.updatedAt) } : x) };
       }
       const draft = sanitizeCourseDraft(raw, pickCourseColor(s.courses.length));
       if (!draft) { failures.push(describeFailedChange(change)); return s; }
@@ -1280,7 +1521,7 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
       if (!Object.keys(patch).length) return s;
       before.push({ domain: "course", id: prev.id, value: appSnapshotValue(s, "course", prev.id) });
       summaries.push(`Updated course: ${prev.code || prev.name}`);
-      return { ...s, courses: s.courses.map((x) => x.id === prev.id ? { ...x, ...patch, updatedAt: Date.now() } : x) };
+      return { ...s, courses: s.courses.map((x) => x.id === prev.id ? { ...x, ...patch, updatedAt: nextUpdatedAt(x.updatedAt) } : x) };
     }
     if (change.op === "delete" && change.id) {
       const prev = s.courses.find((x) => x.id === change.id);
@@ -1295,10 +1536,25 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
       const ensured = ensureCourseForPayload(s, raw, added, summaries);
       s = ensured.state;
       if (!ensured.courseId) return s;
-      const draft = sanitizeCourseItemDraft(ensured.courseId, raw);
-      if (!draft) return s;
+      const rawDraft = sanitizeCourseItemDraft(ensured.courseId, raw);
+      if (!rawDraft) return s;
+      const draft = rawDraft.sourceId && !s.courseSources.some((source) => source.id === rawDraft.sourceId && source.courseId === ensured.courseId)
+        ? { ...rawDraft, sourceId: undefined }
+        : rawDraft;
+      const duplicate = duplicateCourseItem(s.courseItems, draft);
+      if (duplicate) {
+        before.push({ domain: "courseItem", id: duplicate.id, value: duplicate });
+        summaries.push(`Updated workspace item: ${duplicate.title}`);
+        return {
+          ...s,
+          courseItems: s.courseItems.map((item) => item.id === duplicate.id
+            ? { ...item, ...draft, updatedAt: nextUpdatedAt(item.updatedAt) }
+            : item),
+        };
+      }
       const id = uid();
-      const item = { ...draft, id, createdAt: Date.now() };
+      const now = Date.now();
+      const item = { ...draft, id, createdAt: now, updatedAt: now };
       added.push({ domain: "courseItem", id, value: item });
       summaries.push(`Added workspace item: ${item.title}`);
       return { ...s, courseItems: [item, ...s.courseItems] };
@@ -1310,7 +1566,12 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
       if (!Object.keys(patch).length) return s;
       before.push({ domain: "courseItem", id: prev.id, value: prev });
       summaries.push(`Updated workspace item: ${prev.title}`);
-      return { ...s, courseItems: s.courseItems.map((x) => x.id === prev.id ? { ...x, ...patch } : x) };
+      return { ...s, courseItems: s.courseItems.map((x) => {
+        if (x.id !== prev.id) return x;
+        const next = { ...x, ...patch, updatedAt: nextUpdatedAt(x.updatedAt) };
+        if (next.start && next.end && next.end <= next.start) next.end = undefined;
+        return next;
+      }) };
     }
     if (change.op === "delete" && change.id) {
       const prev = s.courseItems.find((x) => x.id === change.id);
@@ -1327,8 +1588,20 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
       if (!ensured.courseId) return s;
       const draft = sanitizeCourseSourceDraft(ensured.courseId, raw);
       if (!draft) return s;
+      const duplicate = duplicateCourseSource(s.courseSources, draft);
+      if (duplicate) {
+        before.push({ domain: "courseSource", id: duplicate.id, value: appSnapshotValue(s, "courseSource", duplicate.id) });
+        summaries.push(`Updated workspace source: ${duplicate.title}`);
+        return {
+          ...s,
+          courseSources: s.courseSources.map((source) => source.id === duplicate.id
+            ? { ...source, ...draft, updatedAt: nextUpdatedAt(source.updatedAt) }
+            : source),
+        };
+      }
       const id = uid();
-      const source = { ...draft, id, createdAt: Date.now() };
+      const now = Date.now();
+      const source = { ...draft, id, createdAt: now, updatedAt: now };
       added.push({ domain: "courseSource", id, value: source });
       summaries.push(`Added workspace source: ${source.title}`);
       return { ...s, courseSources: [source, ...s.courseSources] };
@@ -1336,11 +1609,11 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
     if ((change.op === "edit" || change.op === "set") && change.id) {
       const prev = s.courseSources.find((x) => x.id === change.id);
       if (!prev) return s;
-      const patch = sanitizeCourseSourceDraft(prev.courseId, { ...prev, ...raw });
-      if (!patch) return s;
+      const patch = courseSourcePatch(raw);
+      if (!Object.keys(patch).length) return s;
       before.push({ domain: "courseSource", id: prev.id, value: appSnapshotValue(s, "courseSource", prev.id) });
       summaries.push(`Updated workspace source: ${prev.title}`);
-      return { ...s, courseSources: s.courseSources.map((x) => x.id === prev.id ? { ...x, ...patch } : x) };
+      return { ...s, courseSources: s.courseSources.map((x) => x.id === prev.id ? { ...x, ...patch, updatedAt: nextUpdatedAt(x.updatedAt) } : x) };
     }
     if (change.op === "delete" && change.id) {
       const prev = s.courseSources.find((x) => x.id === change.id);
@@ -1392,6 +1665,33 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
   return s;
 }
 
+function previewPlannerAppChanges(s: State, changes: PlannerAppChange[], label: string): AppChangeSet | null {
+  if (!TIERS[s.tier]?.limits?.plannerAppEdits) return null;
+  let next = s;
+  const before: AppChangeSnapshot[] = [];
+  const added: AppChangeSnapshot[] = [];
+  const summaries: string[] = [];
+  const failures: string[] = [];
+  for (const change of changes.slice(0, 1000)) {
+    try {
+      next = applyPlannerAppChange(next, change, before, added, summaries, failures);
+    } catch {
+      // A malformed operation is omitted from the preview exactly as it is from
+      // the real atomic batch; valid sibling operations remain reviewable.
+    }
+  }
+  if (!summaries.length) return null;
+  return {
+    id: `preview_${uid()}`,
+    ts: 0,
+    label,
+    summaries: summaries.slice(0, 50),
+    before,
+    added,
+    after: appAfterSnapshots(next, before, added),
+  };
+}
+
 const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "category", "date", "start", "end", "allDay", "reminder", "location", "notes", "cancelled", "done", "doneDates", "undoneDates", "tasks", "priority", "tags", "color", "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates"];
 
 function eventPatchMarksDeviceDirty(event: SchedEvent, patch: Partial<SchedEvent>): boolean {
@@ -1433,6 +1733,46 @@ function entitlementPatch(tier: Tier, accent: Accent): Partial<State> {
 
 function hasCalendarLink(e: SchedEvent): boolean {
   return !!e.extId || Object.keys(e.deviceSyncIds || {}).length > 0 || !!e.deviceDirty;
+}
+
+/**
+ * A redo must never roll back a later user/device edit. Calendar synchronization
+ * bookkeeping changes independently, so compare the user-facing event state only.
+ */
+function comparableEventForRedo(event: SchedEvent): Record<string, unknown> {
+  const {
+    deviceDirty: _deviceDirty,
+    deviceDeletePending: _deviceDeletePending,
+    deviceLocalEditAt: _deviceLocalEditAt,
+    deviceLocalRevision: _deviceLocalRevision,
+    deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
+    deviceSyncBaseline: _deviceSyncBaseline,
+    ...rest
+  } = event;
+  return rest as Record<string, unknown>;
+}
+
+function sameRedoEventCollection(actual: SchedEvent[], expected: SchedEvent[]): boolean {
+  if (actual.length !== expected.length) return false;
+  const sort = (events: SchedEvent[]) => [...events].sort((a, b) => a.id.localeCompare(b.id));
+  const left = sort(actual);
+  const right = sort(expected);
+  return left.every((event, index) => JSON.stringify(comparableEventForRedo(event)) === JSON.stringify(comparableEventForRedo(right[index])));
+}
+
+function eventAfterRedo(snapshot: SchedEvent, current?: SchedEvent): SchedEvent {
+  if (!current || !hasCalendarLink(current)) return { ...snapshot };
+  // Keep the device mapping when the event was restored before the native delete
+  // completed. Marking it dirty lets the sync engine converge without a duplicate.
+  return {
+    ...snapshot,
+    extId: current.extId || snapshot.extId,
+    deviceSyncIds: { ...(snapshot.deviceSyncIds || {}), ...(current.deviceSyncIds || {}) },
+    origin: current.origin || snapshot.origin,
+    deviceDirty: true,
+    deviceLocalEditAt: Date.now(),
+    deviceLocalRevision: Math.max(current.deviceLocalRevision || 0, snapshot.deviceLocalRevision || 0) + 1,
+  };
 }
 
 function calendarLinkKeys(e: SchedEvent): string[] {
@@ -1547,7 +1887,22 @@ function tierStatePatch(tier: Tier, s: State): Partial<State> {
 }
 
 function normalizeGoals(goals?: Partial<Goals>): Goals {
-  return { ...DEFAULT_GOALS, ...(goals || {}) };
+  const raw = { ...DEFAULT_GOALS, ...(goals || {}) } as Record<string, unknown>;
+  const finite = (value: unknown, fallback: number, max: number) => {
+    const parsed = numberValue(value);
+    return parsed == null ? fallback : Math.max(0, Math.min(max, roundMoney(parsed)));
+  };
+  const method = textValue(raw.commuteMethod, 20);
+  return {
+    sleepTarget: finite(raw.sleepTarget, DEFAULT_GOALS.sleepTarget, 24),
+    maxWorkHours: finite(raw.maxWorkHours, DEFAULT_GOALS.maxWorkHours, 168),
+    studyTarget: finite(raw.studyTarget, DEFAULT_GOALS.studyTarget, 168),
+    wage: finite(raw.wage, DEFAULT_GOALS.wage, 100_000),
+    commuteBuffer: Math.round(finite(raw.commuteBuffer, DEFAULT_GOALS.commuteBuffer, 240)),
+    commuteMethod: method && ["walk", "bike", "transit", "car", "uber", "lyft"].includes(method)
+      ? method as Goals["commuteMethod"]
+      : DEFAULT_GOALS.commuteMethod,
+  };
 }
 
 function normalizeAreas(areas?: Category[]): Category[] {
@@ -1595,6 +1950,7 @@ export const useStore = create<State>()(
       courseImports: [],
       pendingCalMatches: [],
       dismissedMatchKeys: [],
+      mutedChatIds: [],
       tier: "free",
       promo: null,
       language: detectLang(),
@@ -1624,10 +1980,17 @@ export const useStore = create<State>()(
       seenFlows: {},
       pendingImportDemo: false,
       bottomTabs: DEFAULT_BOTTOM_TABS,
+      peopleDockDefaultApplied: true,
+      collapsedSettingsSections: [...DEFAULT_COLLAPSED_SETTINGS_SECTIONS],
+      settingsSectionDefaultsApplied: true,
       sharingConfig: null,
       sharingConfigFetchedAt: null,
       mapsSheetLocation: null,
       retentionLaunchActionId: null,
+      peopleActivityCount: 0,
+      peopleHubData: null,
+      setPeopleActivityCount: (n) => set({ peopleActivityCount: Math.max(0, n) }),
+      setPeopleHubData: (data) => set({ peopleHubData: data }),
 
       completeOnboarding: (areas, goals, persona, profile) =>
         set((s) => ({
@@ -1647,7 +2010,7 @@ export const useStore = create<State>()(
             ...(s.languageAuto ? { language: detectLang(userProfile.region) } : {}),
           };
         }),
-      setGoals: (g) => set((s) => ({ goals: { ...s.goals, ...g } })),
+      setGoals: (g) => set((s) => ({ goals: normalizeGoals({ ...s.goals, ...g }) })),
       addEvent: (e) => {
         const id = uid();
         set((s) => ({ events: [...s.events, { ...sanitizeEventDraft(e), id }] }));
@@ -1732,11 +2095,25 @@ export const useStore = create<State>()(
       addCourse: (course) => {
         const id = uid();
         const now = Date.now();
-        set((s) => ({ courses: [{ ...course, id, createdAt: now, updatedAt: now }, ...s.courses] }));
-        return id;
+        let resolvedId = id;
+        set((s) => {
+          const draft = sanitizeCourseDraft(course as unknown as Record<string, unknown>, pickCourseColor(s.courses.length));
+          if (!draft) return s;
+          const existing = s.courses.find((candidate) => courseRefMatches(candidate, draft as unknown as Record<string, unknown>));
+          if (existing) {
+            resolvedId = existing.id;
+            return { courses: s.courses.map((candidate) => candidate.id === existing.id ? { ...candidate, ...draft, updatedAt: nextUpdatedAt(candidate.updatedAt) } : candidate) };
+          }
+          return { courses: [{ ...draft, id, createdAt: now, updatedAt: now }, ...s.courses] };
+        });
+        return resolvedId;
       },
       updateCourse: (id, patch) =>
-        set((s) => ({ courses: s.courses.map((c) => (c.id === id ? { ...c, ...patch, updatedAt: Date.now() } : c)) })),
+        set((s) => ({ courses: s.courses.map((c) => {
+          if (c.id !== id) return c;
+          const clean = coursePatch(patch as unknown as Record<string, unknown>);
+          return Object.keys(clean).length ? { ...c, ...clean, updatedAt: nextUpdatedAt(c.updatedAt) } : c;
+        }) })),
       deleteCourse: (id) =>
         set((s) => {
           const courses = s.courses.filter((c) => c.id !== id);
@@ -1763,11 +2140,31 @@ export const useStore = create<State>()(
         }),
       addCourseSource: (source) => {
         const id = uid();
-        set((s) => ({ courseSources: [{ ...source, id, createdAt: Date.now() }, ...s.courseSources] }));
-        return id;
+        const now = Date.now();
+        let resolvedId = id;
+        set((s) => {
+          if (!s.courses.some((course) => course.id === source.courseId)) return s;
+          const draft = sanitizeCourseSourceDraft(source.courseId, source as unknown as Record<string, unknown>);
+          if (!draft) return s;
+          const duplicate = duplicateCourseSource(s.courseSources, draft);
+          if (duplicate) {
+            resolvedId = duplicate.id;
+            return {
+              courseSources: s.courseSources.map((candidate) => candidate.id === duplicate.id
+                ? { ...candidate, ...draft, updatedAt: nextUpdatedAt(candidate.updatedAt) }
+                : candidate),
+            };
+          }
+          return { courseSources: [{ ...draft, id, createdAt: now, updatedAt: now }, ...s.courseSources] };
+        });
+        return resolvedId;
       },
       updateCourseSource: (id, patch) =>
-        set((s) => ({ courseSources: s.courseSources.map((src) => (src.id === id ? { ...src, ...patch } : src)) })),
+        set((s) => ({ courseSources: s.courseSources.map((src) => {
+          if (src.id !== id) return src;
+          const clean = courseSourcePatch(patch as unknown as Record<string, unknown>);
+          return Object.keys(clean).length ? { ...src, ...clean, updatedAt: nextUpdatedAt(src.updatedAt) } : src;
+        }) })),
       deleteCourseSource: (id) =>
         set((s) => ({
           courseSources: s.courseSources.filter((src) => src.id !== id),
@@ -1777,16 +2174,38 @@ export const useStore = create<State>()(
       addCourseItems: (items) => {
         const ids = items.map(() => uid());
         const now = Date.now();
-        set((s) => ({
-          courseItems: [
-            ...items.map((item, i) => ({ ...item, id: ids[i], createdAt: now })),
-            ...s.courseItems,
-          ],
-        }));
+        set((s) => {
+          const next = [...s.courseItems];
+          for (const [index, raw] of items.entries()) {
+            if (!s.courses.some((course) => course.id === raw.courseId)) continue;
+            const rawDraft = sanitizeCourseItemDraft(raw.courseId, raw as unknown as Record<string, unknown>);
+            if (!rawDraft) continue;
+            const draft = rawDraft.sourceId && !s.courseSources.some((source) => source.id === rawDraft.sourceId && source.courseId === raw.courseId)
+              ? { ...rawDraft, sourceId: undefined }
+              : rawDraft;
+            const duplicate = duplicateCourseItem(next, draft);
+            if (duplicate) {
+              ids[index] = duplicate.id;
+              const duplicateIndex = next.findIndex((item) => item.id === duplicate.id);
+              const corrected = { ...duplicate, ...draft, updatedAt: nextUpdatedAt(duplicate.updatedAt) };
+              if (corrected.start && corrected.end && corrected.end <= corrected.start) corrected.end = undefined;
+              if (duplicateIndex >= 0) next[duplicateIndex] = corrected;
+              continue;
+            }
+            next.unshift({ ...draft, id: ids[index], createdAt: now, updatedAt: now });
+          }
+          return { courseItems: next };
+        });
         return ids;
       },
       updateCourseItem: (id, patch) =>
-        set((s) => ({ courseItems: s.courseItems.map((item) => (item.id === id ? { ...item, ...patch } : item)) })),
+        set((s) => ({ courseItems: s.courseItems.map((item) => {
+          if (item.id !== id) return item;
+          const clean = courseItemPatch(patch as unknown as Record<string, unknown>);
+          const next = { ...item, ...clean, updatedAt: nextUpdatedAt(item.updatedAt) };
+          if (next.start && next.end && next.end <= next.start) next.end = undefined;
+          return next;
+        }) })),
       addCourseImport: (meta) => {
         const id = uid();
         const job: CourseImportJob = { ...meta, id, status: "reading", createdAt: Date.now() };
@@ -1843,15 +2262,24 @@ export const useStore = create<State>()(
           events: s.events.map((e) => (e.courseItemId === id ? { ...e, courseItemId: undefined } : e)),
         })),
       markCourseItems: (ids, status) =>
-        set((s) => ({ courseItems: s.courseItems.map((item) => (ids.includes(item.id) ? { ...item, status } : item)) })),
+        set((s) => ({ courseItems: s.courseItems.map((item) => (
+          ids.includes(item.id) && item.status !== status
+            ? { ...item, status, updatedAt: nextUpdatedAt(item.updatedAt) }
+            : item
+        )) })),
       linkCourseItemEvents: (itemId, eventIds) =>
-        set((s) => ({
-          courseItems: s.courseItems.map((item) => (
-            item.id === itemId
-              ? { ...item, createdEventIds: [...new Set([...(item.createdEventIds || []), ...eventIds])] }
-              : item
-          )),
-        })),
+        set((s) => {
+          const validEventIds = new Set(s.events.map((event) => event.id));
+          return {
+            courseItems: s.courseItems.map((item) => {
+              if (item.id !== itemId) return item;
+              const createdEventIds = [...new Set([...(item.createdEventIds || []), ...eventIds])].filter((id) => validEventIds.has(id));
+              return createdEventIds.join("|") === (item.createdEventIds || []).join("|")
+                ? item
+                : { ...item, createdEventIds, updatedAt: nextUpdatedAt(item.updatedAt) };
+            }),
+          };
+        }),
       syncCoursesFromSchedule: () =>
         set((s) => {
           const groups = deriveCourseGroups(s.events, s.courses);
@@ -1912,20 +2340,93 @@ export const useStore = create<State>()(
           const next = { ...s.sharedEvents };
           for (const event of events) {
             if (!event.shareId || !event.id) continue;
-            next[sharedEventStoreKey(event.shareId, event.id)] = event;
+            const key = sharedEventStoreKey(event.shareId, event.id);
+            next[key] = mergeSharedEventDeviceState(event, next[key]);
           }
           return { sharedEvents: next };
+        }),
+      updateSharedEventDeviceState: (shareId, eventId, patch) =>
+        set((s) => {
+          const key = sharedEventStoreKey(shareId, eventId);
+          const current = s.sharedEvents[key];
+          if (!current) return s;
+          return {
+            sharedEvents: {
+              ...s.sharedEvents,
+              [key]: {
+                ...current,
+                ...patch,
+                id: current.id,
+                shareId: current.shareId,
+                shareOwnerUid: current.shareOwnerUid,
+                shareOwnerName: current.shareOwnerName,
+              },
+            },
+          };
+        }),
+      queueSharedEventDeviceLinkCleanup: (shareId, eventId) =>
+        set((s) => {
+          const key = sharedEventStoreKey(shareId, eventId);
+          const current = s.sharedEvents[key];
+          if (!current || !hasSharedDeviceLink(current)) return s;
+          return {
+            events: enqueueSharedDeviceTombstones(s.events, [current]),
+            sharedEvents: {
+              ...s.sharedEvents,
+              [key]: {
+                ...current,
+                extId: undefined,
+                deviceSyncIds: {},
+                deviceDirty: false,
+                deviceLocalEditAt: undefined,
+                deviceRemoteModifiedAt: undefined,
+                deviceSyncBaseline: undefined,
+              },
+            },
+          };
         }),
       removeSharedEvents: (keys) =>
         set((s) => {
           const remove = new Set(keys);
           if (!remove.size) return s;
           const next: Record<string, SharedSchedEvent> = {};
+          const removed: SharedSchedEvent[] = [];
           for (const [key, event] of Object.entries(s.sharedEvents)) {
-            if (remove.has(key) || remove.has(event.id) || remove.has(sharedEventStoreKey(event.shareId, event.id))) continue;
+            if (remove.has(key) || remove.has(event.id) || remove.has(sharedEventStoreKey(event.shareId, event.id))) {
+              removed.push(event);
+              continue;
+            }
             next[key] = event;
           }
-          return { sharedEvents: next };
+          let events = s.events;
+          const cleanup: SharedSchedEvent[] = [];
+          for (const event of removed) {
+            if (!hasSharedDeviceLink(event)) continue;
+            const replacementEntry = Object.entries(next).find(([, candidate]) => sharedEventsRepresentSameSource(event, candidate));
+            if (replacementEntry) {
+              const [replacementKey, replacement] = replacementEntry;
+              if (!hasSharedDeviceLink(replacement)) {
+                next[replacementKey] = { ...replacement, ...sharedDeviceLinkPatch(event) };
+                continue;
+              }
+              const removedLinks = new Set([event.extId, ...Object.values(event.deviceSyncIds || {})].filter((link): link is string => !!link).map(sharedDeviceNativeId));
+              const replacementLinks = new Set([replacement.extId, ...Object.values(replacement.deviceSyncIds || {})].filter((link): link is string => !!link).map(sharedDeviceNativeId));
+              if ([...removedLinks].every((link) => replacementLinks.has(link))) continue;
+              cleanup.push(event);
+              continue;
+            }
+
+            const ownedPlan = event.sharedPlanId
+              ? events.find((candidate) => !isReceivedSharedProjection(candidate) && !candidate.deviceDeletePending && candidate.sharedPlanId === event.sharedPlanId)
+              : undefined;
+            if (ownedPlan && !ownedPlan.extId && !Object.keys(ownedPlan.deviceSyncIds || {}).length) {
+              const patch = sharedDeviceLinkPatch(event);
+              events = events.map((candidate) => candidate.id === ownedPlan.id ? { ...candidate, ...patch } : candidate);
+              continue;
+            }
+            cleanup.push(event);
+          }
+          return { sharedEvents: next, events: enqueueSharedDeviceTombstones(events, cleanup) };
         }),
       toggleShareHidden: (scope, id, hidden) =>
         set((s) => {
@@ -2005,14 +2506,28 @@ export const useStore = create<State>()(
       deleteExpense: (id) => set((s) => ({ expenses: s.expenses.filter((e) => e.id !== id) })),
       addUserGoal: (g) => {
         const id = uid();
-        set((s) => ({ userGoals: [{ ...g, id, createdAt: Date.now() }, ...s.userGoals] }));
+        const now = Date.now();
+        set((s) => {
+          const goal = normalizeUserGoalRecord({ ...(g as Goal), id, createdAt: now, updatedAt: now });
+          return goal ? { userGoals: [goal, ...s.userGoals] } : s;
+        });
         return id;
       },
       updateUserGoal: (id, patch) =>
-        set((s) => ({ userGoals: s.userGoals.map((g) => (g.id === id ? { ...g, ...patch } : g)) })),
+        set((s) => ({ userGoals: s.userGoals.map((g) => {
+          if (g.id !== id) return g;
+          return normalizeUserGoalRecord({ ...g, ...userGoalPatch(patch as unknown as Record<string, unknown>), updatedAt: nextUpdatedAt(g.updatedAt) }) || g;
+        }) })),
       deleteUserGoal: (id) => set((s) => ({ userGoals: s.userGoals.filter((g) => g.id !== id) })),
       contributeToGoal: (id, amount) =>
-        set((s) => ({ userGoals: s.userGoals.map((g) => (g.id === id ? { ...g, savedAmount: Math.max(0, (g.savedAmount || 0) + amount) } : g)) })),
+        set((s) => {
+          if (!Number.isFinite(amount) || amount === 0) return s;
+          return { userGoals: s.userGoals.map((g) => (
+            g.id === id && g.kind === "money"
+              ? { ...g, savedAmount: roundMoney(Math.max(0, (g.savedAmount || 0) + amount)), updatedAt: nextUpdatedAt(g.updatedAt) }
+              : g
+          )) };
+        }),
 
       setTier: (t) =>
         set((s) => {
@@ -2285,6 +2800,18 @@ export const useStore = create<State>()(
       markFlowSeen: (id) => set((s) => ({ seenFlows: { ...s.seenFlows, [id]: true } })),
       setPendingImportDemo: (v) => set({ pendingImportDemo: !!v }),
       setBottomTabs: (ids) => set({ bottomTabs: sanitizeBottomTabs(ids) }),
+      toggleSettingsSection: (id) =>
+        set((s) => ({
+          collapsedSettingsSections: s.collapsedSettingsSections.includes(id)
+            ? s.collapsedSettingsSections.filter((x) => x !== id)
+            : [...s.collapsedSettingsSections, id],
+        })),
+      toggleChatMute: (chatId) =>
+        set((s) => ({
+          mutedChatIds: s.mutedChatIds.includes(chatId)
+            ? s.mutedChatIds.filter((id) => id !== chatId)
+            : [...s.mutedChatIds, chatId],
+        })),
       setSharingConfig: (config, fetchedAt = Date.now()) =>
         set({ sharingConfig: normalizeSharingConfigForStore(config), sharingConfigFetchedAt: config ? fetchedAt : null }),
       setLanguage: (l) => set({ language: l, languageAuto: false }),
@@ -2397,6 +2924,39 @@ export const useStore = create<State>()(
             notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
           };
         }),
+      redoChangeSet: (id) => {
+        let restored = false;
+        set((s) => {
+          const cs = s.history.find((c) => c.id === id);
+          if (!cs?.undone) return s;
+          const affectedDates = new Set(cs.affectedDates);
+          const currentById = new Map(s.events.map((event) => [event.id, event]));
+
+          // An undone, device-linked addition remains as a cancellation tombstone
+          // until native sync acknowledges its removal. It represents absence here.
+          const visibleOnDate = (date: string) => s.events.filter((event) =>
+            event.date === date && !(cs.addedIds.includes(event.id) && event.cancelled && event.deviceDeletePending),
+          );
+          for (const date of affectedDates) {
+            if (!sameRedoEventCollection(visibleOnDate(date), cs.beforeByDate[date] || [])) return s;
+          }
+
+          const retained = s.events.filter((event) => !affectedDates.has(event.date));
+          const restoredEvents = cs.affectedDates.flatMap((date) =>
+            (cs.afterByDate[date] || []).map((snapshot) => eventAfterRedo(snapshot, currentById.get(snapshot.id))),
+          );
+          const repaired = repairEventCollection([...retained, ...restoredEvents]);
+          restored = true;
+          return {
+            events: repaired.events,
+            links: rewireEventLinks(s.links, repaired),
+            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, repaired.events),
+            history: s.history.map((change) => (change.id === id ? { ...change, undone: false } : change)),
+            notifPrefs: pruneImportReminderOverrides(s.notifPrefs, repaired.events, s.importJobs, s.courses, s.cancelledImportJobIds),
+          };
+        });
+        return restored;
+      },
       applyAppChanges: (changes, label) => {
         let created: AppChangeSet | null = null;
         const applied: Array<{ domain: string; id?: string }> = [];
@@ -2466,6 +3026,7 @@ export const useStore = create<State>()(
             summaries: summaries.slice(0, 50),
             before,
             added,
+            after: appAfterSnapshots(next, before, added),
           };
           for (const snap of added) applied.push({ domain: snap.domain as string, id: snap.id });
           const events = sanitizeReminderImportEvents(next.events, next.importJobs, next.courses, next.cancelledImportJobIds);
@@ -2480,6 +3041,7 @@ export const useStore = create<State>()(
         const cleanFailures = failures.map((f) => f.replace(/^\[[A-Z_]+\]\s*/, ""));
         return { set: created, failures: cleanFailures, applied, failedOps };
       },
+      previewAppChanges: (changes, label) => previewPlannerAppChanges(get(), changes, label),
       undoAppChangeSet: (id) =>
         set((s) => {
           const cs = s.appHistory.find((c) => c.id === id);
@@ -2554,6 +3116,7 @@ export const useStore = create<State>()(
           mapsSheetLocation: null,
           retentionLaunchActionId: null,
           bottomTabs: DEFAULT_BOTTOM_TABS,
+          peopleDockDefaultApplied: true,
           sharingConfig: null,
           sharingConfigFetchedAt: null,
         }),
@@ -2567,7 +3130,7 @@ export const useStore = create<State>()(
         // dismissedMatchKeys IS persisted (below) — once a user merges two events or
         // chooses to keep them separate, that decision must survive an app restart, or
         // the same pair gets re-flagged as a duplicate to fix again on the next launch.
-        const { mapsSheetLocation, retentionLaunchActionId, courseImports, pendingCalMatches, ...rest } = s;
+        const { mapsSheetLocation, retentionLaunchActionId, courseImports, pendingCalMatches, peopleActivityCount, peopleHubData, ...rest } = s;
         // only persist settled assistant turns (drop in-flight/empty bubbles, cap length)
         const chatMessages = sanitizeChatMessages(rest.chatMessages);
         return { ...rest, chatMessages } as State;
@@ -2610,6 +3173,22 @@ export const useStore = create<State>()(
           importJobs,
           courses,
           cancelledImportJobIds,
+        );
+        const persistedCollapsedSettingsSections = asArray<string>(p.collapsedSettingsSections)
+          .filter((id) => typeof id === "string" && id.trim())
+          .slice(0, 40);
+        // Existing users with no collapsed choices were seeing every optional
+        // control at once. Apply the new compact default once; preserve any
+        // deliberate older layout once it has a saved preference.
+        const settingsSectionDefaultsApplied = p.settingsSectionDefaultsApplied === true;
+        const collapsedSettingsSections = settingsSectionDefaultsApplied
+          ? persistedCollapsedSettingsSections
+          : persistedCollapsedSettingsSections.length
+            ? persistedCollapsedSettingsSections
+            : [...DEFAULT_COLLAPSED_SETTINGS_SECTIONS];
+        const bottomTabs = migrateLegacyBottomTabs(
+          p.bottomTabs as BottomDockTab[] | undefined,
+          p.peopleDockDefaultApplied === true,
         );
         return {
           ...current,
@@ -2660,7 +3239,10 @@ export const useStore = create<State>()(
           tourSeen: !!p.tourSeen,
           seenFlows: p.seenFlows && typeof p.seenFlows === "object" ? (p.seenFlows as Record<string, boolean>) : {},
           pendingImportDemo: !!p.pendingImportDemo,
-          bottomTabs: sanitizeBottomTabs(p.bottomTabs as BottomDockTab[] | undefined),
+          bottomTabs,
+          peopleDockDefaultApplied: true,
+          collapsedSettingsSections,
+          settingsSectionDefaultsApplied: true,
           sharingConfig: normalizeSharingConfigForStore(p.sharingConfig ?? current.sharingConfig),
           sharingConfigFetchedAt: typeof p.sharingConfigFetchedAt === "number" && Number.isFinite(p.sharingConfigFetchedAt)
             ? p.sharingConfigFetchedAt

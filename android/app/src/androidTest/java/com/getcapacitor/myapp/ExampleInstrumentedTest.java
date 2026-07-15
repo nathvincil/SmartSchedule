@@ -1,8 +1,10 @@
-package com.getcapacitor.myapp;
+package com.getfasti.app;
 
 import static org.junit.Assert.*;
 
 import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.os.Build;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.Test;
@@ -20,7 +22,13 @@ public class ExampleInstrumentedTest {
     public void useAppContext() throws Exception {
         // Context of the app under test.
         Context appContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        PackageInfo packageInfo = appContext.getPackageManager().getPackageInfo(appContext.getPackageName(), 0);
+        long versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+            ? packageInfo.getLongVersionCode()
+            : packageInfo.versionCode;
 
-        assertEquals("com.getcapacitor.app", appContext.getPackageName());
+        assertEquals("com.getfasti.app", appContext.getPackageName());
+        assertEquals("1.6.3", packageInfo.versionName);
+        assertEquals(39L, versionCode);
     }
 }

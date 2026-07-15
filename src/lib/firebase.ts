@@ -6,6 +6,7 @@ import {
   getAuth,
   indexedDBLocalPersistence,
   initializeAuth,
+  onAuthStateChanged,
   type Auth,
 } from "firebase/auth";
 import { getFirestore, type Firestore } from "firebase/firestore";
@@ -61,3 +62,34 @@ export const db: Firestore | null = firebaseApp
     ? getFirestore(firebaseApp, firestoreDatabaseId)
     : getFirestore(firebaseApp)
   : null;
+
+/**
+ * Starts a direct Firestore listener only after Firebase Auth has produced a
+ * usable token for the expected account. It also tears the listener down as
+ * soon as that account signs out or changes, preventing transient permission
+ * failures during reloads and account switches.
+ */
+export function authenticatedFirestoreSubscription(uid: string, start: () => (() => void)): () => void {
+  if (!auth || !uid) return () => {};
+  let disposed = false;
+  let generation = 0;
+  let stopInner: (() => void) | null = null;
+  const stopAuth = onAuthStateChanged(auth, (user) => {
+    generation += 1;
+    const currentGeneration = generation;
+    stopInner?.();
+    stopInner = null;
+    if (!user || user.uid !== uid) return;
+    void user.getIdToken().then(() => {
+      if (disposed || generation !== currentGeneration || auth.currentUser?.uid !== uid) return;
+      stopInner = start();
+    }).catch(() => {});
+  });
+  return () => {
+    disposed = true;
+    generation += 1;
+    stopAuth();
+    stopInner?.();
+    stopInner = null;
+  };
+}

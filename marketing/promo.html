@@ -6,26 +6,32 @@
 <title>Fasti promo</title>
 <link rel="stylesheet" href="marketing.css" />
 <style>
+  /* Play feature graphics sit beside bright storefront art, so this is deliberately
+     a clean white surface rather than the dark campaign treatment used elsewhere. */
+  body{color:#101828;background:#fff}
+  .promo-stage{background:#fff}
+  .promo-stage::before{content:"";position:absolute;inset:0;z-index:0;
+    background-image:linear-gradient(rgba(82,92,118,.075) 1px,transparent 1px),linear-gradient(90deg,rgba(82,92,118,.075) 1px,transparent 1px);
+    background-size:7vh 7vh;mask-image:linear-gradient(to bottom,transparent,black 22%,black 78%,transparent)}
   .promo{position:relative;z-index:2;height:100vh;display:flex;flex-direction:column;
     align-items:center;justify-content:center;text-align:center;padding:0 8vw;gap:3vh}
   .promo img.logo{width:22vh;height:22vh;border-radius:5vh;
-    box-shadow:0 5vh 12vh -3vh rgba(124,92,255,.6)}
-  .promo .name{font-size:11vh;font-weight:800;letter-spacing:-.04em;line-height:.9}
-  .promo .tag{font-size:3.6vh;color:#C9C9D6;max-width:70vw;line-height:1.25}
-  .promo .tag .g{background:var(--gradtext);-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:700}
-  .promo .foot{font-size:2.6vh;font-weight:600;color:var(--soft);letter-spacing:.04em}
+    box-shadow:0 3vh 8vh -2vh rgba(88,81,224,.28)}
+  .promo .name{font-size:11vh;font-weight:800;letter-spacing:-.04em;line-height:.9;color:#111827}
+  .promo .tag{font-size:3.6vh;color:#536074;max-width:70vw;line-height:1.25}
+  .promo .tag .g{background:linear-gradient(120deg,#6756f2,#10bfae);-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:800}
+  .promo .foot{font-size:2.6vh;font-weight:700;color:#6756f2;letter-spacing:.04em}
   /* wide/feature layouts feel better with tighter vertical rhythm */
   @media(max-aspect-ratio:1/1){ .promo .name{font-size:9vh} }
 </style>
 </head>
 <body>
-<div class="stage">
-  <div class="blob v"></div><div class="blob t"></div>
+<div class="stage promo-stage">
   <div class="promo">
     <img class="logo" src="../web/icon-512.png" alt="Fasti app icon" />
     <div class="name">Fasti</div>
-    <div class="tag">Your classes, shifts, commutes and <span class="g">money</span> — in one place that keeps you ahead.</div>
-    <div class="foot">✦ iPhone &amp; Android · Free to start</div>
+    <div class="tag">Your classes, shifts, money, and <span class="g">plans with people</span> in one calm schedule.</div>
+    <div class="foot">Schedule planner for iPhone and Android</div>
   </div>
 </div>
 </body>

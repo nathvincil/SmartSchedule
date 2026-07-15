@@ -79,6 +79,22 @@ assert.deepEqual(
   "planner money parser should extract amounts, due dates, cadence, and categories",
 );
 
+const richNamedExpense = extractMoneyAppChangesFromText(
+  "Add an expense named QA Preview Expense for $12.34 on July 14 2026 in Food and dining, recurring monthly, mark it essential, with notes Manual QA preview. Do not modify anything else.",
+  "2026-07-13",
+);
+assert.equal(richNamedExpense.length, 1, "a rich named expense request should produce exactly one entry");
+assert.deepEqual(richNamedExpense[0]?.data, {
+  title: "QA Preview Expense",
+  amount: 12.34,
+  category: "food",
+  date: "2026-07-14",
+  recurring: "monthly",
+  flow: "expense",
+  essential: true,
+  notes: "Manual QA preview",
+});
+
 const repairedPayments = mergePlannerAppChangesFromText(
   pastedPayments,
   [{ domain: "expense", op: "add", data: { title: "Apple Developer", recurring: "monthly", category: "subscription" } }],

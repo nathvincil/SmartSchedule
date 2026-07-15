@@ -15,6 +15,7 @@ const {
   applySocialConnectionActionInMemory,
   createShareMemoryState,
   createSocialMemoryState,
+  listSharedEventsForRecipientInMemory,
   shareInboxPendingOffersInMemory,
   socialPairId,
   upsertSocialProfileInMemory,
@@ -58,6 +59,27 @@ function createConnectedFixture() {
 
 {
   const { social, shares } = createConnectedFixture();
+  const initial = applyShareCreateInMemory(shares, social, { uid: "owner", tier: "plus" }, {
+    audience: { uids: ["friend"] },
+    filter: { categories: ["work"] },
+    permissions: { edit: false, del: false },
+    autoSync: true,
+  }, config, { shareId: "share_idempotent" });
+  assert.equal(initial.status, 200, "initial identical share succeeds");
+  const retry = applyShareCreateInMemory(shares, social, { uid: "owner", tier: "plus" }, {
+    audience: { uids: ["friend"] },
+    filter: { categories: ["work"] },
+    permissions: { edit: false, del: false },
+    autoSync: true,
+  }, config, { shareId: "share_idempotent_retry" });
+  assert.equal(retry.status, 200, "an interrupted identical retry is idempotent");
+  assert.equal(retry.body.idempotent, true, "retry explicitly reports the existing share");
+  assert.equal(retry.body.shareId, "share_idempotent", "retry reuses the existing grant instead of sending a second offer");
+  assert.equal(shareInboxPendingOffersInMemory(social, "friend"), 1, "an identical retry does not duplicate the recipient's inbox offer");
+}
+
+{
+  const { social, shares } = createConnectedFixture();
   const self = applyShareCreateInMemory(shares, social, { uid: "owner", tier: "plus" }, { audience: { uids: ["owner"] } }, config);
   assert.equal(self.status, 400, "self-share is rejected");
   assert.equal(self.body.error, "self_share_not_allowed");
@@ -78,9 +100,9 @@ function createConnectedFixture() {
     audience: { uids: ["friend"] },
     autoSync: true,
   }, config);
-  assert.equal(auto.status, 403);
-  assert.equal(auto.body.error, "upgrade_required");
-  assert.equal(auto.body.tier, "plus");
+  assert.equal(auto.status, 200, "a delayed entitlement must not block sharing the selected event");
+  assert.equal(auto.body.manualSnapshotFallback, true, "paid auto-sync gracefully downgrades to a manual snapshot until entitlement is available");
+  assert.equal(shares.grants.get(auto.body.shareId)?.autoSync, false, "fallback never grants background auto-sync to a free server tier");
 
   const first = applyShareCreateInMemory(shares, social, { uid: "owner", tier: "free" }, {
     audience: { uids: ["friend"] },
@@ -103,6 +125,16 @@ function createConnectedFixture() {
   assert.equal(created.status, 200);
   assert.deepEqual(shares.grants.get("share_state")?.audience.uids, ["friend", "peer"], "recipients are deduped");
   assert.equal(shareInboxPendingOffersInMemory(social, "friend"), 1, "share offer increments inbox");
+
+  const createdWithEvents = applyShareCreateInMemory(shares, social, { uid: "owner", tier: "plus" }, {
+    audience: { uids: ["peer"] },
+    filter: { categories: ["work"] },
+    events: [{ id: "ev_create", title: "Standup", category: "work", date: "2026-07-15", start: "09:00", end: "09:30" }],
+  }, config, { shareId: "share_create_project" });
+  assert.equal(createdWithEvents.status, 200, "create with events succeeds");
+  assert.equal(createdWithEvents.body.eventCount, 1, "create returns projected count");
+  assert.equal(shares.grants.get("share_create_project")?.eventCount, 1, "grant stores projected count");
+  assert.equal(shares.events.size, 1, "share_events materialized on create");
 
   const accepted = applyShareRespondInMemory(shares, social, { uid: "friend" }, { shareId: "share_state", action: "accept" });
   assert.equal(accepted.status, 200, "recipient can accept");
@@ -128,6 +160,41 @@ function createConnectedFixture() {
   }, config);
   assert.equal(freeAutoUpdate.status, 403, "free owner cannot enable auto-sync");
   assert.equal(freeAutoUpdate.body.error, "upgrade_required");
+}
+
+{
+  const { social, shares } = createConnectedFixture();
+  applyShareCreateInMemory(shares, social, { uid: "owner", tier: "plus" }, {
+    audience: { uids: ["friend"] },
+    filter: { categories: ["work"] },
+  }, config, { shareId: "share_repair" });
+  applyShareRespondInMemory(shares, social, { uid: "friend" }, { shareId: "share_repair", action: "accept" });
+  assert.equal(shares.events.size, 0, "create without events leaves zero materialized rows");
+
+  const repair = applyShareUpdateInMemory(shares, { uid: "owner", tier: "plus" }, {
+    shareId: "share_repair",
+    filter: { categories: ["work"] },
+    events: [event({ id: "work1" })],
+  }, config);
+  assert.equal(repair.status, 200, "update with unchanged filter still reprojects when events are sent");
+  assert.equal(shares.grants.get("share_repair")?.eventCount, 1, "repair update stores projected count");
+  const projected = shares.events.get("share_repair__work1");
+  assert.ok(projected, "repair update materializes events");
+  assert.deepEqual(projected?.recipientUids, ["friend"], "accepted recipient gets recipientUids on reproject");
+}
+
+{
+  const { social, shares } = createConnectedFixture();
+  applyShareCreateInMemory(shares, social, { uid: "owner", tier: "plus" }, {
+    audience: { uids: ["friend"] },
+    filter: { categories: ["work"] },
+    events: [event({ id: "work1" }), event({ id: "work2" })],
+  }, config, { shareId: "share_api_delivery" });
+  applyShareRespondInMemory(shares, social, { uid: "friend" }, { shareId: "share_api_delivery", action: "accept" });
+  const delivered = listSharedEventsForRecipientInMemory(shares, social, "friend");
+  assert.equal(delivered.length, 2, "accepted recipient receives materialized events via API path");
+  assert.equal(delivered[0]?.shareOwnerUid, "owner");
+  assert.equal(delivered[0]?.shareId, "share_api_delivery");
 }
 
 {

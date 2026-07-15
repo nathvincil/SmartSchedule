@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
-import { Bell, BellRing, CalendarClock, Moon, Sunrise, Send, Trash2 } from "lucide-react";
+import { Bell, BellRing, CalendarClock, MessageCircle, Moon, Sunrise, Send, Trash2 } from "lucide-react";
 import { useStore } from "../lib/store";
 import { notifPermission, sendTestNotification, buildPlan } from "../lib/notify";
 import { checkNotifications } from "../lib/permissions";
@@ -23,6 +23,7 @@ export default function NotificationSettings() {
   const courses = useStore((s) => s.courses);
   const cancelledImportJobIds = useStore((s) => s.cancelledImportJobIds);
   const language = useStore((s) => s.language);
+  const sharingConfig = useStore((s) => s.sharingConfig);
   const [granted, setGranted] = useState<boolean | null>(null);
 
   const planCount = buildPlan(events, goals, prefs, language).length;
@@ -85,6 +86,14 @@ export default function NotificationSettings() {
 
         {prefs.enabled && (
           <>
+            {sharingConfig?.sharing.enabled && (
+              <>
+                <Divider />
+                <Row icon={MessageCircle} label={t("notif.chatMessages")}>
+                  <Toggle on={prefs.chatNotifications !== false} onClick={() => { setNotifPrefs({ chatNotifications: prefs.chatNotifications === false }); haptics.selection(); }} />
+                </Row>
+              </>
+            )}
             <Divider />
             <Row icon={BellRing} label={t("notif.eventReminders")}>
               <Toggle on={prefs.eventReminders} onClick={() => { setNotifPrefs({ eventReminders: !prefs.eventReminders }); haptics.selection(); }} />

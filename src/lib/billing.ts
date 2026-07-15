@@ -102,6 +102,7 @@ export interface StorePlanPrice {
   pricePerMonth?: string | null;
   productIdentifier?: string | null;
   introPrice?: StoreIntroPrice | null;
+  trialOptionIdentifier?: string | null;
 }
 
 export interface StoreIntroPrice {
@@ -142,6 +143,25 @@ const ENT_PLUS = env.VITE_RC_ENTITLEMENT_PLUS || "Plus";
 
 const productId = (tier: "plus" | "pro", interval: BillingInterval) =>
   `fasti_${tier}_${interval === "yearly" ? "yearly" : "monthly"}`;
+
+export const ANDROID_TRIAL_DAYS: Record<BillingInterval, number> = {
+  monthly: 7,
+  yearly: 14,
+};
+
+/** Android acquisition trials are configured in Play for every paid plan. Google
+ * only returns the offer token when the current Play account is eligible, but the
+ * paywall should still explain the offer to prospective new subscribers. Purchase
+ * copy remains eligibility-aware and is driven by the actual returned offer. */
+export function trialDaysForPaywall(
+  platform: string,
+  interval: BillingInterval,
+  eligibleTrialDays?: number | null,
+): number | null {
+  const actual = Number(eligibleTrialDays);
+  if (Number.isFinite(actual) && actual > 0) return actual;
+  return platform === "android" ? ANDROID_TRIAL_DAYS[interval] : null;
+}
 
 const TIER_RANK: Record<Tier, number> = { free: 0, plus: 1, pro: 2 };
 
@@ -195,6 +215,75 @@ function introPriceFromProduct(product: any): StoreIntroPrice | null {
     cycles: typeof intro.cycles === "number" ? intro.cycles : null,
     freeTrialDays: isFree ? introTrialDays(intro) : null,
   };
+}
+
+function periodDays(period: any, cycles = 1): number | null {
+  const units = Number(period?.value ?? period?.periodNumberOfUnits);
+  const unit = String(period?.unit ?? period?.periodUnit ?? "").toUpperCase();
+  if (Number.isFinite(units) && units > 0) {
+    const days =
+      unit === "DAY" ? units :
+      unit === "WEEK" ? units * 7 :
+      unit === "MONTH" ? units * 30 :
+      unit === "YEAR" ? units * 365 :
+      null;
+    return days ? days * Math.max(1, cycles) : null;
+  }
+
+  const iso = String(period?.iso8601 ?? period?.period ?? "");
+  const match = iso.match(/^P(\d+)([DWMY])$/i);
+  if (!match) return null;
+  const amount = Number(match[1]);
+  const isoUnit = match[2].toUpperCase();
+  const days =
+    isoUnit === "D" ? amount :
+    isoUnit === "W" ? amount * 7 :
+    isoUnit === "M" ? amount * 30 :
+    isoUnit === "Y" ? amount * 365 :
+    null;
+  return days ? days * Math.max(1, cycles) : null;
+}
+
+export function googleTrialDaysFromOption(option: any): number | null {
+  const free = option?.freePhase;
+  if (!free || Number(free?.price?.amountMicros) !== 0) return null;
+  return periodDays(free.billingPeriod, Number(free.billingCycleCount) || 1);
+}
+
+/** Pick the exact acquisition offer configured in Play for this interval. Returning
+ * subscribers normally receive no eligible free option and safely fall back to the
+ * package/base plan instead of being promised a trial they cannot redeem. */
+export function pickGoogleTrialOption(product: any, interval: BillingInterval): any | null {
+  const expectedDays = ANDROID_TRIAL_DAYS[interval];
+  const options = [
+    ...(Array.isArray(product?.subscriptionOptions) ? product.subscriptionOptions : []),
+    ...(product?.defaultOption ? [product.defaultOption] : []),
+  ];
+  const unique = Array.from(new Map(options.filter(Boolean).map((option: any) => [String(option.id || ""), option])).values());
+  const expected = unique.filter((option: any) => googleTrialDaysFromOption(option) === expectedDays);
+  const expectedTag = `free-trial-${expectedDays}d`;
+  return expected.find((option: any) =>
+    String(option?.id || "").toLowerCase().endsWith(`:trial-${expectedDays}d`) ||
+    (Array.isArray(option?.tags) && option.tags.some((tag: unknown) => String(tag).toLowerCase() === expectedTag))
+  ) || expected[0] || null;
+}
+
+export function introPriceFromPackage(pkg: any, interval: BillingInterval): StoreIntroPrice | null {
+  const option = pickGoogleTrialOption(pkg?.product, interval);
+  const free = option?.freePhase;
+  const freeTrialDays = googleTrialDaysFromOption(option);
+  if (free && freeTrialDays) {
+    return {
+      price: free?.price?.formatted || "Free",
+      priceAmount: Number(free?.price?.amountMicros) / 1_000_000 || 0,
+      period: free?.billingPeriod?.iso8601 || null,
+      periodUnit: free?.billingPeriod?.unit || null,
+      periodNumberOfUnits: Number(free?.billingPeriod?.value) || null,
+      cycles: Number(free?.billingCycleCount) || 1,
+      freeTrialDays,
+    };
+  }
+  return introPriceFromProduct(pkg?.product);
 }
 
 function allOfferings(offerings: any): any[] {
@@ -752,7 +841,8 @@ export async function getStorePlanPrices(): Promise<StorePlanPrices | null> {
             price,
             pricePerMonth: pkg.product.pricePerMonthString || null,
             productIdentifier: pkg.product.identifier || null,
-            introPrice: introPriceFromProduct(pkg.product),
+            introPrice: introPriceFromPackage(pkg, interval),
+            trialOptionIdentifier: pickGoogleTrialOption(pkg.product, interval)?.id || null,
           },
         };
       }
@@ -859,7 +949,14 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
       if (!priced) {
         return { tier: null, error: unavailablePlanMessage(), errorCode: "plan_unavailable" };
       }
-      const { customerInfo } = await withTimeout<{ customerInfo: any }>(Purchases.purchasePackage({ aPackage: pkg }), 45000, "purchasePackage");
+      const googleTrialOption = Capacitor.getPlatform() === "android"
+        ? pickGoogleTrialOption(pkg.product, interval)
+        : null;
+      const purchase = googleTrialOption && typeof Purchases.purchaseSubscriptionOption === "function"
+        ? Purchases.purchaseSubscriptionOption({ subscriptionOption: googleTrialOption })
+        : Purchases.purchasePackage({ aPackage: pkg });
+      const purchaseMethod = googleTrialOption ? "purchaseSubscriptionOption" : "purchasePackage";
+      const { customerInfo } = await withTimeout<{ customerInfo: any }>(purchase, 45000, purchaseMethod);
       let entitlement = storeEntitlementFromCustomerInfo(customerInfo);
       const purchasedProductIdentifier = pkg.product?.identifier || productId(tier, interval);
       if (TIER_RANK[entitlement.tier] < TIER_RANK[tier]) {

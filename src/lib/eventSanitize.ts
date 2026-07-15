@@ -194,6 +194,8 @@ function uniqueStrings(a?: string[], b?: string[]): string[] | undefined {
 function mergeEventTasks(a?: SchedEvent["tasks"], b?: SchedEvent["tasks"]): SchedEvent["tasks"] | undefined {
   const byId = new Map<string, NonNullable<SchedEvent["tasks"]>[number]>();
   const byText = new Map<string, string>();
+  // `a` belongs to the canonical event. Preserve its explicit completion
+  // state while still adopting checklist items that only exist on `b`.
   for (const task of [...(a || []), ...(b || [])]) {
     const text = task.text.trim();
     if (!text) continue;
@@ -202,7 +204,7 @@ function mergeEventTasks(a?: SchedEvent["tasks"], b?: SchedEvent["tasks"]): Sche
     const existing = existingId ? byId.get(existingId) : undefined;
     const id = existing?.id || task.id || textKey;
     byText.set(textKey, id);
-    byId.set(id, existing ? { ...existing, text: existing.text || text, done: existing.done || task.done } : { ...task, text, id });
+    byId.set(id, existing ? { ...task, ...existing, id, text: existing.text || text, done: !!existing.done } : { ...task, text, id });
   }
   const tasks = [...byId.values()];
   return tasks.length ? tasks : undefined;

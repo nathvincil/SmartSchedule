@@ -44,6 +44,14 @@ assert.deepEqual(expandedDone([series]), {
   [third]: false,
 }, "one occurrence done should not mark the rest of the series done");
 
+series = { ...series, ...recurringOccurrenceDonePatch(series, second, false) };
+assert.deepEqual(series.doneDates, [], "marking an open-series occurrence not done should clear its done override");
+assert.deepEqual(series.undoneDates, [second], "marking it not done should retain an inverse sync tombstone");
+assert.equal(expandedDone([series])[second], false, "the sync tombstone must not change local completion behavior");
+
+series = { ...series, ...recurringOccurrenceDonePatch(series, second, true) };
+assert.deepEqual(series.undoneDates, [], "marking the occurrence done again should clear the inverse tombstone");
+
 series = { ...series, ...recurringSeriesDonePatch(true) };
 assert.equal(series.done, true, "whole-series done should set the series default");
 assert.deepEqual(series.doneDates, [], "whole-series done should clear stale done-date overrides");

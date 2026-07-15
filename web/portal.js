@@ -484,7 +484,7 @@ function activationCard(activation, verdict) {
   for (const step of steps) step.leak = step.key === leakKey && biggest > 0;
   return `<div class="card" style="margin-bottom:14px">
     <div class="row" style="justify-content:space-between">
-      <h2 style="margin:0">Activation — install → value → return</h2>
+      <h2 style="margin:0">Activation — observed app use → value → return</h2>
       <span class="muted" style="font-size:12px">${activation.medianTtvMin != null ? `median time to first value: ${num(activation.medianTtvMin)} min` : "time to value: needs ≥3 activated users"}</span>
     </div>
     ${funnelHtml(steps)}
@@ -625,17 +625,31 @@ function engagementCard(dashboard) {
   </div>`;
 }
 
+function discoveryNudgesCard(dashboard) {
+  const adoption = dashboard.featureAdoption || { totalUsers: 0, features: [] };
+  const labelName = { assistant: "AI Planner", import: "Import", courses: "Workspace", money: "Money", people: "People/Sharing" };
+  const items = (adoption.features || []).map((f) => ({ label: labelName[f.label] || f.label, count: f.count }));
+  return `<div class="card" style="margin-bottom:14px">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Feature discovery</h2>
+      <span class="muted" style="font-size:12px">of ${num(adoption.totalUsers)} users in range</span>
+    </div>
+    <div class="muted" style="font-size:12.5px;margin-bottom:8px">Users who've ever opened each area — the gap to ${num(adoption.totalUsers)} is exactly who the in-app/push nudges target.</div>
+    ${bars(items)}
+  </div>`;
+}
+
 function acquisitionCard(dashboard) {
   const acq = dashboard.acquisition || { rows: [] };
   const site = dashboard.site || {};
   return `<div class="card" style="margin-bottom:14px">
     <div class="row" style="justify-content:space-between">
-      <h2 style="margin:0">Acquisition — site → install</h2>
+      <h2 style="margin:0">Acquisition — site → observed app start</h2>
       <span class="muted" style="font-size:12px">Pull-through: ${fmtRate(acq.pullThrough)}</span>
     </div>
     <div style="overflow:auto">
       <table>
-        <thead><tr><th>Source</th><th>Site sessions</th><th>CTA clicks</th><th>CTA rate</th><th>Attributed installs</th></tr></thead>
+        <thead><tr><th>Source</th><th>Site sessions</th><th>CTA clicks</th><th>CTA rate</th><th>Attributed app starts</th></tr></thead>
         <tbody>${(acq.rows || []).map((row) => `<tr>
           <td><strong>${esc(row.source)}</strong></td>
           <td>${num(row.visits)}</td>
@@ -645,7 +659,7 @@ function acquisitionCard(dashboard) {
         </tr>`).join("") || `<tr><td colspan="5" class="empty">No campaign-tagged traffic this window — everything is direct/unknown.</td></tr>`}</tbody>
       </table>
     </div>
-    ${acq.unattributedInstalls ? `<div class="muted" style="font-size:12px;margin-top:6px">${num(acq.unattributedInstalls)} install(s) had no utm/ref tag — shown here instead of guessed into a channel.</div>` : ""}
+    ${acq.unattributedInstalls ? `<div class="muted" style="font-size:12px;margin-top:6px">${num(acq.unattributedInstalls)} observed app start(s) had no utm/ref tag — shown here instead of guessed into a channel.</div>` : ""}
     <details style="margin-top:10px"><summary class="muted">Site detail — pages, campaigns, CTAs, devices</summary>
       <div class="mini-grid" style="margin-top:10px">
         <div><h2>Landing pages</h2>${bars(site.pages)}</div>
@@ -814,14 +828,14 @@ async function loadAnalytics(opts = {}) {
         <span class="muted">Showing <strong style="color:var(--text)">${esc(SEGMENTS.find((s) => s.id === seg.active)?.label || seg.active)}</strong> · ${num(seg.real?.users || 0)} real · ${num(seg.sandbox?.users || 0)} sandbox · ${num(seg.unknown?.users || 0)} unclassified</span>
         ${hiddenSandbox ? `<span class="nbadge amber">${num(hiddenSandbox)} test user${hiddenSandbox === 1 ? "" : "s"} hidden</span>` : ""}
       </div>
-      ${coverage.truncated || shortCoverage ? `<div class="card" style="margin-bottom:14px;border-color:var(--warn);padding:10px 16px"><span class="muted" style="font-size:12.5px">⚠ Data covers ${num(coverage.days || 0)} day(s)${coverage.truncated ? " and the event cap was reached" : ""} — deltas and “new install” counts are unreliable for this range.</span></div>` : ""}
+      ${coverage.truncated || shortCoverage ? `<div class="card" style="margin-bottom:14px;border-color:var(--warn);padding:10px 16px"><span class="muted" style="font-size:12.5px">⚠ Data covers ${num(coverage.days || 0)} day(s)${coverage.truncated ? " and the event cap was reached" : ""} — deltas and observed-app-user counts are unreliable for this range.</span></div>` : ""}
       <div class="grid cols" style="margin-bottom:14px">
         ${verdictTile(
           revenue ? `CA$${num(revenue.estMrr)}` : "—",
           "Est. MRR (production)",
           revenue ? `${num(revenue.productionActive)} payer${revenue.productionActive === 1 ? "" : "s"} · ${num(revenue.payersPlus)} Plus / ${num(revenue.payersPro)} Pro` : "",
           revenue?.sandboxActive ? `<span class="nbadge amber">+${num(revenue.sandboxActive)} sandbox</span>` : "")}
-        ${verdictTile(num(verdict.newInstalls?.current || 0), "New installs", "", deltaChip(verdict.newInstalls))}
+        ${verdictTile(num(verdict.newInstalls?.current || 0), "New observed app users", "not App Store downloads", deltaChip(verdict.newInstalls))}
         ${verdictTile(fmtRate(verdict.activated), "Activated ≤72h", "first useful value event", deltaChip(verdict.activated?.delta))}
         ${verdictTile(fmtRate(verdict.w1Return), "Week-1 return", "of users old enough to count")}
       </div>
@@ -831,6 +845,7 @@ async function loadAnalytics(opts = {}) {
       ${paywallCard(dashboard.paywallFunnel, revenue, dashboard.funnels?.paywall?.latestErrors || [])}
       ${atRiskCard(dashboard.atRisk || [], dashboard.users || [])}
       ${engagementCard(dashboard)}
+      ${discoveryNudgesCard(dashboard)}
       ${acquisitionCard(dashboard)}
       <div class="split" style="margin-bottom:14px">
         <div class="card ai-box">

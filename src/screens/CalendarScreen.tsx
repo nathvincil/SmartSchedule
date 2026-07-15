@@ -2,10 +2,10 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import type { MutableRefObject, PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent } from "react";
 import { AnimatePresence, motion, useMotionValue } from "motion/react";
 import dayjs from "dayjs";
-import { ChevronLeft, ChevronRight, Check, ArrowLeftRight, Trash2, CheckSquare, Repeat, AlertTriangle, Tag, DollarSign, CalendarDays, CalendarClock, Pencil, Plus, Layers, Maximize2, Minimize2, type LucideIcon } from "lucide-react";
+import { ChevronLeft, ChevronRight, Check, ArrowLeftRight, Trash2, CheckSquare, Repeat, AlertTriangle, Tag, DollarSign, CalendarDays, CalendarClock, Pencil, Plus, Layers, Maximize2, Minimize2, Share2, type LucideIcon } from "lucide-react";
 import { selectVisibleEvents, useStore } from "../lib/store";
 import { CATEGORY_META } from "../lib/theme";
-import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, shiftTime, overlapMinutes, isTimedEvent } from "../lib/date";
+import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, overlapMinutes, isTimedEvent } from "../lib/date";
 import type { SchedEvent, Expense, Goal, Category, Recurrence, UserProfile } from "../lib/types";
 import { TIERS } from "../lib/tiers";
 import { PrimaryButton, Sheet, Tap, spring } from "../components/ui";
@@ -22,9 +22,11 @@ import WeatherChip from "../components/WeatherChip";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
 import { specialDayLabel } from "../lib/launchGreeting";
-import { detachedRecurringOccurrenceDraft, detachRecurringOccurrencePatch, recurringOccurrenceDonePatch, recurringSeriesDonePatch } from "../lib/recurrenceScope";
+import { eventTimeSwapPatches, recurringDonePatchForScope, scopedEventDeletePlan, scopedEventMutationPlan } from "../lib/recurrenceScope";
 import { canDeleteShared, canEditShared, isSharedEvent, mutateSharedEvent } from "../lib/shareSync";
 import { shareOwnerAccent } from "../lib/shareScope";
+import ShareScheduleFlow from "../components/ShareScheduleFlow";
+import { proposeSharedEventEdit } from "../lib/proposals";
 
 const isRecurring = (e?: SchedEvent | null) => !!e && !!e.recurrence && e.recurrence !== "none";
 const overlaps = (aS: string, aE: string, bS: string, bE: string) => toMin(aS) < toMin(bE) && toMin(bS) < toMin(aE);
@@ -56,6 +58,9 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
   const updateExpense = useStore((s) => s.updateExpense);
   const deleteExpense = useStore((s) => s.deleteExpense);
   const tier = useStore((s) => s.tier);
+  const sharingConfig = useStore((s) => s.sharingConfig);
+  const sharingEnabled = sharingConfig?.sharing.enabled === true;
+  const [shareFlowOpen, setShareFlowOpen] = useState(false);
   const [pendingSwap, setPendingSwap] = useState<PendingSwap | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [pendingBulkPatch, setPendingBulkPatch] = useState<PendingBulkPatch | null>(null);
@@ -150,7 +155,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
   const routeUpdateEvent = (event: SchedEvent, patch: Partial<SchedEvent>) => {
     if (isSharedEvent(event)) {
       if (!canEditShared(event)) { haptics.warning(); return; }
-      void mutateSharedEvent(event.shareId, event.id, "edit", patch).catch(() => haptics.error());
+      void proposeSharedEventEdit({ shareId: event.shareId, eventId: event.id, patch }).then(() => haptics.success()).catch(() => haptics.error());
       return;
     }
     updateEvent(event.id, patch);
@@ -164,23 +169,19 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
     deleteEvent(event.id);
   };
 
-  const excludeOccurrence = (ev: SchedEvent) => {
-    const base = rawEvents.find((x) => x.id === ev.id);
-    if (!base) return;
-    updateEvent(base.id, detachRecurringOccurrencePatch(base, ev.date));
-  };
-
   const updateOccurrenceOrSeries = (ev: SchedEvent, patch: Partial<SchedEvent>, scope: "this" | "all") => {
     if (isSharedEvent(ev)) {
       routeUpdateEvent(ev, patch);
       return;
     }
-    if (scope === "this" && isRecurring(ev)) {
-      addEvent(detachedRecurringOccurrenceDraft(ev, patch));
-      excludeOccurrence(ev);
-      return;
+    const series = rawEvents.find((event) => event.id === ev.id) || ev;
+    const plan = scopedEventMutationPlan(series, ev, patch, scope === "this" ? "this" : "series");
+    if (plan.kind === "detach") {
+      updateEvent(plan.eventId, plan.seriesPatch);
+      addEvent(plan.detached);
+    } else {
+      routeUpdateEvent(series, plan.patch);
     }
-    routeUpdateEvent(ev, patch);
   };
 
   const deleteOccurrenceOrSeries = (ev: SchedEvent, scope: "this" | "all") => {
@@ -188,11 +189,10 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
       routeDeleteEvent(ev);
       return;
     }
-    if (scope === "this" && isRecurring(ev)) {
-      excludeOccurrence(ev);
-      return;
-    }
-    routeDeleteEvent(ev);
+    const series = rawEvents.find((event) => event.id === ev.id) || ev;
+    const plan = scopedEventDeletePlan(series, ev, scope === "this" ? "this" : "series");
+    if (plan.kind === "exclude") updateEvent(plan.eventId, plan.seriesPatch);
+    else routeDeleteEvent(series);
   };
 
   const onCardClick = (e: SchedEvent) => {
@@ -235,22 +235,8 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
 
     const activePicked = pickedRef.current;
     const groupMode = activePicked.size >= 1 && activePicked.has(draggedId);
-    if (groupMode) {
-      // snapshot the group's current times, then move the group so the
-      // dragged block lands on the target slot; the target takes the
-      // dragged block's old slot.
-      const delta = toMin(target.start) - toMin(dragged.start);
-      const oldDragged = { start: dragged.start, end: dragged.end };
-      const snapshot = [...activePicked].map((id) => evById(id)).filter(Boolean) as SchedEvent[];
-      routeUpdateEvent(target, { start: oldDragged.start, end: oldDragged.end });
-      for (const ev of snapshot) {
-        routeUpdateEvent(ev, { start: shiftTime(ev.start, delta), end: shiftTime(ev.end, delta) });
-      }
-    } else {
-      // simple two-block swap of time slots
-      routeUpdateEvent(dragged, { start: target.start, end: target.end });
-      routeUpdateEvent(target, { start: dragged.start, end: dragged.end });
-    }
+    const group = groupMode ? [...activePicked].map((id) => evById(id)).filter(Boolean) as SchedEvent[] : [];
+    for (const [event, patch] of eventTimeSwapPatches(dragged, target, group)) routeUpdateEvent(event, patch);
     haptics.success();
   };
 
@@ -265,17 +251,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
     const target = evById(swap.targetId);
     if (!dragged || !target) return [] as [SchedEvent, { start: string; end: string }][];
     const group = selectedSwapSnapshot(swap);
-    if (group.length && group.some((e) => e.id === dragged.id)) {
-      const delta = toMin(target.start) - toMin(dragged.start);
-      return [
-        [target, { start: dragged.start, end: dragged.end }],
-        ...group.map((ev) => [ev, { start: shiftTime(ev.start, delta), end: shiftTime(ev.end, delta) }] as [SchedEvent, { start: string; end: string }]),
-      ];
-    }
-    return [
-      [dragged, { start: target.start, end: target.end }],
-      [target, { start: dragged.start, end: dragged.end }],
-    ] as [SchedEvent, { start: string; end: string }][];
+    return eventTimeSwapPatches(dragged, target, group);
   };
 
   const onDragEnd = (draggedId: string) => {
@@ -328,7 +304,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
           : dayjs(ev.date).add((ev.recurrence === "daily" ? 1 : ev.recurrence === "weekly" ? 7 : 14) * k, "day");
         const iso = d.format("YYYY-MM-DD");
         const dayEvs = expandEvents(rawEvents, d.startOf("day"), d.endOf("day"))
-          .filter((x) => x.date === iso && !movingIds.has(x.id) && !x.cancelled);
+          .filter((x) => x.date === iso && !movingIds.has(x.id) && !x.cancelled && !x.allDay && !x.reminder);
         for (const x of dayEvs) if (overlaps(nt.start, nt.end, x.start, x.end)) out.push({ title: x.title, date: iso });
       }
     };
@@ -427,6 +403,11 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
             <Tap haptic="light" onClick={() => move(-1)} className="glass w-9 h-9 rounded-full flex items-center justify-center"><ChevronLeft size={18} /></Tap>
             <Tap haptic="light" onClick={goToday} className="glass px-3 h-9 rounded-full flex items-center justify-center text-xs font-semibold">{t("cal.todayBtn")}</Tap>
             <Tap haptic="light" onClick={() => move(1)} className="glass w-9 h-9 rounded-full flex items-center justify-center"><ChevronRight size={18} /></Tap>
+            {sharingEnabled && (
+              <Tap haptic="selection" onClick={() => { haptics.selection(); setShareFlowOpen(true); }} ariaLabel={t("cal.share")} className="glass w-9 h-9 rounded-full flex items-center justify-center" style={{ color: "var(--accent-soft)" }}>
+                <Share2 size={17} />
+              </Tap>
+            )}
           </>}
           {/* Calendar ↔ Money toggle */}
           <Tap haptic="selection" data-tour="tour-calendar-money-view" onClick={() => { setMode(mode === "money" ? "calendar" : "money"); haptics.impact("light"); }}
@@ -520,7 +501,8 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
         onSave={(e) => { if (expenseEditing) updateExpense(expenseEditing.id, e); else addExpense(e); haptics.success(); }}
         onDelete={expenseEditing ? () => { deleteExpense(expenseEditing.id); haptics.warning(); } : undefined} />
       <GoalEditor open={goalOpen} onClose={() => { setGoalOpen(false); setGoalEditing(null); }} initial={goalEditing} />
-      <Paywall open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" source="calendar" />
+      <Paywall open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" source="calendar" context="moneyForecast" />
+      <ShareScheduleFlow open={shareFlowOpen} onClose={() => setShareFlowOpen(false)} />
       <BulkEventEditor open={bulkEditOpen} count={picked.size} onClose={() => setBulkEditOpen(false)} onApply={applyBulkEdit} />
 
       {/* Recurring move scope prompt */}
@@ -1131,12 +1113,10 @@ function CalendarEventCard({
   const applyDoneScope = (scope: "this" | "series") => {
     const nextDone = !event.done;
     const master = series || event;
-    const patch = scope === "this"
-      ? recurringOccurrenceDonePatch(master, event.date, nextDone)
-      : recurringSeriesDonePatch(nextDone);
+    const patch = recurringDonePatchForScope(master, event.date, nextDone, scope);
     if (shared) {
       if (!sharedEditable) { haptics.warning(); return; }
-      void mutateSharedEvent(event.shareId, event.id, "edit", patch).catch(() => haptics.error());
+      void proposeSharedEventEdit({ shareId: event.shareId, eventId: event.id, patch }).then(() => haptics.success()).catch(() => haptics.error());
     } else {
       updateEvent(event.id, patch);
     }
@@ -1240,7 +1220,7 @@ function CalendarEventCard({
               haptics.warning();
               setDoneScopePrompt(true);
             } else if (shared) {
-              void mutateSharedEvent(event.shareId, event.id, "edit", { done: !event.done }).catch(() => haptics.error());
+              void proposeSharedEventEdit({ shareId: event.shareId, eventId: event.id, patch: { done: !event.done } }).catch(() => haptics.error());
               haptics.selection();
             } else {
               updateEvent(event.id, { done: !event.done });

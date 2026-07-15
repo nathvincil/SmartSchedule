@@ -25,7 +25,10 @@ export default function CalendarSyncController() {
   // deviceDirty, dedupes). This signature ignores normal device-origin mirrors but keeps the
   // small native-link fields that prove there is pending calendar work. At worst, sync cleanup
   // causes one quiet no-op pass; it cannot loop on hidden device mirrors.
-  const userEventsSig = useStore((s) => calendarSyncWorkSignature(s.events));
+  const userEventsSig = useStore((s) => calendarSyncWorkSignature([
+    ...s.events,
+    ...Object.values(s.sharedEvents || {}),
+  ]));
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
   const foregroundDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sigSeen = useRef<string | null>(null);

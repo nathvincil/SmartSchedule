@@ -50,6 +50,7 @@ export const SHARE_BASE_FIELDS = [
   "id", "title", "category", "date", "start", "end", "allDay", "reminder",
   "reminderLeadMinutes", "color", "recurrence", "recurrenceEnd",
   "recurrenceStepDays", "exDates", "priority", "tags", "cancelled",
+  "sharedPlanId",
 ] as const;
 
 /** Toggle-gated fields (plan §1.1): shared only when the owner opts in. */
@@ -73,6 +74,7 @@ export const SHARE_PRIVATE_FIELDS = [
   "origin", "extId", "deviceSyncIds", "deviceDirty", "deviceLocalEditAt",
   "deviceLocalRevision", "deviceDeletePending", "deviceSyncBaseline",
   "deviceRemoteModifiedAt",
+  "sourceProposalId",
   "shareId", "shareOwnerUid", "shareOwnerName", "shareOwnerHandle",
   "shareSourceUid", "shareRev", "sharePermissions",
 ] as const;

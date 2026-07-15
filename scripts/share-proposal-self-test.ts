@@ -14,18 +14,41 @@ const {
   applySocialConnectInMemory,
   applySocialConnectionActionInMemory,
   createChatMemoryState,
+  createGroupMemoryState,
   createProposalMemoryState,
   createShareMemoryState,
   createSocialMemoryState,
+  proposalCreatedPushCopy,
+  proposalOutcomePushCopy,
+  proposalPingTarget,
   socialPairId,
   upsertSocialProfileInMemory,
 } = await import("../server.ts");
+
+assert.deepEqual(proposalPingTarget("group-123", "member"), { groupId: "group-123" }, "group proposals publish their card in the group thread");
+assert.deepEqual(proposalPingTarget("", "member"), { toUid: "member" }, "direct proposals keep their one-to-one thread");
+assert.deepEqual(proposalPingTarget("group-123", "member", { toUid: "override" }), { toUid: "override" }, "planner routing can explicitly override the proposal thread");
 
 const config: SharingConfig = {
   ok: true,
   sharing: { enabled: true, chat: true, groups: false, proposals: true, plannerChat: false, icsFeed: false },
   limits: { maxRecipientsPerShare: 5, maxEventsPerShare: 20, maxActiveSharesFree: 1 },
 };
+
+assert.deepEqual(
+  proposalCreatedPushCopy({ kind: "edit", eventTitle: "Study session" }),
+  { title: "Edit request", body: "Someone proposed changes to Study session." },
+  "edit proposals have edit-specific push copy instead of looking like reschedules",
+);
+assert.deepEqual(
+  proposalOutcomePushCopy({ kind: "edit", status: "accepted" }),
+  { title: "Shared calendar update", body: "Your edit request was accepted." },
+);
+assert.deepEqual(
+  proposalOutcomePushCopy({ kind: "reschedule", status: "void" }),
+  { title: "Request no longer available", body: "Your reschedule request could not be applied because the event changed." },
+);
+assert.equal(proposalOutcomePushCopy({ kind: "delete", status: "pending" }), null, "pending requests do not emit outcome notifications");
 
 function seed() {
   const social = createSocialMemoryState();
@@ -46,6 +69,58 @@ function seed() {
   return { social, shares, proposals, chat };
 }
 
+function seedWithEvent(event: SchedEvent) {
+  const seeded = seed();
+  seeded.shares.ownerEvents.set("owner", [event]);
+  applyShareReprojectInMemory(seeded.shares, { uid: "owner", tier: "plus" }, { shareId: "s1", events: [event] }, config, { skipDebounce: true, nowMs: 11 });
+  return seeded;
+}
+
+function seedGroupProposal() {
+  const social = createSocialMemoryState();
+  const shares = createShareMemoryState();
+  const proposals = createProposalMemoryState();
+  const chat = createChatMemoryState();
+  const groups = createGroupMemoryState();
+  const memberUids = ["master", "acceptor", "decliner"];
+  for (const uid of [...memberUids, "outsider"]) upsertSocialProfileInMemory(social, uid, { displayName: uid, handle: uid });
+  groups.groups.set("group-proposals", {
+    groupId: "group-proposals",
+    name: "Proposal Group",
+    ownerUid: "master",
+    memberUids,
+    memberMeta: Object.fromEntries(memberUids.map((uid) => [uid, { role: uid === "master" ? "owner" : "member", joinedAt: "2026-07-09T00:00:00.000Z" }])),
+    createdAt: "2026-07-09T00:00:00.000Z",
+    updatedAt: "2026-07-09T00:00:00.000Z",
+  } as any);
+  const event: SchedEvent = {
+    id: "group-event-master",
+    title: "Group shift",
+    category: "work",
+    date: "2026-07-10",
+    start: "09:00",
+    end: "17:00",
+    sharedPlanId: "plan_group_shared",
+    tasks: [{ id: "pack", text: "Pack laptop", done: false }],
+    tags: ["original"],
+    done: false,
+    cancelled: false,
+    payRate: 45,
+  };
+  const created = applyShareCreateInMemory(shares, social, { uid: "master", tier: "plus" }, {
+    audience: { groupId: "group-proposals", uids: ["acceptor", "decliner"] },
+    filter: { includeTasks: true, includeCompletion: true },
+    permissions: { edit: true, del: true },
+    autoSync: true,
+  }, config, { shareId: "group-share" });
+  assert.equal(created.status, 200);
+  shares.ownerEvents.set("master", [event]);
+  shares.ownerEvents.set("acceptor", [{ ...event, id: "group-event-acceptor", payRate: 30 }]);
+  shares.ownerEvents.set("decliner", [{ ...event, id: "group-event-decliner", payRate: 60 }]);
+  applyShareReprojectInMemory(shares, { uid: "master", tier: "plus" }, { shareId: "group-share", events: [event] }, config, { skipDebounce: true, nowMs: 20 });
+  return { social, shares, proposals, chat, groups, memberUids };
+}
+
 {
   const { social, shares, proposals, chat } = seed();
   const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, {
@@ -61,10 +136,118 @@ function seed() {
   assert.ok(cardMessage, "proposal creates a chat card");
   assert.equal((cardMessage!.card as any).proposed.date, "2026-07-11", "card carries the proposed time inline");
   assert.equal((cardMessage!.card as any).status, "pending", "card starts pending");
+  assert.equal((cardMessage!.card as any).base.date, "2026-07-10", "card carries the immutable before-time snapshot");
+  assert.equal((cardMessage!.card as any).previewEvent.title, "Work", "card carries a privacy-filtered event snapshot for every viewer's preview");
   const accepted = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "owner", tier: "plus" }, { pid: proposalId, action: "accept" }, config);
   assert.equal(accepted.status, 200, "owner can accept recipient proposal");
   assert.equal(shares.ownerEvents.get("owner")?.[0].date, "2026-07-11", "accept mutates owner canonical event");
   assert.equal(proposals.proposals.get(proposalId)?.status, "accepted");
+}
+
+// Event checklist sharing is opt-in. When enabled, a recipient with edit
+// access can request a check-off; it is applied only after owner approval.
+{
+  const taskEvent: SchedEvent = {
+    id: "e1", title: "Work", category: "work", date: "2026-07-10", start: "09:00", end: "17:00",
+    tasks: [{ id: "pack", text: "Pack laptop", done: false }],
+  };
+  const { social, shares, proposals, chat } = seedWithEvent(taskEvent);
+  const grant = shares.grants.get("s1");
+  assert.ok(grant);
+  shares.grants.set("s1", { ...grant, filter: { ...grant.filter, includeTasks: true }, permissions: { ...grant.permissions, edit: true } });
+  applyShareReprojectInMemory(shares, { uid: "owner", tier: "plus" }, { shareId: "s1", events: [taskEvent] }, config, { skipDebounce: true, nowMs: 12 });
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, {
+    kind: "edit", shareId: "s1", eventId: "e1", patch: { tasks: [{ id: "pack", text: "Pack laptop", done: true }] },
+  });
+  assert.equal(made.status, 200, "an editable recipient can propose a shared task check-off");
+  const taskCard = [...chat.messages.values()].find((m) => m.type === "proposal" && (m.card as any)?.proposalId === made.body.proposal.id);
+  assert.equal((taskCard?.card as any)?.previewEvent?.tasks?.[0]?.text, "Pack laptop", "proposal preview names the exact shared task");
+  assert.equal((taskCard?.card as any)?.previewEvent?.tasks?.[0]?.done, false, "proposal preview preserves the task's before-state");
+  assert.equal((taskCard?.card as any)?.patch?.tasks?.[0]?.done, true, "proposal preview preserves the proposed task after-state");
+  assert.equal(shares.ownerEvents.get("owner")?.[0].tasks?.[0].done, false, "the task stays unchanged until approval");
+  const accepted = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "owner", tier: "plus" }, { pid: made.body.proposal.id, action: "accept" }, config);
+  assert.equal(accepted.status, 200, "owner can accept the shared task update");
+  assert.equal(shares.ownerEvents.get("owner")?.[0].tasks?.[0].done, true, "accepted task proposal updates the owner checklist");
+}
+
+{
+  const taskEvent: SchedEvent = {
+    id: "e1", title: "Work", category: "work", date: "2026-07-10", start: "09:00", end: "17:00",
+    tasks: [{ id: "private", text: "Private task", done: false }],
+  };
+  const { social, shares, proposals, chat } = seedWithEvent(taskEvent);
+  const grant = shares.grants.get("s1");
+  assert.ok(grant);
+  shares.grants.set("s1", { ...grant, permissions: { ...grant.permissions, edit: true } });
+  const blocked = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, {
+    kind: "edit", shareId: "s1", eventId: "e1", patch: { tasks: [{ id: "private", text: "Private task", done: true }] },
+  });
+  assert.equal(blocked.status, 400, "private tasks cannot be changed through a shared event");
+  assert.equal(blocked.body.error, "empty_patch");
+  assert.equal(shares.ownerEvents.get("owner")?.[0].tasks?.[0].done, false, "private task remains private and unchanged");
+}
+
+{
+  const { social, shares, proposals, chat } = seed();
+  const grant = shares.grants.get("s1");
+  assert.ok(grant);
+  shares.grants.set("s1", { ...grant, permissions: { ...grant.permissions, edit: true } });
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, {
+    kind: "edit",
+    shareId: "s1",
+    eventId: "e1",
+    patch: { title: "Work + lab", start: "10:00", end: "18:00" },
+    note: "Could we rename this and start later?",
+  }, { now: "2026-07-09T12:30:00.000Z" });
+  assert.equal(made.status, 200, "recipient edit creates a proposal when edit permission is enabled");
+  assert.equal(shares.ownerEvents.get("owner")?.[0].title, "Work", "edit proposal does not silently mutate owner event before accept");
+  const proposalId = made.body.proposal.id;
+  const cardMessage = [...chat.messages.values()].find((m) => m.type === "proposal" && (m.card as any)?.proposalId === proposalId);
+  assert.ok(cardMessage, "edit proposal creates a chat card");
+  assert.equal((cardMessage!.card as any).kind, "edit", "card is explicitly an edit request");
+  assert.equal((cardMessage!.card as any).patch.title, "Work + lab", "card carries the sanitized edit patch");
+  assert.equal((cardMessage!.card as any).previewEvent.title, "Work", "edit preview carries the exact original name");
+  assert.equal((cardMessage!.card as any).base.start, "09:00", "edit preview carries the exact original time");
+  const accepted = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "owner", tier: "plus" }, { pid: proposalId, action: "accept" }, config);
+  assert.equal(accepted.status, 200, "owner can accept shared edit proposal");
+  assert.equal(shares.ownerEvents.get("owner")?.[0].title, "Work + lab", "accepted edit changes the canonical owner event");
+  assert.equal(shares.ownerEvents.get("owner")?.[0].start, "10:00", "accepted edit can also move time");
+  assert.equal(proposals.proposals.get(proposalId)?.status, "accepted");
+}
+
+{
+  const { social, shares, proposals, chat } = seed();
+  const grant = shares.grants.get("s1");
+  assert.ok(grant);
+  shares.grants.set("s1", { ...grant, permissions: { ...grant.permissions, edit: true } });
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, {
+    kind: "edit",
+    shareId: "s1",
+    eventId: "e1",
+    patch: { title: "Friend title" },
+  });
+  assert.equal(made.status, 200, "stale edit proposal starts pending");
+  shares.ownerEvents.set("owner", [{ id: "e1", title: "Owner newer title", category: "work", date: "2026-07-10", start: "09:00", end: "17:00" }]);
+  const stale = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "owner", tier: "plus" }, { pid: made.body.proposal.id, action: "accept" }, config);
+  assert.equal(stale.status, 409, "stale edit proposal voids instead of overwriting newer owner fields");
+  assert.equal(proposals.proposals.get(made.body.proposal.id)?.status, "void");
+  assert.equal(shares.ownerEvents.get("owner")?.[0].title, "Owner newer title", "newer owner edit survives stale proposal");
+}
+
+// Opaque event ids/titles must never leak into user-facing proposal text. If the
+// source projection carries an id-like title, the ping falls back to "an event".
+{
+  const { social, shares, proposals, chat } = seedWithEvent({ id: "e1", title: "umeafjblwy4n", category: "work", date: "2026-07-10", start: "09:00", end: "17:00" });
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, {
+    shareId: "s1",
+    eventId: "e1",
+    proposed: { date: "2026-07-11", start: "10:00", end: "18:00" },
+  });
+  assert.equal(made.status, 200);
+  const cardMessage = [...chat.messages.values()].find((m) => m.type === "proposal" && (m.card as any)?.proposalId === made.body.proposal.id);
+  assert.ok(cardMessage, "proposal creates a chat card");
+  assert.equal(cardMessage!.text, "Proposed a new time for an event");
+  assert.equal((cardMessage!.card as any).eventTitle, undefined);
 }
 
 {
@@ -78,6 +261,26 @@ function seed() {
   const stale = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "owner", tier: "plus" }, { pid: made.body.proposal.id, action: "accept" }, config);
   assert.equal(stale.status, 409, "stale proposal voids instead of overwriting newer owner edit");
   assert.equal(proposals.proposals.get(made.body.proposal.id)?.status, "void");
+}
+
+// Expiry is a terminal outcome, not a silent failure. Returning the terminal
+// proposal lets the route notify the requester exactly once without exposing
+// anything to a blocked/non-participant caller.
+{
+  const { social, shares, proposals, chat } = seed();
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, {
+    shareId: "s1",
+    eventId: "e1",
+    proposed: { date: "2026-07-11", start: "10:00", end: "18:00" },
+  }, { now: "2020-01-01T00:00:00.000Z" });
+  const expired = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "owner", tier: "plus" }, { pid: made.body.proposal.id, action: "accept" }, config);
+  assert.equal(expired.status, 410);
+  assert.equal(expired.body.error, "proposal_expired");
+  assert.equal(expired.body.proposal.status, "expired", "terminal proposal is returned for the gated expiry notification");
+  assert.deepEqual(proposalOutcomePushCopy(expired.body.proposal), {
+    title: "Request expired",
+    body: "Your reschedule request expired before it was answered.",
+  });
 }
 
 // A block between owner and recipient after a proposal is already pending must
@@ -117,6 +320,171 @@ function seed() {
   });
   assert.equal(ownerProposes.status, 403, "an owner cannot propose a reschedule to a recipient who has blocked them");
   assert.equal(ownerProposes.body.error, "share_forbidden");
+}
+
+// The immutable card snapshot must never turn the richer preview into a privacy
+// leak. Pay, private notes, and private tasks are absent unless the grant
+// explicitly projects the corresponding field.
+{
+  const { social, shares, proposals, chat } = seedWithEvent({
+    id: "e1", title: "Private shift", category: "work", date: "2026-07-10", start: "09:00", end: "17:00",
+    notes: "Personal note", tasks: [{ id: "secret", text: "Private task", done: false }],
+    payRate: 99, commission: 50, actualPayReceived: 500, workProfileId: "private-job",
+  });
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, {
+    shareId: "s1", eventId: "e1", proposed: { date: "2026-07-11", start: "10:00", end: "18:00" },
+  });
+  assert.equal(made.status, 200);
+  const card = [...chat.messages.values()].find((m) => m.type === "proposal" && (m.card as any)?.proposalId === made.body.proposal.id)?.card as any;
+  assert.ok(card?.previewEvent, "proposal includes a filtered preview snapshot");
+  for (const field of ["notes", "tasks", "payRate", "commission", "actualPayReceived", "workProfileId"]) {
+    assert.equal(field in card.previewEvent, false, `proposal preview does not expose private ${field}`);
+  }
+}
+
+// Group edits are one broadcast proposal with independent decisions. The
+// requester is the only finalizer, and only the frozen acceptor set changes.
+{
+  const { social, shares, proposals, chat, groups, memberUids } = seedGroupProposal();
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, {
+    kind: "edit",
+    groupId: "group-proposals",
+    shareId: "group-share",
+    eventId: "group-event-master",
+    patch: {
+      done: true,
+      cancelled: true,
+      tags: ["approved", "group"],
+      tasks: [{ id: "pack", text: "Pack laptop", done: true }],
+      payRate: 999,
+      actualPayReceived: 999,
+    },
+  }, { groupMemberUids: memberUids, now: "2026-07-09T12:00:00.000Z" });
+  assert.equal(made.status, 200);
+  const pid = made.body.proposal.id;
+  assert.equal(made.body.proposal.masterUid, "master");
+  assert.deepEqual(made.body.proposal.participantUids, memberUids);
+  assert.equal(made.body.proposal.responseByUid.master, "accepted", "the request itself records the master's consent");
+  assert.equal("payRate" in made.body.proposal.patch, false, "private money values never enter a broadcast proposal");
+  assert.equal("actualPayReceived" in made.body.proposal.patch, false);
+
+  const outsider = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "outsider", tier: "pro" }, { pid, action: "accept" }, config, { groupState: groups });
+  assert.equal(outsider.status, 403, "nonparticipants cannot answer a group proposal");
+  const malformed = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "acceptor", tier: "plus" }, { pid, action: "later" }, config, { groupState: groups });
+  assert.equal(malformed.status, 400, "an invalid group response is rejected rather than treated as a decline");
+  assert.equal(proposals.proposals.get(pid)?.responseByUid?.acceptor, "pending");
+  const accepted = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "acceptor", tier: "plus" }, { pid, action: "accept" }, config, { groupState: groups });
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.body.proposal.status, "pending", "a participant response never finalizes the group proposal");
+  const acceptedAgain = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "acceptor", tier: "plus" }, { pid, action: "accept" }, config, { groupState: groups });
+  assert.equal(acceptedAgain.body.idempotent, true, "repeated acceptance is idempotent");
+  assert.equal(applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "decliner", tier: "plus" }, { pid, action: "decline" }, config, { groupState: groups }).status, 200);
+  assert.equal(applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "acceptor", tier: "plus" }, { pid, action: "finalize" }, config, { groupState: groups }).status, 403, "only the requester can finalize");
+  assert.equal(shares.ownerEvents.get("master")?.[0].done, false, "nothing applies before master finalization");
+
+  const finalized = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, { pid, action: "finalize" }, config, { groupState: groups });
+  assert.equal(finalized.status, 200);
+  assert.deepEqual(finalized.body.proposal.acceptedParticipantUids, ["master", "acceptor"]);
+  for (const uid of ["master", "acceptor"]) {
+    const event = shares.ownerEvents.get(uid)?.[0];
+    assert.equal(event?.done, true, `${uid} receives the accepted status change`);
+    assert.equal(event?.cancelled, true, `${uid} receives the money-linked cancellation state`);
+    assert.deepEqual(event?.tags, ["approved", "group"]);
+    assert.equal(event?.tasks?.[0].done, true);
+  }
+  assert.equal(shares.ownerEvents.get("master")?.[0].payRate, 45, "master money stays private and unchanged");
+  assert.equal(shares.ownerEvents.get("acceptor")?.[0].payRate, 30, "participant money stays private and unchanged");
+  assert.equal(shares.ownerEvents.get("decliner")?.[0].done, false, "decliners are untouched");
+  assert.equal(shares.ownerEvents.get("decliner")?.[0].payRate, 60);
+  const finalizedAgain = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, { pid, action: "finalize" }, config, { groupState: groups });
+  assert.equal(finalizedAgain.body.idempotent, true, "repeated finalization does not reapply changes");
+}
+
+// Applicability is rechecked when a response arrives, so a former group member
+// cannot consent to a proposal that was broadcast before they left.
+{
+  const { social, shares, proposals, chat, groups, memberUids } = seedGroupProposal();
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, {
+    kind: "reschedule", groupId: "group-proposals", shareId: "group-share", eventId: "group-event-master",
+    proposed: { date: "2026-07-11", start: "10:00", end: "18:00" },
+  }, { groupMemberUids: memberUids });
+  const group = groups.groups.get("group-proposals")!;
+  groups.groups.set(group.groupId, { ...group, memberUids: group.memberUids.filter((uid) => uid !== "acceptor") });
+  const departed = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "acceptor", tier: "plus" }, { pid: made.body.proposal.id, action: "accept" }, config, { groupState: groups });
+  assert.equal(departed.status, 403, "former participants cannot answer a pending group proposal");
+}
+
+// Group create uses one shared identity across accepted calendars and cannot
+// duplicate under retries. Decliners receive no event.
+{
+  const { social, shares, proposals, chat, groups, memberUids } = seedGroupProposal();
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, {
+    kind: "create",
+    groupId: "group-proposals",
+    shareId: "group:group-proposals",
+    event: { title: "Group dinner", category: "social", date: "2026-07-12", start: "18:00", end: "20:00", tags: ["friends"] },
+  }, { groupMemberUids: memberUids });
+  assert.equal(made.status, 200);
+  const pid = made.body.proposal.id;
+  assert.equal(applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "acceptor", tier: "plus" }, { pid, action: "accept" }, config, { groupState: groups }).status, 200);
+  assert.equal(applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "acceptor", tier: "plus" }, { pid, action: "accept" }, config, { groupState: groups }).body.idempotent, true);
+  assert.equal(applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "decliner", tier: "plus" }, { pid, action: "decline" }, config, { groupState: groups }).status, 200);
+  const finalized = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, { pid, action: "finalize" }, config, { groupState: groups });
+  assert.equal(finalized.status, 200);
+  const masterCopy = shares.ownerEvents.get("master")?.filter((event) => event.sourceProposalId === pid) || [];
+  const acceptorCopy = shares.ownerEvents.get("acceptor")?.filter((event) => event.sourceProposalId === pid) || [];
+  const declinerCopy = shares.ownerEvents.get("decliner")?.filter((event) => event.sourceProposalId === pid) || [];
+  assert.equal(masterCopy.length, 1);
+  assert.equal(acceptorCopy.length, 1);
+  assert.equal(declinerCopy.length, 0);
+  assert.equal(masterCopy[0].sharedPlanId, acceptorCopy[0].sharedPlanId, "all accepted copies share one collaboration identity");
+  assert.equal(applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, { pid, action: "finalize" }, config, { groupState: groups }).body.idempotent, true);
+  assert.equal(shares.ownerEvents.get("acceptor")?.filter((event) => event.sourceProposalId === pid).length, 1, "finalize retry cannot duplicate a create");
+}
+
+// Reschedule and delete target participant copies by sharedPlanId even when
+// their local event ids differ from the source owner's id.
+for (const kind of ["reschedule", "delete"] as const) {
+  const { social, shares, proposals, chat, groups, memberUids } = seedGroupProposal();
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, {
+    kind,
+    groupId: "group-proposals",
+    shareId: "group-share",
+    eventId: "group-event-master",
+    ...(kind === "reschedule" ? { proposed: { date: "2026-07-11", start: "10:00", end: "18:00" } } : {}),
+  }, { groupMemberUids: memberUids });
+  assert.equal(made.status, 200);
+  const pid = made.body.proposal.id;
+  applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "acceptor", tier: "plus" }, { pid, action: "accept" }, config, { groupState: groups });
+  applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "decliner", tier: "plus" }, { pid, action: "decline" }, config, { groupState: groups });
+  const finalized = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, { pid, action: "finalize" }, config, { groupState: groups });
+  assert.equal(finalized.status, 200);
+  if (kind === "reschedule") {
+    assert.equal(shares.ownerEvents.get("master")?.[0].date, "2026-07-11");
+    assert.equal(shares.ownerEvents.get("acceptor")?.[0].date, "2026-07-11");
+    assert.equal(shares.ownerEvents.get("decliner")?.[0].date, "2026-07-10");
+  } else {
+    assert.equal(shares.ownerEvents.get("master")?.length, 0);
+    assert.equal(shares.ownerEvents.get("acceptor")?.length, 0);
+    assert.equal(shares.ownerEvents.get("decliner")?.length, 1);
+  }
+}
+
+// A stale accepted calendar aborts the whole staged finalization; no other
+// accepted participant is partially updated.
+{
+  const { social, shares, proposals, chat, groups, memberUids } = seedGroupProposal();
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, {
+    kind: "reschedule", groupId: "group-proposals", shareId: "group-share", eventId: "group-event-master",
+    proposed: { date: "2026-07-11", start: "10:00", end: "18:00" },
+  }, { groupMemberUids: memberUids });
+  const pid = made.body.proposal.id;
+  applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "acceptor", tier: "plus" }, { pid, action: "accept" }, config, { groupState: groups });
+  shares.ownerEvents.set("master", [{ ...shares.ownerEvents.get("master")![0], start: "08:30" }]);
+  const finalized = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, { pid, action: "finalize" }, config, { groupState: groups });
+  assert.equal(finalized.status, 409);
+  assert.equal(proposals.proposals.get(pid)?.status, "void");
+  assert.equal(shares.ownerEvents.get("acceptor")?.[0].date, "2026-07-10", "accepted peer stays unchanged after atomic abort");
 }
 
 console.log("share proposal self-test passed");

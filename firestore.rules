@@ -20,25 +20,54 @@ service cloud.firestore {
     function isShareGrantParticipant() {
       return signedIn()
         && (request.auth.uid == resource.data.ownerUid
-          || (resource.data.audience.uids is list && request.auth.uid in resource.data.audience.uids));
+          || resource.data.audience.uids.hasAny([request.auth.uid]));
     }
 
     function isShareMaterializedParticipant() {
       return signedIn()
         && (request.auth.uid == resource.data.ownerUid
-          || (resource.data.recipientUids is list && request.auth.uid in resource.data.recipientUids));
+          || resource.data.recipientUids.hasAny([request.auth.uid]));
     }
 
-    function isChatParticipant() {
-      return signedIn() && (resource.data.memberUids is list && request.auth.uid in resource.data.memberUids);
+    function isCurrentShareEventParticipant() {
+      return signedIn()
+        && (request.auth.uid == resource.data.ownerUid
+          || (resource.data.recipientUids.hasAny([request.auth.uid])
+            && resource.data.shareId is string
+            && exists(/databases/$(database)/documents/share_grants/$(resource.data.shareId))
+            && get(/databases/$(database)/documents/share_grants/$(resource.data.shareId)).data.status == 'active'
+            && get(/databases/$(database)/documents/share_grants/$(resource.data.shareId)).data.audience.uids.hasAny([request.auth.uid])
+            && (get(/databases/$(database)/documents/share_grants/$(resource.data.shareId)).data.audience.type != 'group'
+              || isCurrentGroupMember(get(/databases/$(database)/documents/share_grants/$(resource.data.shareId)).data.audience.groupId))));
+    }
+
+    function isCurrentGroupMember(groupId) {
+      return groupId is string
+        && exists(/databases/$(database)/documents/share_groups/$(groupId))
+        && get(/databases/$(database)/documents/share_groups/$(groupId)).data.disbanded != true
+        && get(/databases/$(database)/documents/share_groups/$(groupId)).data.memberUids.hasAny([request.auth.uid]);
+    }
+
+    function canReadChatThread(thread) {
+      return signedIn()
+        && thread.memberUids.hasAny([request.auth.uid])
+        && thread.closed != true
+        && (thread.kind != 'group' || isCurrentGroupMember(thread.groupId));
+    }
+
+    function isCurrentChatParticipant(chatId) {
+      return signedIn()
+        && chatId is string
+        && exists(/databases/$(database)/documents/chat_threads/$(chatId))
+        && canReadChatThread(get(/databases/$(database)/documents/chat_threads/$(chatId)).data);
     }
 
     function isProposalParticipant() {
-      return signedIn() && (resource.data.participantUids is list && request.auth.uid in resource.data.participantUids);
+      return signedIn() && resource.data.participantUids.hasAny([request.auth.uid]);
     }
 
     function isGroupMember() {
-      return signedIn() && (resource.data.memberUids is list && request.auth.uid in resource.data.memberUids);
+      return signedIn() && resource.data.memberUids.hasAny([request.auth.uid]);
     }
 
     // App data is namespaced under /apps/smartschedule/users/{uid}/...
@@ -85,7 +114,9 @@ service cloud.firestore {
     }
 
     match /share_events/{eventDocId} {
-      allow read: if isShareMaterializedParticipant();
+      // The grant is authoritative. A stale recipient array can never preserve
+      // access after leave/kick/revoke while projection cleanup catches up.
+      allow read: if isCurrentShareEventParticipant();
       allow write: if false;
     }
 
@@ -99,12 +130,16 @@ service cloud.firestore {
     }
 
     match /chat_threads/{chatId} {
-      allow read: if isChatParticipant();
+      // Group membership is the source of truth. A stale thread document can no
+      // longer keep a departed member's listener alive while server cleanup runs.
+      allow read: if canReadChatThread(resource.data);
       allow write: if false;
     }
 
     match /chat_messages/{messageId} {
-      allow read: if isChatParticipant();
+      // Current thread membership, not the historical message recipient list,
+      // closes old-message access immediately after leave/kick/disband.
+      allow read: if isCurrentChatParticipant(resource.data.chatId);
       allow write: if false;
     }
 

@@ -233,7 +233,7 @@ export default function CommuteCheck({ upcoming, activeIndex = 0 }: CommuteCheck
               <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{t("commute.upsell")}</div></div>
           </div>
         </Tap>
-        <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="commute" />
+        <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="commute" context="commute" />
       </>
     );
   }
@@ -351,7 +351,7 @@ export default function CommuteCheck({ upcoming, activeIndex = 0 }: CommuteCheck
         </DirectionsButton>
       )}
     </motion.div>
-    <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="pro" source="commute" />
+    <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="pro" source="commute" context="commute" />
     </>
   );
 }

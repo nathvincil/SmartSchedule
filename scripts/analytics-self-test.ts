@@ -59,6 +59,8 @@ const dashboard = buildAnalyticsDashboard([
     email: "essoussena@gmail.com",
     emailHash: "owner_hash",
     sessionId: "owner_session",
+    installHash: "owner_install",
+    subjectHash: "owner_subject",
     createdAt: iso(1),
   }),
   event({
@@ -435,6 +437,43 @@ assert.ok(sandboxDash.users.some((u) => u.email === "sb@example.com"), "the sand
 
 const allDash = buildAnalyticsDashboard(segEvents, 30, { segment: "all", envOf: classifier.ofEvent, envOfKey: classifier.ofKey });
 assert.ok(allDash.users.some((u) => u.environment === "sandbox") && allDash.users.some((u) => u.environment === "production"), "all segment keeps both");
+
+// An internal tester often starts anonymously before signing in. Once that
+// install hash is registered, the pre-login events must leave acquisition and
+// activation completely instead of looking like a real new app user.
+const testIdentityDashboard = buildAnalyticsDashboard([
+  event({ id: "test_prelogin", email: "", emailHash: "", authSource: "ip", subjectHash: "", installHash: "internal_install", hasInstallId: true, sessionId: "internal_anonymous", createdAt: iso(4) }),
+  event({ id: "real_user", email: "real@example.com", emailHash: "real", installHash: "real_install", sessionId: "real", createdAt: iso(4) }),
+], 30, { testIdentityKeys: new Set(["install:internal_install"]) });
+assert.equal(testIdentityDashboard.overview.users, 1, "registered internal test install excludes anonymous pre-login activity");
+assert.equal(testIdentityDashboard.users[0]?.email, "real@example.com", "only the real identity remains after test-install filtering");
+assert.ok(testIdentityDashboard.dataNotes.some((note) => note.includes("App Store Connect First-Time Downloads")), "dashboard identifies the authoritative download metric");
+
+// Feature-discovery nudges: computeFeatureNudges is the pure decision function behind
+// GET /api/me/feature-nudges — a user who's never opened an area should be nudged
+// toward it, and never toward one they've already found on their own.
+{
+  const { computeFeatureNudges, DISCOVERABLE_FEATURES } = await import("../server.ts");
+  const usedNone = computeFeatureNudges(new Set());
+  assert.deepEqual([...usedNone].sort(), [...DISCOVERABLE_FEATURES].sort(), "a brand-new user gets nudged toward every discoverable area");
+  const usedSome = computeFeatureNudges(new Set(["people", "money"]));
+  assert.deepEqual(usedSome.sort(), ["assistant", "courses", "import", "webapp"], "already-visited areas are never re-nudged");
+  assert.deepEqual(computeFeatureNudges(new Set(DISCOVERABLE_FEATURES)), [], "a user who's opened everything gets no nudges");
+}
+
+// Dashboard's featureAdoption breakdown — the "who hasn't found this yet" view the
+// portal surfaces to justify/target the nudges.
+{
+  const uidA = event({ subjectHash: "adopt_a", email: "", emailHash: "", screen: "people", feature: "people", createdAt: iso(5) });
+  const uidB = event({ subjectHash: "adopt_b", email: "", emailHash: "", screen: "money", feature: "money", createdAt: iso(5) });
+  const uidC = event({ subjectHash: "adopt_c", email: "", emailHash: "", screen: "home", feature: "home", createdAt: iso(5) });
+  const adoptionDash = buildAnalyticsDashboard([uidA, uidB, uidC], 30);
+  const byLabel = Object.fromEntries(adoptionDash.featureAdoption.features.map((f: any) => [f.label, f.count]));
+  assert.equal(byLabel.people, 1, "exactly one distinct user has ever opened People");
+  assert.equal(byLabel.money, 1, "exactly one distinct user has ever opened Money");
+  assert.equal(byLabel.assistant, 0, "nobody in this fixture has opened the Assistant");
+  assert.equal(adoptionDash.featureAdoption.totalUsers, 3, "denominator is all qualified users in range, not just adopters");
+}
 
 console.log("analytics self-test passed");
 process.exit(0);

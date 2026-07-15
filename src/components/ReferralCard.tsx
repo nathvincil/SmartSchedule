@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import { Gift, Copy, Check, Share2 } from "lucide-react";
 import { Tap } from "./ui";
 import { haptics } from "../lib/haptics";
+import { copyTextToClipboard } from "../lib/clipboard";
 import { myReferralCode, referralShareText, redeemReferral, syncReferralRewards, REFERRAL_REDEEMER_DAYS } from "../lib/referral";
 
 /** Settings card: share your referral code (free Pro for both), or redeem a friend's. */
-export default function ReferralCard() {
+export default function ReferralCard({ compact = false }: { compact?: boolean }) {
   const code = myReferralCode();
   const [copied, setCopied] = useState(false);
   const [entry, setEntry] = useState("");
@@ -21,7 +22,7 @@ export default function ReferralCard() {
   }, []);
 
   const copy = async () => {
-    try { await navigator.clipboard?.writeText(code); setCopied(true); haptics.success(); setTimeout(() => setCopied(false), 1800); } catch { /* ignore */ }
+    try { await copyTextToClipboard(code); setCopied(true); haptics.success(); setTimeout(() => setCopied(false), 1800); } catch { haptics.error(); }
   };
 
   const share = async () => {
@@ -43,8 +44,8 @@ export default function ReferralCard() {
   };
 
   return (
-    <div className="mb-6">
-      <div className="text-[12px] uppercase tracking-wide font-semibold mb-2.5 px-1" style={{ color: "var(--text-dim)" }}>Invite &amp; earn</div>
+    <div className={compact ? "" : "mb-6"}>
+      {!compact && <div className="text-[12px] uppercase tracking-wide font-semibold mb-2.5 px-1" style={{ color: "var(--text-dim)" }}>Invite &amp; earn</div>}
       <div className="glass rounded-3xl p-4">
         <div className="flex items-start gap-3">
           <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)" }}>

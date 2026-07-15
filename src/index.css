@@ -39,6 +39,12 @@
 [data-accent="forest"] { --accent: #22c55e; --accent-2: #a3e635; --accent-soft: #86efac; }
 [data-accent="rose"]   { --accent: #f43f5e; --accent-2: #a855f7; --accent-soft: #fda4af; }
 [data-accent="mono"]   { --accent: #9aa0b4; --accent-2: #d6d6df; --accent-soft: #c7c7d1; }
+[data-accent="lavender"] { --accent: #8b5cf6; --accent-2: #ec4899; --accent-soft: #c4b5fd; }
+[data-accent="mint"]     { --accent: #10b981; --accent-2: #67e8f9; --accent-soft: #6ee7b7; }
+[data-accent="amber"]    { --accent: #f59e0b; --accent-2: #ef4444; --accent-soft: #fbbf24; }
+[data-accent="midnight"] { --accent: #6366f1; --accent-2: #06b6d4; --accent-soft: #a5b4fc; }
+[data-accent="candy"]    { --accent: #fb7185; --accent-2: #f0abfc; --accent-soft: #f9a8d4; }
+[data-accent="lagoon"]   { --accent: #14b8a6; --accent-2: #3b82f6; --accent-soft: #5eead4; }
 
 /* ───────────────────────── Color modes (set via [data-theme]) */
 :root,
@@ -135,13 +141,42 @@ select {
 
 button:focus-visible,
 a:focus-visible,
-input:focus-visible,
-textarea:focus-visible,
-select:focus-visible,
 [role="button"]:focus-visible,
 [tabindex]:focus-visible {
   outline: 2px solid var(--accent-soft);
   outline-offset: 3px;
+}
+
+/* Text entry is visually contained by its composer. A hard accent outline on
+ * the textarea reads like an unfinished web form, especially above a mobile
+ * keyboard, so the surface gets the quiet focus treatment instead. */
+.planner-composer,
+.chat-composer {
+  border: 1px solid var(--card-border);
+  box-shadow: none;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.planner-composer:focus-within,
+.chat-composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--card-border));
+  background: color-mix(in srgb, var(--card) 92%, var(--accent) 8%);
+  box-shadow: none;
+}
+
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--accent) 42%, var(--card-border));
+  outline-offset: 1px;
+}
+
+.planner-composer textarea:focus-visible,
+.chat-composer textarea:focus-visible,
+.planner-composer textarea:focus,
+.chat-composer textarea:focus {
+  outline: none;
+  box-shadow: none;
 }
 
 svg {

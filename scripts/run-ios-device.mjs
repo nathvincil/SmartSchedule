@@ -31,10 +31,12 @@ function connectedDevices() {
     }
     if (line.startsWith("== ")) break;
     if (!inDevices) continue;
-    const match = line.match(/^(.+?) \(([^)]+)\) \(([0-9A-Fa-f-]{36})\)$/);
+    // Physical device UDIDs use Apple's shorter hardware format while
+    // simulators use 36-character UUIDs. Accept both forms from xctrace.
+    const match = line.match(/^(.+?) \(([^)]+)\) \(([0-9A-Fa-f-]{24,36})\)$/);
     if (!match) continue;
     const [, name, os, id] = match;
-    if (/simulator/i.test(name) || /Mac/i.test(name)) continue;
+    if (/simulator|watch|mac/i.test(name)) continue;
     if (!/\d+\.\d+/.test(os)) continue;
     devices.push({ name: name.trim(), os, id });
   }

@@ -14,7 +14,9 @@ src/lib/*
 !src/lib/plannerAppRepair.ts
 !src/lib/plannerDateGuard.ts
 !src/lib/plannerRequestBudget.ts
+!src/lib/plannerVision.ts
 !src/lib/recurrenceScope.ts
+!src/lib/sharedEventIdentity.ts
 !src/lib/shareProjection.ts
 !src/lib/types.ts
 public

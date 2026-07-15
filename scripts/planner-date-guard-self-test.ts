@@ -228,6 +228,37 @@ const conflict = repairCalendarChangesFromMessage([
 ], "add yoga Saturday July 5 at 8", TODAY);
 assert.equal(conflict.repaired, false);
 
+const notificationLeadMustNotCollapseTimedEdit = repairCalendarChangesFromMessage([
+  {
+    type: "edit" as const,
+    id: "event-1",
+    patch: {
+      start: "13:15",
+      end: "13:15",
+      allDay: false,
+      reminder: true,
+      reminderLeadMinutes: 30,
+    },
+  },
+], "move it from 1:15 PM to 2:45 PM and set its reminder to 30 minutes", TODAY);
+assert.equal(notificationLeadMustNotCollapseTimedEdit.repaired, true);
+assert.deepEqual(notificationLeadMustNotCollapseTimedEdit.changes[0].patch, {
+  start: "13:15",
+  end: "14:45",
+  allDay: false,
+  reminder: false,
+  reminderLeadMinutes: 30,
+});
+
+const explicitReminderItem = repairCalendarChangesFromMessage([
+  {
+    type: "add" as const,
+    event: { title: "Call mom", date: "2026-07-04", start: "13:00", end: "13:00", allDay: false, reminder: true },
+  },
+], "add a reminder to call mom from 1 PM to 2 PM", TODAY);
+assert.equal(explicitReminderItem.repaired, false, "an explicit reminder-item request keeps reminder semantics");
+assert.equal(explicitReminderItem.changes[0].event.reminder, true);
+
 const start = performance.now();
 for (let i = 0; i < 1000; i++) {
   resolvePlannerDateIntent("add yoga Saturday at 8am until 9am", TODAY);

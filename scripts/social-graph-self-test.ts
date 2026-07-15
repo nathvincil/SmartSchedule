@@ -9,7 +9,10 @@ const {
   applySocialContactOperationInMemory,
   createSocialMemoryState,
   listSocialConnectionsInMemory,
+  lookupSocialProfileInMemory,
+  previewSocialProfileInviteInMemory,
   resolveSocialProfileInMemory,
+  socialContactEmailHash,
   socialInboxPendingRequestsInMemory,
   socialPairId,
   upsertSocialProfileInMemory,
@@ -114,6 +117,45 @@ const cappedRegister = applySocialContactOperationInMemory(state, "alice", { reg
 assert.equal(cappedRegister.registered, 500, "register caps at 500 hashes");
 const cappedQuery = applySocialContactOperationInMemory(state, "bob", { queryHashes: manyHashes });
 assert.equal(cappedQuery.matches.length, 500, "query caps at 500 hashes");
+
+const daveEmail = "dave@example.com";
+const daveProfile = upsertSocialProfileInMemory(state, "user_dave", {
+  displayName: "Dave",
+  handle: "dave",
+}, { email: daveEmail });
+assert.equal(daveProfile.ok, true, "dave profile upserts");
+const emailHash = socialContactEmailHash(daveEmail);
+assert.equal(emailHash.length, 64, "email hash is sha256 hex");
+const eveLookupBeforeOptIn = lookupSocialProfileInMemory(state, "eve", daveEmail, "eve@example.com");
+assert.equal(eveLookupBeforeOptIn, null, "email lookup fails when target has not opted in");
+upsertSocialProfileInMemory(state, "user_dave", { discoverableByEmail: true }, { email: daveEmail });
+const eveFindsDave = lookupSocialProfileInMemory(state, "eve", daveEmail, "eve@example.com");
+assert.equal(eveFindsDave?.uid, "user_dave", "email lookup finds opted-in user");
+const daveSelfEmail = lookupSocialProfileInMemory(state, "user_dave", daveEmail, daveEmail);
+assert.equal(daveSelfEmail, null, "self email lookup is hidden");
+const eveFindsDaveHandle = lookupSocialProfileInMemory(state, "eve", "dave", "eve@example.com");
+assert.equal(eveFindsDaveHandle?.uid, "user_dave", "handle lookup still works");
+upsertSocialProfileInMemory(state, "user_dave", { discoverableByHandle: false });
+assert.equal(lookupSocialProfileInMemory(state, "eve", "dave", "eve@example.com"), null, "handle lookup respects discoverableByHandle=false");
+assert.equal(lookupSocialProfileInMemory(state, "eve", daveEmail, "eve@example.com")?.uid, "user_dave", "email lookup still works when handle discovery is off");
+upsertSocialProfileInMemory(state, "user_dave", { discoverableByEmail: false }, { email: daveEmail });
+assert.equal(lookupSocialProfileInMemory(state, "eve", daveEmail, "eve@example.com"), null, "email lookup fails after opt-out");
+const reserved = upsertSocialProfileInMemory(state, "frank", { displayName: "Frank", handle: "admin" });
+assert.equal(reserved.ok, false, "reserved handle is rejected");
+assert.equal(reserved.error, "invalid_handle", "reserved handle returns invalid_handle");
+applySocialConnectInMemory(state, "eve", "user_dave");
+applySocialConnectionActionInMemory(state, "user_dave", socialPairId("eve", "user_dave"), "block");
+upsertSocialProfileInMemory(state, "user_dave", { discoverableByEmail: true }, { email: daveEmail });
+assert.equal(lookupSocialProfileInMemory(state, "eve", daveEmail, "eve@example.com"), null, "blocked email lookup returns null without leaking block");
+upsertSocialProfileInMemory(state, "user_dave", { discoverableByHandle: true });
+assert.equal(lookupSocialProfileInMemory(state, "eve", "dave", "eve@example.com"), null, "blocked handle lookup returns null without leaking block");
+
+const previewHandle = previewSocialProfileInviteInMemory(state, "handle", "dave");
+assert.equal(previewHandle?.uid, "user_dave", "public handle preview resolves discoverable profile");
+const previewUid = previewSocialProfileInviteInMemory(state, "uid", "user_dave");
+assert.equal(previewUid?.uid, "user_dave", "public uid preview resolves profile");
+upsertSocialProfileInMemory(state, "user_dave", { discoverableByHandle: false });
+assert.equal(previewSocialProfileInviteInMemory(state, "handle", "dave"), null, "handle preview hides non-discoverable handle");
 
 console.log("social graph self-test passed");
 process.exit(0);

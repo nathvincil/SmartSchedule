@@ -2,7 +2,7 @@ import dayjs from "dayjs";
 import type { Category, CheckIn, Goals, Persona, SchedEvent } from "./types";
 import type { ImportJob } from "./importJob";
 import type { WeekMetrics } from "./diagnostics";
-import { expandEvents, fmtTime, fromMin, isTimedEvent, minutes, overlapMinutes, toMin } from "./date";
+import { expandEvents, fmtMins, fmtTime, fromMin, isTimedEvent, minutes, overlapMinutes, toMin } from "./date";
 import { compareEventTimes } from "./eventSanitize";
 import { isDuplicateLikeEvent } from "./eventIdentity";
 import { bufferTitleFor, isBufferEvent } from "./eventMeta";
@@ -144,7 +144,7 @@ export function buildFirstWeekLoop(args: {
       title: "Two events collide",
       // Lead with WHEN so the card says exactly which slot is in trouble; tapping the card
       // jumps to it, and the "Fix conflict" button still opens the resolver.
-      body: `${whenLabel} — ${conflict.first.title} overlaps ${conflict.second.title} by ${conflict.minutes} min.`,
+      body: `${whenLabel} — ${conflict.first.title} overlaps ${conflict.second.title} by ${fmtMins(conflict.minutes)}.`,
       cta: "Fix conflict",
       icon: "alert",
       accent: "#ff6b6b",

@@ -537,6 +537,43 @@ function parseTimeRange(message: unknown): { start: string; end: string; label: 
   return { start, end, label: `${formatClock(start)} to ${formatClock(end)}`, raw: match[0] };
 }
 
+function explicitlyRequestsReminderKind(message: unknown): boolean {
+  const text = cleanText(message);
+  return /\b(remind\s+me|add\s+(?:a\s+)?reminder|create\s+(?:a\s+)?reminder|make\s+(?:it|this|the\s+event)\s+(?:a\s+)?reminder|convert\s+(?:it|this|the\s+event)\s+(?:to|into)\s+(?:a\s+)?reminder|to\s*do|todo)\b/.test(text);
+}
+
+function explicitlyRequestsAllDay(message: unknown): boolean {
+  return /\b(all[ -]?day|entire\s+day|whole\s+day)\b/.test(cleanText(message));
+}
+
+function withTargetBag<T extends CalendarChange>(change: T, bag: Record<string, any>): T {
+  if (change?.op === "add") return { ...change, event: bag } as T;
+  if (change?.op === "edit") return { ...change, patch: bag } as T;
+  if (change?.type === "add") return { ...change, event: bag } as T;
+  if (change?.type === "edit") return { ...change, patch: bag } as T;
+  return change;
+}
+
+function repairExplicitTimedRange<T extends CalendarChange>(
+  changes: T[],
+  message: unknown,
+): { changes: T[]; repaired: boolean } {
+  const range = parseTimeRange(message);
+  if (!range || explicitlyRequestsReminderKind(message) || explicitlyRequestsAllDay(message)) {
+    return { changes, repaired: false };
+  }
+  let repaired = false;
+  const next = changes.map((change) => {
+    const bag = targetBag(change);
+    if (!bag) return change;
+    const desired = { ...bag, start: range.start, end: range.end, allDay: false, reminder: false };
+    if (bag.start === range.start && bag.end === range.end && bag.allDay === false && bag.reminder === false) return change;
+    repaired = true;
+    return withTargetBag(change, desired);
+  });
+  return { changes: next, repaired };
+}
+
 function formatClock(value: string): string {
   const [hRaw, m = "00"] = value.split(":");
   const hour = Number(hRaw);
@@ -785,6 +822,8 @@ export function repairCalendarChangesFromMessage<T extends CalendarChange>(
   todayIso?: string,
 ): PlannerCalendarRepairResult<T> {
   if (!Array.isArray(changes) || !changes.length) return { changes, repaired: false, intent: null };
+  const timedRange = repairExplicitTimedRange(changes, message);
+  changes = timedRange.changes;
   const workday = normalizeWorkdayAdds(changes, message, todayIso);
   changes = workday.changes;
   const today = normalizeIsoDate(todayIso) || todayFallback();
@@ -794,7 +833,7 @@ export function repairCalendarChangesFromMessage<T extends CalendarChange>(
   if (requestedRecurringWeekdays(message)?.length) {
     return {
       changes,
-      repaired: workday.repaired,
+      repaired: timedRange.repaired || workday.repaired,
       intent: null,
       workdayExpanded: workday.workdayExpanded,
       blockedUnsafeDelete: workday.blockedUnsafeDelete,
@@ -804,7 +843,7 @@ export function repairCalendarChangesFromMessage<T extends CalendarChange>(
   if (!intent) {
     return {
       changes,
-      repaired: workday.repaired,
+      repaired: timedRange.repaired || workday.repaired,
       intent: null,
       workdayExpanded: workday.workdayExpanded,
       blockedUnsafeDelete: workday.blockedUnsafeDelete,
@@ -820,7 +859,7 @@ export function repairCalendarChangesFromMessage<T extends CalendarChange>(
   });
   return {
     changes: next,
-    repaired: repaired || workday.repaired,
+    repaired: repaired || timedRange.repaired || workday.repaired,
     intent,
     workdayExpanded: workday.workdayExpanded,
     blockedUnsafeDelete: workday.blockedUnsafeDelete,

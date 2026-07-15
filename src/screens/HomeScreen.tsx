@@ -16,8 +16,9 @@ import type { Diagnosis, DiagnosisInsight, SchedEvent, Recommendation, Expense, 
 import { CATEGORY_META, categoryMeta } from "../lib/theme";
 import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, overlapMinutes, isTimedEvent } from "../lib/date";
 import { compareEventTimes } from "../lib/eventSanitize";
-import { isSharedEvent } from "../lib/shareSync";
+import { canEditShared, isSharedEvent } from "../lib/shareSync";
 import { shareOwnerAccent } from "../lib/shareScope";
+import { proposeSharedEventEdit } from "../lib/proposals";
 import { TIERS } from "../lib/tiers";
 import { MotionStack, PrimaryButton, Sheet, Stat, Tap, Spinner, spring } from "../components/ui";
 import TimeRing from "../components/TimeRing";
@@ -34,6 +35,7 @@ import GoalEditor from "../components/GoalEditor";
 import MoneyCalendar from "../components/MoneyCalendar";
 import TodayCustomizer from "../components/TodayCustomizer";
 import FeatureInfoPrompt from "../components/FeatureInfoPrompt";
+import FeatureDiscoveryNudge from "../components/FeatureDiscoveryNudge";
 import WeatherChip from "../components/WeatherChip";
 import { useT } from "../lib/useT";
 import { todayISO } from "../lib/date";
@@ -47,6 +49,7 @@ import { buildFirstWeekLoop, computeWeekHealth, streakInfo, type FirstWeekAction
 import { notifPermission } from "../lib/notify";
 import { buildWeeklyReviewDiagnosis, semanticScheduleSignature } from "../lib/weeklyReview";
 import { detachedRecurringOccurrenceDraft, detachRecurringOccurrencePatch } from "../lib/recurrenceScope";
+import type { PaywallContext } from "../lib/paywallContext";
 
 const ICON: Record<DiagnosisInsight["icon"], typeof AlertTriangle> = {
   alert: AlertTriangle, sleep: Moon, study: BookOpen, pay: DollarSign,
@@ -153,6 +156,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const limits = TIERS[tier].limits;
   const [editorOpen, setEditorOpen] = useState(false);
   const [paywall, setPaywall] = useState(false);
+  const [paywallContext, setPaywallContext] = useState<PaywallContext | undefined>(undefined);
   const [dayDetail, setDayDetail] = useState<string | null>(null);
   const [editingEvent, setEditingEvent] = useState<SchedEvent | null>(null);
   const [insertSeed, setInsertSeed] = useState<Partial<SchedEvent> | null>(null);
@@ -186,6 +190,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     if (!importJobs.some((j) => j.accepted)) return;
     const id = window.setTimeout(() => {
       dismissFeaturePrompt("aha-paywall"); // mark shown first, so a re-render can't double-fire
+      setPaywallContext(undefined);
       setPaywall(true);
       haptics.impact("light");
     }, 8000);
@@ -314,6 +319,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const tryAdd = useCallback((e: Omit<SchedEvent, "id">) => {
     if (limits.activeEvents >= 0 && events.length >= limits.activeEvents) {
       haptics.warning();
+      setPaywallContext(undefined);
       setPaywall(true);
       return false;
     }
@@ -500,7 +506,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       case "weekhealth":
         return <WeekHealthCard health={weekHealth} onOpen={() => setView("week")} />;
       case "pay":
-        return <PayTodayCard metrics={metrics} locked={!limits.payForecast} onUpgrade={() => { haptics.warning(); setPaywall(true); }} onOpen={() => setView("money")} />;
+        return <PayTodayCard metrics={metrics} locked={!limits.payForecast} onUpgrade={() => { haptics.warning(); setPaywallContext("moneyForecast"); setPaywall(true); }} onOpen={() => setView("money")} />;
       case "study":
         return <StudyTodayCard required={metrics.requiredStudy} target={goals.studyTarget} />;
       case "tips":
@@ -605,7 +611,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                 headline={headlineMoney}
                 years={investmentProfile.years}
                 locked={!limits.payForecast}
-                onUpgrade={() => { haptics.warning(); setPaywall(true); }}
+                onUpgrade={() => { haptics.warning(); setPaywallContext("moneyForecast"); setPaywall(true); }}
                 onEditShift={setEditingEvent}
               />
             ) : view === "today" ? (
@@ -623,6 +629,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                       onDismiss={() => dismissFeaturePrompt("smart-reminders-after-value")}
                     />
                   )}
+                  <FeatureDiscoveryNudge onNavigate={onNavigate} />
                   <AllDayReminderBar items={focusDayHeader} onOpen={setDetailEvent} />
                   {todayCards.map((id) => {
                     const card = renderTodayCard(id);
@@ -701,10 +708,20 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
         open={!!editingEvent}
         onClose={() => setEditingEvent(null)}
         initial={editingEvent}
-        onSave={(patch) => { if (editingEvent) updateEvent(editingEvent.id, patch); setEditingEvent(null); }}
-        onDelete={editingEvent ? () => { deleteEvent(editingEvent.id); setEditingEvent(null); } : undefined}
+        onSave={(patch) => {
+          if (editingEvent) {
+            if (isSharedEvent(editingEvent)) {
+              if (!canEditShared(editingEvent)) haptics.warning();
+              else void proposeSharedEventEdit({ shareId: editingEvent.shareId, eventId: editingEvent.id, patch }).then(() => haptics.success()).catch(() => haptics.error());
+            } else {
+              updateEvent(editingEvent.id, patch);
+            }
+          }
+          setEditingEvent(null);
+        }}
+        onDelete={editingEvent && !isSharedEvent(editingEvent) ? () => { deleteEvent(editingEvent.id); setEditingEvent(null); } : undefined}
       />
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="home" />
+      <Paywall open={paywall} onClose={() => { setPaywall(false); setPaywallContext(undefined); }} highlight="plus" source="home" context={paywallContext} />
     </div>
   );
 }
@@ -1439,6 +1456,7 @@ function CommentsSection() {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [paywall, setPaywall] = useState(false);
+  const [paywallContext, setPaywallContext] = useState<PaywallContext | undefined>(undefined);
 
   const post = () => { const v = text.trim(); if (!v) return; addComment(v, "you"); setText(""); haptics.success(); };
   const askAi = async () => {
@@ -1451,7 +1469,7 @@ function CommentsSection() {
       planLimits = TIERS[planTier].limits;
       planAiLimit = planLimits.aiAsksPerMonth;
     }
-    if (planAiLimit >= 0 && freshUsage().aiAsks >= planAiLimit) { haptics.warning(); setPaywall(true); return; }
+    if (planAiLimit >= 0 && freshUsage().aiAsks >= planAiLimit) { haptics.warning(); setPaywallContext(planTier === "free" ? "aiAsks" : "aiAsksPro"); setPaywall(true); return; }
     setBusy(true); haptics.impact("medium");
     try {
       const recent = comments.slice(0, 3).map((c) => `${c.author}: ${c.text}`).join("\n");
@@ -1483,6 +1501,7 @@ function CommentsSection() {
         const freshLimits = TIERS[freshTier].limits;
         if (freshLimits.aiAsksPerMonth < 0 || freshUsage().aiAsks < freshLimits.aiAsksPerMonth || freshTier === "pro") return;
         haptics.warning();
+        setPaywallContext(freshTier === "free" ? "aiAsks" : "aiAsksPro");
         setPaywall(true);
       } else {
         haptics.error();
@@ -1535,7 +1554,7 @@ function CommentsSection() {
           </AnimatePresence>
         </div>
       )}
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight={tier === "free" ? "plus" : "pro"} source="coach" />
+      <Paywall open={paywall} onClose={() => { setPaywall(false); setPaywallContext(undefined); }} highlight={tier === "free" ? "plus" : "pro"} source="coach" context={paywallContext} />
     </div>
   );
 }

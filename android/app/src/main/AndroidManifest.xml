@@ -32,6 +32,20 @@
                 <data android:scheme="fasti" />
             </intent-filter>
 
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="https" android:host="getfasti.com" android:pathPrefix="/p/" />
+                <data android:scheme="https" android:host="www.getfasti.com" android:pathPrefix="/p/" />
+                <data android:scheme="https" android:host="getfasti.com" android:pathPrefix="/g/" />
+                <data android:scheme="https" android:host="www.getfasti.com" android:pathPrefix="/g/" />
+                <data android:scheme="https" android:host="getfasti.com" android:pathPrefix="/s/" />
+                <data android:scheme="https" android:host="www.getfasti.com" android:pathPrefix="/s/" />
+            </intent-filter>
+
         </activity>
 
         <provider
@@ -57,6 +71,9 @@
     <!-- Two-way device-calendar sync -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+
+    <!-- Find friends: read local names, emails, and phone numbers; only private hashes are matched. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <!-- "Use my location" for maps & commute estimates -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />

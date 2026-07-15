@@ -12,6 +12,10 @@ const storage = new Map<string, string>();
 
 const { selectVisibleEvents, sharedEventStoreKey, useStore } = await import("../src/lib/store");
 const { __cloudSyncInternalsForTests } = await import("../src/lib/cloudSync");
+const { repairLeakedSharedEvents } = await import("../src/lib/shareSync");
+const { __proposalInternalsForTests, acceptedProposalAppliesToUid } = await import("../src/lib/proposals");
+const { plannerSelfActionsWithSharedPlanIdentity } = await import("../src/lib/plannerChat");
+const { countPushableEvents, calendarSyncWorkSignature } = await import("../src/lib/calendarSync");
 
 function ownEvent(overrides: Partial<SchedEvent> = {}): SchedEvent {
   return {
@@ -92,6 +96,90 @@ assert.equal("sharedEvents" in payload.state, false, "cloud payload excludes sha
 assert.equal("shareView" in payload.state, false, "cloud payload excludes shareView");
 assert.equal(__cloudSyncInternalsForTests.syncKeys.includes("sharedEvents" as never), false, "SYNC_KEYS excludes sharedEvents");
 assert.equal(__cloudSyncInternalsForTests.syncKeys.includes("shareView" as never), false, "SYNC_KEYS excludes shareView");
+
+// The same source event may be exposed by both a direct share and a group share.
+// Keep both grants internally (revocation/permissions remain independent), but render once.
+reset();
+const direct = sharedEvent({ shareId: "direct", sharePermissions: { edit: false, del: false } });
+const group = sharedEvent({ shareId: "group", sharePermissions: { edit: true, del: false } });
+useStore.getState().setSharedEvents([direct, group]);
+const oneSource = selectVisibleEvents(useStore.getState());
+assert.equal(oneSource.length, 1, "one owner event shared through multiple grants renders once");
+assert.equal((oneSource[0] as SharedSchedEvent).shareId, "group", "the most capable projection wins canonical display");
+assert.equal(Object.keys(useStore.getState().sharedEvents).length, 2, "grant-specific projections remain available for lifecycle handling");
+
+// Planner-created participant copies share one collaboration id. A user's own accepted
+// copy wins over projections from every other participant, including group fan-out.
+reset();
+const sharedPlanId = "plan_same_meeting";
+useStore.setState({ events: [ownEvent({ sharedPlanId, title: "Study group" })] });
+useStore.getState().setSharedEvents([
+  sharedEvent({ id: "peer-a", shareId: "share-a", shareOwnerUid: "peer-a", sharedPlanId, title: "Study group" }),
+  sharedEvent({ id: "peer-b", shareId: "share-b", shareOwnerUid: "peer-b", sharedPlanId, title: "Study group" }),
+]);
+assert.deepEqual(selectVisibleEvents(useStore.getState()).map((event) => event.id), ["own"], "participant projections do not duplicate the local shared-plan copy");
+
+// Legacy builds could persist a received projection in the owner's event array. Repair it
+// into the shared slice, keep it out of the owner's cloud payload, and preserve its managed
+// device-calendar projection.
+reset();
+const leaked = sharedEvent({ id: "leaked", shareId: "legacy-share" });
+useStore.setState({ events: [leaked] });
+assert.equal(countPushableEvents(useStore.getState().events), 1, "an accepted shared projection is eligible for managed device projection");
+assert.notEqual(calendarSyncWorkSignature(useStore.getState().events), "", "an accepted projection schedules device sync work");
+assert.equal(repairLeakedSharedEvents(), 1, "legacy leaked projection is detected");
+assert.equal(useStore.getState().events.length, 0, "legacy projection leaves the owner's canonical event list");
+assert.equal(useStore.getState().sharedEvents[sharedEventStoreKey("legacy-share", "leaked")]?.shareOwnerUid, "owner", "legacy projection is restored as shared data");
+const repairedPayload = JSON.parse(__cloudSyncInternalsForTests.currentSyncPayload());
+assert.deepEqual(repairedPayload.state.events, [], "repaired projection never uploads as an owned cloud event");
+
+reset();
+const linkedLeak = sharedEvent({ id: "linked-leak", shareId: "legacy-linked", extId: "v2:native-shared:2026-07-10T09:00" });
+useStore.setState({ events: [linkedLeak] });
+assert.equal(repairLeakedSharedEvents(), 1, "linked legacy projection is detected");
+assert.equal(useStore.getState().events.length, 0, "linked legacy projection no longer masquerades as an owned event");
+assert.equal(useStore.getState().sharedEvents[sharedEventStoreKey("legacy-linked", "linked-leak")]?.extId, linkedLeak.extId, "repair adopts the existing native link instead of deleting and recreating it");
+assert.equal(selectVisibleEvents(useStore.getState()).length, 1, "only the repaired shared projection remains visible");
+assert.equal(repairLeakedSharedEvents(), 0, "repeated repair does not keep revising the same cleanup tombstone");
+
+// Share refreshes are authoritative for content but native ids are local to each device.
+// Keep the link through edits, and queue a deterministic native deletion when access ends.
+const linkedKey = sharedEventStoreKey("legacy-linked", "linked-leak");
+useStore.getState().setSharedEvents([{ ...linkedLeak, title: "Approved rename" }]);
+assert.equal(useStore.getState().sharedEvents[linkedKey]?.extId, linkedLeak.extId, "approved remote edits preserve the device-local id");
+assert.equal(useStore.getState().sharedEvents[linkedKey]?.deviceDirty, true, "approved remote edits schedule an in-place native update");
+useStore.getState().removeSharedEvents([linkedKey]);
+const sharedCleanup = useStore.getState().events.find((event) => event.deviceDeletePending);
+assert.equal(useStore.getState().sharedEvents[linkedKey], undefined, "revoked share leaves the visible shared slice immediately");
+assert.equal(sharedCleanup?.extId, linkedLeak.extId, "revocation cleanup retains the native id to delete");
+assert.equal(sharedCleanup?.cancelled, true, "revocation cleanup cannot render as a live owned event");
+
+// Accepted create proposals are keyed by proposal/shared-plan identity, not mutable content.
+// Replaying the Firestore snapshot after the user edits the event must not add it again.
+reset();
+const proposalData = {
+  id: "proposal-create-1",
+  kind: "create",
+  plannerMessageId: "planner-message-1",
+  current: { date: "2026-07-15", start: "14:00", end: "15:00" },
+  newEvent: { title: "Project review", category: "work" },
+};
+__proposalInternalsForTests.applyAcceptedProposalLocally(proposalData);
+assert.equal(useStore.getState().events.length, 1, "accepted create adds one event");
+const created = useStore.getState().events[0];
+const senderAction = plannerSelfActionsWithSharedPlanIdentity([{
+  kind: "create",
+  event: { ...proposalData.newEvent, ...proposalData.current, category: "work" },
+}], proposalData.plannerMessageId)[0];
+assert.equal(created.sharedPlanId, senderAction.event?.sharedPlanId, "sender and recipient copies receive the same shared-plan identity");
+useStore.getState().updateEvent(created.id, { title: "Project review updated" });
+__proposalInternalsForTests.applyAcceptedProposalLocally(proposalData);
+assert.equal(useStore.getState().events.length, 1, "accepted proposal snapshot replay stays idempotent after a local edit");
+assert.equal(useStore.getState().events[0].title, "Project review updated", "snapshot replay does not overwrite the newer local edit");
+
+assert.equal(acceptedProposalAppliesToUid({ status: "accepted", masterUid: "master", acceptedParticipantUids: ["master", "acceptor"] }, "acceptor"), true, "finalized group proposal applies to an acceptor");
+assert.equal(acceptedProposalAppliesToUid({ status: "accepted", masterUid: "master", acceptedParticipantUids: ["master", "acceptor"] }, "decliner"), false, "finalized group proposal never applies to a decliner");
+assert.equal(acceptedProposalAppliesToUid({ status: "pending", masterUid: "master", acceptedParticipantUids: ["master", "acceptor"] }, "acceptor"), false, "participant acceptance alone does not apply before finalization");
 
 console.log("share store self-test passed");
 process.exit(0);

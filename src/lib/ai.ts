@@ -58,7 +58,8 @@ const FORBIDDEN_CALENDAR_FIELDS = new Set([
   "deviceDeletePending", "deviceSyncBaseline", "origin", "importJobId", "importLabel",
   "importCategory", "seriesKey", "confidence", "shareId", "shareOwnerUid",
   "shareOwnerName", "shareOwnerHandle", "shareSourceUid", "shareSourceEventId",
-  "shareRev", "sharePermissions",
+  "shareRev", "sharePermissions", "courseId", "courseItemId", "sourceId",
+  "courseComponent", "courseSection",
 ]);
 // Fields already validated/coerced explicitly in toEventChange + applyRichEventFields.
 // These keep their exact existing handling — the pass-through never touches them.
@@ -224,6 +225,38 @@ function mapChanges(raw: any[], opts: { message?: string; today?: string } = {})
   return repairCalendarChangesFromMessage(changes, opts.message, opts.today).changes;
 }
 
+function normalizedPlannerTaskText(value: unknown): string {
+  return String(value || "").trim().toLocaleLowerCase().replace(/\s+/g, " ");
+}
+
+/** Keep checklist identity stable when a model returns the full task list with
+ * regenerated ids. Stable ids make completion, reopening, undo, and previews
+ * describe the user's actual change instead of a remove-and-recreate illusion. */
+export function preservePlannerTaskIds(
+  changes: EventChange[],
+  events: Array<Partial<SchedEvent>>,
+): EventChange[] {
+  const eventsById = new Map(events.map((event) => [event.id, event]));
+  return changes.map((change) => {
+    if (change.type !== "edit" || !Array.isArray(change.patch.tasks)) return change;
+    const existing = eventsById.get(change.id);
+    const oldTasks = Array.isArray(existing?.tasks) ? existing.tasks : [];
+    if (!oldTasks.length) return change;
+    const used = new Set<number>();
+    const tasks = change.patch.tasks.map((task) => {
+      let match = oldTasks.findIndex((old, index) => !used.has(index) && !!task.id && old.id === task.id);
+      if (match < 0) {
+        const text = normalizedPlannerTaskText(task.text);
+        match = oldTasks.findIndex((old, index) => !used.has(index) && normalizedPlannerTaskText(old.text) === text);
+      }
+      if (match < 0) return task;
+      used.add(match);
+      return { ...task, id: oldTasks[match].id };
+    });
+    return { ...change, patch: { ...change.patch, tasks } };
+  });
+}
+
 // Hard client-side denylist — the planner may NEVER touch these, regardless of
 // server output (defense-in-depth; the server is also authoritative).
 const FORBIDDEN_APP_DOMAINS = new Set(["billing", "fastiSubscription", "tier", "account", "legal", "terms", "privacy", "deleteAccount", "resetData"]);
@@ -278,7 +311,7 @@ export function plannerEventSummary(e: SchedEvent) {
     done: !!e.done,
     doneDates: e.doneDates || [],
     undoneDates: e.undoneDates || [],
-    tasks: (e.tasks || []).map((task) => ({ text: task.text, done: !!task.done })).slice(0, 8),
+    tasks: (e.tasks || []).map((task) => ({ id: task.id, text: task.text, done: !!task.done })).slice(0, 20),
     location: e.location || "",
     notes: e.notes || "",
     importLabel: e.importLabel || "",
@@ -776,17 +809,79 @@ export async function askAssistant(
   lang = "en",
   allowEdits = false,
   allowAppChanges = false
-): Promise<{ reply: string; changes: EventChange[]; appChanges: PlannerAppChange[]; plannerReply?: PlannerReply; fallback?: boolean }> {
+): Promise<AssistantMappedResponse> {
   const data = await postJSON<{ reply: string; changes?: any[]; appChanges?: any[]; plannerReply?: unknown; fallback?: boolean }>("/api/assistant", { message, context, history, lang, allowEdits, allowAppChanges });
+  return mapAssistantResponse(data, message, context, allowAppChanges);
+}
+
+type AssistantApiResponse = {
+  reply: string;
+  changes?: any[];
+  appChanges?: any[];
+  plannerReply?: unknown;
+  fallback?: boolean;
+  visionSession?: string;
+};
+
+type AssistantMappedResponse = {
+  reply: string;
+  changes: EventChange[];
+  appChanges: PlannerAppChange[];
+  plannerReply?: PlannerReply;
+  fallback?: boolean;
+  visionSession?: string;
+};
+
+function mapAssistantResponse(data: AssistantApiResponse, message: string, context: unknown, allowAppChanges: boolean): AssistantMappedResponse {
   const mappedAppChanges = mapAppChanges(data.appChanges || []);
   const contextToday = typeof (context as { today?: unknown } | null)?.today === "string" ? String((context as { today: string }).today) : undefined;
+  const contextEvents = Array.isArray((context as { events?: unknown } | null)?.events)
+    ? (context as { events: Array<Partial<SchedEvent>> }).events
+    : [];
+  const mappedChanges = preservePlannerTaskIds(mapChanges(data.changes || [], { message, today: contextToday }), contextEvents);
   return {
     reply: data.reply,
-    changes: mapChanges(data.changes || [], { message, today: contextToday }),
+    changes: mappedChanges,
     appChanges: allowAppChanges ? mergePlannerAppChangesFromText(message, mappedAppChanges, contextToday) : mappedAppChanges,
     plannerReply: sanitizePlannerReply(data.plannerReply),
     fallback: data.fallback === true,
+    ...(typeof data.visionSession === "string" && data.visionSession ? { visionSession: data.visionSession } : {}),
   };
+}
+
+/**
+ * A multimodal planner turn. The selected files are sent only with this request;
+ * the caller keeps the same prepared File objects for a short-lived visual context
+ * when the user asks a follow-up such as "add the Tuesday class too".
+ */
+export async function askAssistantWithFiles(args: {
+  message: string;
+  context: unknown;
+  history: { role: string; text: string }[];
+  files: File[];
+  lang?: string;
+  allowEdits?: boolean;
+  allowAppChanges?: boolean;
+  visionSession?: string;
+}): Promise<AssistantMappedResponse> {
+  const form = new FormData();
+  for (const file of args.files) form.append("files", file, file.name || "attachment");
+  form.append("message", args.message);
+  form.append("context", JSON.stringify(args.context ?? {}));
+  form.append("history", JSON.stringify(args.history ?? []));
+  form.append("lang", args.lang || "en");
+  form.append("allowEdits", args.allowEdits ? "true" : "false");
+  form.append("allowAppChanges", args.allowAppChanges ? "true" : "false");
+  if (args.visionSession) form.append("visionSession", args.visionSession);
+
+  const res = await fetchWithTimeout(`${API_BASE}/api/assistant/vision`, {
+    method: "POST",
+    headers: await apiHeadersAsync(),
+    body: form,
+  }, 95_000);
+  if (!res.ok) throw await responseError(res, "visual planner");
+  const data = await res.json() as AssistantApiResponse;
+  return mapAssistantResponse(data, args.message, args.context, !!args.allowAppChanges);
 }
 
 export async function generateGamePlan(args: {

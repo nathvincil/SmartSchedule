@@ -1,9 +1,11 @@
-import { collection, onSnapshot, query, where, type DocumentData, type QueryDocumentSnapshot, type Unsubscribe } from "firebase/firestore";
+import { collection, doc, onSnapshot, query, where, type DocumentData, type QueryDocumentSnapshot, type Unsubscribe } from "firebase/firestore";
 import type { User } from "firebase/auth";
 import { API_BASE, fetchWithTimeout } from "./apiBase";
 import { apiHeadersAsync } from "./ai";
-import { auth, db } from "./firebase";
-import { sharedEventStoreKey, useStore } from "./store";
+import { friendlyApiError } from "./apiErrors";
+import { auth, authenticatedFirestoreSubscription, db } from "./firebase";
+import { mergeSharedEventDeviceState, sharedEventStoreKey, useStore } from "./store";
+import { isReceivedSharedProjection } from "./sharedEventIdentity";
 import type { SchedEvent, ShareGrantSummary, SharedSchedEvent, SocialProfile } from "./types";
 
 export type SharedEventMutationOp = "edit" | "delete";
@@ -19,11 +21,28 @@ type ShareEventDocInput =
   | ({ id?: string; data?: () => DocumentData } & Record<string, unknown>)
   | Record<string, unknown>;
 
+let onShareOfferChanged: (() => void) | null = null;
+/** Lets another module (peopleHub.ts) react to offer changes without shareSync.ts
+ *  importing it back — avoids a module cycle since peopleHub.ts already imports shareSync.ts. */
+export function setShareOfferChangeListener(listener: (() => void) | null): void {
+  onShareOfferChanged = listener;
+}
+
 let mineCache: { uid: string; at: number; owned: ShareGrantSummary[]; received: ShareGrantSummary[] } | null = null;
+let mineRequest: { uid: string; promise: Promise<ShareMineResponse> } | null = null;
+let eventsRequest: { uid: string; promise: Promise<number> } | null = null;
 const grantCache = new Map<string, ShareGrantSummary>();
 const ownerProfileCache = new Map<string, SocialProfile>();
 let reprojectTimer: ReturnType<typeof setTimeout> | null = null;
 type SharedMutationSnapshot = { key: string; previous?: SharedSchedEvent };
+
+function sharedCapabilitiesFromGrant(grant: ShareGrantSummary | undefined): SharedSchedEvent["shareCapabilities"] | undefined {
+  if (!grant) return undefined;
+  const filter = grant.filter && typeof grant.filter === "object"
+    ? grant.filter as { includeTasks?: unknown }
+    : {};
+  return { tasks: filter.includeTasks === true };
+}
 
 function docData(doc: ShareEventDocInput): Record<string, unknown> {
   if (doc && typeof doc === "object" && typeof (doc as { data?: unknown }).data === "function") {
@@ -40,16 +59,46 @@ function rememberMine(uid: string, data: ShareMineResponse): ShareMineResponse {
     grantCache.set(grant.shareId, grant);
     if (grant.ownerProfile) ownerProfileCache.set(grant.ownerUid, grant.ownerProfile);
   }
+  syncSharedEventPermissionsFromGrantCache();
   return data;
+}
+
+/** A permission-only grant edit (e.g. toggling edit/delete access) doesn't rewrite the
+ *  underlying share_events docs, so already-materialized SharedSchedEvents in the store
+ *  keep stale sharePermissions until this runs. Called whenever grantCache refreshes. */
+function syncSharedEventPermissionsFromGrantCache(): void {
+  const current = useStore.getState().sharedEvents;
+  const patched: SharedSchedEvent[] = [];
+  for (const event of Object.values(current)) {
+    const grant = grantCache.get(event.shareId);
+    if (!grant?.permissions) continue;
+    const shareCapabilities = sharedCapabilitiesFromGrant(grant);
+    if (
+      JSON.stringify(grant.permissions) !== JSON.stringify(event.sharePermissions)
+      || JSON.stringify(shareCapabilities) !== JSON.stringify(event.shareCapabilities)
+    ) {
+      patched.push({ ...event, sharePermissions: grant.permissions, ...(shareCapabilities ? { shareCapabilities } : {}) });
+    }
+  }
+  if (patched.length) useStore.getState().setSharedEvents(patched);
 }
 
 export async function fetchShareMine(user: User | null = auth?.currentUser || null): Promise<ShareMineResponse> {
   if (!user) throw new Error("Sign in before loading shares");
-  const res = await fetchWithTimeout(`${API_BASE}/api/share/mine`, {
-    headers: await apiHeadersAsync(),
-  }, 20_000);
-  if (!res.ok) throw new Error(`share mine ${res.status}`);
-  return rememberMine(user.uid, await res.json() as ShareMineResponse);
+  if (mineRequest?.uid === user.uid) return mineRequest.promise;
+  const request = (async () => {
+    const res = await fetchWithTimeout(`${API_BASE}/api/share/mine`, {
+      headers: await apiHeadersAsync(),
+    }, 20_000);
+    if (!res.ok) throw new Error(`share mine ${res.status}`);
+    return rememberMine(user.uid, await res.json() as ShareMineResponse);
+  })();
+  mineRequest = { uid: user.uid, promise: request };
+  try {
+    return await request;
+  } finally {
+    if (mineRequest?.promise === request) mineRequest = null;
+  }
 }
 
 async function ensureShareMine(user: User): Promise<ShareMineResponse> {
@@ -69,26 +118,119 @@ function ownerName(shareId: string, ownerUid: string, raw: Record<string, unknow
   };
 }
 
+function sharedEventFromDoc(doc: ShareEventDocInput): SharedSchedEvent | null {
+  const raw = docData(doc);
+  const eventRaw = raw.event && typeof raw.event === "object" ? raw.event as Partial<SchedEvent> : null;
+  const eventBag = (eventRaw || {}) as Partial<SchedEvent> & Record<string, unknown>;
+  const shareId = typeof raw.shareId === "string" ? raw.shareId : typeof eventBag.shareId === "string" ? eventBag.shareId : "";
+  const ownerUid = typeof raw.ownerUid === "string" ? raw.ownerUid : typeof eventBag.shareOwnerUid === "string" ? eventBag.shareOwnerUid : "";
+  if (!eventRaw?.id || !shareId || !ownerUid) return null;
+  const owner = ownerName(shareId, ownerUid, raw);
+  const grant = grantCache.get(shareId);
+  const reminder = eventRaw.reminder === true;
+  const allDay = eventRaw.allDay === true && !reminder;
+  const start = typeof eventRaw.start === "string" && eventRaw.start ? eventRaw.start : (allDay || reminder ? "00:00" : "09:00");
+  const end = typeof eventRaw.end === "string" && eventRaw.end ? eventRaw.end : (allDay ? "23:59" : reminder ? start : "10:00");
+  return {
+    ...(eventRaw as SchedEvent),
+    date: String(eventRaw.date || ""),
+    start,
+    end,
+    allDay,
+    reminder,
+    shareId,
+    shareOwnerUid: ownerUid,
+    shareOwnerName: owner.name,
+    ...(owner.handle ? { shareOwnerHandle: owner.handle } : {}),
+    ...(typeof raw.rev === "number" ? { shareRev: raw.rev } : {}),
+    ...(grant?.permissions ? { sharePermissions: grant.permissions } : {}),
+    ...(sharedCapabilitiesFromGrant(grant) ? { shareCapabilities: sharedCapabilitiesFromGrant(grant) } : {}),
+  };
+}
+
+function normalizeSharedEventPayload(raw: unknown): SharedSchedEvent | null {
+  if (!raw || typeof raw !== "object") return null;
+  const bag = raw as Partial<SharedSchedEvent> & Record<string, unknown>;
+  if (!bag.id || !bag.shareId || !bag.shareOwnerUid) return null;
+  const reminder = bag.reminder === true;
+  const allDay = bag.allDay === true && !reminder;
+  const start = typeof bag.start === "string" && bag.start ? bag.start : (allDay || reminder ? "00:00" : "09:00");
+  const end = typeof bag.end === "string" && bag.end ? bag.end : (allDay ? "23:59" : reminder ? start : "10:00");
+  const shareOwnerName = typeof bag.shareOwnerName === "string" && bag.shareOwnerName.trim()
+    ? bag.shareOwnerName.trim()
+    : "Shared calendar";
+  return {
+    ...(bag as SchedEvent),
+    id: String(bag.id),
+    title: String(bag.title || "Event"),
+    date: String(bag.date || ""),
+    start,
+    end,
+    allDay,
+    reminder,
+    shareId: String(bag.shareId),
+    shareOwnerUid: String(bag.shareOwnerUid),
+    shareOwnerName,
+    ...(typeof bag.shareOwnerHandle === "string" && bag.shareOwnerHandle ? { shareOwnerHandle: bag.shareOwnerHandle } : {}),
+    ...(typeof bag.shareRev === "number" ? { shareRev: bag.shareRev } : {}),
+    ...(bag.sharePermissions ? { sharePermissions: bag.sharePermissions } : {}),
+    ...(bag.shareCapabilities ? { shareCapabilities: bag.shareCapabilities } : {}),
+  };
+}
+
+/** Repairs data written by older builds that flattened received projections into
+ * the owner's event array. Shared projections stay separate, but any existing native
+ * linkage is adopted so upgrading cannot duplicate the device-calendar entry. */
+export function repairLeakedSharedEvents(): number {
+  const state = useStore.getState();
+  const leaked = state.events.filter((event): event is SharedSchedEvent =>
+    isReceivedSharedProjection(event) && !event.deviceDeletePending);
+  if (!leaked.length) return 0;
+  const leakedSet = new Set(leaked);
+  const sharedEvents = { ...state.sharedEvents };
+  for (const event of leaked) {
+    const normalized = normalizeSharedEventPayload({
+      ...event,
+      shareOwnerName: event.shareOwnerName || "Shared calendar",
+    });
+    if (normalized) {
+      const key = sharedEventStoreKey(normalized.shareId, normalized.id);
+      sharedEvents[key] = mergeSharedEventDeviceState(normalized, event);
+    }
+  }
+  const events = state.events.filter((event) => !leakedSet.has(event as SharedSchedEvent));
+  useStore.setState({ events, sharedEvents });
+  return leaked.length;
+}
+
+export function applySharedEventsPayload(events: unknown[]): SharedSchedEvent[] {
+  repairLeakedSharedEvents();
+  const incoming: SharedSchedEvent[] = [];
+  const incomingKeys = new Set<string>();
+  for (const raw of events) {
+    const event = normalizeSharedEventPayload(raw);
+    if (!event) continue;
+    incoming.push(event);
+    incomingKeys.add(sharedEventStoreKey(event.shareId, event.id));
+  }
+  const staleKeys = Object.keys(useStore.getState().sharedEvents).filter((key) => !incomingKeys.has(key));
+  if (staleKeys.length) useStore.getState().removeSharedEvents(staleKeys);
+  if (incoming.length) useStore.getState().setSharedEvents(incoming);
+  const current = useStore.getState().sharedEvents;
+  return [...incomingKeys].map((key) => current[key]).filter((event): event is SharedSchedEvent => !!event);
+}
+
+/** Merge Firestore snapshot updates without wiping when the query is temporarily empty. */
+export function syncSharedEventsFromSnapshot(docs: ShareEventDocInput[]): SharedSchedEvent[] {
+  if (!docs.length) return Object.values(useStore.getState().sharedEvents);
+  return mergeSharedEvents(docs);
+}
+
 export function mergeSharedEvents(docs: ShareEventDocInput[]): SharedSchedEvent[] {
   const merged: SharedSchedEvent[] = [];
   for (const doc of docs) {
-    const raw = docData(doc);
-    const eventRaw = raw.event && typeof raw.event === "object" ? raw.event as Partial<SchedEvent> : null;
-    const eventBag = (eventRaw || {}) as Partial<SchedEvent> & Record<string, unknown>;
-    const shareId = typeof raw.shareId === "string" ? raw.shareId : typeof eventBag.shareId === "string" ? eventBag.shareId : "";
-    const ownerUid = typeof raw.ownerUid === "string" ? raw.ownerUid : typeof eventBag.shareOwnerUid === "string" ? eventBag.shareOwnerUid : "";
-    if (!eventRaw?.id || !shareId || !ownerUid) continue;
-    const owner = ownerName(shareId, ownerUid, raw);
-    const grant = grantCache.get(shareId);
-    merged.push({
-      ...(eventRaw as SchedEvent),
-      shareId,
-      shareOwnerUid: ownerUid,
-      shareOwnerName: owner.name,
-      ...(owner.handle ? { shareOwnerHandle: owner.handle } : {}),
-      ...(typeof raw.rev === "number" ? { shareRev: raw.rev } : {}),
-      ...(grant?.permissions ? { sharePermissions: grant.permissions } : {}),
-    });
+    const event = sharedEventFromDoc(doc);
+    if (event) merged.push(event);
   }
   if (merged.length) useStore.getState().setSharedEvents(merged);
   return merged;
@@ -126,12 +268,8 @@ function sharedKeysForShare(shareId: string): string[] {
 }
 
 function shareMutationMessage(error: string, status: number): string {
-  if (error === "permission_denied") return "This shared event is view-only.";
-  if (error === "share_revoked") return "This share is no longer available.";
-  if (error === "not_recipient") return "This share is not available for this account.";
-  if (error === "event_not_in_share" || error === "event_changed") return "This shared event changed. Refresh and try again.";
-  if (error === "empty_patch") return "Nothing changed.";
-  return `Share update failed (${status}).`;
+  if (!error) return `Share update failed (${status}).`;
+  return friendlyApiError(Object.assign(new Error(error), { code: error, status }), (key) => key);
 }
 
 async function shareMutationError(res: Response): Promise<Error & { status?: number; code?: string }> {
@@ -206,25 +344,97 @@ export async function mutateSharedEvent(
 }
 
 export function startShareListeners(uid: string): Unsubscribe {
-  if (!db || !uid) return () => {};
-  void fetchShareMine().catch(() => {});
-  const eventsQuery = query(collection(db, "share_events"), where("recipientUids", "array-contains", uid));
-  const tombstonesQuery = query(collection(db, "share_tombstones"), where("recipientUids", "array-contains", uid));
-  const offersQuery = query(collection(db, "share_offers"), where("recipientUid", "==", uid));
-  const unsubEvents = onSnapshot(eventsQuery, (snap) => {
-    mergeSharedEvents(snap.docs);
-  });
-  const unsubTombstones = onSnapshot(tombstonesQuery, (snap) => {
-    removeSharedEventsForTombstones(snap.docs);
-  });
-  const unsubOffers = onSnapshot(offersQuery, () => {
-    void fetchShareMine().catch(() => {});
+  repairLeakedSharedEvents();
+  const firestore = db;
+  if (!firestore || !uid) return () => {};
+  const bootstrap = async () => {
+    await fetchShareMine().catch(() => {});
+    await fetchSharedEventsFromApi().catch(() => {});
+  };
+  void bootstrap();
+
+  const poll = window.setInterval(() => {
+    void fetchSharedEventsFromApi().catch(() => {});
+  }, 60_000);
+  const stopRealtime = authenticatedFirestoreSubscription(uid, () => {
+    const inboxRef = doc(firestore, "social_inbox", uid);
+    const tombstonesQuery = query(collection(firestore, "share_tombstones"), where("recipientUids", "array-contains", uid));
+    const offersQuery = query(collection(firestore, "share_offers"), where("recipientUid", "==", uid));
+    // Grants revoked with zero materialized events write no tombstone, so watch grant status
+    // directly too — otherwise a zero-event revoke would only surface after a manual refresh.
+    const grantsAsRecipientQuery = query(collection(firestore, "share_grants"), where("audience.uids", "array-contains", uid));
+    const grantsAsOwnerQuery = query(collection(firestore, "share_grants"), where("ownerUid", "==", uid));
+    // share_events reads intentionally require a current grant. Firestore cannot
+    // authorize that cross-document check for a broad collection query, so the
+    // server bumps this private per-user document whenever a projection changes.
+    // The API then performs the authoritative grant/offer checks before returning
+    // events. This keeps revocation immediate without weakening Firestore rules.
+    const unsubInbox = onSnapshot(inboxRef, () => {
+      void fetchSharedEventsFromApi().catch(() => {});
+      onShareOfferChanged?.();
+    }, (err) => {
+      console.warn("[shareSync] social_inbox listener error", err);
+    });
+    const unsubTombstones = onSnapshot(tombstonesQuery, (snap) => {
+      removeSharedEventsForTombstones(snap.docs);
+    }, (err) => {
+      console.warn("[shareSync] share_tombstones listener error", err);
+    });
+    const unsubOffers = onSnapshot(offersQuery, () => {
+      void fetchShareMine().catch(() => {});
+      void fetchSharedEventsFromApi().catch(() => {});
+      onShareOfferChanged?.();
+    }, (err) => {
+      console.warn("[shareSync] share_offers listener error", err);
+    });
+    const onGrantChange = () => {
+      void fetchShareMine().catch(() => {});
+      onShareOfferChanged?.();
+    };
+    const unsubGrantsRecipient = onSnapshot(grantsAsRecipientQuery, onGrantChange, (err) => {
+      console.warn("[shareSync] share_grants(recipient) listener error", err);
+    });
+    const unsubGrantsOwner = onSnapshot(grantsAsOwnerQuery, onGrantChange, (err) => {
+      console.warn("[shareSync] share_grants(owner) listener error", err);
+    });
+    return () => {
+      unsubInbox();
+      unsubTombstones();
+      unsubOffers();
+      unsubGrantsRecipient();
+      unsubGrantsOwner();
+    };
   });
   return () => {
-    unsubEvents();
-    unsubTombstones();
-    unsubOffers();
+    window.clearInterval(poll);
+    stopRealtime();
   };
+}
+
+export async function fetchSharedEventsFromApi(): Promise<number> {
+  const user = auth?.currentUser;
+  if (!user) throw new Error("Sign in before loading shared events");
+  if (eventsRequest?.uid === user.uid) return eventsRequest.promise;
+  const request = (async () => {
+    await fetchShareMine(user).catch(() => null);
+    const res = await fetchWithTimeout(`${API_BASE}/api/share/events`, {
+      headers: await apiHeadersAsync(),
+    }, 25_000);
+    if (!res.ok) throw new Error(`share events ${res.status}`);
+    const data = await res.json() as { ok?: boolean; events?: unknown[] };
+    return applySharedEventsPayload(Array.isArray(data.events) ? data.events : []).length;
+  })();
+  eventsRequest = { uid: user.uid, promise: request };
+  try {
+    return await request;
+  } finally {
+    if (eventsRequest?.promise === request) eventsRequest = null;
+  }
+}
+
+export async function refreshSharedEventsNow(uid?: string): Promise<number> {
+  if (uid && auth?.currentUser?.uid && uid !== auth.currentUser.uid) return fetchSharedEventsFromApi();
+  return fetchSharedEventsFromApi();
 }
 
 async function runReproject(user: User): Promise<void> {

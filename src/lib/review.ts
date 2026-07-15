@@ -73,7 +73,7 @@ function eligible(state: ReviewState, now: number): boolean {
     && (!last || now - last >= PROMPT_GAP_MS);
 }
 
-async function requestIfEligible(state: ReviewState): Promise<void> {
+async function requestIfEligible(state: ReviewState, target = "automatic"): Promise<void> {
   const now = Date.now();
   if (!eligible(state, now)) return;
   state.promptHistory = [...(state.promptHistory || []), now];
@@ -83,6 +83,7 @@ async function requestIfEligible(state: ReviewState): Promise<void> {
     positiveOutcomes: state.positiveOutcomes || 0,
     installAgeDays: state.installAt ? Math.floor((now - state.installAt) / DAY_MS) : 0,
     promptsThisYear: state.promptHistory.length,
+    trigger: target,
   });
 }
 
@@ -112,12 +113,19 @@ export function noteOnboardingCompleteForReview(): void {
   trackAnalyticsEvent({ name: "onboarding_complete", category: "growth", feature: "onboarding", screen: "onboarding" });
 }
 
-/** A successful tune-in is a genuine value moment, not a launch-time interruption. */
-export async function maybeRequestReviewAfterCheckin(): Promise<void> {
+/** Any genuine value moment (a successful check-in, accepting a friend's shared
+ *  schedule, finishing an import) — never a launch-time interruption. `target` is
+ *  purely for the analytics trail so we can see which moments actually lead to prompts. */
+export async function maybeRequestReviewAfterPositiveOutcome(target: string): Promise<void> {
   const state = ensureInstall(read());
   state.positiveOutcomes = (state.positiveOutcomes || 0) + 1;
   write(state);
-  await requestIfEligible(state);
+  await requestIfEligible(state, target);
+}
+
+/** A successful tune-in is a genuine value moment, not a launch-time interruption. */
+export async function maybeRequestReviewAfterCheckin(): Promise<void> {
+  await maybeRequestReviewAfterPositiveOutcome("checkin");
 }
 
 /** Called on launch only to count mature usage. It intentionally never opens UI. */

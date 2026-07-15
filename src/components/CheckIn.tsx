@@ -16,6 +16,7 @@ import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
 import { maybeRequestReviewAfterCheckin } from "../lib/review";
 import { recurringOccurrenceDonePatch } from "../lib/recurrenceScope";
+import type { PaywallContext } from "../lib/paywallContext";
 
 /** The card shown on Today that opens the end-of-day reflection.
  *  `forceShow` keeps it visible even when not "due" (e.g. as a swipe pane next to
@@ -83,6 +84,7 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
   const updateEvent = useStore((s) => s.updateEvent);
   const applyChanges = useStore((s) => s.applyChanges);
   const undoChangeSet = useStore((s) => s.undoChangeSet);
+  const redoChangeSet = useStore((s) => s.redoChangeSet);
   const bumpAiAsks = useStore((s) => s.bumpAiAsks);
   const freshUsage = useStore((s) => s.freshUsage);
   const syncStoreEntitlement = useStore((s) => s.syncStoreEntitlement);
@@ -102,6 +104,7 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ reply: string; changeSetId?: string } | null>(null);
   const [paywall, setPaywall] = useState(false);
+  const [paywallContext, setPaywallContext] = useState<PaywallContext | undefined>(undefined);
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
   const [rescheduleDate, setRescheduleDate] = useState(() => dayjs().add(1, "day").format("YYYY-MM-DD"));
 
@@ -147,7 +150,7 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
       planLimits = TIERS[planTier].limits;
     }
     if (!planLimits.aiEdits) { setResult({ reply: t("checkin.thanks") }); setStep(99); return; }
-    if (planLimits.aiAsksPerMonth >= 0 && freshUsage().aiAsks >= planLimits.aiAsksPerMonth) { setPaywall(true); setResult({ reply: t("checkin.thanks") }); setStep(99); return; }
+    if (planLimits.aiAsksPerMonth >= 0 && freshUsage().aiAsks >= planLimits.aiAsksPerMonth) { setPaywallContext(planTier === "free" ? "aiAsks" : "aiAsksPro"); setPaywall(true); setResult({ reply: t("checkin.thanks") }); setStep(99); return; }
 
     setBusy(true);
     setStep(99);
@@ -167,7 +170,7 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
         const freshLimits = TIERS[freshTier].limits;
         const currentTier = freshTier || planTier;
         const currentLimits = freshLimits || planLimits;
-        if (currentTier !== "pro") setPaywall(true);
+        if (currentTier !== "pro") { setPaywallContext(currentTier === "free" ? "aiAsks" : "aiAsksPro"); setPaywall(true); }
         setResult({ reply: t("limit.aiBody", { n: currentLimits.aiAsksPerMonth, tier: TIERS[currentTier].name }) });
         haptics.warning();
       } else {
@@ -280,9 +283,9 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
                   <div className="w-9 h-9 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--grad)" }}><CheckCircle2 size={17} color="#fff" /></div>
                   <p className="text-[14px] leading-relaxed pt-1">{result?.reply}</p>
                 </div>
-                {changeSet && <SchedulePreview changeSet={changeSet} onRewind={() => undoChangeSet(changeSet.id)} />}
+                {changeSet && <SchedulePreview changeSet={changeSet} onRewind={() => undoChangeSet(changeSet.id)} onRestore={() => redoChangeSet(changeSet.id)} />}
                 {!limits.aiEdits && (
-                  <Tap haptic="medium" onClick={() => setPaywall(true)} className="mt-3 w-full flex items-center gap-2 rounded-2xl p-3"
+                  <Tap haptic="medium" onClick={() => { setPaywallContext(tier === "free" ? "aiAsks" : "aiAsksPro"); setPaywall(true); }} className="mt-3 w-full flex items-center gap-2 rounded-2xl p-3"
                     style={{ background: "color-mix(in srgb, var(--accent) 12%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 35%, transparent)" }}>
                     <Lock size={15} color="var(--accent-soft)" />
                     <span className="text-[12.5px] font-semibold flex-1 text-left" style={{ color: "var(--accent-soft)" }}>{t("checkin.aiUpsell")}</span>
@@ -296,7 +299,7 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
         )}
       </AnimatePresence>
 
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight={tier === "free" ? "plus" : "pro"} source="check_in" />
+      <Paywall open={paywall} onClose={() => { setPaywall(false); setPaywallContext(undefined); }} highlight={tier === "free" ? "plus" : "pro"} source="check_in" context={paywallContext} />
       <Sheet open={rescheduleOpen} onClose={() => setRescheduleOpen(false)} title="Reschedule missed events?">
         <div className="space-y-4 pb-2">
           <div className="rounded-2xl p-3.5 flex items-start gap-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>

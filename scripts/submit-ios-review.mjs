@@ -30,11 +30,11 @@ const keyId = process.env.APP_STORE_CONNECT_API_KEY || "L6DVJ52H7T";
 const issuerId = process.env.APP_STORE_CONNECT_ISSUER_ID || "";
 const p8Path = process.env.APP_STORE_CONNECT_P8_PATH || path.join(root, ".secrets", "app-store-connect", `AuthKey_${keyId}.p8`);
 const bundleId = args.get("bundle-id") || process.env.IOS_BUNDLE_ID || "com.getfasti.app";
-const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.6.2";
-const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "37";
+const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.6.3";
+const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "43";
 const whatsNew = args.get("whats-new")
   || process.env.IOS_WHATS_NEW
-  || "Improved schedule imports, calendar sync reliability, onboarding/paywall analytics, and planner support for work shifts, money, workspace tasks, and recurring schedules.";
+  || "Improved onboarding and in-app guides, clearer group sender names, reliable shared-event proposals with participant decisions and requester finalization, richer planner previews, recurring-event controls, sync deduplication, and safety and account-deletion improvements.";
 const pollMinutes = Number(args.get("poll-minutes") || 35);
 const pollMs = 30_000;
 

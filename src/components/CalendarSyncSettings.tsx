@@ -4,6 +4,7 @@ import { CalendarSync, RefreshCw, Repeat, Lock } from "lucide-react";
 import { useStore } from "../lib/store";
 import { runCalendarSync } from "../lib/calendarSync";
 import { calendarPlatformSupported, hasCalendarAccess, requestCalendarAccess } from "../lib/deviceCalendar";
+import { friendlyApiError } from "../lib/apiErrors";
 import { TIERS } from "../lib/tiers";
 import Paywall from "./Paywall";
 import { Tap, spring } from "./ui";
@@ -88,7 +89,7 @@ export default function CalendarSyncSettings() {
       }
     } catch (err) {
       setDenied(false);
-      setError(err instanceof Error ? err.message : t("calsync.failed"));
+      setError(friendlyApiError(err, t));
       haptics.error?.();
     } finally {
       setBusy(false);
@@ -143,7 +144,7 @@ export default function CalendarSyncSettings() {
           <div className="text-[11.5px] pt-1 pl-9" style={{ color: "var(--text-dim)" }}>{t("calsync.webOnly")}</div>
         )}
       </div>
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="calendar_sync_settings" />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="calendar_sync_settings" context="calendarSync" />
     </div>
   );
 }

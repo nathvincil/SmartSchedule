@@ -8,6 +8,7 @@ export interface ShareScopeDraft {
   preset: ShareScopePreset;
   categories: Category[];
   importJobIds: string[];
+  onlyEventIds: string[];
   dateFrom: string;
   dateTo: string;
   timeFrom: string;
@@ -54,6 +55,7 @@ export const EMPTY_SHARE_SCOPE: ShareScopeDraft = {
   preset: "work",
   categories: ["work"],
   importJobIds: [],
+  onlyEventIds: [],
   dateFrom: "",
   dateTo: "",
   timeFrom: "",
@@ -64,6 +66,18 @@ export const EMPTY_SHARE_SCOPE: ShareScopeDraft = {
   includeLocation: false,
   includeDeviceEvents: false,
 };
+
+export function shareScopeForImport(importJobId: string): ShareScopeDraft {
+  return { ...shareScopeFromPreset("custom"), importJobIds: [importJobId] };
+}
+
+export function shareScopeForEvent(eventId: string): ShareScopeDraft {
+  return { ...shareScopeFromPreset("custom"), onlyEventIds: [eventId] };
+}
+
+export function shareScopeForCategory(category: Category): ShareScopeDraft {
+  return { ...shareScopeFromPreset("custom"), categories: [category] };
+}
 
 export function shareScopeFromPreset(preset: ShareScopePreset): ShareScopeDraft {
   if (preset === "everything") return { ...EMPTY_SHARE_SCOPE, preset, categories: [] };
@@ -76,12 +90,14 @@ export function shareScopeToFilter(scope: ShareScopeDraft): ShareFilter {
   const filter: ShareFilter = {};
   const categories = cleanCategories(scope.categories as unknown[]);
   const importJobIds = uniqStrings(scope.importJobIds as unknown[]);
+  const onlyEventIds = uniqStrings(scope.onlyEventIds as unknown[]);
   const dateFrom = isoDate(scope.dateFrom);
   const dateTo = isoDate(scope.dateTo);
   const timeFrom = timeValue(scope.timeFrom);
   const timeTo = timeValue(scope.timeTo);
   if (categories.length) filter.categories = categories;
   if (importJobIds.length) filter.importJobIds = importJobIds;
+  if (onlyEventIds.length) filter.onlyEventIds = onlyEventIds;
   if (dateFrom) filter.dateFrom = dateFrom;
   if (dateTo) filter.dateTo = dateTo;
   if (timeFrom) filter.timeFrom = timeFrom;
@@ -97,14 +113,16 @@ export function shareScopeToFilter(scope: ShareScopeDraft): ShareFilter {
 export function shareScopeFromFilter(filter: ShareFilter | null | undefined): ShareScopeDraft {
   const categories = cleanCategories((filter?.categories || []) as unknown[]);
   const importJobIds = uniqStrings((filter?.importJobIds || []) as unknown[]);
+  const onlyEventIds = uniqStrings((filter?.onlyEventIds || []) as unknown[]);
   let preset: ShareScopePreset = "custom";
-  if (!categories.length && !importJobIds.length && !filter?.dateFrom && !filter?.dateTo && !filter?.timeFrom && !filter?.timeTo) preset = "everything";
-  else if (categories.length === 1 && categories[0] === "work" && !importJobIds.length) preset = "work";
-  else if (categories.length === 1 && categories[0] === "school" && !importJobIds.length) preset = "school";
+  if (!categories.length && !importJobIds.length && !onlyEventIds.length && !filter?.dateFrom && !filter?.dateTo && !filter?.timeFrom && !filter?.timeTo) preset = "everything";
+  else if (categories.length === 1 && categories[0] === "work" && !importJobIds.length && !onlyEventIds.length) preset = "work";
+  else if (categories.length === 1 && categories[0] === "school" && !importJobIds.length && !onlyEventIds.length) preset = "school";
   return {
     preset,
     categories,
     importJobIds,
+    onlyEventIds,
     dateFrom: isoDate(filter?.dateFrom),
     dateTo: isoDate(filter?.dateTo),
     timeFrom: timeValue(filter?.timeFrom),
@@ -120,6 +138,7 @@ export function shareScopeFromFilter(filter: ShareFilter | null | undefined): Sh
 export function summarizeShareFilter(filter: ShareFilter, imports: ImportJob[] = []): string {
   const bits: string[] = [];
   if (filter.categories?.length) bits.push(filter.categories.map((c) => c[0].toUpperCase() + c.slice(1)).join(", "));
+  else if (filter.onlyEventIds?.length) bits.push(`${filter.onlyEventIds.length} selected event${filter.onlyEventIds.length === 1 ? "" : "s"}`);
   else bits.push("Everything");
   if (filter.importJobIds?.length) {
     const labels = filter.importJobIds
@@ -146,6 +165,7 @@ export function formatShareFilterSummary(
 ): string {
   const bits: string[] = [];
   if (filter.categories?.length) bits.push(filter.categories.map((c) => t(`area.${c}`)).join(", "));
+  else if (filter.onlyEventIds?.length) bits.push(t("people.badge.events", { n: filter.onlyEventIds.length }));
   else bits.push(t("people.scope.everything"));
   if (filter.importJobIds?.length) {
     const labels = filter.importJobIds

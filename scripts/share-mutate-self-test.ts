@@ -90,16 +90,37 @@ function fixture(opts: { permissions?: { edit?: boolean; del?: boolean }; filter
     op: "edit",
     patch: { title: "Updated shift", payRate: 999, notes: "leak", done: true },
   }, config, { now: "2026-07-10T12:00:00.000Z" });
-  assert.equal(changed.status, 200, "editable recipient can mutate a projected event");
-  assert.deepEqual(changed.body.patchKeys, ["title"], "private and unshared toggle fields are stripped");
-  assert.equal(shares.ownerEvents.get("owner")?.[0].title, "Updated shift", "owner canonical event is updated");
+  assert.equal(changed.status, 409, "direct shared edits are blocked by the proposal gate");
+  assert.equal(changed.body.error, "proposal_required");
+  assert.equal(shares.ownerEvents.get("owner")?.[0].title, "Work shift", "owner canonical event cannot change before accepting a proposal");
   assert.equal(shares.ownerEvents.get("owner")?.[0].notes, "private owner note", "unshared notes cannot be overwritten");
   assert.equal(shares.ownerEvents.get("owner")?.[0].done, false, "completion stays private unless owner opted in");
-  assert.equal(shares.events.get(`${shareId}__shift`)?.event.title, "Updated shift", "projection is immediately re-materialized");
-  assert.equal(shares.audit.length, 1, "audit record is written");
-  assert.equal(shares.audit[0].actorUid, "friend");
-  assert.equal(social.inbox.get("owner")?.shareUpdates, 1, "owner gets a share update notification");
-  assert.equal(social.inbox.get("peer")?.shareUpdates, 1, "other accepted recipients get a share update notification");
+  assert.equal(shares.events.get(`${shareId}__shift`)?.event.title, "Work shift", "shared projection stays unchanged before acceptance");
+  assert.equal(shares.audit.length, 0, "a rejected direct write creates no mutation audit entry");
+}
+
+{
+  // Regression for a confirmed calendar-takeover bug: a recipient's own request body must
+  // never be trusted as "the owner's calendar." Before the fix, `body.ownerEvents`/`body.events`
+  // silently replaced the server-tracked owner event list wholesale, and that recipient-supplied
+  // array became canonical for every future reproject to the owner's other shares.
+  const { social, shares, shareId } = fixture({ permissions: { edit: true } });
+  const forged: SchedEvent[] = [event({ id: "planted", title: "Attacker's calendar" })];
+  const changed = applyShareMutateInMemory(shares, social, { uid: "friend" }, {
+    shareId,
+    eventId: "shift",
+    op: "edit",
+    patch: { title: "Updated shift" },
+    ownerEvents: forged,
+    events: forged,
+  } as any, config);
+  assert.equal(changed.status, 409);
+  assert.equal(changed.body.error, "proposal_required");
+  const canonical = shares.ownerEvents.get("owner") || [];
+  assert.equal(canonical.length, 1, "owner's canonical event count is unaffected by a forged body array");
+  assert.equal(canonical[0]?.id, "shift", "owner's real event is preserved, not replaced by the recipient's forged list");
+  assert.equal(canonical[0]?.title, "Work shift", "the forged request cannot apply even its scoped patch directly");
+  assert.equal(canonical.some((e) => e.id === "planted"), false, "recipient-supplied events never get planted into the owner's calendar");
 }
 
 {
@@ -110,12 +131,11 @@ function fixture(opts: { permissions?: { edit?: boolean; del?: boolean }; filter
     op: "edit",
     patch: { notes: "shared note edit", done: true, doneDates: ["2026-07-10"], category: "school" },
   }, config);
-  assert.equal(changed.status, 200);
-  assert.deepEqual(changed.body.patchKeys.sort(), ["category", "done", "doneDates", "notes"].sort(), "owner opt-ins unlock toggle fields");
-  assert.equal(shares.ownerEvents.get("owner")?.[0].notes, "shared note edit");
-  assert.equal(shares.ownerEvents.get("owner")?.[0].done, true);
-  assert.equal(shares.events.has(`${shareId}__shift`), false, "moving out of the filter removes the shared projection");
-  assert.ok(shares.tombstones.get(`${shareId}__shift`), "moving out writes recipient tombstone");
+  assert.equal(changed.status, 409);
+  assert.equal(changed.body.error, "proposal_required", "even opt-in fields require owner confirmation");
+  assert.equal(shares.ownerEvents.get("owner")?.[0].notes, "private owner note");
+  assert.equal(shares.ownerEvents.get("owner")?.[0].done, false);
+  assert.equal(shares.events.has(`${shareId}__shift`), true, "projection remains until a proposal is accepted");
 }
 
 {
@@ -138,8 +158,8 @@ function fixture(opts: { permissions?: { edit?: boolean; del?: boolean }; filter
 
 {
   const { social, shares, shareId } = fixture({ permissions: { edit: true } });
-  assert.equal(applyShareMutateInMemory(shares, social, { uid: "friend" }, { shareId, eventId: "missing", op: "edit", patch: { title: "Nope" } }, config).body.error, "event_not_in_share");
-  assert.equal(applyShareMutateInMemory(shares, social, { uid: "friend" }, { shareId, eventId: "shift", op: "edit", patch: { payRate: 999 } }, config).body.error, "empty_patch");
+  assert.equal(applyShareMutateInMemory(shares, social, { uid: "friend" }, { shareId, eventId: "missing", op: "edit", patch: { title: "Nope" } }, config).body.error, "proposal_required");
+  assert.equal(applyShareMutateInMemory(shares, social, { uid: "friend" }, { shareId, eventId: "shift", op: "edit", patch: { payRate: 999 } }, config).body.error, "proposal_required");
   applySocialConnectionActionInMemory(social, "friend", socialPairId("owner", "friend"), "block");
   const blocked = applyShareMutateInMemory(shares, social, { uid: "friend" }, { shareId, eventId: "shift", op: "edit", patch: { title: "Blocked" } }, config);
   assert.equal(blocked.status, 410);

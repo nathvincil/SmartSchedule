@@ -9,6 +9,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const EXPECTED_APP_ID = "com.getfasti.app";
 const EXPECTED_APP_GROUP = "group.com.getfasti.app";
 const EXPECTED_URL_SCHEME = "fasti";
+const EXPECTED_MARKETING_VERSION = "1.6.3";
+const EXPECTED_BUILD_NUMBER = "43";
+const REQUIRED_USER_DEFAULTS_REASONS = ["CA92.1", "1C8F.1"];
 const VALID_PLATFORMS = new Set(["all", "ios", "android"]);
 const REQUIRED_IOS_PRIVACY_STRINGS = {
   NSLocationWhenInUseUsageDescription: "current-location commute estimates",
@@ -87,6 +90,16 @@ async function main() {
   }
   const checkIos = platform !== "android";
   const checkAndroid = platform !== "ios";
+
+  const packageJson = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
+  if (packageJson.version !== EXPECTED_MARKETING_VERSION) {
+    errors.push(`package.json version is \`${packageJson.version || "missing"}\`, expected \`${EXPECTED_MARKETING_VERSION}\`.`);
+  }
+  const packageLock = JSON.parse(await readFile(path.join(root, "package-lock.json"), "utf8"));
+  const lockVersions = [packageLock.version, packageLock.packages?.[""]?.version];
+  if (lockVersions.some((version) => version !== EXPECTED_MARKETING_VERSION)) {
+    errors.push(`package-lock.json root versions must both be \`${EXPECTED_MARKETING_VERSION}\` (found ${lockVersions.map((version) => version || "missing").join(", ")}).`);
+  }
 
   const debugTiers = envValue(env, "VITE_DEBUG_TIERS");
   if (isEnabled(debugTiers)) {
@@ -319,8 +332,48 @@ async function main() {
         errors.push(`iOS Info.plist is missing \`${key}\` for ${reason}.`);
       }
     }
+    const marketingVersion = extractPlistValue(infoPlist, "CFBundleShortVersionString");
+    const buildNumber = extractPlistValue(infoPlist, "CFBundleVersion");
+    if (marketingVersion !== EXPECTED_MARKETING_VERSION || buildNumber !== EXPECTED_BUILD_NUMBER) {
+      errors.push(`iOS Info.plist version is \`${marketingVersion || "missing"} (${buildNumber || "missing"})\`, expected \`${EXPECTED_MARKETING_VERSION} (${EXPECTED_BUILD_NUMBER})\`.`);
+    }
   } else if (checkIos) {
     errors.push("Missing `ios/App/App/Info.plist`.");
+  }
+
+  const iosProjectPath = path.join(root, "ios", "App", "App.xcodeproj", "project.pbxproj");
+  if (checkIos && await exists(iosProjectPath)) {
+    const project = await readFile(iosProjectPath, "utf8");
+    for (const [setting, expected] of [
+      ["MARKETING_VERSION", EXPECTED_MARKETING_VERSION],
+      ["CURRENT_PROJECT_VERSION", EXPECTED_BUILD_NUMBER],
+    ]) {
+      const values = [...project.matchAll(new RegExp(`\\b${setting}\\s*=\\s*([^;]+);`, "g"))]
+        .map((match) => match[1].trim());
+      if (values.length < 2 || values.some((value) => value !== expected)) {
+        errors.push(`Xcode ${setting} must be \`${expected}\` in every app configuration (found ${values.join(", ") || "none"}).`);
+      }
+    }
+    if (!project.includes("PrivacyInfo.xcprivacy in Resources")) {
+      errors.push("Xcode app target resources are missing `PrivacyInfo.xcprivacy`.");
+    }
+  } else if (checkIos) {
+    errors.push("Missing `ios/App/App.xcodeproj/project.pbxproj`.");
+  }
+
+  const privacyManifestPath = path.join(root, "ios", "App", "App", "PrivacyInfo.xcprivacy");
+  if (checkIos && await exists(privacyManifestPath)) {
+    const privacyManifest = await readFile(privacyManifestPath, "utf8");
+    if (!privacyManifest.includes("NSPrivacyAccessedAPICategoryUserDefaults")) {
+      errors.push("iOS app privacy manifest is missing the UserDefaults required-reason API category.");
+    }
+    for (const reason of REQUIRED_USER_DEFAULTS_REASONS) {
+      if (!privacyManifest.includes(`<string>${reason}</string>`)) {
+        errors.push(`iOS app privacy manifest is missing UserDefaults reason \`${reason}\`.`);
+      }
+    }
+  } else if (checkIos) {
+    errors.push("Missing `ios/App/App/PrivacyInfo.xcprivacy`.");
   }
 
   const androidManifestPath = path.join(root, "android", "app", "src", "main", "AndroidManifest.xml");
@@ -331,6 +384,36 @@ async function main() {
     }
   } else if (checkAndroid) {
     errors.push("Missing `android/app/src/main/AndroidManifest.xml`.");
+  }
+
+  const androidBuildPath = path.join(root, "android", "app", "build.gradle");
+  if (checkAndroid && await exists(androidBuildPath)) {
+    const androidBuild = await readFile(androidBuildPath, "utf8");
+    const versionCode = androidBuild.match(/\bversionCode\s+(\d+)/)?.[1] || "";
+    const versionName = androidBuild.match(/\bversionName\s+["']([^"']+)["']/)?.[1] || "";
+    if (versionName !== EXPECTED_MARKETING_VERSION || versionCode !== EXPECTED_BUILD_NUMBER) {
+      errors.push(`Android version is \`${versionName || "missing"} (${versionCode || "missing"})\`, expected \`${EXPECTED_MARKETING_VERSION} (${EXPECTED_BUILD_NUMBER})\`.`);
+    }
+  } else if (checkAndroid) {
+    errors.push("Missing `android/app/build.gradle`.");
+  }
+
+  if (checkAndroid) {
+    const androidRunner = await readFile(path.join(root, "scripts", "run-android-gradle.mjs"), "utf8");
+    if (!androidRunner.includes('cleanArgs.push("--reset-gradle")')) {
+      errors.push("Android release builds must purge Gradle intermediates before packaging.");
+    }
+  }
+
+  const settingsScreen = await readFile(path.join(root, "src", "screens", "SettingsScreen.tsx"), "utf8");
+  if (!settingsScreen.includes(`|| "${EXPECTED_MARKETING_VERSION}"`)) {
+    errors.push(`Settings version fallback must be \`${EXPECTED_MARKETING_VERSION}\`.`);
+  }
+
+  const iosSubmitScript = await readFile(path.join(root, "scripts", "submit-ios-review.mjs"), "utf8");
+  if (!iosSubmitScript.includes(`IOS_VERSION_STRING || "${EXPECTED_MARKETING_VERSION}"`)
+      || !iosSubmitScript.includes(`IOS_BUILD_NUMBER || "${EXPECTED_BUILD_NUMBER}"`)) {
+    errors.push(`iOS review submission defaults must be \`${EXPECTED_MARKETING_VERSION} (${EXPECTED_BUILD_NUMBER})\`.`);
   }
 
   const feedbackAdminKey = envValue(env, "FEEDBACK_ADMIN_KEY") || envValue(env, "ADMIN_VIEW_KEY");

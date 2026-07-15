@@ -7,6 +7,7 @@ import { useStore } from "./store";
 import { expandEvents } from "./date";
 import { repairEventCollection, sanitizeStoredEvent, type EventRepairResult } from "./eventSanitize";
 import { isDuplicateLikeEvent } from "./eventIdentity";
+import { isReceivedSharedProjection } from "./sharedEventIdentity";
 import type { EventLink, SchedEvent } from "./types";
 import { syncLog } from "./syncDebug";
 import { runSyncTransaction } from "./syncCoordinator";
@@ -280,6 +281,14 @@ export async function deleteCloudAccount(): Promise<void> {
   muted = true;
 
   const wipeData = async (u: User) => {
+    // Purge server-owned social/collaboration records while the Firebase ID
+    // token is still valid. The endpoint is idempotent because Firebase may
+    // require a second reauthentication attempt below.
+    const { peopleHubApi } = await import("./peopleHub");
+    await peopleHubApi<{ ok: true }>("/api/account/delete-data", {
+      method: "POST",
+      body: JSON.stringify({ confirmUid: u.uid }),
+    }, 60_000);
     if (db) await deleteDoc(syncRef(u));
   };
   const currentTargetUser = () => {
@@ -346,8 +355,14 @@ function appleProvider() {
 
 async function nativeGoogleCredential(): Promise<AuthCredential> {
   const { FirebaseAuthentication } = await import("@capacitor-firebase/authentication");
+  // Credential Manager can return NoCredentialException on otherwise valid Android
+  // devices (for example when its account provider state is unavailable). The classic
+  // Google account picker is the reliable native equivalent of our iOS flow.
+  const nativeSignIn = Capacitor.getPlatform() === "android"
+    ? FirebaseAuthentication.signInWithGoogle({ useCredentialManager: false })
+    : FirebaseAuthentication.signInWithGoogle();
   const signInResult = await Promise.race([
-    FirebaseAuthentication.signInWithGoogle(),
+    nativeSignIn,
     new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Google sign-in timed out")), 30000)),
   ]);
   const idToken = signInResult.credential?.idToken;
@@ -816,6 +831,16 @@ function hasDeviceLink(e: SchedEvent): boolean {
   return !!e.extId || Object.keys(e.deviceSyncIds || {}).length > 0 || !!e.deviceDirty;
 }
 
+const CLOUD_DEVICE_CONTENT_KEYS: (keyof SchedEvent)[] = [
+  "title", "category", "date", "start", "end", "allDay", "reminder", "location", "notes",
+  "cancelled", "done", "doneDates", "undoneDates", "tasks", "priority", "tags", "color",
+  "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates",
+];
+
+function cloudEventChangedLinkedDeviceContent(remote: SchedEvent, local: SchedEvent): boolean {
+  return CLOUD_DEVICE_CONTENT_KEYS.some((key) => JSON.stringify(remote[key]) !== JSON.stringify(local[key]));
+}
+
 function calendarLinkKeys(e: SchedEvent): string[] {
   return [e.extId, ...Object.values(e.deviceSyncIds || {})].filter(Boolean) as string[];
 }
@@ -887,8 +912,11 @@ function currentSyncPayload() {
   const state: SyncState = {};
   for (const key of SYNC_KEYS) state[key] = source[key];
   if (Array.isArray(state.events)) {
-    const repaired = repairEventCollection((state.events as SchedEvent[]).filter((e) => !isDeviceMirror(e) && !e.deviceDeletePending).map(stripDeviceLinkage));
+    const repaired = repairEventCollection((state.events as SchedEvent[])
+      .filter((e) => !isDeviceMirror(e) && !e.deviceDeletePending && !isReceivedSharedProjection(e))
+      .map(stripDeviceLinkage));
     state.events = sanitizeSyncReminderImports({ ...state, events: repaired.events }).events || repaired.events;
+    state.courseItems = rewireCourseItemEventIds(state.courseItems, repaired, state.events as SchedEvent[]);
     if (Array.isArray(state.links)) state.links = rewireEventLinks(state.links as EventLink[], repaired);
   }
   normalizeSyncStateReferences(state);
@@ -916,7 +944,7 @@ function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
     // the calendar mirror. This is what stops the cloud↔calendar oscillation.
     if ("events" in parsed.state) {
       const localEvents = useStore.getState().events || [];
-      const localDevice = localEvents.filter((e) => isDeviceMirror(e));
+      const localDevice = localEvents.filter((e) => isDeviceMirror(e) && !isReceivedSharedProjection(e));
       const localTombstones = localEvents.filter((e) => e.deviceDeletePending);
       const tombstoneIds = new Set(localTombstones.map((e) => e.id));
       const localById = new Map(localEvents.map((e) => [e.id, e]));
@@ -932,18 +960,20 @@ function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
         .map(deviceDeleteTombstone);
       const incoming = (Array.isArray(parsed.state.events) ? (parsed.state.events as SchedEvent[]) : [])
         .filter((e) => !isDeviceMirror(e))
+        .filter((e) => !isReceivedSharedProjection(e))
         .filter((e) => !tombstoneIds.has(e.id))
         .map((e) => {
           const local = localById.get(e.id);
+          const deviceContentChanged = !!local && hasDeviceLink(local) && cloudEventChangedLinkedDeviceContent(e, local);
           return local
             ? {
                 ...e,
                 extId: local.extId,
                 deviceSyncIds: local.deviceSyncIds,
-                deviceDirty: local.deviceDirty,
+                deviceDirty: deviceContentChanged ? true : local.deviceDirty,
                 deviceDeletePending: local.deviceDeletePending,
-                deviceLocalEditAt: local.deviceLocalEditAt,
-                deviceLocalRevision: local.deviceLocalRevision,
+                deviceLocalEditAt: deviceContentChanged ? Date.now() : local.deviceLocalEditAt,
+                deviceLocalRevision: deviceContentChanged ? (local.deviceLocalRevision || 0) + 1 : local.deviceLocalRevision,
                 deviceRemoteModifiedAt: local.deviceRemoteModifiedAt,
                 deviceSyncBaseline: local.deviceSyncBaseline,
               }
@@ -951,6 +981,7 @@ function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
         });
       const repaired = repairEventCollection([...incoming, ...localDevice, ...localTombstones, ...remoteDeletedLinked]);
       parsed.state.events = sanitizeSyncReminderImports({ ...parsed.state, events: repaired.events }).events || repaired.events;
+      parsed.state.courseItems = rewireCourseItemEventIds(parsed.state.courseItems, repaired, parsed.state.events as SchedEvent[]);
       if (Array.isArray(parsed.state.links)) parsed.state.links = rewireEventLinks(parsed.state.links as EventLink[], repaired);
       syncLog("cloud.apply", { incoming: incoming.length, localDevice: localDevice.length, localTombstones: localTombstones.length, remoteDeletedLinked: remoteDeletedLinked.length });
     }
@@ -1001,16 +1032,20 @@ function mergePayloads(localPayload: string, remotePayload: string) {
 
   merged.events = mergeRecords(remote.events, local.events, deleted.events, mergeSyncedEventRecord);
   merged.userGoals = mergeRecords(remote.userGoals, local.userGoals, deleted.userGoals, mergeUserGoalRecord);
-  for (const key of ["expenses", "debts", "importJobs", "courses", "courseSources", "courseItems", "comments", "links", "history", "checkIns"] as SyncKey[]) {
+  merged.courses = mergeRecords(remote.courses, local.courses, deleted.courses, mergeUpdatedRecord);
+  merged.courseSources = mergeRecords(remote.courseSources, local.courseSources, deleted.courseSources, mergeUpdatedRecord);
+  merged.courseItems = mergeRecords(remote.courseItems, local.courseItems, deleted.courseItems, mergeUpdatedRecord);
+  for (const key of ["expenses", "debts", "importJobs", "comments", "links", "history", "checkIns"] as SyncKey[]) {
     merged[key] = mergeRecords(remote[key], local[key], deleted[key as RecordSyncKey]);
   }
   applyDeletedRecordsToState(merged, deleted);
   normalizeSyncStateReferences(merged);
   if (Array.isArray(merged.events)) {
-    const repaired = repairEventCollection(merged.events as SchedEvent[]);
+    const repaired = repairEventCollection((merged.events as SchedEvent[]).filter((event) => !isReceivedSharedProjection(event)));
     const sanitizedState = sanitizeSyncReminderImports({ ...merged, events: repaired.events });
     const sanitizedEvents = Array.isArray(sanitizedState.events) ? (sanitizedState.events as SchedEvent[]) : repaired.events;
     merged.events = sanitizedEvents.sort((a, b) => (a.date + a.start + a.title).localeCompare(b.date + b.start + b.title));
+    merged.courseItems = rewireCourseItemEventIds(merged.courseItems, repaired, merged.events as SchedEvent[]);
     if (Array.isArray(merged.links)) merged.links = rewireEventLinks(merged.links as EventLink[], repaired);
   }
   return JSON.stringify({ state: merged, deleted, version: 0 });
@@ -1109,6 +1144,7 @@ function mergeSyncedEventRecord(remoteValue: unknown, localValue: unknown): unkn
   if (!remote || !local) return localValue ?? remoteValue;
   const localFields = definedFields(local as unknown as Record<string, unknown>);
   const deviceSyncIds = { ...(remote.deviceSyncIds || {}), ...(local.deviceSyncIds || {}) };
+  const completion = mergeEventCompletion(remote, local);
   return sanitizeStoredEvent({
     ...remote,
     ...localFields,
@@ -1120,9 +1156,9 @@ function mergeSyncedEventRecord(remoteValue: unknown, localValue: unknown): unkn
     deviceLocalRevision: Math.max(local.deviceLocalRevision || 0, remote.deviceLocalRevision || 0) || undefined,
     deviceRemoteModifiedAt: Math.max(local.deviceRemoteModifiedAt || 0, remote.deviceRemoteModifiedAt || 0) || undefined,
     deviceSyncBaseline: local.deviceSyncBaseline || remote.deviceSyncBaseline,
-    done: !!(local.done || remote.done) || undefined,
-    doneDates: uniqueStrings(remote.doneDates, local.doneDates),
-    undoneDates: uniqueStrings(remote.undoneDates, local.undoneDates),
+    done: completion.done,
+    doneDates: completion.doneDates,
+    undoneDates: completion.undoneDates,
     exDates: uniqueStrings(remote.exDates, local.exDates),
     tags: uniqueStrings(remote.tags, local.tags),
     tasks: mergeEventTasks(remote.tasks, local.tasks),
@@ -1136,13 +1172,68 @@ function mergeUserGoalRecord(remoteValue: unknown, localValue: unknown): unknown
   const remote = plainRecord(remoteValue);
   const local = plainRecord(localValue);
   if (!remote || !local) return localValue ?? remoteValue;
-  const merged: Record<string, unknown> = { ...remote, ...definedFields(local) };
+  const remoteAt = recordUpdatedAt(remote);
+  const localAt = recordUpdatedAt(local);
+  const hasConflictClock = remoteAt > 0 || localAt > 0;
+  const winner = hasConflictClock ? pickUpdatedRecord(remote, local) : local;
+  const loser = winner === local ? remote : local;
+  const merged: Record<string, unknown> = hasConflictClock
+    ? { ...winner }
+    : { ...remote, ...definedFields(local) };
   if (typeof remote.createdAt === "number" && typeof local.createdAt === "number") merged.createdAt = Math.min(remote.createdAt, local.createdAt);
-  if (typeof remote.savedAmount === "number" || typeof local.savedAmount === "number") merged.savedAmount = Math.max(numberOrZero(remote.savedAmount), numberOrZero(local.savedAmount));
-  merged.title = nonEmptyString(local.title) || nonEmptyString(remote.title) || "Goal";
-  merged.emoji = nonEmptyString(local.emoji) || nonEmptyString(remote.emoji) || "$";
-  merged.destination = nonEmptyString(local.destination) || nonEmptyString(remote.destination);
+  if (hasConflictClock) merged.updatedAt = Math.max(remoteAt, localAt);
+  if (!hasConflictClock && (typeof remote.savedAmount === "number" || typeof local.savedAmount === "number")) {
+    // Pre-timestamp clients could only safely preserve the larger contribution.
+    merged.savedAmount = Math.max(numberOrZero(remote.savedAmount), numberOrZero(local.savedAmount));
+  }
+  merged.title = nonEmptyString(winner.title) || nonEmptyString(loser.title) || "Goal";
+  merged.emoji = nonEmptyString(winner.emoji) || nonEmptyString(loser.emoji) || "$";
+  if (winner.destination === undefined && hasConflictClock) delete merged.destination;
+  else merged.destination = nonEmptyString(winner.destination) || nonEmptyString(loser.destination);
   return merged;
+}
+
+function recordUpdatedAt(value: Record<string, unknown>): number {
+  return typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) && value.updatedAt > 0 ? value.updatedAt : 0;
+}
+
+function stableRecordString(value: unknown): string {
+  if (value === null) return "null";
+  if (value === undefined) return "undefined";
+  if (Array.isArray(value)) return `[${value.map(stableRecordString).join(",")}]`;
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stableRecordString(record[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? String(value);
+}
+
+function pickUpdatedRecord(a: Record<string, unknown>, b: Record<string, unknown>): Record<string, unknown> {
+  const aAt = recordUpdatedAt(a);
+  const bAt = recordUpdatedAt(b);
+  if (aAt !== bAt) return aAt > bAt ? a : b;
+  // Date.now() can tie across devices. A stable lexical fallback makes merges
+  // commutative, so both devices converge instead of each keeping its local copy.
+  // Identity/timestamp metadata is merged separately and excluded from the tie key,
+  // which also keeps three-way merges associative after ids are canonicalized.
+  const withoutMetadata = (value: Record<string, unknown>) => {
+    const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...content } = value;
+    return stableRecordString(content);
+  };
+  const aContent = withoutMetadata(a);
+  const bContent = withoutMetadata(b);
+  if (aContent !== bContent) return aContent > bContent ? a : b;
+  return stableRecordString(a) >= stableRecordString(b) ? a : b;
+}
+
+function mergeUpdatedRecord(remoteValue: unknown, localValue: unknown): unknown {
+  const remote = plainRecord(remoteValue);
+  const local = plainRecord(localValue);
+  if (!remote || !local) return localValue ?? remoteValue;
+  const remoteAt = recordUpdatedAt(remote);
+  const localAt = recordUpdatedAt(local);
+  if (!remoteAt && !localAt) return localValue;
+  return pickUpdatedRecord(remote, local);
 }
 
 function isSchedEventLike(value: unknown): value is SchedEvent {
@@ -1195,7 +1286,8 @@ function mergeText(a?: string, b?: string): string | undefined {
 function mergeEventTasks(a?: SchedEvent["tasks"], b?: SchedEvent["tasks"]): SchedEvent["tasks"] | undefined {
   const byId = new Map<string, NonNullable<SchedEvent["tasks"]>[number]>();
   const byText = new Map<string, string>();
-  for (const task of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
+  const add = (tasks: SchedEvent["tasks"] | undefined, localWins: boolean) => {
+    for (const task of Array.isArray(tasks) ? tasks : []) {
     const text = nonEmptyString(task?.text);
     if (!text) continue;
     const textKey = text.toLowerCase().replace(/\s+/g, " ");
@@ -1203,10 +1295,39 @@ function mergeEventTasks(a?: SchedEvent["tasks"], b?: SchedEvent["tasks"]): Sche
     const existing = existingId ? byId.get(existingId) : undefined;
     const id = existing?.id || task.id || `task-${byId.size}-${textKey.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "item"}`;
     byText.set(textKey, id);
-    byId.set(id, existing ? { ...existing, text: existing.text || text, done: existing.done || !!task.done } : { id, text, done: !!task.done });
-  }
+      byId.set(id, existing
+        ? { ...existing, text: localWins ? text : existing.text || text, done: localWins ? !!task.done : !!existing.done }
+        : { id, text, done: !!task.done });
+    }
+  };
+  add(a, false);
+  add(b, true);
   const tasks = [...byId.values()];
   return tasks.length ? tasks : undefined;
+}
+
+function mergeEventCompletion(remote: SchedEvent, local: SchedEvent): Pick<SchedEvent, "done" | "doneDates" | "undoneDates"> {
+  const doneDates = new Set<string>();
+  const undoneDates = new Set<string>();
+  const apply = (doneValues?: string[], undoneValues?: string[]) => {
+    for (const date of uniqueStrings(undefined, doneValues) || []) {
+      doneDates.add(date);
+      undoneDates.delete(date);
+    }
+    for (const date of uniqueStrings(undefined, undoneValues) || []) {
+      undoneDates.add(date);
+      doneDates.delete(date);
+    }
+  };
+  apply(remote.doneDates, remote.undoneDates);
+  apply(local.doneDates, local.undoneDates);
+  const localHasDone = Object.prototype.hasOwnProperty.call(local, "done");
+  const remoteHasDone = Object.prototype.hasOwnProperty.call(remote, "done");
+  return {
+    done: localHasDone ? !!local.done : remoteHasDone ? !!remote.done : undefined,
+    doneDates: doneDates.size ? [...doneDates].sort() : undefined,
+    undoneDates: undoneDates.size ? [...undoneDates].sort() : undefined,
+  };
 }
 
 function recordKey(item: unknown) {
@@ -1226,7 +1347,9 @@ function recordKey(item: unknown) {
 
 function payloadEvents(payload: string): SchedEvent[] {
   const state = parsePayload(payload).state;
-  return Array.isArray(state.events) ? repairEventCollection(state.events as SchedEvent[]).events : [];
+  return Array.isArray(state.events)
+    ? repairEventCollection((state.events as SchedEvent[]).filter((event) => !isReceivedSharedProjection(event))).events
+    : [];
 }
 
 function rewireEventLinks(links: EventLink[], repair: EventRepairResult): EventLink[] {
@@ -1245,6 +1368,21 @@ function rewireEventLinks(links: EventLink[], repair: EventRepairResult): EventL
     out.push({ ...link, dependentId, prerequisiteId });
   }
   return out;
+}
+
+function rewireCourseItemEventIds(value: unknown, repair: EventRepairResult, events: SchedEvent[]): unknown {
+  if (!Array.isArray(value)) return value;
+  const eventIds = new Set(events.map((event) => event.id));
+  return value.map((candidate) => {
+    const item = plainRecord(candidate);
+    if (!item || !Array.isArray(item.createdEventIds)) return candidate;
+    const createdEventIds = [...new Set(item.createdEventIds
+      .filter((id): id is string => typeof id === "string")
+      .map((id) => repair.mergedInto[id] || id)
+      .filter((id) => eventIds.has(id)))]
+      .sort();
+    return { ...item, createdEventIds };
+  });
 }
 
 function normalizeDeletedRecords(value: unknown): DeletedRecords {
@@ -1317,10 +1455,66 @@ function applyDeletedRecordsToState(state: SyncState, deleted: DeletedRecords): 
   }
 }
 
+function recordCreatedAt(value: Record<string, unknown>): number {
+  return typeof value.createdAt === "number" && Number.isFinite(value.createdAt) && value.createdAt >= 0 ? value.createdAt : 0;
+}
+
+function normalizeIdentityPart(value: unknown): string {
+  return nonEmptyString(value)?.toLowerCase().replace(/\s+/g, " ") || "";
+}
+
+function dedupeRecordsById(
+  values: Record<string, unknown>[],
+  mergeSame: (existing: unknown, incoming: unknown) => unknown,
+): Record<string, unknown>[] {
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const value of values) {
+    const id = nonEmptyString(value.id);
+    if (!id) continue;
+    const existing = byId.get(id);
+    const merged = existing ? plainRecord(mergeSame(existing, value)) : value;
+    if (merged) byId.set(id, { ...merged, id });
+  }
+  return [...byId.values()];
+}
+
+function canonicalizeWorkspaceRecords(
+  values: Record<string, unknown>[],
+  identity: (value: Record<string, unknown>) => string,
+): { records: Record<string, unknown>[]; remap: Map<string, string> } {
+  const byId = dedupeRecordsById(values, mergeUpdatedRecord);
+  const groups = new Map<string, Record<string, unknown>[]>();
+  for (const value of byId) {
+    const id = nonEmptyString(value.id);
+    if (!id) continue;
+    const key = identity(value) || `id:${id}`;
+    groups.set(key, [...(groups.get(key) || []), value]);
+  }
+  const remap = new Map<string, string>();
+  const records: Record<string, unknown>[] = [];
+  for (const group of groups.values()) {
+    const ids = group.map((value) => nonEmptyString(value.id)).filter((id): id is string => !!id).sort();
+    if (!ids.length) continue;
+    const canonicalId = ids[0];
+    const winner = group.reduce((current, candidate) => pickUpdatedRecord(current, candidate));
+    const createdAt = Math.min(...group.map(recordCreatedAt));
+    const updatedAt = Math.max(...group.map(recordUpdatedAt));
+    for (const id of ids) remap.set(id, canonicalId);
+    records.push({
+      ...winner,
+      id: canonicalId,
+      createdAt,
+      ...(updatedAt ? { updatedAt } : {}),
+    });
+  }
+  records.sort((a, b) => recordCreatedAt(b) - recordCreatedAt(a) || String(a.id).localeCompare(String(b.id)));
+  return { records, remap };
+}
+
 function normalizeSyncStateReferences(state: SyncState): void {
-  if (!Array.isArray(state.events)) return;
-  const eventIds = new Set((state.events as SchedEvent[]).map((e) => e.id));
-  if (Array.isArray(state.links)) {
+  const hasEvents = Array.isArray(state.events);
+  const eventIds = new Set(hasEvents ? (state.events as SchedEvent[]).map((e) => e.id) : []);
+  if (hasEvents && Array.isArray(state.links)) {
     const seen = new Set<string>();
     state.links = (state.links as EventLink[]).filter((link) => {
       if (!eventIds.has(link.dependentId) || !eventIds.has(link.prerequisiteId) || link.dependentId === link.prerequisiteId) return false;
@@ -1330,11 +1524,168 @@ function normalizeSyncStateReferences(state: SyncState): void {
       return true;
     });
   }
-  if (Array.isArray(state.courseItems)) {
-    state.courseItems = (state.courseItems as Array<Record<string, unknown>>).map((item) => {
-      const createdEventIds = Array.isArray(item.createdEventIds) ? item.createdEventIds.filter((id) => typeof id === "string" && eventIds.has(id)) : undefined;
-      if (!Array.isArray(item.createdEventIds)) return item;
-      return { ...item, createdEventIds };
+
+  if (Array.isArray(state.userGoals)) {
+    const normalizedGoals = (state.userGoals as unknown[]).flatMap((value) => {
+      const raw = plainRecord(value);
+      const id = nonEmptyString(raw?.id);
+      const title = nonEmptyString(raw?.title);
+      if (!raw || !id || !title) return [];
+      const kind = raw.kind === "event" ? "event" : "money";
+      const createdAt = typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) && raw.createdAt >= 0 ? raw.createdAt : 0;
+      const updatedAt = recordUpdatedAt(raw) || undefined;
+      const normalized: Record<string, unknown> = {
+        ...raw,
+        id,
+        kind,
+        title,
+        emoji: nonEmptyString(raw.emoji) || (kind === "money" ? "$" : "Goal"),
+        createdAt,
+        ...(updatedAt ? { updatedAt } : {}),
+      };
+      if (kind === "event") {
+        delete normalized.targetAmount;
+        delete normalized.savedAmount;
+        delete normalized.deadline;
+        delete normalized.destination;
+      } else {
+        const targetAmount = numberOrZero(raw.targetAmount);
+        if (!(targetAmount > 0)) return [];
+        normalized.targetAmount = targetAmount;
+        normalized.savedAmount = Math.max(0, numberOrZero(raw.savedAmount));
+        delete normalized.startDate;
+        delete normalized.cadence;
+      }
+      return [normalized];
+    });
+    state.userGoals = dedupeRecordsById(normalizedGoals, mergeUserGoalRecord)
+      .sort((a, b) => recordCreatedAt(b) - recordCreatedAt(a) || String(a.id).localeCompare(String(b.id)));
+  }
+
+  const hasCourses = Array.isArray(state.courses);
+  const canonicalCourses = hasCourses
+    ? canonicalizeWorkspaceRecords(
+        (state.courses as unknown[]).flatMap((value) => {
+          const course = plainRecord(value);
+          return course && nonEmptyString(course.id) && (nonEmptyString(course.code) || nonEmptyString(course.name)) ? [course] : [];
+        }),
+        (course) => {
+          const code = normalizeIdentityPart(course.code);
+          const name = normalizeIdentityPart(course.name);
+          return code ? `code:${code}` : name ? `name:${name}|term:${normalizeIdentityPart(course.term)}` : "";
+        },
+      )
+    : { records: [] as Record<string, unknown>[], remap: new Map<string, string>() };
+  if (hasCourses) state.courses = canonicalCourses.records;
+  const courseIds = new Set(canonicalCourses.records.map((course) => String(course.id)));
+
+  const hasSources = Array.isArray(state.courseSources);
+  const rewiredSources = hasSources
+    ? (state.courseSources as unknown[]).flatMap((value) => {
+        const source = plainRecord(value);
+        const id = nonEmptyString(source?.id);
+        const oldCourseId = nonEmptyString(source?.courseId);
+        if (!source || !id || !oldCourseId || !nonEmptyString(source.title)) return [];
+        const courseId = canonicalCourses.remap.get(oldCourseId) || oldCourseId;
+        if (hasCourses && !courseIds.has(courseId)) return [];
+        return [{ ...source, id, courseId }];
+      })
+    : [];
+  const canonicalSources = canonicalizeWorkspaceRecords(
+    rewiredSources,
+    (source) => stableRecordString([
+      source.courseId,
+      normalizeIdentityPart(source.type),
+      normalizeIdentityPart(source.title),
+      normalizeIdentityPart(source.fileName),
+    ]),
+  );
+  if (hasSources) state.courseSources = canonicalSources.records;
+  const sourceById = new Map<string, Record<string, unknown>>(
+    canonicalSources.records
+      .flatMap((source) => {
+        const id = nonEmptyString(source.id);
+        return id ? [[id, source] as [string, Record<string, unknown>]] : [];
+      }),
+  );
+
+  const hasItems = Array.isArray(state.courseItems);
+  const rewiredItems = hasItems
+    ? (state.courseItems as unknown[]).flatMap((value) => {
+        const item = plainRecord(value);
+        const id = nonEmptyString(item?.id);
+        const oldCourseId = nonEmptyString(item?.courseId);
+        if (!item || !id || !oldCourseId || !nonEmptyString(item.title)) return [];
+        const courseId = canonicalCourses.remap.get(oldCourseId) || oldCourseId;
+        if (hasCourses && !courseIds.has(courseId)) return [];
+        const oldSourceId = nonEmptyString(item.sourceId);
+        const sourceId = oldSourceId ? canonicalSources.remap.get(oldSourceId) || oldSourceId : undefined;
+        const linkedSource = sourceId ? sourceById.get(sourceId) : undefined;
+        const next: Record<string, unknown> = { ...item, id, courseId, ...(sourceId ? { sourceId } : {}) };
+        if (hasSources && sourceId && (!linkedSource || linkedSource.courseId !== courseId)) delete next.sourceId;
+        return [next];
+      })
+    : [];
+  const canonicalItems = canonicalizeWorkspaceRecords(
+    rewiredItems,
+    (item) => stableRecordString([
+      item.courseId,
+      normalizeIdentityPart(item.type),
+      normalizeIdentityPart(item.title),
+      normalizeIdentityPart(item.date),
+      normalizeIdentityPart(item.start),
+      normalizeIdentityPart(item.sourceId),
+    ]),
+  );
+  if (hasItems) {
+    const createdIdsByCanonical = new Map<string, Set<string>>();
+    for (const item of rewiredItems) {
+      const id = nonEmptyString(item.id);
+      const canonicalId = id ? canonicalItems.remap.get(id) : undefined;
+      if (!canonicalId || !Array.isArray(item.createdEventIds)) continue;
+      const ids = createdIdsByCanonical.get(canonicalId) || new Set<string>();
+      for (const eventId of item.createdEventIds) {
+        if (typeof eventId === "string" && (!hasEvents || eventIds.has(eventId))) ids.add(eventId);
+      }
+      createdIdsByCanonical.set(canonicalId, ids);
+    }
+    state.courseItems = canonicalItems.records.map((item) => {
+      const ids = createdIdsByCanonical.get(String(item.id));
+      return ids ? { ...item, createdEventIds: [...ids].sort() } : item;
+    });
+  }
+  const itemById = new Map<string, Record<string, unknown>>(
+    (Array.isArray(state.courseItems) ? state.courseItems as Array<Record<string, unknown>> : canonicalItems.records)
+      .flatMap((item) => {
+        const id = nonEmptyString(item.id);
+        return id ? [[id, item] as [string, Record<string, unknown>]] : [];
+      }),
+  );
+
+  if (hasEvents && (hasCourses || hasSources || hasItems)) {
+    state.events = (state.events as SchedEvent[]).map((event) => {
+      const next = { ...event };
+      if (next.courseId) next.courseId = canonicalCourses.remap.get(next.courseId) || next.courseId;
+      if (next.sourceId) next.sourceId = canonicalSources.remap.get(next.sourceId) || next.sourceId;
+      if (next.courseItemId) next.courseItemId = canonicalItems.remap.get(next.courseItemId) || next.courseItemId;
+      if (hasCourses && next.courseId && !courseIds.has(next.courseId)) {
+        next.courseId = undefined;
+        next.courseItemId = undefined;
+        next.sourceId = undefined;
+        next.courseComponent = undefined;
+        next.courseSection = undefined;
+        next.courseAutoLinkSuppressed = true;
+        return next;
+      }
+      if (next.courseItemId) {
+        const item = itemById.get(next.courseItemId);
+        if (!item || (next.courseId && item.courseId !== next.courseId)) next.courseItemId = undefined;
+      }
+      if (next.sourceId) {
+        const source = sourceById.get(next.sourceId);
+        if (!source || (next.courseId && source.courseId !== next.courseId)) next.sourceId = undefined;
+      }
+      return next;
     });
   }
 }

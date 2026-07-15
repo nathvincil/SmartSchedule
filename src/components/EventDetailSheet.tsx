@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Pencil, MapPin, Navigation, Clock, FileText, Repeat, Lock, Check, ListChecks, CalendarClock, EyeOff, LogOut, X, type LucideIcon } from "lucide-react";
+import { Pencil, MapPin, Navigation, Clock, FileText, Repeat, Lock, Check, ListChecks, CalendarClock, EyeOff, LogOut, X, Share2, type LucideIcon } from "lucide-react";
 import dayjs from "dayjs";
 import { Sheet, PrimaryButton, Tap } from "./ui";
 import Paywall from "./Paywall";
@@ -17,44 +17,26 @@ import { sharedEventStoreKey, useStore } from "../lib/store";
 import { TIERS } from "../lib/tiers";
 import { haptics } from "../lib/haptics";
 import { useT } from "../lib/useT";
-import { detachedRecurringOccurrenceDraft, detachRecurringOccurrencePatch, recurringOccurrenceDonePatch, recurringSeriesDonePatch } from "../lib/recurrenceScope";
-import { canEditShared, isSharedEvent, mutateSharedEvent } from "../lib/shareSync";
-import { shareOwnerAccent } from "../lib/shareScope";
+import { recurringDonePatchForScope, scopedEventMutationPlan } from "../lib/recurrenceScope";
+import { canEditShared, isSharedEvent } from "../lib/shareSync";
+import { shareOwnerAccent, shareScopeForEvent } from "../lib/shareScope";
+import ShareScheduleFlow from "./ShareScheduleFlow";
 import { leaveShare } from "../lib/peopleHub";
-import { proposeReschedule } from "../lib/proposals";
+import { proposeReschedule, proposeSharedEventEdit } from "../lib/proposals";
+import { extraEventDetails } from "../lib/eventDetailFields";
 
-// Fields the app already renders elsewhere, or that are internal/sync plumbing —
-// excluded from the generic "extra details" section so only NEW server-attached
-// fields surface there.
-const RENDERED_OR_INTERNAL_EVENT_KEYS = new Set([
-  "id", "title", "category", "date", "start", "end", "location", "notes", "color",
-  "allDay", "reminder", "origin", "done", "doneDates", "undoneDates", "tasks", "image",
-  "importJobId", "importLabel", "importCategory", "courseId", "courseItemId", "sourceId",
-  "courseAutoLinkSuppressed", "courseComponent", "courseSection", "seriesKey", "recurrence",
-  "recurrenceEnd", "recurrenceStepDays", "confidence", "payRate", "commission",
-  "actualPayReceived", "workProfileId", "reminderLeadMinutes", "priority", "tags",
-  "commuteMethod", "extId", "deviceSyncIds", "deviceDirty", "deviceLocalEditAt",
-  "deviceLocalRevision", "deviceDeletePending", "deviceSyncBaseline",
-  "shareId", "shareOwnerUid", "shareOwnerName", "shareOwnerHandle", "shareRev",
-  "sharePermissions", "shareSourceUid",
-]);
-
-/** Any extra (server-introduced) scalar fields on an event, humanized for display. */
-function extraEventDetails(event: SchedEvent): Array<{ label: string; value: string }> {
-  const out: Array<{ label: string; value: string }> = [];
-  for (const [key, raw] of Object.entries(event as unknown as Record<string, unknown>)) {
-    if (RENDERED_OR_INTERNAL_EVENT_KEYS.has(key)) continue;
-    let value: string | null = null;
-    if (typeof raw === "string" && raw.trim()) value = raw.trim();
-    else if (typeof raw === "number" && Number.isFinite(raw)) value = String(raw);
-    else if (typeof raw === "boolean") value = raw ? "Yes" : "No";
-    else if (Array.isArray(raw) && raw.every((v) => typeof v === "string" || typeof v === "number")) value = raw.join(", ") || null;
-    if (value == null) continue;
-    const label = key.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
-    out.push({ label, value: value.slice(0, 200) });
-    if (out.length >= 12) break;
+function proposalErrorMessage(error: unknown, t: (key: string) => string): string {
+  const code = error instanceof Error ? error.message : "";
+  if (
+    code === "share_not_found" ||
+    code === "event_not_in_share" ||
+    code === "share_forbidden" ||
+    code === "proposal_unchanged" ||
+    code === "share_propose_failed"
+  ) {
+    return t("people.proposal.failed");
   }
-  return out;
+  return t("people.proposal.failed");
 }
 
 /** Read-only summary card for an event. Edit opens the full editor. */
@@ -93,11 +75,13 @@ export default function EventDetailSheet({
   const [doneScopePrompt, setDoneScopePrompt] = useState(false);
   const [scopedPatch, setScopedPatch] = useState<Partial<SchedEvent> | null>(null);
   const [shareBusy, setShareBusy] = useState<"hide" | "leave" | null>(null);
+  const [shareFlowOpen, setShareFlowOpen] = useState(false);
   const [proposeOpen, setProposeOpen] = useState(false);
   const [proposeDraft, setProposeDraft] = useState<{ date: string; start: string; end: string; note: string } | null>(null);
   const [proposeBusy, setProposeBusy] = useState(false);
   const [proposeError, setProposeError] = useState("");
   const [proposeSent, setProposeSent] = useState(false);
+  const [taskProposal, setTaskProposal] = useState<{ taskId: string; state: "sending" | "sent" | "failed" } | null>(null);
 
   const open = !!event;
   const loc = event?.location?.trim();
@@ -137,6 +121,7 @@ export default function EventDetailSheet({
       setProposeDraft(null);
       setProposeError("");
       setProposeSent(false);
+      setTaskProposal(null);
     }
   }, [open]);
 
@@ -158,18 +143,20 @@ export default function EventDetailSheet({
   const allDay = !!event.allDay && !event.reminder;
   const reminder = !!event.reminder;
   const series = storeEvent || event;
-  const mutateSharedPatch = (patch: Partial<SchedEvent>) => {
+  const proposeSharedPatch = (patch: Partial<SchedEvent>) => {
     if (!shared) return false;
     if (!sharedEditable) {
       haptics.warning();
       return true;
     }
-    void mutateSharedEvent(sharedEvent.shareId, sharedEvent.id, "edit", patch).catch(() => haptics.error());
+    void proposeSharedEventEdit({ shareId: sharedEvent.shareId, eventId: sharedEvent.id, patch })
+      .then(() => haptics.success())
+      .catch(() => haptics.error());
     haptics.selection();
     return true;
   };
   const applyScopedPatch = (patch: Partial<SchedEvent>) => {
-    if (mutateSharedPatch(patch)) return;
+    if (proposeSharedPatch(patch)) return;
     if (recurs) {
       haptics.warning();
       setScopedPatch(patch);
@@ -178,13 +165,40 @@ export default function EventDetailSheet({
     updateEvent(event.id, patch);
     haptics.selection();
   };
+  const toggleTask = (taskId: string) => {
+    const patch = { tasks: tasks.map((task) => task.id === taskId ? { ...task, done: !task.done } : task) };
+    if (!shared) {
+      applyScopedPatch(patch);
+      return;
+    }
+    // A shared checklist is opt-in. Even with edit access, changes remain a
+    // proposal so the owner confirms before their event changes for everyone.
+    if (!sharedEditable || sharedEvent.shareCapabilities?.tasks === false) {
+      haptics.warning();
+      setTaskProposal({ taskId, state: "failed" });
+      return;
+    }
+    if (taskProposal?.state === "sending") return;
+    setTaskProposal({ taskId, state: "sending" });
+    void proposeSharedEventEdit({ shareId: sharedEvent.shareId, eventId: sharedEvent.id, patch })
+      .then(() => {
+        setTaskProposal({ taskId, state: "sent" });
+        haptics.success();
+      })
+      .catch(() => {
+        setTaskProposal({ taskId, state: "failed" });
+        haptics.error();
+      });
+    haptics.selection();
+  };
   const applyPatchScope = (scope: "this" | "series") => {
     if (!scopedPatch) return;
-    if (scope === "this" && recurs) {
-      addEvent(detachedRecurringOccurrenceDraft(event, scopedPatch));
-      updateEvent(event.id, detachRecurringOccurrencePatch(series, event.date));
+    const plan = scopedEventMutationPlan(series, event, scopedPatch, scope);
+    if (plan.kind === "detach") {
+      updateEvent(plan.eventId, plan.seriesPatch);
+      addEvent(plan.detached);
     } else {
-      updateEvent(event.id, scopedPatch);
+      updateEvent(plan.eventId, plan.patch);
     }
     setScopedPatch(null);
     haptics.success();
@@ -197,19 +211,13 @@ export default function EventDetailSheet({
         setDoneScopePrompt(false);
         return;
       }
-      const patch = scope === "this"
-        ? recurringOccurrenceDonePatch(series, event.date, nextDone)
-        : recurringSeriesDonePatch(nextDone);
-      void mutateSharedEvent(sharedEvent.shareId, sharedEvent.id, "edit", patch).catch(() => haptics.error());
+      const patch = recurringDonePatchForScope(series, event.date, nextDone, scope);
+      void proposeSharedEventEdit({ shareId: sharedEvent.shareId, eventId: sharedEvent.id, patch }).catch(() => haptics.error());
       setDoneScopePrompt(false);
       haptics.success();
       return;
     }
-    if (scope === "this") {
-      updateEvent(event.id, recurringOccurrenceDonePatch(series, event.date, nextDone));
-    } else {
-      updateEvent(event.id, recurringSeriesDonePatch(nextDone));
-    }
+    updateEvent(event.id, recurringDonePatchForScope(series, event.date, nextDone, scope));
     setDoneScopePrompt(false);
     haptics.success();
   };
@@ -252,7 +260,7 @@ export default function EventDetailSheet({
       setProposeSent(true);
       haptics.success();
     } catch (err) {
-      setProposeError(err instanceof Error ? err.message : t("people.proposal.failed"));
+      setProposeError(proposalErrorMessage(err, t));
       haptics.error();
     } finally {
       setProposeBusy(false);
@@ -300,7 +308,7 @@ export default function EventDetailSheet({
                 haptics.warning();
                 setDoneScopePrompt(true);
               } else if (shared) {
-                void mutateSharedEvent(sharedEvent.shareId, sharedEvent.id, "edit", { done: !event.done }).catch(() => haptics.error());
+                void proposeSharedEventEdit({ shareId: sharedEvent.shareId, eventId: sharedEvent.id, patch: { done: !event.done } }).catch(() => haptics.error());
               } else {
                 updateEvent(event.id, { done: !event.done });
               }
@@ -313,7 +321,7 @@ export default function EventDetailSheet({
               <h2 className="text-[21px] font-bold leading-tight break-words" style={{ textDecoration: event.cancelled || event.done ? "line-through" : "none" }}>{event.title}</h2>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 text-[12.5px]" style={{ color: "var(--text-dim)" }}>
                 <span style={{ color: eventColor }}>{t(`area.${event.category}`)}</span>
-                {recurs && <span className="inline-flex items-center gap-1"><Repeat size={11} /> {t(`recur.${event.recurrence}`)}</span>}
+                {recurs && <span className="inline-flex items-center gap-1"><Repeat size={11} /> {t(`rec.${event.recurrence}`)}</span>}
                 {event.priority === "urgent" && <span className="font-semibold" style={{ color: "#ff6b6b" }}>{t("editor.priorityUrgent")}</span>}
                 {event.priority === "important" && <span className="font-semibold" style={{ color: "#ffb454" }}>{t("editor.priorityImportant")}</span>}
                 {event.done && <span className="inline-flex items-center gap-1" style={{ color: "#4ade80" }}><Check size={11} /> {t("detail.done")}</span>}
@@ -421,11 +429,14 @@ export default function EventDetailSheet({
 
           {tasks.length > 0 && (
             <div className="glass rounded-2xl p-3.5 space-y-2.5">
-              <div className="flex items-center gap-2 text-[13px] font-bold" style={{ color: "var(--accent-soft)" }}>
-                <ListChecks size={15} /> {t("detail.tasks")}
+              <div className="flex items-center justify-between gap-2 text-[13px] font-bold" style={{ color: "var(--accent-soft)" }}>
+                <span className="inline-flex items-center gap-2"><ListChecks size={15} /> {t("detail.tasks")}</span>
+                {taskProposal?.state === "sending" && <span className="text-[11px]">{t("people.proposal.sending")}</span>}
+                {taskProposal?.state === "sent" && <span className="text-[11px]">{t("people.proposal.sent")}</span>}
+                {taskProposal?.state === "failed" && <span className="text-[11px]" style={{ color: "#ff8f9b" }}>{t("people.proposal.failed")}</span>}
               </div>
               {tasks.map((task) => (
-                <Tap key={task.id} haptic="selection" onClick={() => applyScopedPatch({ tasks: tasks.map((t) => t.id === task.id ? { ...t, done: !t.done } : t) })}
+                <Tap key={task.id} haptic="selection" disabled={taskProposal?.state === "sending"} onClick={() => toggleTask(task.id)}
                   className="w-full flex items-center gap-2 rounded-xl p-2 text-left"
                   style={{ background: "var(--fill)", border: "1px solid var(--card-border)", opacity: task.done ? 0.72 : 1 }}>
                   <span className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0" style={{ background: task.done ? "var(--grad)" : "var(--fill-2)" }}>
@@ -491,9 +502,16 @@ export default function EventDetailSheet({
           )}
 
           {(!shared || sharedEditable) && (
-            <PrimaryButton onClick={() => { haptics.impact("light"); onEdit(event); }}>
-              <span className="inline-flex items-center gap-2"><Pencil size={16} /> {t("detail.edit")}</span>
-            </PrimaryButton>
+            <div className="grid grid-cols-2 gap-2">
+              {sharingConfig?.sharing.enabled && !shared && (
+                <Tap haptic="selection" onClick={() => { haptics.selection(); setShareFlowOpen(true); }} className="min-w-0 flex items-center justify-center gap-2 py-3 rounded-2xl text-[13px] font-semibold" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
+                  <Share2 size={15} /> <span className="truncate">{t("detail.share")}</span>
+                </Tap>
+              )}
+              <PrimaryButton onClick={() => { haptics.impact("light"); onEdit(event); }} className={sharingConfig?.sharing.enabled && !shared ? "" : "col-span-2"}>
+                <span className="inline-flex items-center gap-2"><Pencil size={16} /> {t("detail.edit")}</span>
+              </PrimaryButton>
+            </div>
           )}
         </div>
       </Sheet>
@@ -517,7 +535,12 @@ export default function EventDetailSheet({
           </Tap>
         </div>
       </Sheet>
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="pro" source="event_detail" />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="pro" source="event_detail" context="commute" />
+      <ShareScheduleFlow
+        open={shareFlowOpen}
+        onClose={() => setShareFlowOpen(false)}
+        initialScope={event ? shareScopeForEvent(event.id) : null}
+      />
     </>
   );
 }

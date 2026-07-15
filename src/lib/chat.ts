@@ -1,4 +1,5 @@
 import { peopleHubApi } from "./peopleHub";
+import type { ProposalCard } from "./proposals";
 import type { SocialChatMessage, SocialChatThread } from "./types";
 
 const CLIENT_MSG_PREFIX = (() => {
@@ -9,6 +10,16 @@ let clientMsgSeq = 0;
 export function nextClientMsgId(): string {
   clientMsgSeq += 1;
   return `${CLIENT_MSG_PREFIX}:${clientMsgSeq}`;
+}
+
+/** Deterministic DM thread id — mirrors server socialPairId / dmChatId. */
+export function dmChatId(uidA: string, uidB: string): string {
+  return [uidA, uidB].filter(Boolean).sort().join("_");
+}
+
+/** Deterministic group thread id — mirrors the server's groupChatId helper. */
+export function groupChatId(groupId: string): string {
+  return `group_${groupId.trim().slice(0, 160)}`;
 }
 
 export async function fetchChatThreads(): Promise<SocialChatThread[]> {
@@ -29,6 +40,15 @@ export async function fetchChatMessages(chatId: string, opts: { before?: string;
   if (opts.limit) params.set("limit", String(opts.limit));
   const res = await peopleHubApi<{ ok: true; messages: SocialChatMessage[]; hasMore: boolean; thread: SocialChatThread }>(`/api/chat/messages?${params.toString()}`);
   return { messages: res.messages || [], hasMore: !!res.hasMore, thread: res.thread };
+}
+
+export async function pingTyping(chatId: string): Promise<void> {
+  await peopleHubApi("/api/chat/typing", { method: "POST", body: JSON.stringify({ chatId }) }).catch(() => {});
+}
+
+export async function fetchTyping(chatId: string): Promise<string[]> {
+  const res = await peopleHubApi<{ ok: true; typing: string[] }>(`/api/chat/typing?chatId=${encodeURIComponent(chatId)}`);
+  return res.typing || [];
 }
 
 export async function sendChatMessage(args: { toUid?: string; groupId?: string; text: string; replyToId?: string; clientMsgId: string }): Promise<{ message: SocialChatMessage | null; skipped: boolean }> {
@@ -61,6 +81,35 @@ export async function deleteChatMessage(messageId: string, scope: "me" | "everyo
     body: JSON.stringify({ messageId, scope }),
   });
   return res.message;
+}
+
+export async function decidePlannerSelfActions(messageId: string, action: "accept" | "decline" | "revert" | "restore"): Promise<SocialChatMessage> {
+  const res = await peopleHubApi<{ ok: true; message: SocialChatMessage }>("/api/chat/planner/self-actions", {
+    method: "POST",
+    body: JSON.stringify({ messageId, action }),
+  });
+  return res.message;
+}
+
+/** Personalizes a shared group proposal card without changing its persisted
+ * broadcast payload. Existing card UIs can keep using toUid as the action gate,
+ * while the requester gets an explicit canFinalize flag. */
+export function proposalMessageForViewer(message: SocialChatMessage, uid: string): SocialChatMessage {
+  if (message.type !== "proposal" || !message.card) return message;
+  const card = message.card as unknown as ProposalCard;
+  if (!card.masterUid || !card.participantUids?.includes(uid)) return message;
+  const participantDecision = card.responseByUid?.[uid] || "pending";
+  const canFinalize = card.status === "pending" && card.masterUid === uid;
+  return {
+    ...message,
+    card: {
+      ...message.card,
+      participantDecision,
+      toUid: card.status === "pending" && (participantDecision === "pending" || canFinalize) ? uid : "",
+      canFinalize,
+      ...(canFinalize ? { acceptAction: "finalize" } : {}),
+    },
+  };
 }
 
 export async function markChatRead(chatId: string): Promise<void> {

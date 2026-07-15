@@ -218,7 +218,32 @@ function stripMoneyMeta(text: string): string {
     .trim();
 }
 
+function explicitlyNamedMoneyTitle(line: string): string {
+  const match = line.match(
+    /\b(?:named|called|titled)\s+["'\u201c\u201d]?(.{1,100}?)["'\u201c\u201d]?\s+(?:for|at|costing|costs?)\s+(?=(?:(?:ca|cad|us|usd)\s*)?\$|[0-9][0-9,.]*\s*(?:cad|usd|dollars?|bucks)\b)/i,
+  );
+  return match?.[1]?.trim().replace(/^["'\u201c\u201d]+|["'\u201c\u201d]+$/g, "") || "";
+}
+
+function explicitMoneyNotes(line: string): string | undefined {
+  const match = line.match(/\b(?:with\s+)?notes?\s*(?::|=|-|\bis\b)?\s+(.+)$/i);
+  if (!match?.[1]) return undefined;
+  const notes = match[1]
+    .replace(/\s+(?:and\s+)?(?:do\s+not|don't|without)\s+(?:modify|change|edit|touch)\b.*$/i, "")
+    .replace(/[.!?]+$/g, "")
+    .trim();
+  return notes ? notes.slice(0, 1000) : undefined;
+}
+
+function explicitEssentialValue(line: string): boolean | undefined {
+  if (/\b(?:not\s+essential|non[-\s]?essential|discretionary)\b/i.test(line)) return false;
+  if (/\b(?:mark|make|set)(?:\s+it|\s+this)?\s+(?:as\s+)?essential\b/i.test(line) || /\bessential\s+(?:expense|payment|bill|purchase)\b/i.test(line)) return true;
+  return undefined;
+}
+
 function naturalTitle(line: string, section: string): string {
+  const named = explicitlyNamedMoneyTitle(line);
+  if (named) return named;
   const patterns = [
     /\b(?:spent|spend|dropped|paid|bought|ordered)\b.{0,30}?\b(?:on|for|at)\s+(.+?)$/i,
     /\b(?:got|received)\b.{0,30}?\b(?:from|for)\s+(.+?)$/i,
@@ -266,6 +291,8 @@ function parseMoneyLine(line: string, section: string, today: string): PlannerAp
   const full = `${parts.title} ${parts.detail} ${section}`;
   const flow = isIncomeLine(full) ? "income" : "expense";
   const category = flow === "income" ? inferIncomeCategory(full) : inferCategory(parts.title, parts.detail, section);
+  const explicitEssential = explicitEssentialValue(full);
+  const notes = explicitMoneyNotes(parts.detail);
   return {
     domain: "expense",
     op: "add",
@@ -276,7 +303,8 @@ function parseMoneyLine(line: string, section: string, today: string): PlannerAp
       date: parseDueDate(parts.detail, today),
       recurring: cadence.recurring,
       flow,
-      essential: ["housing", "bills", "transport", "health", "school"].includes(String(category)),
+      essential: explicitEssential ?? ["housing", "bills", "transport", "health", "school"].includes(String(category)),
+      ...(notes ? { notes } : {}),
     },
   };
 }
@@ -291,6 +319,8 @@ function parseNaturalMoneySegment(line: string, section: string, today: string):
   const title = flow === "income" ? titleFromIncome(line) : naturalTitle(line, section);
   if (!title || /^\d+$/.test(title)) return null;
   const category = flow === "income" ? inferIncomeCategory(line) : inferCategory(title, line, section);
+  const explicitEssential = explicitEssentialValue(line);
+  const notes = explicitMoneyNotes(line);
   return {
     domain: "expense",
     op: "add",
@@ -301,7 +331,8 @@ function parseNaturalMoneySegment(line: string, section: string, today: string):
       date: parseDueDate(line, today),
       recurring: cadence.recurring,
       flow,
-      essential: ["housing", "bills", "transport", "health", "school"].includes(String(category)),
+      essential: explicitEssential ?? ["housing", "bills", "transport", "health", "school"].includes(String(category)),
+      ...(notes ? { notes } : {}),
     },
   };
 }

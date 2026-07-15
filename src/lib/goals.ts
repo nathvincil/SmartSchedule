@@ -10,15 +10,19 @@ export interface GoalProgress {
 }
 
 function fmtMoney(n: number): string {
-  return "$" + Math.round(n).toLocaleString();
+  return "$" + Math.round(finiteNonNegative(n)).toLocaleString();
+}
+
+function finiteNonNegative(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : 0;
 }
 
 export function goalProgress(g: Goal, todayISO: string): GoalProgress {
   if (g.kind === "money") {
-    const target = g.targetAmount || 0;
-    const saved = g.savedAmount || 0;
-    const pct = target > 0 ? Math.min(1, saved / target) : 0;
-    const secondary = g.deadline
+    const target = finiteNonNegative(g.targetAmount);
+    const saved = finiteNonNegative(g.savedAmount);
+    const pct = target > 0 ? Math.max(0, Math.min(1, saved / target)) : 0;
+    const secondary = g.deadline && dayjs(g.deadline).isValid() && dayjs(todayISO).isValid()
       ? (() => {
           const days = dayjs(g.deadline).diff(dayjs(todayISO), "day");
           return days >= 0 ? `${days}d left` : "overdue";
@@ -27,8 +31,11 @@ export function goalProgress(g: Goal, todayISO: string): GoalProgress {
     return { pct, primary: `${fmtMoney(saved)} / ${fmtMoney(target)}`, secondary, suggestion: moneySuggestion(g, pct, todayISO) };
   }
   // event / journey
-  const start = g.startDate ? dayjs(g.startDate) : dayjs(g.createdAt);
-  const days = Math.max(0, dayjs(todayISO).diff(start, "day"));
+  const createdAt = typeof g.createdAt === "number" && Number.isFinite(g.createdAt) ? g.createdAt : 0;
+  const explicitStart = g.startDate ? dayjs(g.startDate) : null;
+  const start = explicitStart?.isValid() ? explicitStart : dayjs(createdAt);
+  const today = dayjs(todayISO);
+  const days = Math.max(0, today.isValid() && start.isValid() ? today.diff(start, "day") : 0);
   const months = Math.floor(days / 30);
   const primary = months >= 1 ? `${months} mo` : `${days} d`;
   // soft progress toward the next milestone (1, 3, 6, 12 months)
@@ -40,7 +47,11 @@ export function goalProgress(g: Goal, todayISO: string): GoalProgress {
 }
 
 function dayIndex(todayISO: string, mod: number): number {
-  return Math.floor(dayjs(todayISO).valueOf() / 86400000) % mod;
+  if (!Number.isFinite(mod) || mod <= 0) return 0;
+  const value = dayjs(todayISO).valueOf();
+  if (!Number.isFinite(value)) return 0;
+  const index = Math.floor(value / 86400000) % mod;
+  return index < 0 ? index + mod : index;
 }
 
 function moneySuggestion(g: Goal, pct: number, todayISO: string): GoalProgress["suggestion"] {

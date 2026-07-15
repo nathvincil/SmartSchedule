@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import dayjs from "dayjs";
-import type { Goals, NotifPrefs, SchedEvent } from "../src/lib/types";
+import type { Goals, NotifPrefs, SchedEvent, SocialChatMessage, SocialChatThread, SocialProfile } from "../src/lib/types";
 
 const storage = new Map<string, string>();
 (globalThis as any).localStorage = {
@@ -10,7 +10,18 @@ const storage = new Map<string, string>();
   clear: () => { storage.clear(); },
 };
 
-const { buildPlan, buildPredayPlan, buildStreakPlan, buildTrialPlan, buildLapsePlan, buildWeeklyRitualPlan, syncNotifications } = await import("../src/lib/notify");
+const {
+  buildChatActivityNotification,
+  buildPlan,
+  buildPredayPlan,
+  buildStreakPlan,
+  buildTrialPlan,
+  buildLapsePlan,
+  buildWeeklyRitualPlan,
+  chatMessageSenderLabel,
+  notificationPersonLabel,
+  syncNotifications,
+} = await import("../src/lib/notify");
 
 const goals: Goals = {
   sleepTarget: 8,
@@ -173,6 +184,85 @@ function testWeeklyRitualPlan() {
   assert.equal(buildWeeklyRitualPlan(prefs, "en", false).length, 0, "disabled ritual → no push");
 }
 
+function testChatIdentityAndNotificationPrivacy() {
+  const maya: SocialProfile = { uid: "maya-uid", displayName: "Maya Chen", handle: "maya" };
+  const alex: SocialProfile = { uid: "alex-uid", displayName: "Alex Rivera", handle: "alex" };
+  const handleFallback: SocialProfile = { uid: "firebase_uid_01HZK8TQ9M", displayName: "firebase_uid_01HZK8TQ9M", handle: "mayac" };
+  const dm: SocialChatThread = {
+    chatId: "dm-chat",
+    kind: "dm",
+    memberUids: [alex.uid, maya.uid],
+    profiles: [maya],
+    unread: 1,
+  };
+  const group: SocialChatThread = {
+    chatId: "group-chat",
+    kind: "group",
+    memberUids: [alex.uid, maya.uid],
+    groupName: "Study Crew",
+    profiles: [maya],
+    unread: 1,
+  };
+  const message = (type: SocialChatMessage["type"], text: string, patch: Partial<SocialChatMessage> = {}): SocialChatMessage => ({
+    id: `${type}-message`,
+    chatId: group.chatId,
+    senderUid: maya.uid,
+    type,
+    text,
+    ts: "2026-07-13T12:00:00.000Z",
+    ...patch,
+  });
+  const t = (key: string, vars?: Record<string, string | number>): string => {
+    if (key === "people.notify.someone") return "Someone";
+    if (key === "people.notify.groupTitle") return "New group message";
+    if (key === "people.notify.groupFrom") return `${vars?.name || "Someone"} sent a message`;
+    if (key === "people.notify.messageTitle") return String(vars?.name || "Someone");
+    if (key === "people.notify.newActivity") return "New activity in Fasti";
+    return key;
+  };
+
+  assert.equal(notificationPersonLabel(handleFallback, "Someone"), "@mayac", "a safe handle replaces an opaque display value");
+  assert.equal(notificationPersonLabel({ uid: "opaque_only_123456789" }, "Someone"), "Someone", "a missing/deleted profile never exposes its uid");
+  assert.equal(chatMessageSenderLabel("dm", maya.uid, [maya], "Someone"), undefined, "1:1 messages do not get redundant sender labels");
+  assert.equal(chatMessageSenderLabel("group", maya.uid, [maya], "Someone"), "Maya Chen", "group messages show the sender display name");
+  assert.equal(chatMessageSenderLabel("group", alex.uid, [alex], "Someone"), "Alex Rivera", "self-authored group messages remain visibly attributed");
+  assert.equal(chatMessageSenderLabel("group", "deleted_uid_123456", [maya], "Someone"), "Someone", "missing former members use a private fallback");
+
+  assert.deepEqual(
+    buildChatActivityNotification(dm, message("text", "See you at 6"), alex.uid, t),
+    { title: "Maya Chen", body: "See you at 6" },
+    "1:1 notification copy identifies the sender once, in the title",
+  );
+  assert.deepEqual(
+    buildChatActivityNotification(group, message("text", "See you at 6"), alex.uid, t),
+    { title: "Study Crew", body: "Maya Chen: See you at 6" },
+    "group notification copy attributes a text preview to its sender",
+  );
+  assert.deepEqual(
+    buildChatActivityNotification(group, message("system", "Maya Chen reverted the calendar change."), alex.uid, t),
+    { title: "Study Crew", body: "Maya Chen reverted the calendar change." },
+    "system copy does not duplicate a sender already named in the message",
+  );
+
+  const deleted = buildChatActivityNotification(group, message("text", "private deleted text", { deletedAt: "2026-07-13T12:01:00.000Z" }), alex.uid, t);
+  assert.deepEqual(deleted, { title: "Study Crew", body: "Maya Chen sent a message" }, "deleted messages retain attribution without leaking deleted text");
+  assert.equal(JSON.stringify(deleted).includes("private deleted text"), false);
+
+  for (const type of ["planner", "proposal"] as const) {
+    const copy = buildChatActivityNotification(group, message(type, "Proposed removing event_01HZK8TQ9MPRIVATE"), alex.uid, t);
+    assert.deepEqual(copy, { title: "Study Crew", body: "Maya Chen sent a message" }, `${type} notifications identify the requester without calendar details`);
+    assert.equal(JSON.stringify(copy).includes("01HZK8TQ9MPRIVATE"), false, `${type} notifications hide opaque event ids`);
+  }
+
+  const missingProfileThread = { ...group, groupName: "group_01HZK8TQ9MPRIVATE", profiles: [] };
+  assert.deepEqual(
+    buildChatActivityNotification(missingProfileThread, message("text", "Hello"), alex.uid, t),
+    { title: "New group message", body: "Someone: Hello" },
+    "missing profiles and opaque group ids stay private",
+  );
+  assert.equal(buildChatActivityNotification(group, message("text", "My own message", { senderUid: alex.uid }), alex.uid, t), null, "self messages never notify the sender");
+}
+
 testEventReminderOverrides();
 testDailyAndMorningSchedules();
 testPredayPlan();
@@ -180,6 +270,7 @@ testStreakPlan();
 testTrialPlan();
 testLapsePlan();
 testWeeklyRitualPlan();
+testChatIdentityAndNotificationPrivacy();
 await testWebSyncReturnsPlanWithoutNativePlugin();
 
 console.log("notification self-test passed");

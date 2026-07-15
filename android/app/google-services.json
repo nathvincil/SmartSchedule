@@ -14,6 +14,22 @@
       },
       "oauth_client": [
         {
+          "client_id": "896231089376-o41t6re70nifuvd8b99ghsrkuth05grq.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.getfasti.app",
+            "certificate_hash": "063a85bc9dd0f23dfb32d7d1525f9221640e8c05"
+          }
+        },
+        {
+          "client_id": "896231089376-tm6l231dko4fldi1d79i0g6o8ogupts5.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.getfasti.app",
+            "certificate_hash": "54262ccb2e9d6bc2c643f204328b7e795be1c1f0"
+          }
+        },
+        {
           "client_id": "896231089376-kbu7qoocgfc2m2ugvb9e64oh7spdp7gh.apps.googleusercontent.com",
           "client_type": 3
         }
@@ -27,7 +43,7 @@
         "appinvite_service": {
           "other_platform_oauth_client": [
             {
-              "client_id": "896231089376-de1k9mpsaicokmge1htfa74g6p6fp5ar.apps.googleusercontent.com",
+              "client_id": "896231089376-7v5kosje7rj74roagfmvnoknatmqth5o.apps.googleusercontent.com",
               "client_type": 3
             },
             {
@@ -71,7 +87,7 @@
         "appinvite_service": {
           "other_platform_oauth_client": [
             {
-              "client_id": "896231089376-de1k9mpsaicokmge1htfa74g6p6fp5ar.apps.googleusercontent.com",
+              "client_id": "896231089376-7v5kosje7rj74roagfmvnoknatmqth5o.apps.googleusercontent.com",
               "client_type": 3
             },
             {
@@ -115,7 +131,7 @@
         "appinvite_service": {
           "other_platform_oauth_client": [
             {
-              "client_id": "896231089376-de1k9mpsaicokmge1htfa74g6p6fp5ar.apps.googleusercontent.com",
+              "client_id": "896231089376-7v5kosje7rj74roagfmvnoknatmqth5o.apps.googleusercontent.com",
               "client_type": 3
             },
             {
@@ -159,7 +175,7 @@
         "appinvite_service": {
           "other_platform_oauth_client": [
             {
-              "client_id": "896231089376-de1k9mpsaicokmge1htfa74g6p6fp5ar.apps.googleusercontent.com",
+              "client_id": "896231089376-7v5kosje7rj74roagfmvnoknatmqth5o.apps.googleusercontent.com",
               "client_type": 3
             },
             {

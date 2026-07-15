@@ -375,6 +375,32 @@ async function testApplyPreservesLocalDeviceDirtyLinkage() {
   assert.equal(local?.deviceDirty, true, "cloud apply should not clear pending native pushes");
 }
 
+async function testApprovedCloudEditMarksCleanLinkedEventForDeviceUpdate() {
+  resetStore({
+    events: [event("approved-linked", {
+      title: "Before approval",
+      extId: "v2:native-approved:2026-06-20T10:00",
+      deviceDirty: false,
+      deviceLocalRevision: 4,
+      deviceSyncBaseline: "old-baseline",
+    })],
+  });
+
+  sync.applyPayloadUnsafe(
+    payload({ events: [event("approved-linked", { title: "After approval", location: "Room 9" })] }),
+    "approved-edit",
+    "approved-hash",
+  );
+
+  const local = useStore.getState().events.find((item) => item.id === "approved-linked");
+  assert.equal(local?.title, "After approval");
+  assert.equal(local?.location, "Room 9");
+  assert.equal(local?.extId, "v2:native-approved:2026-06-20T10:00", "approved edit keeps this device's native identity");
+  assert.equal(local?.deviceDirty, true, "approved cloud content schedules an owner-device update");
+  assert.equal(local?.deviceLocalRevision, 5, "approved cloud content advances the native write revision");
+  assert.ok(local?.deviceLocalEditAt, "approved cloud content receives a writer timestamp for deterministic reconciliation");
+}
+
 async function testApplySurvivesStorageWriteFailure() {
   resetStore({
     events: [event("local")],
@@ -591,6 +617,7 @@ await testFreshInstallMergeKeepsRemoteCustomGoals();
 await testRemoteDeleteOfLinkedEventBecomesNativeTombstone();
 await testMergeDoesNotResurrectDeletedRecords();
 await testApplyPreservesLocalDeviceDirtyLinkage();
+await testApprovedCloudEditMarksCleanLinkedEventForDeviceUpdate();
 await testApplySurvivesStorageWriteFailure();
 await testDanglingCalendarMatchesArePruned();
 await testResetClearsSyncDataCompletely();

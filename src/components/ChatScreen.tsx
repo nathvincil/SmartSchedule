@@ -1,31 +1,92 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowLeft, ArrowUp, CalendarClock, Copy, Pencil, Reply, Sparkles, Trash2, UserRound, X } from "lucide-react";
+import { collection, limit, onSnapshot, orderBy, query, where } from "firebase/firestore";
+import { ArrowLeft, Bell, BellOff, CalendarCheck2, CalendarClock, CalendarDays, Check, Circle, Copy, Flag, Mail, Pencil, Reply, RotateCcw, SendHorizontal, ShieldCheck, Trash2, UserRound, UsersRound, X } from "lucide-react";
+import { auth, authenticatedFirestoreSubscription, db } from "../lib/firebase";
 import {
   CHAT_REACTION_EMOJI,
   chatDayKey,
   deleteChatMessage,
+  decidePlannerSelfActions,
+  dmChatId,
   editChatMessage,
   fetchChatMessages,
   fetchChatThreads,
+  fetchTyping,
+  groupChatId,
   isWithinChatEditWindow,
   markChatRead,
   nextClientMsgId,
+  pingTyping,
+  proposalMessageForViewer,
   reactToChatMessage,
   sendChatMessage,
   setActiveChatId,
 } from "../lib/chat";
-import { runChatPlanner } from "../lib/plannerChat";
-import { auth } from "../lib/firebase";
+import {
+  acceptPlannerChatSelfActions,
+  declinePlannerChatSelfActions,
+  plannerSelfActionsWithSharedPlanIdentity,
+  runChatPlanner,
+  type PlannerChatSelfActionStatus,
+} from "../lib/plannerChat";
+import {
+  buildPlannerPreviewChangeSet,
+  buildPlannerProposalCreatePreviewChangeSet,
+  type PlannerEventAction,
+} from "../lib/plannerEventActions";
+import SchedulePreview from "./SchedulePreview";
+import ShareScheduleFlow from "./ShareScheduleFlow";
+import Paywall from "./Paywall";
 import { haptics } from "../lib/haptics";
+import { copyTextToClipboard } from "../lib/clipboard";
 import { useStore } from "../lib/store";
-import type { SocialChatMessage, SocialProfile } from "../lib/types";
+import { friendlyApiError, upgradeTierFromError } from "../lib/apiErrors";
+import type { ChangeSet, SchedEvent, SocialChatMessage, SocialProfile } from "../lib/types";
 import type { ProposalCard as ProposalCardData } from "../lib/proposals";
 import { respondToProposal } from "../lib/proposals";
+import { looksLikeFastiScheduleText, safeEventTitleForDisplay, safePersonNameForDisplay, sanitizePlannerChatDisplayText } from "../lib/userFacingText";
+import { chatMessageSenderLabel } from "../lib/notify";
 import { useT } from "../lib/useT";
 import { spring, playfulSpring, Spinner, Tap } from "./ui";
+import type { Group } from "../lib/groups";
+import {
+  MAX_REPORT_DETAILS_LENGTH,
+  REPORT_REASON_OPTIONS,
+  acceptCommunityConduct,
+  blockModerationUser,
+  hasAcceptedCommunityConduct,
+  moderationContactHref,
+  preflightSocialPost,
+  submitModerationReport,
+  type ModerationReportReason,
+  type ModerationReportTarget,
+} from "../lib/moderation";
 
-const POLL_MS = 3000;
+const POLL_MS = 1500; // typing-indicator poll — Firestore has no realtime signal for typing
+const FALLBACK_POLL_MS = 15_000; // safety net if the onSnapshot listener misses an update
+const PLANNER_PREVIEW_MAP_KEY = "fasti.chatPlanner.previewMap.v1";
+const MAX_PLANNER_PREVIEW_MAP = 200;
+
+function loadPlannerPreviewMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(PLANNER_PREVIEW_MAP_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? parsed as Record<string, string> : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePlannerPreviewMap(map: Record<string, string>): void {
+  try {
+    const entries = Object.entries(map).slice(-MAX_PLANNER_PREVIEW_MAP);
+    localStorage.setItem(PLANNER_PREVIEW_MAP_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    /* local storage can be unavailable; previews still work for this session */
+  }
+}
 
 function initials(profile: SocialProfile): string {
   const source = profile.displayName || profile.handle || "F";
@@ -47,74 +108,275 @@ function dayLabel(dayKey: string): string {
 }
 
 type PendingMessage = SocialChatMessage & { pending?: boolean; failed?: boolean };
+type ActiveChatReport = { target: ModerationReportTarget; senderUid?: string; title: string };
 
-export default function ChatScreen({ profile, onClose }: { profile: SocialProfile; onClose: () => void }) {
+type ChatScreenProps =
+  | { profile: SocialProfile; group?: never; onClose: () => void }
+  | { group: Group; profile?: never; onClose: () => void };
+
+export default function ChatScreen(props: ChatScreenProps) {
+  const { onClose } = props;
+  const profile = props.profile || null;
+  const group = props.group || null;
   const t = useT();
   const tier = useStore((s) => s.tier);
   const sharingConfig = useStore((s) => s.sharingConfig);
-  const plannerChatAvailable = tier === "pro" && sharingConfig?.sharing.plannerChat === true;
+  // The feature flag decides whether planner-in-chat exists at all (dark-ships when
+  // off); the Pro tier decides whether THIS user can use it. Show the toggle whenever
+  // the feature is enabled so a non-Pro user gets the coherent Pro paywall on tap,
+  // instead of never discovering the feature exists.
+  const plannerChatEnabled = sharingConfig?.sharing.plannerChat === true;
+  const myUid0 = auth?.currentUser?.uid || "";
+  const targetChatId = useMemo(() => {
+    if (group) return groupChatId(group.groupId);
+    return myUid0 && profile ? dmChatId(myUid0, profile.uid) : null;
+  }, [group, myUid0, profile]);
+  const targetKey = group ? `group:${group.groupId}` : `dm:${profile?.uid || ""}`;
+  const targetName = group?.name || profile?.displayName || profile?.handle || "";
+  const messageTarget = group ? { groupId: group.groupId } : { toUid: profile?.uid };
+  const groupProfiles = useMemo(
+    () => group?.members.map((member) => ({ ...member.profile, uid: member.uid })) || [],
+    [group],
+  );
+  const muted = useStore((s) => (targetChatId ? s.mutedChatIds.includes(targetChatId) : false));
+  const toggleChatMute = useStore((s) => s.toggleChatMute);
   const [messages, setMessages] = useState<PendingMessage[]>([]);
+  const [plannerPreviewMap, setPlannerPreviewMap] = useState<Record<string, string>>(() => loadPlannerPreviewMap());
   const [loading, setLoading] = useState(true);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [plannerMode, setPlannerMode] = useState(false);
+  const [paywall, setPaywall] = useState<null | "plus" | "pro">(null);
   const [replyTo, setReplyTo] = useState<SocialChatMessage | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [screeningPost, setScreeningPost] = useState(false);
+  const [shareFlowOpen, setShareFlowOpen] = useState(false);
+  const [othersTyping, setOthersTyping] = useState(false);
+  const [chatId, setChatId] = useState<string | null>(null);
+  const [conductOpen, setConductOpen] = useState(false);
+  const [conductChecked, setConductChecked] = useState(false);
+  const [conductBusy, setConductBusy] = useState(false);
+  const [conductError, setConductError] = useState("");
+  const [activeReport, setActiveReport] = useState<ActiveChatReport | null>(null);
+  const [reportReason, setReportReason] = useState<ModerationReportReason>("harassment");
+  const [reportDetails, setReportDetails] = useState("");
+  const [reportAlsoBlock, setReportAlsoBlock] = useState(false);
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportResult, setReportResult] = useState("");
   const listRef = useRef<HTMLDivElement | null>(null);
   const pollRef = useRef<number | null>(null);
+  const lastTypingPingRef = useRef(0);
   // The signed-in Firebase uid — resolved directly from auth, never guessed
   // from thread membership (which doesn't exist until the first message).
   const myUidRef = useRef<string>(auth?.currentUser?.uid || "");
   const chatIdRef = useRef<string | null>(null);
   const longPressTimer = useRef<number | null>(null);
   const lastTapRef = useRef<{ id: string; at: number } | null>(null);
+  const appliedPlannerSelfActionMessagesRef = useRef<Set<string>>(new Set());
+  const conductAcceptedRef = useRef(hasAcceptedCommunityConduct(myUid0));
+  const pendingConductActionRef = useRef<(() => void) | null>(null);
+
+  const rememberPlannerPreview = (messageId: string, changeSetId: string) => {
+    if (!messageId || !changeSetId) return;
+    setPlannerPreviewMap((prev) => {
+      const next = { ...prev, [messageId]: changeSetId };
+      savePlannerPreviewMap(next);
+      return next;
+    });
+  };
+
+  const applyOwnPlannerSelfActionsFromMessages = (items: SocialChatMessage[]) => {
+    const myUid = myUidRef.current;
+    if (!myUid) return;
+    for (const message of items) {
+      if (message.type !== "planner" || message.senderUid !== myUid || appliedPlannerSelfActionMessagesRef.current.has(message.id)) continue;
+      const card = (message.card || {}) as { selfActions?: PlannerCardSelfAction[] };
+      const actions = plannerSelfActionsWithSharedPlanIdentity(
+        Array.isArray(card.selfActions) ? card.selfActions : [],
+        message.id,
+      ).filter((action) => action.status === "accepted" || !action.status);
+      if (!actions.length) continue;
+      const applied = acceptPlannerChatSelfActions(actions, "Planner chat request");
+      if (applied.changeSet) rememberPlannerPreview(message.id, applied.changeSet.id);
+      appliedPlannerSelfActionMessagesRef.current.add(message.id);
+    }
+  };
 
   const load = async (initial = false) => {
     try {
       let id = chatIdRef.current;
       if (!id) {
-        // No known thread yet — look it up rather than guess an id format.
-        // A brand-new conversation legitimately has none yet; that's not an error.
-        const threads = await fetchChatThreads();
-        const existing = threads.find((th) => th.kind === "dm" && th.memberUids.includes(profile.uid));
-        if (!existing) { if (initial) setLoading(false); return; }
-        id = existing.chatId;
+        const myUid = auth?.currentUser?.uid || myUidRef.current;
+        if (group) id = groupChatId(group.groupId);
+        else if (myUid && profile) id = dmChatId(myUid, profile.uid);
+        if (!id) {
+          const threads = await fetchChatThreads();
+          const existing = profile ? threads.find((th) => th.kind === "dm" && th.memberUids.includes(profile.uid)) : null;
+          if (!existing) { if (initial) setLoading(false); return; }
+          id = existing.chatId;
+        }
       }
-      const res = await fetchChatMessages(id, {});
-      chatIdRef.current = res.thread.chatId;
-      setActiveChatId(res.thread.chatId);
-      setMessages((prev) => {
-        const fresh = [...res.messages].reverse();
-        if (initial) return fresh;
-        // merge: keep local optimistic/pending entries, let the server copy win on conflicts
-        const merged = [...prev.filter((m) => m.pending), ...fresh];
-        const byId = new Map<string, PendingMessage>();
-        for (const m of merged) byId.set(m.id, m);
-        return [...byId.values()].sort((a, b) => a.ts.localeCompare(b.ts));
-      });
-      if (res.thread.chatId) void markChatRead(res.thread.chatId).catch(() => {});
+      try {
+        const res = await fetchChatMessages(id, {});
+        chatIdRef.current = res.thread.chatId;
+        setActiveChatId(res.thread.chatId);
+        setChatId(res.thread.chatId);
+        applyOwnPlannerSelfActionsFromMessages(res.messages);
+        setMessages((prev) => {
+          const fresh = [...res.messages].reverse();
+          if (initial) return fresh;
+          const merged = [...prev.filter((m) => m.pending), ...fresh];
+          const byId = new Map<string, PendingMessage>();
+          for (const m of merged) byId.set(m.id, m);
+          return [...byId.values()].sort((a, b) => a.ts.localeCompare(b.ts));
+        });
+        if (res.thread.chatId) void markChatRead(res.thread.chatId).catch(() => {});
+      } catch (err) {
+        // Thread may not exist yet before the first message — that's normal.
+        if (initial && err instanceof Error && /chat_not_found|404/i.test(err.message)) {
+          if (id) {
+            chatIdRef.current = id;
+            setActiveChatId(id);
+            setChatId(id);
+          }
+        } else if (initial) {
+          throw err;
+        }
+      }
     } catch (err) {
-      if (initial) setError(err instanceof Error ? err.message : t("people.chat.loadFailed"));
+      if (initial) setError(friendlyApiError(err, t));
     } finally {
       if (initial) setLoading(false);
     }
   };
 
   useEffect(() => {
+    const unsub = auth?.onAuthStateChanged?.((user) => {
+      if (user?.uid) {
+        myUidRef.current = user.uid;
+        conductAcceptedRef.current = hasAcceptedCommunityConduct(user.uid);
+      }
+    });
+    return () => unsub?.();
+  }, []);
+
+  const requireConductAcceptance = (action: () => void): boolean => {
+    const uid = auth?.currentUser?.uid || myUidRef.current;
+    if (uid && (conductAcceptedRef.current || hasAcceptedCommunityConduct(uid))) {
+      conductAcceptedRef.current = true;
+      return true;
+    }
+    pendingConductActionRef.current = action;
+    setConductChecked(false);
+    setConductError("");
+    setConductOpen(true);
+    return false;
+  };
+
+  const confirmConduct = async () => {
+    if (!conductChecked || conductBusy) return;
+    const uid = auth?.currentUser?.uid || myUidRef.current;
+    setConductBusy(true);
+    setConductError("");
+    try {
+      await acceptCommunityConduct(uid);
+      conductAcceptedRef.current = true;
+      const next = pendingConductActionRef.current;
+      pendingConductActionRef.current = null;
+      setConductOpen(false);
+      next?.();
+    } catch {
+      setConductError("We couldn't record your agreement. Check your connection and try again.");
+    } finally {
+      setConductBusy(false);
+    }
+  };
+
+  const screenPost = async (surface: "chat_message" | "chat_reaction", text: string): Promise<boolean> => {
+    setError("");
+    setScreeningPost(true);
+    try {
+      const result = await preflightSocialPost({ surface, text });
+      if (result.allowed) return true;
+      setError("That post may break the Community Rules. Please revise it before posting.");
+      haptics.warning();
+      return false;
+    } catch (error) {
+      // Sending, editing, and reacting all run the same moderation check on the
+      // server. A transient preflight failure must not strand the composer.
+      console.warn("[moderation] preflight unavailable; deferring to mutation check", error);
+      return true;
+    } finally {
+      setScreeningPost(false);
+    }
+  };
+
+  const maybePingTyping = () => {
+    if (!targetChatId) return;
+    const now = Date.now();
+    if (now - lastTypingPingRef.current < 2500) return;
+    lastTypingPingRef.current = now;
+    void pingTyping(targetChatId);
+  };
+
+  const refreshTyping = async () => {
+    if (!targetChatId) return;
+    try {
+      const typing = await fetchTyping(targetChatId);
+      setOthersTyping(group
+        ? typing.some((uid) => uid !== myUidRef.current)
+        : !!profile && typing.includes(profile.uid));
+    } catch {
+      /* best-effort — a missed tick just means the indicator lags one poll */
+    }
+  };
+
+  useEffect(() => {
+    chatIdRef.current = null;
+    setChatId(null);
     void load(true);
-    pollRef.current = window.setInterval(() => void load(false), POLL_MS);
+    // Typing has no Firestore signal, so it still needs a fast poll. Message delivery is
+    // covered by the onSnapshot listener below — this interval is just a safety net.
+    pollRef.current = window.setInterval(() => { void load(false); void refreshTyping(); }, FALLBACK_POLL_MS);
+    const typingPoll = window.setInterval(() => void refreshTyping(), POLL_MS);
+    const onVisible = () => { if (document.visibilityState === "visible") { void load(false); void refreshTyping(); } };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       if (pollRef.current) window.clearInterval(pollRef.current);
+      window.clearInterval(typingPoll);
+      document.removeEventListener("visibilitychange", onVisible);
       setActiveChatId(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profile.uid]);
+  }, [targetKey]);
+
+  // The newest message is only a realtime signal; history still comes from the
+  // authenticated paginated API. Keeping this listener to one document avoids
+  // exhausting Firestore rule access calls in long-running conversations.
+  useEffect(() => {
+    const firestore = db;
+    if (!firestore || !chatId) return;
+    const uid = auth?.currentUser?.uid || myUidRef.current;
+    if (!uid) return;
+    return authenticatedFirestoreSubscription(uid, () => {
+      const messagesQuery = query(
+        collection(firestore, "chat_messages"),
+        where("chatId", "==", chatId),
+        orderBy("ts", "desc"),
+        limit(1),
+      );
+      return onSnapshot(messagesQuery, () => { void load(false); }, (err) => {
+        console.warn("[chat] chat_messages listener error", err);
+      });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatId]);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" });
-  }, [messages.length]);
+  }, [messages.length, othersTyping]);
 
   const runPlanner = async (text: string) => {
     const chatId = chatIdRef.current;
@@ -123,11 +385,17 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
     setSending(true);
     haptics.impact("light");
     try {
-      await runChatPlanner(chatId, text);
+      // Post the actual question as a normal message first — otherwise everyone in
+      // the thread sees Fasti's reply with no idea what was asked.
+      await sendChatMessage({ ...messageTarget, text, clientMsgId: nextClientMsgId() }).catch(() => {});
+      const planned = await runChatPlanner(chatId, text);
+      if (planned.selfActionChangeSet) rememberPlannerPreview(planned.message.id, planned.selfActionChangeSet.id);
       await load(false);
       haptics.success();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("people.plannerChat.failed"));
+      const upgrade = upgradeTierFromError(err);
+      if (upgrade) { setPlannerMode(false); setPaywall(upgrade); haptics.warning(); return; }
+      setError(friendlyApiError(err, t));
       haptics.warning();
     } finally {
       setSending(false);
@@ -136,13 +404,15 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
 
   const send = async () => {
     const text = input.trim();
-    if (!text || sending) return;
+    if (!text || sending || screeningPost) return;
+    if (!editingId && !requireConductAcceptance(() => void send())) return;
+    if (!(await screenPost("chat_message", text))) return;
     if (editingId) {
       try {
         const updated = await editChatMessage(editingId, text);
         setMessages((prev) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
       } catch (err) {
-        setError(err instanceof Error ? err.message : t("people.chat.actionFailed"));
+        setError(friendlyApiError(err, t));
       }
       setEditingId(null);
       setInput("");
@@ -167,12 +437,12 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
     setSending(true);
     haptics.impact("light");
     try {
-      const res = await sendChatMessage({ toUid: profile.uid, text, clientMsgId, ...(wasReplyTo ? { replyToId: wasReplyTo.id } : {}) });
+      const res = await sendChatMessage({ ...messageTarget, text, clientMsgId, ...(wasReplyTo ? { replyToId: wasReplyTo.id } : {}) });
       setMessages((prev) => prev.map((m) => (m.id === optimistic.id ? (res.message ? { ...res.message } : { ...m, pending: false, failed: res.skipped }) : m)));
       if (res.message?.chatId) chatIdRef.current = res.message.chatId;
     } catch (err) {
       setMessages((prev) => prev.map((m) => (m.id === optimistic.id ? { ...m, pending: false, failed: true } : m)));
-      setError(err instanceof Error ? err.message : t("people.chat.actionFailed"));
+      setError(friendlyApiError(err, t));
       haptics.warning();
     } finally {
       setSending(false);
@@ -180,6 +450,8 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
   };
 
   const react = async (message: SocialChatMessage, emoji: string) => {
+    if (!requireConductAcceptance(() => void react(message, emoji))) return;
+    if (!(await screenPost("chat_reaction", emoji))) return;
     const current = message.reactions?.[myUidRef.current];
     const next = current === emoji ? null : emoji;
     haptics.selection();
@@ -223,23 +495,169 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
       else setMessages((prev) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
       haptics.success();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("people.chat.actionFailed"));
+      setError(friendlyApiError(err, t));
       haptics.warning();
+    }
+  };
+
+  const openMessageReport = (message: SocialChatMessage, title = "Report message") => {
+    setMenuFor(null);
+    const reportableSender = message.senderUid !== myUidRef.current && (
+      profile?.uid === message.senderUid || groupProfiles.some((member) => member.uid === message.senderUid)
+    );
+    setActiveReport({
+      target: { type: "message", messageId: message.id },
+      ...(reportableSender ? { senderUid: message.senderUid } : {}),
+      title,
+    });
+    setReportReason("harassment");
+    setReportDetails("");
+    setReportAlsoBlock(false);
+    setReportResult("");
+  };
+
+  const submitReport = async () => {
+    if (!activeReport || reportBusy) return;
+    setReportBusy(true);
+    setReportResult("");
+    try {
+      await submitModerationReport(activeReport.target, reportReason, reportDetails);
+      if (reportAlsoBlock && activeReport.senderUid) {
+        try {
+          await blockModerationUser(activeReport.senderUid);
+          setReportResult("Report sent and account blocked. They were not notified.");
+        } catch {
+          setReportResult("Report sent. We couldn't block the account, so please try from their profile.");
+        }
+      } else {
+        setReportResult("Report sent. They were not notified.");
+      }
+      haptics.success();
+    } catch {
+      setReportResult("We couldn't send this report. Try again or contact Safety Support.");
+      haptics.error();
+    } finally {
+      setReportBusy(false);
     }
   };
 
   const respondProposal = async (message: PendingMessage, action: "accept" | "decline") => {
     const card = message.card as unknown as ProposalCardData | undefined;
     if (!card) return;
-    setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, card: { ...m.card, status: action === "accept" ? "accepted" : "declined" } } : m)));
+    const displayCard = card as DisplayProposalCard;
+    const responseAction = action === "accept" && displayCard.acceptAction === "finalize" ? "finalize" : action;
+    const originalCard = message.card;
+    setMessages((prev) => prev.map((m) => {
+      if (m.id !== message.id) return m;
+      if (!card.masterUid) return { ...m, card: { ...m.card, status: action === "accept" ? "accepted" : "declined" } };
+      if (responseAction === "finalize") return { ...m, card: { ...m.card, status: "accepted" } };
+      return {
+        ...m,
+        card: {
+          ...m.card,
+          participantDecision: action === "accept" ? "accepted" : "declined",
+          toUid: "",
+        },
+      };
+    }));
     haptics.impact("light");
     try {
-      const res = await respondToProposal(card.proposalId, action);
-      setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, card: { ...m.card, status: res.proposal.status } } : m)));
+      const res = await respondToProposal(card.proposalId, responseAction);
+      setMessages((prev) => prev.map((m) => {
+        if (m.id !== message.id) return m;
+        return proposalMessageForViewer({
+          ...m,
+          card: { ...(m.card || {}), ...res.proposal },
+        }, myUidRef.current) as PendingMessage;
+      }));
       haptics.success();
     } catch (err) {
-      setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, card: { ...m.card, status: "pending" } } : m)));
-      setError(err instanceof Error ? err.message : t("people.chat.actionFailed"));
+      setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, card: originalCard } : m)));
+      setError(friendlyApiError(err, t));
+      haptics.warning();
+    }
+  };
+
+  const decideSelfActions = async (message: PendingMessage, action: "accept" | "decline") => {
+    const card = (message.card || {}) as { selfActions?: PlannerCardSelfAction[] };
+    const actions = plannerSelfActionsWithSharedPlanIdentity(
+      Array.isArray(card.selfActions) ? card.selfActions : [],
+      message.id,
+    ).filter((a) => !a.status || a.status === "pending");
+    if (!actions.length || message.senderUid !== myUidRef.current) return;
+    const nextStatus: PlannerChatSelfActionStatus = action === "accept" ? "accepted" : "declined";
+    const patchMessage = (m: PendingMessage): PendingMessage => {
+      if (m.id !== message.id) return m;
+      const nextCard = { ...(m.card || {}) } as { selfActions?: PlannerCardSelfAction[] };
+      nextCard.selfActions = (nextCard.selfActions || []).map((selfAction) => {
+        const status = !selfAction.status || selfAction.status === "pending" ? nextStatus : selfAction.status;
+        return { ...selfAction, status };
+      });
+      return { ...m, card: nextCard };
+    };
+    setMessages((prev) => prev.map(patchMessage));
+    haptics.impact("light");
+    try {
+      if (action === "accept") {
+        const applied = acceptPlannerChatSelfActions(actions, "Planner chat request");
+        if (applied.changeSet) rememberPlannerPreview(message.id, applied.changeSet.id);
+      }
+      else declinePlannerChatSelfActions(actions, "Declined planner chat request");
+      const updated = await decidePlannerSelfActions(message.id, action);
+      setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, ...updated } : m)));
+      haptics.success();
+    } catch (err) {
+      setMessages((prev) => prev.map((m) => (m.id === message.id ? message : m)));
+      setError(friendlyApiError(err, t));
+      haptics.warning();
+    }
+  };
+
+  const reviseAppliedSelfActions = async (message: PendingMessage, action: "revert" | "restore") => {
+    if (message.senderUid !== myUidRef.current) return;
+    const changeSetId = plannerPreviewMap[message.id];
+    const current = changeSetId ? useStore.getState().history.find((change) => change.id === changeSetId) : undefined;
+    if (!current) {
+      setError("This change is no longer available on this device.");
+      return;
+    }
+    const locallyChanged = action === "revert"
+      ? (!current.undone && (useStore.getState().undoChangeSet(changeSetId), true))
+      : (current.undone && useStore.getState().redoChangeSet(changeSetId));
+    if (!locallyChanged) {
+      setError(action === "restore" ? "This change was edited after it was reverted, so it cannot be restored safely." : "This change has already been reverted.");
+      return;
+    }
+    const patchMessage = (item: PendingMessage): PendingMessage => {
+      if (item.id !== message.id) return item;
+      const card = { ...(item.card || {}) } as { selfActions?: PlannerCardSelfAction[] };
+      card.selfActions = (card.selfActions || []).map((selfAction) => {
+        if (action === "revert" && selfAction.status === "accepted") return { ...selfAction, status: "reverted" as const };
+        if (action === "restore" && selfAction.status === "reverted") return { ...selfAction, status: "accepted" as const };
+        return selfAction;
+      });
+      return { ...item, card };
+    };
+    setMessages((items) => items.map(patchMessage));
+    haptics.impact("medium");
+    const sharedCardActions = Array.isArray((message.card as { selfActions?: unknown[] } | undefined)?.selfActions)
+      ? (message.card as { selfActions: unknown[] }).selfActions
+      : [];
+    // Current planner cards deliberately keep own-calendar actions off the shared
+    // record. Their undo/redo history belongs to the requester and stays local too.
+    if (!sharedCardActions.length) {
+      haptics.success();
+      return;
+    }
+    try {
+      const updated = await decidePlannerSelfActions(message.id, action);
+      setMessages((items) => items.map((item) => (item.id === message.id ? { ...item, ...updated } : item)));
+      haptics.success();
+    } catch (err) {
+      if (action === "revert") useStore.getState().redoChangeSet(changeSetId);
+      else useStore.getState().undoChangeSet(changeSetId);
+      setMessages((items) => items.map((item) => (item.id === message.id ? message : item)));
+      setError(friendlyApiError(err, t));
       haptics.warning();
     }
   };
@@ -263,6 +681,12 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
     }
     return items;
   }, [messages]);
+  const senderLabelFor = (message: Pick<SocialChatMessage, "senderUid">) => chatMessageSenderLabel(
+    group ? "group" : "dm",
+    message.senderUid,
+    groupProfiles,
+    t("people.notify.someone"),
+  );
 
   return (
     <motion.div
@@ -273,13 +697,28 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
         <Tap haptic="light" onClick={onClose} ariaLabel={t("common.back")} className="w-9 h-9 rounded-full flex items-center justify-center" style={{ background: "var(--fill)" }}>
           <ArrowLeft size={18} />
         </Tap>
-        <div className="w-9 h-9 rounded-2xl flex items-center justify-center text-white font-black shrink-0" style={{ background: "var(--grad)" }}>
-          {profile ? initials(profile) : <UserRound size={16} />}
+        <div className="w-9 h-9 rounded-full flex items-center justify-center text-[13px] font-semibold shrink-0 overflow-hidden" style={{ background: "color-mix(in srgb, var(--accent) 11%, transparent)", color: "var(--accent-soft)" }}>
+          {(group?.photoRef || profile?.photoRef) ? <img src={group?.photoRef || profile?.photoRef} alt="" className="w-full h-full object-cover" /> : group ? <UsersRound size={16} /> : profile ? initials(profile) : <UserRound size={16} />}
         </div>
-        <div className="min-w-0">
-          <div className="text-[15px] font-bold truncate">{profile.displayName || profile.handle}</div>
-          {profile.handle && <div className="text-[12px] truncate" style={{ color: "var(--text-dim)" }}>@{profile.handle}</div>}
+        <div className="min-w-0 flex-1">
+          <div className="text-[15px] font-bold truncate">{targetName}</div>
+          {group ? (
+            <div className="text-[12px] truncate" style={{ color: "var(--text-dim)" }}>{t("people.groups.memberCount", { n: group.members.length })}</div>
+          ) : profile?.handle ? (
+            <div className="text-[12px] truncate" style={{ color: "var(--text-dim)" }}>@{profile.handle}</div>
+          ) : null}
         </div>
+        {targetChatId && (
+          <Tap
+            haptic="light"
+            onClick={() => { toggleChatMute(targetChatId); haptics.selection(); }}
+            ariaLabel={muted ? t("people.chat.unmute") : t("people.chat.mute")}
+            className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+            style={{ background: "var(--fill)" }}
+          >
+            {muted ? <BellOff size={16} color="var(--text-dim)" /> : <Bell size={16} />}
+          </Tap>
+        )}
       </div>
 
       <div ref={listRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-1" onClick={() => setMenuFor(null)}>
@@ -288,7 +727,7 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
         ) : timeline.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-6">
             <div className="text-[14px] font-bold">{t("people.chat.emptyTitle")}</div>
-            <div className="text-[12.5px] mt-1" style={{ color: "var(--text-dim)" }}>{t("people.chat.emptyBody", { name: profile.displayName || profile.handle || "" })}</div>
+            <div className="text-[12.5px] mt-1" style={{ color: "var(--text-dim)" }}>{t("people.chat.emptyBody", { name: targetName })}</div>
           </div>
         ) : (
           timeline.map((item, i) => {
@@ -299,14 +738,24 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
             const prevDay = prevAnchor ? chatDayKey(prevAnchor.ts) : null;
             const dayHeader = day !== prevDay && (
               <div className="text-center my-3">
-                <span className="text-[11px] font-bold uppercase tracking-wide px-2.5 py-1 rounded-full" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>{dayLabel(day)}</span>
+                <span className="text-[11px] font-medium uppercase tracking-[0.08em]" style={{ color: "var(--text-dim)" }}>{dayLabel(day)}</span>
               </div>
             );
             if (item.kind === "planner") {
               return (
                 <div key={item.message.id}>
                   {dayHeader}
-                  <PlannerCardView message={item.message} />
+                  <PlannerCardView
+                    message={item.message}
+                    myUid={myUidRef.current}
+                    senderLabel={senderLabelFor(item.message)}
+                    localChangeSetId={plannerPreviewMap[item.message.id]}
+                    onSelfActionAccept={() => void decideSelfActions(item.message, "accept")}
+                    onSelfActionDecline={() => void decideSelfActions(item.message, "decline")}
+                    onSelfActionRevert={() => void reviseAppliedSelfActions(item.message, "revert")}
+                    onSelfActionRestore={() => void reviseAppliedSelfActions(item.message, "restore")}
+                  />
+                  <ReportMessageButton onClick={() => openMessageReport(item.message, "Report planner response")} alignRight={item.message.senderUid === myUidRef.current} />
                 </div>
               );
             }
@@ -314,7 +763,8 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
               return (
                 <div key={item.message.id}>
                   {dayHeader}
-                  <ProposalCardView message={item.message} myUid={myUidRef.current} onAccept={() => void respondProposal(item.message, "accept")} onDecline={() => void respondProposal(item.message, "decline")} />
+                  <ProposalCardView message={item.message} myUid={myUidRef.current} senderLabel={senderLabelFor(item.message)} onAccept={() => void respondProposal(item.message, "accept")} onDecline={() => void respondProposal(item.message, "decline")} />
+                  {item.message.senderUid !== myUidRef.current && <ReportMessageButton onClick={() => openMessageReport(item.message)} />}
                 </div>
               );
             }
@@ -331,6 +781,7 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
                       message={m}
                       isMine={m.senderUid === myUidRef.current}
                       isLast={idx === cluster.length - 1}
+                      senderLabel={idx === 0 ? senderLabelFor(m) : undefined}
                       myUid={myUidRef.current}
                       menuOpen={menuFor === m.id}
                       onTap={() => handleDoubleTap(m)}
@@ -338,10 +789,14 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
                       onPressEnd={cancelLongPress}
                       onReact={(emoji) => react(m, emoji)}
                       onReply={() => { setMenuFor(null); setReplyTo(m); haptics.selection(); }}
-                      onCopy={() => { setMenuFor(null); navigator.clipboard?.writeText(m.text).catch(() => {}); haptics.success(); }}
+                      onCopy={() => {
+                        setMenuFor(null);
+                        void copyTextToClipboard(m.text).then(() => haptics.success()).catch(() => haptics.error());
+                      }}
                       onEdit={() => { setMenuFor(null); setEditingId(m.id); setInput(m.text); }}
                       onDeleteMe={() => deleteMessage(m, "me")}
                       onDeleteEveryone={() => deleteMessage(m, "everyone")}
+                      onReport={() => openMessageReport(m)}
                       onCloseMenu={() => setMenuFor(null)}
                     />
                   ))}
@@ -350,6 +805,25 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
             );
           })
         )}
+        <AnimatePresence>
+          {othersTyping && (
+            <motion.div
+              initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 6 }} transition={spring}
+              className="flex items-center gap-1.5 rounded-[16px] px-3.5 py-3 w-fit mt-1"
+              style={{ background: "var(--fill)" }}
+            >
+              {[0, 1, 2].map((i) => (
+                <motion.span
+                  key={i}
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{ background: "var(--text-dim)" }}
+                  animate={{ opacity: [0.3, 1, 0.3], y: [0, -3, 0] }}
+                  transition={{ duration: 1, repeat: Infinity, delay: i * 0.15, ease: "easeInOut" }}
+                />
+              ))}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
       {error && (
@@ -362,7 +836,7 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
         {replyTo && (
           <div className="flex items-center gap-2 rounded-2xl px-3 py-2 mb-2" style={{ background: "var(--fill)" }}>
             <Reply size={14} style={{ color: "var(--text-dim)" }} className="shrink-0" />
-            <div className="min-w-0 flex-1 text-[12.5px] truncate" style={{ color: "var(--text-dim)" }}>{replyTo.text}</div>
+            <div className="min-w-0 flex-1 text-[12.5px] truncate" style={{ color: "var(--text-dim)" }}>{visibleChatText(replyTo, myUidRef.current)}</div>
             <Tap haptic="light" onClick={() => setReplyTo(null)} className="w-6 h-6 rounded-full flex items-center justify-center shrink-0"><X size={13} /></Tap>
           </div>
         )}
@@ -375,46 +849,120 @@ export default function ChatScreen({ profile, onClose }: { profile: SocialProfil
         )}
         {plannerMode && !editingId && (
           <div className="flex items-center gap-2 rounded-2xl px-3 py-2 mb-2" style={{ background: "color-mix(in srgb, var(--accent) 12%, transparent)" }}>
-            <Sparkles size={14} style={{ color: "var(--accent-soft)" }} className="shrink-0" />
+            <CalendarCheck2 size={14} style={{ color: "var(--accent-soft)" }} className="shrink-0" />
             <div className="min-w-0 flex-1 text-[12px] leading-snug" style={{ color: "var(--accent-soft)" }}>{t("people.plannerChat.hint")}</div>
             <Tap haptic="light" onClick={() => setPlannerMode(false)} className="w-6 h-6 rounded-full flex items-center justify-center shrink-0"><X size={13} /></Tap>
           </div>
         )}
-        <div className="glass rounded-[24px] flex items-end gap-2 p-2 pl-2">
-          {plannerChatAvailable && !editingId && (
-            <Tap haptic="selection" onClick={() => { setPlannerMode((v) => !v); haptics.selection(); }} ariaLabel={t("people.plannerChat.toggle")}
-              className="w-10 h-10 rounded-full flex items-center justify-center shrink-0"
-              style={{ background: plannerMode ? "var(--grad)" : "var(--fill-2)" }}>
-              <Sparkles size={17} color={plannerMode ? "#fff" : "var(--accent-soft)"} />
+        <div className="chat-composer rounded-[20px] flex items-end gap-1.5 p-1.5" style={{ background: "var(--fill)" }}>
+          {profile && sharingConfig?.sharing.enabled && !editingId && (
+            <Tap haptic="selection" onClick={() => { setShareFlowOpen(true); haptics.selection(); }} ariaLabel={t("people.chat.shareCalendar")}
+              className="w-9 h-9 rounded-full flex items-center justify-center shrink-0">
+              <CalendarDays size={18} color="var(--accent-soft)" />
+            </Tap>
+          )}
+          {plannerChatEnabled && !editingId && (
+            <Tap haptic="selection" onClick={() => { if (tier !== "pro") { haptics.warning(); setPaywall("pro"); return; } setPlannerMode((v) => !v); haptics.selection(); }} ariaLabel={t("people.plannerChat.toggle")}
+              className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+              style={{ background: plannerMode ? "var(--accent)" : "transparent" }}>
+              <CalendarCheck2 size={18} color={plannerMode ? "#fff" : "var(--accent-soft)"} />
             </Tap>
           )}
           <textarea
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => { setInput(e.target.value); maybePingTyping(); }}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }}
             placeholder={plannerMode ? t("people.plannerChat.placeholder") : t("people.chat.placeholder")}
             rows={1}
             maxLength={4000}
-            className="flex-1 min-w-0 bg-transparent outline-none resize-none text-[15px] py-2 max-h-28 pl-1"
+            className="flex-1 min-w-0 bg-transparent outline-none resize-none text-[15px] py-2 max-h-28 pl-2"
             style={{ color: "var(--text)" }}
           />
-          <Tap haptic="medium" disabled={!input.trim() || sending} onClick={() => void send()}
-            className="w-10 h-10 rounded-full flex items-center justify-center shrink-0"
-            style={{ background: input.trim() && !sending ? "var(--grad)" : "var(--fill-2)" }}>
-            {sending ? <Spinner size={16} /> : plannerMode ? <Sparkles size={17} color="#fff" /> : <ArrowUp size={18} color="#fff" />}
+          <Tap haptic="medium" disabled={!input.trim() || sending || screeningPost} onClick={() => void send()}
+            className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors"
+            style={{ background: input.trim() && !sending && !screeningPost ? "var(--accent)" : "var(--fill-2)" }}>
+            {sending || screeningPost ? <Spinner size={16} /> : <SendHorizontal size={18} color={input.trim() ? "#fff" : "var(--text-dim)"} />}
           </Tap>
         </div>
       </div>
+      {profile && (
+        <ShareScheduleFlow
+          open={shareFlowOpen}
+          onClose={() => setShareFlowOpen(false)}
+          target={profile}
+          chatNotifyToUid={profile.uid}
+          onDone={() => void load(false)}
+        />
+      )}
+      <Paywall open={!!paywall} onClose={() => setPaywall(null)} highlight={paywall || "pro"} source="people_planner_chat" context="plannerChat" />
+      {conductOpen && (
+        <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="conduct-title">
+          <button type="button" className="absolute inset-0" aria-label="Close" style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} />
+          <div className="relative w-full max-w-[420px] rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-full flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 13%, transparent)" }}><ShieldCheck size={18} color="var(--accent-soft)" /></div>
+              <div className="min-w-0 flex-1">
+                <h2 id="conduct-title" className="text-[17px] font-semibold">Before you post</h2>
+                <p className="text-[12.5px] mt-1 leading-relaxed" style={{ color: "var(--text-dim)" }}>Do not post harassment, threats, hate, exploitative sexual content, spam, impersonation, or someone else's private information. Violating content may be removed and accounts may be restricted.</p>
+              </div>
+            </div>
+            <label className="flex items-start gap-2.5 rounded-[13px] p-3 text-[12.5px] leading-snug" style={{ background: "var(--fill)" }}>
+              <input type="checkbox" checked={conductChecked} onChange={(event) => setConductChecked(event.target.checked)} className="mt-0.5 w-4 h-4 accent-[var(--accent)]" />
+              <span>I agree to the <a href="https://getfasti.com/terms" target="_blank" rel="noreferrer" className="font-semibold" style={{ color: "var(--accent-soft)" }}>Terms and Community Rules</a>. Fasti records this policy version with my account.</span>
+            </label>
+            <div className="text-[11.5px] leading-snug" style={{ color: "var(--text-dim)" }}>See the <a href="https://getfasti.com/privacy" target="_blank" rel="noreferrer" className="font-semibold" style={{ color: "var(--accent-soft)" }}>Privacy Policy</a> for how safety records are handled.</div>
+            {conductError && <div className="text-[12px] font-semibold" style={{ color: "#ff8f9b" }}>{conductError}</div>}
+            <div className="grid grid-cols-2 gap-2">
+              <Tap haptic="light" onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ border: "1px solid var(--card-border)" }}>Cancel</Tap>
+              <Tap haptic="medium" disabled={!conductChecked || conductBusy} onClick={() => void confirmConduct()} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ background: conductChecked ? "var(--accent)" : "var(--fill)", color: conductChecked ? "#fff" : "var(--text-dim)" }}>{conductBusy ? <Spinner size={14} /> : "Agree and continue"}</Tap>
+            </div>
+          </div>
+        </div>
+      )}
+      {activeReport && (
+        <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="report-title">
+          <button type="button" className="absolute inset-0" aria-label="Close report" style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => setActiveReport(null)} />
+          <div className="relative w-full max-w-[420px] rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-full flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, #ff5c5c 12%, transparent)" }}><Flag size={17} color="#ff8f9b" /></div>
+              <div className="min-w-0 flex-1">
+                <h2 id="report-title" className="text-[17px] font-semibold">{activeReport.title}</h2>
+                <p className="text-[12px] mt-1 leading-relaxed" style={{ color: "var(--text-dim)" }}>The account is not notified. Safety staff receive the item ID, your reason, and optional notes, and can review the related content.</p>
+              </div>
+            </div>
+            <label className="block text-[11.5px] font-semibold" style={{ color: "var(--text-dim)" }}>Reason
+              <select value={reportReason} onChange={(event) => setReportReason(event.target.value as ModerationReportReason)} className="mt-1.5 w-full rounded-[13px] px-3 py-2.5 text-[13px] outline-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }}>
+                {REPORT_REASON_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+            </label>
+            <label className="block text-[11.5px] font-semibold" style={{ color: "var(--text-dim)" }}>Optional details
+              <textarea value={reportDetails} onChange={(event) => setReportDetails(event.target.value)} maxLength={MAX_REPORT_DETAILS_LENGTH} rows={3} placeholder="Add context without including passwords or unrelated private information." className="mt-1.5 w-full rounded-[13px] px-3 py-2.5 text-[13px] outline-none resize-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }} />
+            </label>
+            {activeReport.senderUid && (
+              <label className="flex items-center gap-2.5 text-[12.5px] rounded-[13px] p-3" style={{ background: "var(--fill)" }}><input type="checkbox" checked={reportAlsoBlock} onChange={(event) => setReportAlsoBlock(event.target.checked)} className="w-4 h-4 accent-[var(--accent)]" /><span>Also block this account from direct contact</span></label>
+            )}
+            {reportResult && <div className="text-[12px] font-semibold" style={{ color: reportResult.startsWith("Report sent") ? "var(--accent-soft)" : "#ff8f9b" }}>{reportResult}</div>}
+            <div className="flex items-center justify-between gap-2">
+              <a href={moderationContactHref()} className="min-h-10 px-2 flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: "var(--accent-soft)" }}><Mail size={14} /> Safety Support</a>
+              <div className="flex gap-2">
+                <Tap haptic="light" onClick={() => setActiveReport(null)} className="px-3 py-2.5 rounded-[13px] text-[13px] font-semibold" style={{ border: "1px solid var(--card-border)" }}>{reportResult.startsWith("Report sent") ? "Done" : "Cancel"}</Tap>
+                {!reportResult.startsWith("Report sent") && <Tap haptic="medium" disabled={reportBusy} onClick={() => void submitReport()} className="px-3 py-2.5 rounded-[13px] text-[13px] font-semibold" style={{ background: "var(--accent)", color: "#fff" }}>{reportBusy ? <Spinner size={14} /> : "Send report"}</Tap>}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </motion.div>
   );
 }
 
 function ChatBubble({
-  message, isMine, isLast, myUid, menuOpen, onTap, onPressStart, onPressEnd, onReact, onReply, onCopy, onEdit, onDeleteMe, onDeleteEveryone, onCloseMenu,
+  message, isMine, isLast, senderLabel, myUid, menuOpen, onTap, onPressStart, onPressEnd, onReact, onReply, onCopy, onEdit, onDeleteMe, onDeleteEveryone, onReport, onCloseMenu,
 }: {
   message: PendingMessage;
   isMine: boolean;
   isLast: boolean;
+  senderLabel?: string;
   myUid: string;
   menuOpen: boolean;
   onTap: () => void;
@@ -426,6 +974,7 @@ function ChatBubble({
   onEdit: () => void;
   onDeleteMe: () => void;
   onDeleteEveryone: () => void;
+  onReport: () => void;
   onCloseMenu: () => void;
 }) {
   const t = useT();
@@ -433,9 +982,14 @@ function ChatBubble({
   const reactions = message.reactions || {};
   const reactionEntries = Object.entries(reactions);
   const canEditDelete = isMine && !deleted && isWithinChatEditWindow(message.ts);
+  const displayText = visibleChatText(message, myUid);
+  const replyPreviewText = message.replyPreview
+    ? (message.replyPreview.senderUid === myUid ? message.replyPreview.text : sanitizePlannerChatDisplayText(message.replyPreview.text))
+    : "";
 
   return (
     <div className="relative max-w-[85%]" style={{ opacity: message.pending ? 0.65 : 1 }}>
+      {senderLabel && <div className="text-[11px] font-semibold px-2 mb-0.5" style={{ color: "var(--text-dim)" }}>{senderLabel}</div>}
       <motion.div
         initial={{ opacity: 0, y: 10, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={playfulSpring}
         onClick={(e) => { e.stopPropagation(); onTap(); }}
@@ -443,20 +997,20 @@ function ChatBubble({
         onPointerUp={(e) => { e.stopPropagation(); onPressEnd(); }}
         onPointerLeave={onPressEnd}
         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-        className="rounded-3xl px-4 py-2.5 text-[14.5px] leading-relaxed select-none"
+        className="px-3.5 py-2.5 text-[14.5px] leading-relaxed select-none"
         style={isMine
-          ? { background: "var(--grad)", color: "#fff", borderBottomRightRadius: isLast ? 8 : 22 }
-          : { background: "var(--card)", border: "1px solid var(--card-border)", borderBottomLeftRadius: isLast ? 8 : 22 }}
+          ? { background: "var(--accent)", color: "#fff", borderRadius: 19, borderBottomRightRadius: isLast ? 7 : 19 }
+          : { background: "var(--fill)", color: "var(--text)", borderRadius: 19, borderBottomLeftRadius: isLast ? 7 : 19 }}
       >
         {message.replyPreview && (
           <div className="text-[12px] mb-1 px-2 py-1 rounded-lg truncate" style={{ background: isMine ? "rgba(255,255,255,0.16)" : "var(--fill-2)", color: isMine ? "rgba(255,255,255,0.85)" : "var(--text-dim)" }}>
-            {message.replyPreview.text}
+            {replyPreviewText}
           </div>
         )}
         {deleted ? (
           <span className="italic" style={{ opacity: 0.7 }}>{t("people.chat.deleted")}</span>
         ) : (
-          <span style={{ whiteSpace: "pre-wrap" }}>{message.text}</span>
+          <span style={{ whiteSpace: "pre-wrap" }}>{displayText}</span>
         )}
         {message.editedAt && !deleted && <span className="text-[10.5px] ml-1.5" style={{ opacity: 0.65 }}>{t("people.chat.edited")}</span>}
       </motion.div>
@@ -471,48 +1025,304 @@ function ChatBubble({
         </div>
       )}
 
-      <AnimatePresence>
-        {menuOpen && (
-          <>
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-40" onClick={onCloseMenu} />
-            <motion.div
-              initial={{ opacity: 0, scale: 0.9, y: -6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.9 }} transition={playfulSpring}
-              className={`absolute z-50 top-full mt-1 ${isMine ? "right-0" : "left-0"} rounded-2xl p-1.5 flex flex-col gap-0.5`}
-              style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 10px 30px -8px rgba(0,0,0,0.5)", minWidth: 180 }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex gap-1 px-1 py-1">
-                {CHAT_REACTION_EMOJI.map((emoji) => (
-                  <Tap key={emoji} haptic="selection" onClick={() => { onReact(emoji); onCloseMenu(); }} className="w-8 h-8 rounded-full flex items-center justify-center text-[16px]" style={{ background: "var(--fill)" }}>
-                    {emoji}
-                  </Tap>
-                ))}
-              </div>
-              <MenuRow icon={Reply} label={t("people.chat.reply")} onClick={onReply} />
-              <MenuRow icon={Copy} label={t("common.copy")} onClick={onCopy} />
-              {canEditDelete && <MenuRow icon={Pencil} label={t("common.edit")} onClick={onEdit} />}
-              {isMine && !deleted && <MenuRow icon={Trash2} label={t("people.chat.deleteMe")} onClick={onDeleteMe} danger />}
-              {canEditDelete && <MenuRow icon={Trash2} label={t("people.chat.deleteEveryone")} onClick={onDeleteEveryone} danger />}
-            </motion.div>
-          </>
-        )}
-      </AnimatePresence>
+      {!isMine && (
+        <Tap haptic="light" onClick={onReport} className="mt-0.5 px-1.5 py-1 flex items-center gap-1 text-[10.5px] font-semibold" style={{ color: "var(--text-dim)" }}>
+          <Flag size={10} /> Report
+        </Tap>
+      )}
+
+      {menuOpen && <ChatMessageActionMenu
+        canEditDelete={canEditDelete}
+        deleted={deleted}
+        isMine={isMine}
+        onReact={onReact}
+        onReply={onReply}
+        onCopy={onCopy}
+        onEdit={onEdit}
+        onDeleteMe={onDeleteMe}
+        onDeleteEveryone={onDeleteEveryone}
+        onReport={onReport}
+        onClose={onCloseMenu}
+      />}
     </div>
   );
 }
 
-function proposalTimeLabel(time: { date: string; start: string; end: string }): string {
+/** Render outside the scroll container so the full action set is never clipped
+ * by a bubble, the composer, or a short mobile viewport. */
+function ChatMessageActionMenu({
+  canEditDelete,
+  deleted,
+  isMine,
+  onReact,
+  onReply,
+  onCopy,
+  onEdit,
+  onDeleteMe,
+  onDeleteEveryone,
+  onReport,
+  onClose,
+}: {
+  canEditDelete: boolean;
+  deleted: boolean;
+  isMine: boolean;
+  onReact: (emoji: string) => void;
+  onReply: () => void;
+  onCopy: () => void;
+  onEdit: () => void;
+  onDeleteMe: () => void;
+  onDeleteEveryone: () => void;
+  onReport: () => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <AnimatePresence>
+      <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-[90]" onClick={onClose} />
+      <motion.div
+        role="menu"
+        aria-label="Message actions"
+        initial={{ opacity: 0, scale: 0.96, y: 8 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 8 }}
+        transition={playfulSpring}
+        className="fixed z-[100] left-3 right-3 mx-auto max-w-[360px] rounded-2xl p-1.5 flex flex-col gap-0.5 overflow-y-auto"
+        style={{ bottom: "calc(var(--safe-bottom, 0px) + 76px)", maxHeight: "calc(100dvh - 104px)", background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 16px 40px -12px rgba(0,0,0,0.56)" }}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex flex-wrap justify-center gap-1 px-1 py-1">
+          {CHAT_REACTION_EMOJI.map((emoji) => (
+            <Tap key={emoji} haptic="selection" onClick={() => { onReact(emoji); onClose(); }} className="w-9 h-9 rounded-full flex items-center justify-center text-[17px]" style={{ background: "var(--fill)" }}>
+              {emoji}
+            </Tap>
+          ))}
+        </div>
+        <MenuRow icon={Reply} label={t("people.chat.reply")} onClick={onReply} />
+        <MenuRow icon={Copy} label={t("common.copy")} onClick={onCopy} />
+        {canEditDelete && <MenuRow icon={Pencil} label={t("common.edit")} onClick={onEdit} />}
+        {!isMine && <MenuRow icon={Flag} label="Report message" onClick={onReport} danger />}
+        {isMine && !deleted && <MenuRow icon={Trash2} label={t("people.chat.deleteMe")} onClick={onDeleteMe} danger />}
+        {canEditDelete && <MenuRow icon={Trash2} label={t("people.chat.deleteEveryone")} onClick={onDeleteEveryone} danger />}
+      </motion.div>
+    </AnimatePresence>,
+    document.body,
+  );
+}
+
+function ReportMessageButton({ onClick, alignRight = false }: { onClick: () => void; alignRight?: boolean }) {
+  return (
+    <Tap haptic="light" onClick={onClick} className={`mt-0.5 px-1.5 py-1 flex items-center gap-1 text-[10.5px] font-semibold ${alignRight ? "ml-auto" : ""}`} style={{ color: "var(--text-dim)" }}>
+      <Flag size={10} /> Report
+    </Tap>
+  );
+}
+
+function proposalTimeLabel(time: { date: string; start: string; end: string; allDay?: boolean; reminder?: boolean }): string {
   const d = new Date(`${time.date}T12:00:00`);
   const dateLabel = Number.isFinite(d.getTime()) ? d.toLocaleDateString([], { month: "short", day: "numeric" }) : time.date;
+  if (time.allDay) return `${dateLabel}, all day`;
+  if (time.reminder) return `${dateLabel}, reminder at ${time.start}`;
   return `${dateLabel}, ${time.start}–${time.end}`;
 }
 
-function ProposalCardView({ message, myUid, onAccept, onDecline }: { message: PendingMessage; myUid: string; onAccept: () => void; onDecline: () => void }) {
+function plannerActionTimeLabel(action: PlannerEventAction): string | null {
+  const event: Partial<SchedEvent> = action.event ?? {
+    date: action.date,
+    start: action.start,
+    end: action.end,
+  };
+  const date = typeof event.date === "string" ? event.date : "";
+  const start = typeof event.start === "string" ? event.start : "";
+  const end = typeof event.end === "string" ? event.end : "";
+  if (!date || !start || !end) return null;
+  return proposalTimeLabel({
+    date,
+    start,
+    end,
+    allDay: event.allDay === true,
+    reminder: event.reminder === true,
+  });
+}
+
+function visibleChatText(message: Pick<SocialChatMessage, "senderUid" | "text" | "type">, myUid: string): string {
+  if (message.senderUid === myUid && message.type === "text" && !looksLikeFastiScheduleText(message.text)) return message.text;
+  return sanitizePlannerChatDisplayText(message.text);
+}
+
+/** Unmistakable "this came from Fasti, not a person" marker — reused on every
+ *  schedule action card so it reads the same in a DM or a group with several people. */
+function FastiBadge() {
+  return (
+    <span className="inline-flex items-center gap-1 text-[11px] font-semibold shrink-0" style={{ color: "var(--accent-soft)" }}>
+      <CalendarCheck2 size={11} />
+      Fasti
+    </span>
+  );
+}
+
+/** Checked = accepted, X = declined/void/expired, gray dot = still pending/countered. */
+function ProposalStatusDot({ status }: { status: string }) {
+  if (status === "accepted") {
+    return (
+      <span className="w-4 h-4 rounded-full flex items-center justify-center shrink-0" style={{ background: "#2fbf6f" }}>
+        <Check size={11} color="#fff" strokeWidth={3} />
+      </span>
+    );
+  }
+  if (status === "declined" || status === "void" || status === "expired") {
+    return (
+      <span className="w-4 h-4 rounded-full flex items-center justify-center shrink-0" style={{ background: "#ff7b8a" }}>
+        <X size={11} color="#fff" strokeWidth={3} />
+      </span>
+    );
+  }
+  if (status === "reverted") {
+    return (
+      <span className="w-4 h-4 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}>
+        <RotateCcw size={10} color="var(--text-dim)" strokeWidth={2.5} />
+      </span>
+    );
+  }
+  return (
+    <span className="w-4 h-4 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}>
+      <Circle size={7} color="var(--text-dim)" fill="var(--text-dim)" />
+    </span>
+  );
+}
+
+function findLocalEventByProposal(card: ProposalCardData, events: SchedEvent[]): SchedEvent | undefined {
+  if (card.eventId) {
+    const byId = events.find((event) => event.id === card.eventId && !event.cancelled);
+    if (byId) return byId;
+  }
+  const title = safeEventTitleForDisplay(card.eventTitle, "");
+  return events.find((event) =>
+    !event.cancelled
+    && event.date === card.current.date
+    && event.start === card.current.start
+    && event.end === card.current.end
+    && !!event.allDay === !!card.current.allDay
+    && !!event.reminder === !!card.current.reminder
+    && (!title || event.title === title));
+}
+
+type ProposalPreviewData = Pick<ProposalCardData,
+  "proposalId" | "kind" | "eventId" | "current" | "proposed" | "patch" | "base" | "previewEvent" | "newEvent" | "eventTitle"
+>;
+
+function proposalBeforeEvent(card: ProposalPreviewData, events: SchedEvent[]): SchedEvent | undefined {
+  const local = findLocalEventByProposal(card as ProposalCardData, events);
+  const preview = card.previewEvent || {};
+  const base = Object.fromEntries(Object.entries(card.base || {}).map(([key, value]) => [key, value === null ? undefined : value])) as Partial<SchedEvent>;
+  const title = safeEventTitleForDisplay(preview.title || card.eventTitle || local?.title, "Shared event");
+  const category = (preview.category || local?.category || card.patch?.category || "other") as SchedEvent["category"];
+  if (!card.current?.date || !card.current.start || !card.current.end) return undefined;
+  return {
+    ...(local || {}),
+    ...preview,
+    ...base,
+    id: card.eventId || local?.id || `proposal_${card.proposalId}`,
+    title,
+    category,
+    date: card.current.date,
+    start: card.current.start,
+    end: card.current.end,
+    allDay: card.current.allDay === true,
+    reminder: card.current.reminder === true,
+  };
+}
+
+function proposalNoteForDisplay(value: unknown): string {
+  const note = sanitizePlannerChatDisplayText(String(value || "")).trim();
+  if (!note) return "";
+  // Older planner cards sometimes persisted only the field heading as their
+  // note. The detailed preview is authoritative; a bare heading adds no context.
+  if (/^(tasks?|tags?|colou?r|name|title|status|category|location|notes?|reminder|pay|money)[.!:]?$/i.test(note)) return "";
+  return note;
+}
+
+function buildProposalPreviewChangeSet(card: ProposalPreviewData, events: SchedEvent[], label: string): ChangeSet | null {
+  if (card.kind === "create") {
+    if (!card.newEvent?.title) return null;
+    return buildPlannerProposalCreatePreviewChangeSet({
+      events,
+      label,
+      idSeed: `proposal_${card.proposalId}`,
+      action: {
+        kind: "create",
+        title: card.newEvent.title,
+        category: card.newEvent.category,
+        date: card.current.date,
+        start: card.current.start,
+        end: card.current.end,
+        event: {
+          ...card.newEvent,
+          allDay: card.current.allDay,
+          reminder: card.current.reminder,
+        },
+      },
+    });
+  }
+  const target = proposalBeforeEvent(card, events);
+  if (!target) return null;
+  if (card.kind === "delete") {
+    return buildPlannerPreviewChangeSet({
+      events: [target],
+      label,
+      idSeed: `proposal_${card.proposalId}`,
+      actions: [{
+        kind: "delete",
+        eventId: target.id,
+        title: target.title,
+        date: target.date,
+        start: target.start,
+        end: target.end,
+      }],
+    });
+  }
+  const patch = card.kind === "edit" && card.patch ? card.patch : {};
+  return buildPlannerPreviewChangeSet({
+    events: [target],
+    label,
+    idSeed: `proposal_${card.proposalId}`,
+      actions: [{
+        kind: "edit",
+        eventId: target.id,
+        event: {
+          ...patch,
+          date: typeof patch.date === "string" ? patch.date : card.proposed.date,
+          start: typeof patch.start === "string" ? patch.start : card.proposed.start,
+          end: typeof patch.end === "string" ? patch.end : card.proposed.end,
+          allDay: typeof patch.allDay === "boolean" ? patch.allDay : card.proposed.allDay,
+          reminder: typeof patch.reminder === "boolean" ? patch.reminder : card.proposed.reminder,
+        },
+        title: typeof patch.title === "string" ? patch.title : target.title,
+      category: typeof patch.category === "string" ? patch.category : target.category,
+      date: typeof patch.date === "string" ? patch.date : card.proposed.date,
+      start: typeof patch.start === "string" ? patch.start : card.proposed.start,
+      end: typeof patch.end === "string" ? patch.end : card.proposed.end,
+    }],
+  });
+}
+
+type DisplayProposalCard = ProposalCardData & {
+  participantDecision?: "pending" | "accepted" | "declined";
+  canFinalize?: boolean;
+  acceptAction?: "accept" | "finalize";
+};
+
+function ProposalCardView({ message, myUid, senderLabel, onAccept, onDecline }: { message: PendingMessage; myUid: string; senderLabel?: string; onAccept: () => void; onDecline: () => void }) {
   const t = useT();
-  const card = message.card as unknown as ProposalCardData | undefined;
+  const events = useStore((s) => s.events);
+  const card = message.card as unknown as DisplayProposalCard | undefined;
   if (!card) return null;
   const isMine = card.fromUid === myUid;
-  const isActionable = !isMine && card.status === "pending";
+  const isActionable = card.toUid === myUid && card.status === "pending";
+  const proposalPreview = buildProposalPreviewChangeSet(card, events, safeT(t, "people.plannerChat.selfUpdate", "Calendar update"));
+  const proposalNote = proposalNoteForDisplay(card.note);
+  const eventTitle = safeEventTitleForDisplay(card.eventTitle, "");
+  const newEventTitle = safeEventTitleForDisplay(card.newEvent?.title, t("people.plannerChat.selfCreate"));
   const statusLabel: Record<string, string> = {
     pending: t("people.chat.proposal.pending"),
     accepted: t("people.chat.proposal.accepted"),
@@ -524,29 +1334,61 @@ function ProposalCardView({ message, myUid, onAccept, onDecline }: { message: Pe
   return (
     <motion.div
       initial={{ opacity: 0, y: 10, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={playfulSpring}
-      className={`max-w-[85%] rounded-3xl p-3.5 ${isMine ? "ml-auto" : ""}`}
-      style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
+      className={`max-w-[85%] rounded-[18px] p-3.5 ${isMine ? "ml-auto" : ""}`}
+      style={{ background: "color-mix(in srgb, var(--accent) 7%, var(--bg-soft))", border: "1px solid color-mix(in srgb, var(--accent) 20%, var(--card-border))" }}
     >
-      <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide" style={{ color: "var(--accent-soft)" }}>
+      {senderLabel && <div className="text-[11px] font-semibold mb-1" style={{ color: "var(--text-dim)" }}>{senderLabel}</div>}
+      <div className="flex items-center gap-1.5">
+        <FastiBadge />
+      </div>
+      <div className="flex items-center gap-1.5 mt-1.5 text-[10.5px] font-semibold uppercase tracking-[0.1em]" style={{ color: "var(--accent-soft)" }}>
         <CalendarClock size={13} />
-        {t("people.chat.proposal.title")}
+        {card.kind === "delete" ? t("people.chat.proposal.titleDelete") : card.kind === "create" ? t("people.chat.proposal.titleCreate") : card.kind === "edit" ? t("people.chat.proposal.titleEdit") : t("people.chat.proposal.title")}
       </div>
-      <div className="mt-2 text-[13.5px] leading-snug">
-        <div style={{ color: "var(--text-dim)", textDecoration: "line-through", opacity: 0.7 }}>{proposalTimeLabel(card.current)}</div>
-        <div className="font-bold mt-0.5">{proposalTimeLabel(card.proposed)}</div>
-      </div>
-      {card.note && <div className="mt-2 text-[12.5px] italic" style={{ color: "var(--text-dim)" }}>"{card.note}"</div>}
+      {card.kind === "create" ? (
+        <div className="mt-2 text-[13.5px] leading-snug">
+          <div className="font-semibold">{newEventTitle}</div>
+          <div style={{ color: "var(--text-dim)" }}>{proposalTimeLabel(card.current)}</div>
+        </div>
+      ) : card.kind === "delete" ? (
+        <div className="mt-2 text-[13.5px] leading-snug">
+          {eventTitle && <div className="font-semibold">{eventTitle}</div>}
+          <div style={{ color: "var(--text-dim)", textDecoration: "line-through", opacity: 0.7 }}>{proposalTimeLabel(card.current)}</div>
+        </div>
+      ) : card.kind === "edit" ? (
+        <div className="mt-2 text-[13.5px] leading-snug">
+          {eventTitle && <div className="font-semibold">{eventTitle}</div>}
+          <div style={{ color: "var(--text-dim)" }}>{proposalTimeLabel(card.current)}</div>
+          {proposalTimeLabel(card.current) !== proposalTimeLabel(card.proposed) && (
+            <div className="font-semibold mt-0.5">{proposalTimeLabel(card.proposed)}</div>
+          )}
+        </div>
+      ) : (
+        <div className="mt-2 text-[13.5px] leading-snug">
+          {eventTitle && <div className="font-semibold">{eventTitle}</div>}
+          <div style={{ color: "var(--text-dim)", textDecoration: "line-through", opacity: 0.7 }}>{proposalTimeLabel(card.current)}</div>
+          <div className="font-semibold mt-0.5">{proposalTimeLabel(card.proposed)}</div>
+        </div>
+      )}
+      {proposalPreview && <SchedulePreview changeSet={proposalPreview} />}
+      {proposalNote && <div className="mt-2 text-[12.5px] italic" style={{ color: "var(--text-dim)" }}>"{proposalNote}"</div>}
+      {!proposalPreview && card.kind === "edit" && (
+        <div className="mt-2 rounded-lg px-2.5 py-2 text-[11.5px] leading-snug" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
+          {safeT(t, "people.chat.proposal.legacyDetailsUnavailable", "Exact edit details are unavailable for this older request.")}
+        </div>
+      )}
       {isActionable ? (
         <div className="grid grid-cols-2 gap-2 mt-3">
-          <Tap haptic="light" onClick={onDecline} className="py-2 rounded-2xl text-[12.5px] font-bold text-center" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
+          <Tap haptic="light" onClick={onDecline} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
             {t("people.chat.proposal.decline")}
           </Tap>
-          <Tap haptic="medium" onClick={onAccept} className="py-2 rounded-2xl text-[12.5px] font-bold text-center" style={{ background: "var(--grad)", color: "#fff" }}>
-            {t("people.chat.proposal.accept")}
+          <Tap haptic="medium" onClick={onAccept} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--accent)", color: "#fff" }}>
+            {card.acceptAction === "finalize" ? "Finalize" : t("people.chat.proposal.accept")}
           </Tap>
         </div>
       ) : (
-        <div className="mt-3 text-[12px] font-bold" style={{ color: card.status === "accepted" ? "var(--accent-soft)" : "var(--text-dim)" }}>
+        <div className="mt-3 flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: card.status === "accepted" ? "var(--accent-soft)" : "var(--text-dim)" }}>
+          <ProposalStatusDot status={card.status} />
           {statusLabel[card.status] || card.status}
         </div>
       )}
@@ -554,23 +1396,199 @@ function ProposalCardView({ message, myUid, onAccept, onDecline }: { message: Pe
   );
 }
 
-function PlannerCardView({ message }: { message: PendingMessage }) {
+type PlannerCardProposal = {
+  id: string;
+  kind?: "reschedule" | "delete" | "create" | "edit";
+  eventId: string;
+  ownerUid?: string;
+  ownerName?: string;
+  current: { date: string; start: string; end: string; allDay?: boolean; reminder?: boolean };
+  proposed: { date: string; start: string; end: string; allDay?: boolean; reminder?: boolean };
+  patch?: Partial<SchedEvent>;
+  base?: Partial<SchedEvent>;
+  previewEvent?: Partial<SchedEvent>;
+  newEvent?: Partial<SchedEvent> & { title: string; category: string };
+  eventTitle?: string;
+  status: string;
+};
+
+type PlannerCardSelfAction = PlannerEventAction & {
+  status?: PlannerChatSelfActionStatus;
+};
+
+function safeT(t: (key: string, vars?: Record<string, string | number>) => string, key: string, fallback: string, vars?: Record<string, string | number>): string {
+  const value = t(key, vars);
+  return value === key ? fallback : value;
+}
+
+function safeSelfActionTitle(action: PlannerCardSelfAction, t: (key: string, vars?: Record<string, string | number>) => string): string {
+  const title = String(action.title || "").trim();
+  const eventId = String(action.eventId || "").trim();
+  if (title && title !== eventId && safeEventTitleForDisplay(title, "") === title) return title;
+  if (action.kind === "create") return safeT(t, "people.plannerChat.selfCreate", "New event");
+  if (action.kind === "delete") return safeT(t, "people.plannerChat.selfDelete", "Removed event");
+  if (action.kind === "edit") return safeT(t, "people.plannerChat.selfEdit", "Updated event");
+  return safeT(t, "people.plannerChat.selfUpdate", "Calendar update");
+}
+
+function selfActionStatusForDisplay(action: PlannerCardSelfAction): PlannerChatSelfActionStatus {
+  if (action.status === "pending" || action.status === "accepted" || action.status === "declined" || action.status === "reverted") return action.status;
+  return "accepted"; // legacy planner cards were applied immediately
+}
+
+function PlannerCardView({
+  message,
+  myUid,
+  senderLabel,
+  localChangeSetId,
+  onSelfActionAccept,
+  onSelfActionDecline,
+  onSelfActionRevert,
+  onSelfActionRestore,
+}: {
+  message: PendingMessage;
+  myUid: string;
+  senderLabel?: string;
+  localChangeSetId?: string;
+  onSelfActionAccept: () => void;
+  onSelfActionDecline: () => void;
+  onSelfActionRevert: () => void;
+  onSelfActionRestore: () => void;
+}) {
   const t = useT();
-  const card = (message.card || {}) as { created?: number; skipped?: number };
+  const events = useStore((s) => s.events);
+  const changeSet = useStore((s) => (localChangeSetId ? s.history.find((set) => set.id === localChangeSetId) : undefined));
+  const card = (message.card || {}) as { created?: number; skipped?: number; proposals?: PlannerCardProposal[]; selfActions?: PlannerCardSelfAction[] };
   const created = Number(card.created) || 0;
+  const proposals = Array.isArray(card.proposals) ? card.proposals : [];
+  const selfActions = Array.isArray(card.selfActions) ? card.selfActions : [];
+  const selfActionRows = selfActions.map((action) => ({ action, title: safeSelfActionTitle(action, t), status: selfActionStatusForDisplay(action) }));
+  const pendingSelfActions = selfActionRows.filter((row) => row.status === "pending");
+  const acceptedSelfActions = selfActionRows.filter((row) => row.status === "accepted");
+  const declinedSelfActions = selfActionRows.filter((row) => row.status === "declined");
+  const revertedSelfActions = selfActionRows.filter((row) => row.status === "reverted");
+  const bodyText = sanitizePlannerChatDisplayText(message.text);
+  const total = proposals.length;
+  const [expanded, setExpanded] = useState(total <= 1);
+  const accepted = proposals.filter((p) => p.status === "accepted").length;
+  const declined = proposals.filter((p) => p.status === "declined" || p.status === "void" || p.status === "expired").length;
+  const showTally = total > 1;
+  const showSelfPreview = message.senderUid === myUid && selfActions.length > 0;
+  const pendingPreview = showSelfPreview && pendingSelfActions.length > 0
+    ? buildPlannerPreviewChangeSet({
+      events,
+      actions: pendingSelfActions.map((row) => row.action),
+      label: safeT(t, "people.plannerChat.selfUpdate", "Calendar update"),
+      idSeed: `planner_${message.id}`,
+    })
+    : null;
+  const previewChangeSet = changeSet || pendingPreview;
   return (
     <motion.div
       initial={{ opacity: 0, y: 10, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={playfulSpring}
-      className="max-w-[88%] rounded-3xl p-3.5"
-      style={{ background: "color-mix(in srgb, var(--accent) 10%, var(--card))", border: "1px solid color-mix(in srgb, var(--accent) 30%, var(--card-border))" }}
+      className="max-w-[88%] rounded-[18px] p-3.5"
+      style={{ background: "color-mix(in srgb, var(--accent) 9%, var(--bg-soft))", border: "1px solid color-mix(in srgb, var(--accent) 24%, var(--card-border))" }}
     >
-      <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide" style={{ color: "var(--accent-soft)" }}>
-        <Sparkles size={13} />
-        {t("people.plannerChat.cardTitle")}
+      {senderLabel && <div className="text-[11px] font-semibold mb-1" style={{ color: "var(--text-dim)" }}>{senderLabel}</div>}
+      <div className="flex items-center gap-1.5">
+        <FastiBadge />
       </div>
-      <div className="mt-1.5 text-[13.5px] leading-snug" style={{ whiteSpace: "pre-wrap" }}>{message.text}</div>
+      <div className="flex items-center gap-1.5 mt-1.5 text-[10.5px] font-semibold uppercase tracking-[0.1em]" style={{ color: "var(--accent-soft)" }}>
+        <CalendarCheck2 size={13} />
+        {safeT(t, "people.plannerChat.cardTitle", "Schedule request")}
+      </div>
+      <div className="mt-1.5 text-[13.5px] leading-snug" style={{ whiteSpace: "pre-wrap" }}>{bodyText}</div>
       {created > 0 && (
-        <div className="mt-2 text-[12px] font-semibold" style={{ color: "var(--text-dim)" }}>{t("people.plannerChat.proposalsSent", { n: created })}</div>
+        <div className="mt-2 text-[12px] font-semibold" style={{ color: "var(--text-dim)" }}>{safeT(t, "people.plannerChat.proposalsSent", "Sent {n} proposal(s) to confirm", { n: created })}</div>
+      )}
+      {showTally && (
+        <Tap
+          haptic="selection"
+          onClick={() => setExpanded((v) => !v)}
+          className="mt-2 flex items-center gap-3 text-[12px] font-semibold w-full"
+        >
+          <span className="flex items-center gap-1" style={{ color: "#2fbf6f" }}>
+            <ProposalStatusDot status="accepted" /> {accepted}/{total} {t("people.chat.proposal.accepted")}
+          </span>
+          {declined > 0 && (
+            <span className="flex items-center gap-1" style={{ color: "#ff7b8a" }}>
+              <ProposalStatusDot status="declined" /> {declined}/{total} {t("people.chat.proposal.declined")}
+            </span>
+          )}
+          <span className="ml-auto text-[11px]" style={{ color: "var(--text-dim)" }}>
+            {expanded ? "▲" : "▼"}
+          </span>
+        </Tap>
+      )}
+      {expanded && proposals.length > 0 && (
+        <div className="mt-2.5 space-y-3">
+          {proposals.map((p) => {
+            const proposalPreview = buildProposalPreviewChangeSet({ ...p, proposalId: p.id }, events, safeT(t, "people.plannerChat.selfUpdate", "Calendar update"));
+            return (
+              <div key={p.id}>
+                <div className="flex items-center gap-2 text-[12px]" style={{ color: "var(--text-dim)" }}>
+                  <ProposalStatusDot status={p.status} />
+                  {p.ownerName && <span className="font-semibold" style={{ color: "var(--text)" }}>{safePersonNameForDisplay(p.ownerName)}</span>}
+                  <span>{p.status}</span>
+                </div>
+                {proposalPreview && <SchedulePreview changeSet={proposalPreview} />}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {previewChangeSet && (
+        <SchedulePreview
+          changeSet={previewChangeSet}
+          onRewind={changeSet && !changeSet.undone && message.senderUid === myUid ? onSelfActionRevert : undefined}
+          onRestore={changeSet?.undone && message.senderUid === myUid ? onSelfActionRestore : undefined}
+        />
+      )}
+      {selfActionRows.length > 0 && (
+        <div className="mt-2.5 pt-2.5 space-y-1.5" style={{ borderTop: "1px solid color-mix(in srgb, var(--accent) 20%, var(--card-border))" }}>
+          <div className="text-[10px] font-semibold uppercase tracking-[0.06em]" style={{ color: "var(--text-dim)" }}>
+            {pendingSelfActions.length > 0
+              ? safeT(t, "people.plannerChat.pendingForYou", "Review before applying")
+              : acceptedSelfActions.length > 0
+                ? safeT(t, "people.plannerChat.appliedToYours", "Applied to your calendar")
+                : revertedSelfActions.length > 0
+                  ? safeT(t, "preview.reverted", "Reverted")
+                : safeT(t, "people.plannerChat.declinedForYours", "Declined")}
+          </div>
+          {selfActionRows.map(({ action: a, title, status }, i) => {
+            const timeLabel = plannerActionTimeLabel(a);
+            return (
+              <div key={`${a.eventId || a.title || i}`} className="flex items-center gap-2 text-[12px]" style={{ color: "var(--text-dim)" }}>
+                <ProposalStatusDot status={status} />
+                <span style={{ opacity: 0.75 }}>{a.kind === "create" ? "+" : a.kind === "delete" ? "−" : "✎"}</span>
+                <span className="font-semibold" style={{ color: "var(--text)" }}>{title}</span>
+                {timeLabel && <span>{timeLabel}</span>}
+              </div>
+            );
+          })}
+          {declinedSelfActions.length > 0 && (
+            <div className="mt-1 flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: "var(--text-dim)" }}>
+              <ProposalStatusDot status="declined" />
+              {safeT(t, "people.chat.proposal.declined", "Declined")}
+            </div>
+          )}
+          {revertedSelfActions.length > 0 && (
+            <div className="mt-1 flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: "var(--text-dim)" }}>
+              <ProposalStatusDot status="reverted" />
+              {safeT(t, "preview.reverted", "Reverted")}
+            </div>
+          )}
+          {pendingSelfActions.length > 0 && message.senderUid === myUid && (
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <Tap haptic="light" onClick={onSelfActionDecline} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
+                {safeT(t, "people.chat.proposal.decline", "Decline")}
+              </Tap>
+              <Tap haptic="medium" onClick={onSelfActionAccept} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--accent)", color: "#fff" }}>
+                {safeT(t, "people.chat.proposal.accept", "Accept")}
+              </Tap>
+            </div>
+          )}
+        </div>
       )}
     </motion.div>
   );

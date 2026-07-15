@@ -50,8 +50,10 @@ import { initAnalyticsTracking, setAnalyticsScreen, trackAnalyticsEvent } from "
 import { fetchSharingConfig } from "./lib/sharingConfig";
 import { shareLinkTokenFromUrl } from "./lib/shareLink";
 import { groupInviteTokenFromUrl } from "./lib/groups";
+import { socialProfileInviteFromUrl, socialProfileInviteQuery } from "./lib/socialProfileInvite";
 import ShareLinkClaimScreen from "./components/ShareLinkClaimScreen";
 import GroupInviteClaimScreen from "./components/GroupInviteClaimScreen";
+import PeopleProfileInviteScreen from "./components/PeopleProfileInviteScreen";
 import SharingNotifyController from "./components/SharingNotifyController";
 import ShareSyncController from "./components/ShareSyncController";
 
@@ -401,6 +403,8 @@ export default function App() {
   const onboarded = useStore((s) => s.onboarded);
   const reconcileBilling = useStore((s) => s.reconcileBilling);
   const notifEnabled = useStore((s) => s.notifPrefs.enabled);
+  const chatNotificationsEnabled = useStore((s) => s.notifPrefs.chatNotifications !== false);
+  const mutedChatIds = useStore((s) => s.mutedChatIds);
   const events = useStore((s) => s.events);
   const tier = useStore((s) => s.tier);
   const addEvent = useStore((s) => s.addEvent);
@@ -412,6 +416,8 @@ export default function App() {
   const userProfile = useStore((s) => s.userProfile);
   const bottomTabs = useStore((s) => s.bottomTabs);
   const tourSeen = useStore((s) => s.tourSeen);
+  const activeTourFlowId = useTour((s) => s.flowId);
+  const activeTourStepIndex = useTour((s) => s.stepIndex);
   const setTourSeen = useStore((s) => s.setTourSeen);
   const [tourPromptOpen, setTourPromptOpen] = useState(false);
   const [launchOpen, setLaunchOpen] = useState(onboarded);
@@ -434,7 +440,10 @@ export default function App() {
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [pendingShareLinkToken, setPendingShareLinkToken] = useState<string | null>(null);
   const [pendingGroupInviteToken, setPendingGroupInviteToken] = useState<string | null>(null);
+  const [pendingPeopleInvite, setPendingPeopleInvite] = useState<string | null>(null);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
   const runningImportIds = useRef<Set<string>>(new Set());
+  const preTourFocusRef = useRef<HTMLElement | null>(null);
   // When the app was last backgrounded. An import whose run started before this was
   // suspended mid-fetch by the OS, so on resume we force-restart it (its in-memory
   // "running" flag is stale) instead of waiting on a dead promise forever.
@@ -445,7 +454,9 @@ export default function App() {
   useEffect(() => {
     if (!onboarded) return;
     let alive = true;
-    fetchSharingConfig()
+    // Always revalidate the rollout at launch. A device that cached the feature
+    // while it was staged off must not keep the People hub hidden for a day.
+    fetchSharingConfig(true)
       .then(() => { if (!alive) return; })
       .catch(() => {});
     return () => { alive = false; };
@@ -454,6 +465,42 @@ export default function App() {
   useEffect(() => {
     if (tab === "people" && !sharingEnabled) setTab("home");
   }, [tab, sharingEnabled]);
+
+  // Tour dialogs are portaled outside #root. Making the app root inert keeps
+  // keyboard and assistive-tech focus inside the modal without hiding the tour.
+  useEffect(() => {
+    if (!activeTourFlowId || typeof document === "undefined") return;
+    const appRoot = document.getElementById("root");
+    if (!appRoot) return;
+    preTourFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousInert = appRoot.getAttribute("inert");
+    const previousAriaHidden = appRoot.getAttribute("aria-hidden");
+    appRoot.setAttribute("inert", "");
+    appRoot.setAttribute("aria-hidden", "true");
+    return () => {
+      if (previousInert === null) appRoot.removeAttribute("inert");
+      else appRoot.setAttribute("inert", previousInert);
+      if (previousAriaHidden === null) appRoot.removeAttribute("aria-hidden");
+      else appRoot.setAttribute("aria-hidden", previousAriaHidden);
+      const previousFocus = preTourFocusRef.current;
+      preTourFocusRef.current = null;
+      if (previousFocus && document.contains(previousFocus)) previousFocus.focus({ preventScroll: true });
+    };
+  }, [activeTourFlowId]);
+
+  useEffect(() => {
+    if (!activeTourFlowId || typeof document === "undefined") return;
+    let secondFrame = 0;
+    const firstFrame = window.requestAnimationFrame(() => {
+      secondFrame = window.requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>('[aria-live="polite"] [aria-label="Skip tour"]')?.focus({ preventScroll: true });
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(firstFrame);
+      window.cancelAnimationFrame(secondFrame);
+    };
+  }, [activeTourFlowId, activeTourStepIndex]);
   useThemeController();
   useLocaleController();
 
@@ -579,9 +626,6 @@ export default function App() {
     reconcileBilling();
     failStaleImports();
     if (onboarded && notifEnabled) notifPermission().catch(() => {});
-    if (onboarded && notifEnabled && sharingEnabled) {
-      import("./lib/pushNotify").then((m) => m.registerForPushNotifications()).catch(() => {});
-    }
     // general "rate the app" trigger (day-1, then weekly) — gated & spaced so it
     // never collides with the tune-in prompt. Delay so it never interrupts launch.
     if (onboarded) {
@@ -648,6 +692,20 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Remote delivery has to follow live settings too. Re-registering an existing
+  // token only updates metadata server-side; it does not show another OS prompt.
+  useEffect(() => {
+    if (!storeHydrated) return;
+    import("./lib/pushNotify")
+      .then((module) => module.syncPushNotificationPreferences({
+        notificationsEnabled: onboarded && notifEnabled,
+        sharingEnabled,
+        chatNotificationsEnabled,
+        mutedChatIds,
+      }))
+      .catch(() => {});
+  }, [chatNotificationsEnabled, mutedChatIds, notifEnabled, onboarded, sharingEnabled, storeHydrated]);
+
   // hide the bottom dock while the on-screen keyboard is up (native resizes the
   // webview, which would otherwise float the fixed dock just above the keyboard)
   useEffect(() => {
@@ -701,6 +759,8 @@ export default function App() {
     return () => { disposed = true; remove?.(); };
   }, []);
 
+  useEffect(() => watchCloudUser(setCloudUser), []);
+
   // Deep links — e.g. the home-screen widget opens fasti://planner to jump into the planner chat.
   useEffect(() => {
     let remove: (() => void) | null = null;
@@ -712,6 +772,12 @@ export default function App() {
       if (shareToken) { setPendingShareLinkToken(shareToken); return; }
       const groupToken = groupInviteTokenFromUrl(url);
       if (groupToken) { setPendingGroupInviteToken(groupToken); return; }
+      const peopleInvite = socialProfileInviteFromUrl(url);
+      if (peopleInvite) {
+        setPendingPeopleInvite(socialProfileInviteQuery(peopleInvite));
+        setTab("people");
+        return;
+      }
       const u = url.toLowerCase();
       if (u.includes("planner") || u.includes("assistant")) setTab("assistant");
       else if (u.includes("calendar")) setTab("calendar");
@@ -1110,6 +1176,40 @@ export default function App() {
 
   return (
     <div className="relative h-full" style={{ minHeight: "100dvh" }}>
+      <style>{`
+        [aria-live="polite"] [role="dialog"][aria-modal="true"] {
+          background: var(--bg-soft) !important;
+          max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 24px);
+          overflow-x: hidden;
+          overflow-y: auto;
+          overscroll-behavior: contain;
+        }
+        @media (max-height: 420px) {
+          [aria-live="polite"] [role="dialog"][aria-modal="true"].fixed[style*="bottom"] {
+            top: max(8px, var(--safe-top)) !important;
+            bottom: auto !important;
+            max-height: 44dvh;
+          }
+          [aria-live="polite"] [role="dialog"][aria-modal="true"].fixed[style*="top"] {
+            top: auto !important;
+            bottom: max(8px, var(--safe-bottom)) !important;
+            max-height: 44dvh;
+          }
+          [aria-live="polite"] [role="dialog"][aria-modal="true"].fixed > div:last-child {
+            position: sticky;
+            bottom: 0;
+            z-index: 1;
+            padding-top: 8px;
+            background: var(--bg-soft);
+          }
+          [aria-live="polite"] [role="dialog"][aria-modal="true"].fixed > div:last-child button {
+            height: 40px;
+            min-height: 40px !important;
+            padding-top: 8px;
+            padding-bottom: 8px;
+          }
+        }
+      `}</style>
       <div className="aurora" />
       <div className="app-texture" aria-hidden="true" />
       <main className="relative z-10 h-full" style={{ minHeight: "100dvh" }}>
@@ -1198,7 +1298,7 @@ export default function App() {
               <Sheet open={tourPromptOpen} onClose={() => { setTourPromptOpen(false); setTourSeen(true); }} title="Want a quick tour?">
                 <div className="space-y-4 pb-1">
                   <p className="text-[13.5px] leading-relaxed" style={{ color: "var(--text-dim)" }}>
-                    Take a 60-second walk through the daily loop and the key features — or skip and explore on your own. You can replay it any time from Settings.
+                    Take a short walk through the daily loop, safe change previews, recurring edits, and sharing when available — or explore on your own. Every guide can be replayed from Settings.
                   </p>
                   <PrimaryButton onClick={() => { setTourPromptOpen(false); setTourSeen(true); useTour.getState().start("welcome-tour"); }}>
                     Show me around
@@ -1252,6 +1352,14 @@ export default function App() {
                   token={pendingGroupInviteToken}
                   onClose={() => setPendingGroupInviteToken(null)}
                   onClaimed={() => { setPendingGroupInviteToken(null); setTab("people"); }}
+                />
+              )}
+              {sharingEnabled && pendingPeopleInvite && (
+                <PeopleProfileInviteScreen
+                  query={pendingPeopleInvite}
+                  myUid={cloudUser?.uid}
+                  onClose={() => setPendingPeopleInvite(null)}
+                  onAdded={() => { setPendingPeopleInvite(null); setTab("people"); }}
                 />
               )}
               <AnimatePresence>
@@ -1476,6 +1584,8 @@ function BottomDock({
   const t = useT();
   const actionMenuId = "app-action-menu";
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const peopleActivityCount = useStore((s) => s.peopleActivityCount);
+  const hasImportActivity = useStore((s) => s.importJobs.some((j) => !j.accepted && !j.dismissed));
   const visibleTabs = visibleBottomTabsForSharing(bottomTabs, sharingEnabled)
     .map((id) => TABS.find((item) => item.key === id))
     .filter((item): item is (typeof TABS)[number] => Boolean(item));
@@ -1483,6 +1593,8 @@ function BottomDock({
     (item.key === "courses" || item.key === "money" || (item.key === "people" && sharingEnabled)) &&
     !bottomTabs.includes(item.key as BottomDockTab)
   );
+  const dotFor = (key: string): boolean =>
+    (key === "people" && peopleActivityCount > 0) || (key === "import" && hasImportActivity);
   const actions = [
     { key: "add", label: t("add.event"), icon: CalendarPlus, onClick: onAdd },
     { key: "goal", label: t("add.goal"), icon: Target, onClick: onAddGoal },
@@ -1495,6 +1607,7 @@ function BottomDock({
     })),
     { key: "settings", label: t("nav.settings"), icon: SlidersHorizontal, onClick: () => setTab("settings") },
   ];
+  const hasMenuActivity = actions.some((a) => dotFor(a.key));
 
   useEffect(() => {
     if (hidden && menuOpen) setMenuOpen(false);
@@ -1595,8 +1708,15 @@ function BottomDock({
                   className="w-full flex items-center gap-3 px-3 py-3 rounded-[16px] text-left"
                   style={{ color: "var(--text)" }}
                 >
-                  <span className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}>
+                  <span className="relative w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}>
                     <Icon size={16} color="var(--accent-soft)" />
+                    {dotFor(key) && (
+                      <span
+                        className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full"
+                        style={{ background: "#ff5c5c", border: "1.5px solid var(--card)" }}
+                        aria-hidden="true"
+                      />
+                    )}
                   </span>
                   <span className="text-[14px] font-semibold">{label}</span>
                 </Tap>
@@ -1651,13 +1771,21 @@ function BottomDock({
                     transition={spring}
                   />
                 )}
-                <Icon
-                  size={20}
-                  strokeWidth={active ? 2.45 : 2.15}
-                  className="relative z-10"
-                  aria-hidden="true"
-                  color={active ? "var(--accent-soft)" : "var(--text-dim)"}
-                />
+                <span className="relative z-10">
+                  <Icon
+                    size={20}
+                    strokeWidth={active ? 2.45 : 2.15}
+                    aria-hidden="true"
+                    color={active ? "var(--accent-soft)" : "var(--text-dim)"}
+                  />
+                  {dotFor(key) && (
+                    <span
+                      className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full"
+                      style={{ background: "#ff5c5c", border: "1.5px solid var(--card)" }}
+                      aria-hidden="true"
+                    />
+                  )}
+                </span>
                 <span
                   className="relative z-10 max-w-full px-1 text-[10px] font-semibold leading-none truncate"
                   style={{ color: active ? "var(--text)" : "var(--text-dim)" }}
@@ -1697,6 +1825,13 @@ function BottomDock({
           <motion.span className="relative z-10 flex" animate={{ rotate: menuOpen ? 45 : 0 }} transition={spring}>
             <Plus size={25} color="#fff" strokeWidth={2.7} />
           </motion.span>
+          {!menuOpen && hasMenuActivity && (
+            <span
+              className="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full z-10"
+              style={{ background: "#ff5c5c", border: "1.5px solid var(--card)" }}
+              aria-hidden="true"
+            />
+          )}
         </motion.button>
       </div>
     </div>

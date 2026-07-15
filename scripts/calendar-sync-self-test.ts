@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import dayjs from "dayjs";
-import type { SchedEvent } from "../src/lib/types";
+import type { SchedEvent, SharedSchedEvent } from "../src/lib/types";
 import type { DeviceEvent } from "../src/lib/deviceCalendar";
 
 const storage = new Map<string, string>();
@@ -31,6 +31,7 @@ function resetStore(events: SchedEvent[] = []) {
   storage.clear();
   useStore.setState({
     events,
+    sharedEvents: {},
     links: [],
     pendingCalMatches: [],
     dismissedMatchKeys: [],
@@ -120,6 +121,17 @@ function event(id: string, patch: Partial<SchedEvent> = {}): SchedEvent {
     date: today,
     start: "10:00",
     end: "11:00",
+    ...patch,
+  };
+}
+
+function sharedEvent(id: string, patch: Partial<SharedSchedEvent> = {}): SharedSchedEvent {
+  return {
+    ...event(id, { title: "Shared dinner", category: "social" }),
+    shareId: "share-device-managed",
+    shareOwnerUid: "owner-user",
+    shareOwnerName: "Owner Name",
+    shareOwnerHandle: "owner",
     ...patch,
   };
 }
@@ -1216,7 +1228,105 @@ async function testDistinctDeviceEventsDoNotMergeOscillate() {
   assert.equal(useStore.getState().events.length, 2, "stable across repeated syncs");
 }
 
+async function testAcceptedShareCreatesUpdatesAndRevokesManagedDeviceEvent() {
+  const projection = sharedEvent("shared-projection", { notes: "Bring dessert" });
+  resetStore();
+  useStore.getState().setSharedEvents([projection]);
+  const device = makeDevice([]);
+  const accepted = await sync();
+  assert.equal(accepted?.pushed, 1, "accepting a share creates its managed OS-calendar copy");
+  assert.equal(device.calls.created.length, 1, "accepted share creates exactly one device event");
+  assert.equal(device.calls.created[0].calendarKind, "shared", "shared writes target the dedicated Fasti Shared calendar");
+  assert.equal(device.events[0].title, "[Shared] Shared dinner", "device title identifies shared ownership at a glance");
+  assert.match(device.events[0].notes || "", /Shared via Fasti by Owner Name \(@owner\)/);
+  assert.match(device.events[0].notes || "", /Fasti shared ID:/, "stable marker supports relinking without duplicates");
+  assert.equal(useStore.getState().events.length, 0, "recipient projection never becomes an owned Fasti event");
+  assert.ok(Object.values(useStore.getState().sharedEvents)[0]?.extId, "device-local id is retained with the shared projection");
+
+  await sync();
+  assert.equal(device.calls.created.length, 1, "repeat sync is idempotent for accepted shares");
+
+  // A direct Calendar edit cannot bypass the owner-approval workflow. Fasti restores the
+  // latest approved projection while leaving the server-owned shared content untouched.
+  Object.assign(device.events[0], { title: "Unapproved device rename", modifiedAt: Date.now() + 1_000 });
+  await sync();
+  assert.equal(device.events[0].title, "[Shared] Shared dinner", "unapproved native edits are restored from the approved projection");
+  assert.equal(Object.values(useStore.getState().sharedEvents)[0]?.title, "Shared dinner", "native edits never mutate shared source data");
+
+  useStore.getState().setSharedEvents([{ ...projection, title: "Approved dinner rename", location: "Cafe" }]);
+  await sync();
+  assert.equal(device.events.length, 1, "approved owner edit updates in place without duplication");
+  assert.equal(device.events[0].title, "[Shared] Approved dinner rename");
+  assert.equal(device.events[0].location, "Cafe");
+
+  const key = Object.keys(useStore.getState().sharedEvents)[0];
+  useStore.getState().removeSharedEvents([key]);
+  assert.equal(Object.keys(useStore.getState().sharedEvents).length, 0, "revoke hides the shared Fasti event immediately");
+  assert.equal(useStore.getState().events.filter((item) => item.deviceDeletePending).length, 1, "revoke queues native cleanup even after the projection disappears");
+  await sync();
+  assert.equal(device.events.length, 0, "revoke deletes the recipient's device-calendar copy");
+  assert.equal(useStore.getState().events.length, 0, "cleanup tombstone disappears after native deletion confirms");
+}
+
+async function testRecurringShareProjectsAndRemovesApprovedOccurrences() {
+  const projection = sharedEvent("shared-series", {
+    title: "Shared weekly class",
+    recurrence: "weekly",
+    recurrenceEnd: nextWeek,
+  });
+  resetStore();
+  useStore.getState().setSharedEvents([projection]);
+  const device = makeDevice([]);
+
+  await sync();
+  assert.equal(device.events.length, 2, "accepted recurring share projects each in-window occurrence once");
+  assert.equal(device.calls.created.every((call) => call.calendarKind === "shared"), true);
+  assert.equal(Object.keys(Object.values(useStore.getState().sharedEvents)[0]?.deviceSyncIds || {}).length, 2);
+
+  useStore.getState().setSharedEvents([{ ...projection, exDates: [nextWeek] }]);
+  await sync();
+  assert.deepEqual(device.events.map((item) => item.date), [today], "approved instance removal deletes only that native occurrence");
+  await sync();
+  assert.equal(device.events.length, 1, "recurring reconciliation stays idempotent after an instance removal");
+}
+
+async function testEquivalentDirectAndGroupSharesUseOneDeviceIdentity() {
+  const direct = sharedEvent("same-owner-event", {
+    shareId: "direct-grant",
+    sharePermissions: { edit: false, del: false },
+  });
+  const group = sharedEvent("same-owner-event", {
+    shareId: "group-grant",
+    sharePermissions: { edit: true, del: false },
+  });
+  resetStore();
+  useStore.getState().setSharedEvents([direct, group]);
+  const device = makeDevice([]);
+
+  await sync();
+  assert.equal(device.events.length, 1, "direct and group grants for one owner event create one native entry");
+  assert.equal(device.calls.created.length, 1);
+
+  const canonicalKey = Object.keys(useStore.getState().sharedEvents)
+    .find((key) => key.startsWith("group-grant__"))!;
+  const originalNativeId = device.events[0].nativeId;
+  useStore.getState().removeSharedEvents([canonicalKey]);
+  assert.equal(useStore.getState().events.some((item) => item.deviceDeletePending), false, "revoking one equivalent grant transfers the link instead of deleting it");
+  await sync();
+  assert.equal(device.events.length, 1, "remaining grant keeps the existing native entry");
+  assert.equal(device.events[0].nativeId, originalNativeId, "grant fallback updates in place without delete/recreate churn");
+  assert.equal(device.calls.created.length, 1, "grant fallback never creates a duplicate");
+
+  const remainingKey = Object.keys(useStore.getState().sharedEvents)[0];
+  useStore.getState().removeSharedEvents([remainingKey]);
+  await sync();
+  assert.equal(device.events.length, 0, "last active grant removal deletes the single native entry");
+}
+
 try {
+  await testAcceptedShareCreatesUpdatesAndRevokesManagedDeviceEvent();
+  await testRecurringShareProjectsAndRemovesApprovedOccurrences();
+  await testEquivalentDirectAndGroupSharesUseOneDeviceIdentity();
   await testDistinctDeviceEventsDoNotMergeOscillate();
   await testEditSyncedEventModifiesNotDuplicates();
   await testEditTimeRelinksNoDuplicate();

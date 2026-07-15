@@ -1,6 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import dayjs from "dayjs";
-import type { SchedEvent, Goals, NotifPrefs, CommuteMethod, UserProfile } from "./types";
+import type { SchedEvent, Goals, NotifPrefs, CommuteMethod, UserProfile, SocialChatMessage, SocialChatThread, SocialProfile } from "./types";
 import { expandEvents, fmtTime, fmtMins } from "./date";
 import { COMMUTE_METHODS, METHOD_ORDER, estimateCommute, type CommuteEstimate } from "./commute";
 import type { FirstWeekAction } from "./retention";
@@ -11,6 +11,7 @@ import { forgettability, PREDAY_REMINDER_THRESHOLD, startOfDayMinutes } from "./
 import { storeSettingsLabel } from "./platformStore";
 import { requestNotifications } from "./permissions";
 import { isDeviceCalendarReminderGroup } from "./reminderGroups";
+import { safePersonNameForDisplay, sanitizePlannerChatDisplayText } from "./userFacingText";
 
 const native = Capacitor?.isNativePlatform?.() ?? false;
 const SYNC_NOTIFICATION_IDS_KEY = "fasti:syncNotificationIds:v1";
@@ -47,6 +48,69 @@ export interface NotificationSyncOptions {
   trial?: { endsAt: number } | null;    // Intro-offer end → "subscription renews soon" nudge
   lastOpenedAt?: number | null;         // → lapsed win-back nudge
   weeklyRitual?: boolean;               // Sunday "plan your week" push
+}
+
+type NotificationT = (key: string, vars?: Record<string, string | number>) => string;
+type ChatIdentityProfile = Pick<SocialProfile, "uid"> & Partial<Pick<SocialProfile, "displayName" | "handle">>;
+type ChatNotificationMessage = Pick<SocialChatMessage, "senderUid" | "type" | "text" | "deletedAt">;
+
+/** Human-facing social identity. Deliberately never falls back to profile.uid. */
+export function notificationPersonLabel(profile: ChatIdentityProfile | null | undefined, fallback: string): string {
+  const displayName = safePersonNameForDisplay(profile?.displayName, "").replace(/\s+/g, " ").trim();
+  if (displayName) return displayName;
+  const handle = safePersonNameForDisplay(profile?.handle, "").replace(/^@+/, "").replace(/\s+/g, " ").trim();
+  return handle ? `@${handle}` : fallback;
+}
+
+/** Group messages need attribution; a DM already identifies the other person in its header. */
+export function chatMessageSenderLabel(
+  kind: SocialChatThread["kind"],
+  senderUid: string,
+  profiles: readonly ChatIdentityProfile[],
+  fallback: string,
+): string | undefined {
+  if (kind !== "group") return undefined;
+  return notificationPersonLabel(profiles.find((profile) => profile.uid === senderUid), fallback);
+}
+
+/** Privacy-safe chat copy for notification delivery paths. */
+export function buildChatActivityNotification(
+  thread: Pick<SocialChatThread, "kind" | "groupName" | "profiles">,
+  message: ChatNotificationMessage | null | undefined,
+  viewerUid: string,
+  t: NotificationT,
+): { title: string; body: string } | null {
+  if (message?.senderUid && message.senderUid === viewerUid) return null;
+
+  const fallbackPerson = t("people.notify.someone");
+  const senderProfile = message?.senderUid
+    ? thread.profiles.find((profile) => profile.uid === message.senderUid)
+    : undefined;
+  const preview = notificationMessagePreview(message);
+
+  if (thread.kind === "group") {
+    const senderName = notificationPersonLabel(senderProfile, fallbackPerson);
+    const title = safeNotificationLabel(thread.groupName) || t("people.notify.groupTitle");
+    const body = preview
+      ? (preview.toLocaleLowerCase().startsWith(senderName.toLocaleLowerCase()) ? preview : `${senderName}: ${preview}`)
+      : t("people.notify.groupFrom", { name: senderName });
+    return { title, body };
+  }
+
+  const senderName = notificationPersonLabel(senderProfile || thread.profiles[0], fallbackPerson);
+  return {
+    title: t("people.notify.messageTitle", { name: senderName }),
+    body: preview || t("people.notify.newActivity"),
+  };
+}
+
+function safeNotificationLabel(value: unknown): string {
+  return safePersonNameForDisplay(value, "").replace(/\s+/g, " ").trim();
+}
+
+function notificationMessagePreview(message: ChatNotificationMessage | null | undefined): string {
+  if (!message || message.deletedAt || message.type === "planner" || message.type === "proposal") return "";
+  return sanitizePlannerChatDisplayText(message.text).replace(/\s+/g, " ").trim().slice(0, 160);
 }
 
 /** Build the notification schedule for the next 7 days from events + prefs. */
@@ -531,6 +595,29 @@ export async function sendSharingNotification(kind: string, title: string, body:
         body,
         schedule: { at: new Date(Date.now() + 500) },
         extra: { kind: `sharing:${kind}` },
+      }],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Schedules a feature-discovery nudge for LATER (not immediately — the user is
+ *  actively in the app right when this gets called, so an instant notification would
+ *  just be noise on top of the in-app card). Fires only if they haven't come back and
+ *  used the app again by then; harmless if they've since tried the feature anyway. */
+export async function scheduleFeatureNudgeNotification(feature: string, title: string, body: string, delayMs: number): Promise<boolean> {
+  const m = await mod();
+  if (!m) return false;
+  try {
+    await m.LocalNotifications.schedule({
+      notifications: [{
+        id: hashId(`feature_nudge:${feature}`),
+        title,
+        body,
+        schedule: { at: new Date(Date.now() + delayMs) },
+        extra: { kind: `feature_nudge:${feature}` },
       }],
     });
     return true;

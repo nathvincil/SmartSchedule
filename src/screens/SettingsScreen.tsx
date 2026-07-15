@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import type { User } from "firebase/auth";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import dayjs from "dayjs";
-import { Sun, Moon, Smartphone, Check, Lock, ChevronRight, RefreshCw, XCircle, Shield, FileText, Info, LifeBuoy, UserX, GraduationCap, WalletCards, Cake, Globe2, ThumbsUp, AlertTriangle, Trash2, Volume2, type LucideIcon } from "lucide-react";
+import { Sun, Moon, Smartphone, Check, Lock, ChevronRight, ChevronDown, RefreshCw, XCircle, Shield, FileText, Info, LifeBuoy, UserX, GraduationCap, WalletCards, UsersRound, Cake, Globe2, ThumbsUp, AlertTriangle, Trash2, Volume2, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
 import { useT } from "../lib/useT";
 import { LANGS, LANG_META, type Lang } from "../lib/i18n";
@@ -14,32 +14,39 @@ import ReferralCard from "../components/ReferralCard";
 import PermissionsSettings from "../components/PermissionsSettings";
 import CalendarSyncSettings from "../components/CalendarSyncSettings";
 import AccountSyncSettings from "../components/AccountSyncSettings";
+import SocialProfileSettings from "../components/SocialProfileSettings";
 import GuideCenter from "../components/tour/GuideCenter";
+import { useTour } from "../lib/tour/controller";
+import { settingsSectionForTourAnchor } from "../lib/tour/flows";
 import { haptics } from "../lib/haptics";
 import { soundFeedback } from "../lib/soundFeedback";
 import { billingMode, getBillingDiagnostics, manageSubscription, type BillingDiagnostics } from "../lib/billing";
 import { deleteCloudAccount, resetLocalAndCloudData, watchCloudUser } from "../lib/cloudSync";
 import { isOwnerDebugEmail, setDebugBillingTier } from "../lib/debugEntitlement";
+import { friendlyApiError } from "../lib/apiErrors";
 import { firebaseReady } from "../lib/firebase";
 import { detectRegionFromLocation, regionLabel } from "../lib/region";
+import type { PaywallContext } from "../lib/paywallContext";
 
 // Debug tier switcher visibility: on in dev, or when VITE_DEBUG_TIERS=true in .env.local.
 // Leave it unset for App Store / Play release builds.
 const META_ENV = (import.meta as unknown as { env?: Record<string, string | undefined> & { DEV?: boolean } }).env || {};
 const DEBUG_TIERS = !!META_ENV.DEV || META_ENV.VITE_DEBUG_TIERS === "true";
-const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.6.1";
+const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.6.3";
 const SHOW_BILLING_DIAGNOSTICS = DEBUG_TIERS || META_ENV.VITE_DEBUG_BILLING === "true";
+const VISIBLE_ACCENT_COUNT = 6;
 export default function SettingsScreen() {
   const t = useT();
   const {
     tier, language, themeMode, accent, events, mapsProvider, subscription,
-    goals, bottomTabs, userProfile,
+    goals, bottomTabs, userProfile, sharingConfig,
     soundEffectsEnabled, languageAuto,
     setLanguage, setLanguageAuto, setThemeMode, setAccent, setMapsProvider, setSoundEffectsEnabled, changeInterval, cancelSubscription, freshUsage, setGoals, setTier, setBottomTabs, setUserProfile,
   } = useStore();
   const usage = freshUsage();
   const limits = TIERS[tier].limits;
   const [paywall, setPaywall] = useState(false);
+  const [paywallContext, setPaywallContext] = useState<PaywallContext | undefined>(undefined);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [resetting, setResetting] = useState(false);
@@ -49,9 +56,18 @@ export default function SettingsScreen() {
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [debugTierBusy, setDebugTierBusy] = useState<Tier | null>(null);
   const [debugTierMsg, setDebugTierMsg] = useState("");
+  const [moreThemesOpen, setMoreThemesOpen] = useState(false);
   const signedIn = !!cloudUser;
   const ownerDebug = isOwnerDebugEmail(cloudUser?.email);
   const showTierSwitcher = DEBUG_TIERS || ownerDebug;
+  const pinnedAccents = ALL_ACCENTS.slice(0, VISIBLE_ACCENT_COUNT);
+  const moreAccents = ALL_ACCENTS.slice(VISIBLE_ACCENT_COUNT);
+  const selectedMoreAccent = moreAccents.includes(accent);
+  const visibleAccents = moreThemesOpen
+    ? ALL_ACCENTS
+    : selectedMoreAccent
+      ? [...pinnedAccents.slice(0, VISIBLE_ACCENT_COUNT - 1), accent]
+      : pinnedAccents;
 
   const fmtLimit = (n: number) => (n < 0 ? t("settings.unlimited") : String(n));
   const confirmCancel = () => {
@@ -78,7 +94,7 @@ export default function SettingsScreen() {
               : t("billing.renews", { date: dayjs(subscription.renewsAt).format("MMM D, YYYY") });
   const openSubscriptionManagement = async () => {
     const opened = await manageSubscription();
-    if (!opened) setPaywall(true);
+    if (!opened) { setPaywallContext(undefined); setPaywall(true); }
   };
   const changeBillingInterval = () => {
     if (storeManagedSubscription) {
@@ -138,14 +154,14 @@ export default function SettingsScreen() {
       haptics.success();
       // store.reset() set onboarded=false → the app unmounts Settings into onboarding.
     } catch (err) {
-      setDeleteMsg(err instanceof Error ? err.message : t("sync.error"));
+      setDeleteMsg(friendlyApiError(err, t));
       haptics.error();
       setDeleting(false);
     }
   };
 
   const planPrice = tier === "free" ? null : (subscription?.interval === "yearly" ? TIERS[tier].priceYearly : TIERS[tier].priceMonthly);
-  const toggleDockTab = (id: "courses" | "money") => {
+  const toggleDockTab = (id: "courses" | "money" | "people") => {
     const next = bottomTabs.includes(id) ? bottomTabs.filter((tab) => tab !== id) : [...bottomTabs, id];
     setBottomTabs(next);
     haptics.selection();
@@ -161,7 +177,7 @@ export default function SettingsScreen() {
         setDebugTierMsg(`Server debug tier: ${TIERS[status.tier].name}`);
         haptics.success();
       } catch (err) {
-        setDebugTierMsg(err instanceof Error ? err.message : "Could not update debug tier");
+        setDebugTierMsg(friendlyApiError(err, t));
         haptics.error();
       } finally {
         setDebugTierBusy(null);
@@ -180,8 +196,8 @@ export default function SettingsScreen() {
       </div>
 
       {/* Account / plan hero */}
-      <Section title={t("settings.subscription")}>
-        <Tap haptic="light" data-tour="tour-settings-subscription-card" onClick={() => setPaywall(true)} className="w-full">
+      <Section id="subscription" title={t("settings.subscription")}>
+        <Tap haptic="light" data-tour="tour-settings-subscription-card" onClick={() => { setPaywallContext(undefined); setPaywall(true); }} className="w-full">
           <div className="relative overflow-hidden rounded-[28px] p-5" style={{ background: "var(--grad)" }}>
             <div className="absolute -right-8 -top-10 w-36 h-36 rounded-full" style={{ background: "rgba(255,255,255,0.14)" }} />
             <div className="relative flex items-center gap-3.5">
@@ -259,7 +275,7 @@ export default function SettingsScreen() {
       {/* Developer-only tier switcher. In production, only the owner debug account sees
           the server-backed version; dev builds still get the local override. */}
       {showTierSwitcher && (
-        <Section title={ownerDebug ? "Owner · Subscription tester" : "Developer · Tier override"}>
+        <Section id="devTierOverride" title={ownerDebug ? "Owner · Subscription tester" : "Developer · Tier override"}>
           <div className="glass rounded-3xl p-3">
             <div className="flex gap-2">
               {(["free", "plus", "pro"] as Tier[]).map((tt) => {
@@ -288,7 +304,9 @@ export default function SettingsScreen() {
       )}
 
       {/* Invite & earn (referral) */}
-      <ReferralCard />
+      <Section id="referral" title="Invite & earn">
+        <ReferralCard compact />
+      </Section>
 
       {/* Access / permissions */}
       <PermissionsSettings />
@@ -300,14 +318,12 @@ export default function SettingsScreen() {
       <CalendarSyncSettings />
 
       {/* Guides — replay any interactive walkthrough */}
-      <Section title="Guide">
-        <div data-tour="tour-settings-guide">
-          <GuideCenter />
-        </div>
+      <Section id="guide" title="Guide" tourAnchor="tour-settings-guide">
+        <GuideCenter />
       </Section>
 
       {/* Bottom bar */}
-      <Section title="Bottom bar">
+      <Section id="bottomBar" title="Bottom bar">
         <div data-tour="tour-settings-bottom-bar-toggle">
           <Group>
             <DockToggleRow
@@ -327,6 +343,19 @@ export default function SettingsScreen() {
               active={bottomTabs.includes("money")}
               onClick={() => toggleDockTab("money")}
             />
+            {sharingConfig?.sharing.enabled && (
+              <>
+                <RowDivider />
+                <DockToggleRow
+                  icon={UsersRound}
+                  color="#a78bfa"
+                  label={t("nav.people")}
+                  sub="Show People as a main tab instead of inside +."
+                  active={bottomTabs.includes("people")}
+                  onClick={() => toggleDockTab("people")}
+                />
+              </>
+            )}
           </Group>
         </div>
       </Section>
@@ -334,8 +363,14 @@ export default function SettingsScreen() {
       {/* Account sync */}
       <AccountSyncSettings />
 
+      {sharingConfig?.sharing.enabled && signedIn && (
+        <Section id="socialProfile" title={t("people.profile.title")}>
+          <SocialProfileSettings user={cloudUser} />
+        </Section>
+      )}
+
       {/* Presets */}
-      <Section title={t("settings.presets")}>
+      <Section id="presets" title={t("settings.presets")}>
         <div className="glass rounded-3xl p-4 space-y-4">
           <div>
             <div className="text-[14px] font-semibold">{t("settings.presetsTitle")}</div>
@@ -349,7 +384,7 @@ export default function SettingsScreen() {
       </Section>
 
       {/* Personalization */}
-      <Section title="Personalization">
+      <Section id="personalization" title="Personalization">
         <div className="glass rounded-3xl p-4 space-y-4">
           <div>
             <div className="text-[14px] font-semibold">Birthday and region</div>
@@ -370,7 +405,7 @@ export default function SettingsScreen() {
       </Section>
 
       {/* Appearance */}
-      <Section title={t("settings.appearance")}>
+      <Section id="appearance" title={t("settings.appearance")}>
         <div className="glass rounded-3xl p-4">
           <div className="text-[13px] font-semibold mb-3">{t("settings.mode")}</div>
           <div className="flex gap-2 p-1 rounded-2xl mb-5" style={{ background: "var(--fill)" }}>
@@ -388,12 +423,28 @@ export default function SettingsScreen() {
             })}
           </div>
 
-          <div className="text-[13px] font-semibold mb-3">{t("settings.accent")}</div>
+          <div className="flex items-center justify-between gap-3 mb-3">
+            <div className="text-[13px] font-semibold">{t("settings.accent")}</div>
+            {moreAccents.length > 0 && (
+              <Tap
+                haptic="selection"
+                ariaExpanded={moreThemesOpen}
+                onClick={() => setMoreThemesOpen((open) => !open)}
+                className="h-8 px-3 rounded-full flex items-center gap-1.5 text-[12px] font-semibold shrink-0"
+                style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}
+              >
+                <span>{moreThemesOpen ? "Less" : "More"}</span>
+                <motion.span animate={{ rotate: moreThemesOpen ? 180 : 0 }} transition={spring}>
+                  <ChevronDown size={14} />
+                </motion.span>
+              </Tap>
+            )}
+          </div>
           <div className="grid grid-cols-3 gap-2.5">
-            {ALL_ACCENTS.map((a) => (
+            {visibleAccents.map((a) => (
               <AccentSwatch key={a} accent={a} active={accent === a} unlocked={accentUnlocked(a, tier)}
                 onPick={() => {
-                  if (!accentUnlocked(a, tier)) { haptics.warning(); setPaywall(true); return; }
+                  if (!accentUnlocked(a, tier)) { haptics.warning(); setPaywallContext("accents"); setPaywall(true); return; }
                   setAccent(a); haptics.success();
                 }} />
             ))}
@@ -401,7 +452,7 @@ export default function SettingsScreen() {
         </div>
       </Section>
 
-      <Section title={t("settings.feedback")}>
+      <Section id="feedback" title={t("settings.feedback")}>
         <Group>
           <DockToggleRow
             icon={Volume2}
@@ -420,7 +471,7 @@ export default function SettingsScreen() {
       </Section>
 
       {/* Maps */}
-      <Section title={t("maps.provider")}>
+      <Section id="maps" title={t("maps.provider")}>
         <div className="glass rounded-3xl p-2 flex gap-2">
           {(["auto", "apple", "google"] as const).map((mp) => {
             const active = mapsProvider === mp;
@@ -437,7 +488,7 @@ export default function SettingsScreen() {
       </Section>
 
       {/* Language */}
-      <Section title={t("settings.language")}>
+      <Section id="language" title={t("settings.language")}>
         <div className="glass rounded-3xl p-2 space-y-1">
           <Tap haptic="selection" onClick={() => { setLanguageAuto(!languageAuto); haptics.impact("light"); }}
             className="w-full flex items-center gap-3 px-3 py-3 rounded-2xl" style={{ background: languageAuto ? "color-mix(in srgb, var(--accent) 16%, transparent)" : "transparent" }}>
@@ -474,12 +525,12 @@ export default function SettingsScreen() {
 
       {/* About */}
       {SHOW_BILLING_DIAGNOSTICS && (
-        <Section title="Developer · Billing">
+        <Section id="devBilling" title="Developer · Billing">
           <BillingDiagnosticsCard />
         </Section>
       )}
 
-      <Section title={t("settings.about")}>
+      <Section id="about" title={t("settings.about")}>
         <Group>
           <LinkRow icon={ThumbsUp} color="#f5a623" label={t("settings.rate")} onClick={() => { haptics.impact("light"); import("../lib/review").then((m) => m.requestReviewNow()).catch(() => {}); }} />
           <RowDivider />
@@ -510,7 +561,7 @@ export default function SettingsScreen() {
       </div>
       <p className="text-center text-[11px] mt-3 mb-2" style={{ color: "var(--text-dim)" }}>{t("settings.madeWith")}</p>
 
-      <Paywall open={paywall} onClose={() => setPaywall(false)} source="settings" />
+      <Paywall open={paywall} onClose={() => { setPaywall(false); setPaywallContext(undefined); }} source="settings" context={paywallContext} />
       <Sheet open={cancelOpen} onClose={() => setCancelOpen(false)} title={t("billing.cancelConfirmTitle")}>
         <div className="space-y-4 pb-2">
           <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("billing.cancelConfirmBody")}</p>
@@ -759,11 +810,44 @@ function ProfileRegionField({ value, onChange }: { value: string; onChange: (val
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+/** Section title doubles as a minimize toggle so a crowded Settings screen can
+ *  breathe — collapse state is per-section and persists across sessions. */
+function Section({ id, title, children, tourAnchor }: { id: string; title: string; children: React.ReactNode; tourAnchor?: string }) {
+  const collapsed = useStore((s) => s.collapsedSettingsSections.includes(id));
+  const toggleSettingsSection = useStore((s) => s.toggleSettingsSection);
+  const activeTourAnchor = useTour((s) => s.steps[s.stepIndex]?.anchor);
+  const tourTargetsSection = settingsSectionForTourAnchor(activeTourAnchor) === id;
+  const expanded = tourTargetsSection || !collapsed;
   return (
-    <div className="mb-6">
-      <div className="text-[12px] uppercase tracking-wide font-semibold mb-2.5 px-1" style={{ color: "var(--text-dim)" }}>{title}</div>
-      {children}
+    <div id={`settings-section-${id}`} className="mb-6">
+      <Tap
+        data-tour={tourAnchor}
+        haptic="selection"
+        onClick={() => toggleSettingsSection(id)}
+        ariaLabel={expanded ? `${title} — collapse` : `${title} — expand`}
+        ariaExpanded={expanded}
+        ariaControls={`settings-section-content-${id}`}
+        className="w-full flex items-center justify-between gap-2 mb-2.5 px-1"
+      >
+        <span className="text-[12px] uppercase tracking-wide font-semibold" style={{ color: "var(--text-dim)" }}>{title}</span>
+        <motion.span animate={{ rotate: expanded ? 0 : -90 }} transition={spring} style={{ color: "var(--text-dim)" }}>
+          <ChevronDown size={14} />
+        </motion.span>
+      </Tap>
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div
+            id={`settings-section-content-${id}`}
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.2 }}
+            className="overflow-hidden"
+          >
+            {children}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

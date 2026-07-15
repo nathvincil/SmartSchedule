@@ -12,6 +12,7 @@
     "rewrites": [
       { "source": "/s/**", "destination": "/s.html" },
       { "source": "/g/**", "destination": "/g.html" },
+      { "source": "/p/**", "destination": "/p.html" },
       { "source": "/app", "destination": "/app/index.html" },
       { "source": "/app/**", "destination": "/app/index.html" }
     ],

@@ -126,7 +126,7 @@ const groupId = groupCreate.body.group.groupId;
 const invite = applyGroupInviteInMemory(groups, { uid: "maya", tier: "plus" }, { groupId, maxUses: 10 });
 assert.equal(invite.status, 200);
 // Priya has never 1:1-connected with Maya at all — proving groups don't require it.
-const joined = applyGroupJoinInMemory(groups, shares, { uid: "priya", tier: "free" }, { token: invite.body.invite.token });
+const joined = applyGroupJoinInMemory(groups, shares, social, { uid: "priya", tier: "free" }, { token: invite.body.invite.token });
 assert.equal(joined.status, 200, "Priya joins via the invite link despite never having connected with Maya");
 
 const studySession: SchedEvent = { id: "study-1", title: "Library session", category: "school", date: "2026-07-14", start: "14:00", end: "17:00" };

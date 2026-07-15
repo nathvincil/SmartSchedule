@@ -104,6 +104,10 @@ export interface SchedEvent {
   deviceLocalRevision?: number; // monotonic local mutation token used for compare-and-set sync acknowledgements
   deviceRemoteModifiedAt?: number; // latest OS-calendar modification timestamp observed/confirmed
   deviceSyncBaseline?: string; // normalized content last confirmed equal on both sides
+  /** Links the participant-owned copies of one shared plan. */
+  sharedPlanId?: string;
+  /** Owner-private idempotency marker for an accepted create proposal. */
+  sourceProposalId?: string;
 }
 
 export interface CalendarSyncPrefs {
@@ -261,6 +265,7 @@ export interface CourseSource {
   fileName?: string;
   rawText?: string;
   createdAt: number;
+  updatedAt?: number;
 }
 
 export interface CourseItem {
@@ -279,6 +284,7 @@ export interface CourseItem {
   status: CourseItemStatus;
   createdEventIds?: string[];
   createdAt: number;
+  updatedAt?: number;
 }
 
 export interface Goal {
@@ -287,6 +293,7 @@ export interface Goal {
   title: string;
   emoji: string;
   createdAt: number;
+  updatedAt?: number;
   // money goals
   targetAmount?: number;
   savedAmount?: number;
@@ -325,6 +332,8 @@ export interface SocialChatThread {
   kind: "dm" | "group";
   memberUids: string[];
   groupId?: string;
+  groupName?: string;
+  groupPhotoRef?: string;
   lastMessageAt?: string;
   lastMessagePreview?: string;
   profiles: SocialProfile[];
@@ -344,6 +353,9 @@ export interface ChatMessage {
   plannerReply?: PlannerReply;
   // For a confirm-gated turn: the changes to apply only after the user taps Apply.
   pendingConfirm?: { changes: EventChange[]; appChanges: PlannerAppChange[]; label: string };
+  // Attachment contents are deliberately never persisted with the conversation.
+  // This small descriptor lets a restored chat explain what a prior request referred to.
+  attachments?: Array<{ name: string; kind: "image" | "pdf" | "text"; size: number }>;
 }
 
 export interface AssistantAction {
@@ -513,6 +525,8 @@ export interface AppChangeSet {
   summaries: string[];
   before: AppChangeSnapshot[];
   added: AppChangeSnapshot[];
+  /** Immutable post-apply snapshots used by the universal Before/After preview. */
+  after?: AppChangeSnapshot[];
   undone?: boolean;
 }
 
@@ -564,6 +578,8 @@ export interface NotifPrefs {
   // Optional so existing persisted prefs default to enabled at 8pm.
   predayReminders?: boolean;
   predayHour?: number; // 0-23, when the night-before nudge fires (default 20)
+  /** Optional so existing persisted prefs default to on (matches historical behavior). */
+  chatNotifications?: boolean;
 }
 
 export interface SocialProfile {
@@ -573,6 +589,10 @@ export interface SocialProfile {
   photoRef?: string;
   createdAt?: string;
   updatedAt?: string;
+  /** When true, verified sign-in email is registered in the private hash index for friend lookup. */
+  discoverableByEmail?: boolean;
+  /** When false, handle search returns not-found even if a handle is set. Defaults to true when handle exists. */
+  discoverableByHandle?: boolean;
 }
 
 export interface SocialConnection {
@@ -618,6 +638,10 @@ export interface SharedSchedEvent extends SchedEvent {
   shareOwnerHandle?: string;
   shareRev?: number;
   sharePermissions?: SharePermissions;
+  /** Privacy metadata derived from the owner's share scope. */
+  shareCapabilities?: {
+    tasks?: boolean;
+  };
 }
 
 export interface ShareViewState {

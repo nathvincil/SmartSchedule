@@ -10,7 +10,13 @@ const storage = new Map<string, string>();
 (globalThis as any).window = globalThis;
 
 const { useStore } = await import("../src/lib/store");
-const { storeEntitlementFromCustomerInfo } = await import("../src/lib/billing");
+const {
+  googleTrialDaysFromOption,
+  introPriceFromPackage,
+  pickGoogleTrialOption,
+  storeEntitlementFromCustomerInfo,
+  trialDaysForPaywall,
+} = await import("../src/lib/billing");
 const { shouldFailClosedForAccountBilling, shouldPreserveLocalEntitlementWhileIdentityPending } = await import("../src/lib/accountBilling");
 
 function reset() {
@@ -21,6 +27,56 @@ function reset() {
 reset();
 const future = Date.now() + 7 * 86_400_000;
 const futureIso = new Date(future).toISOString();
+
+const googleFreeOption = (days: number, id = `fasti-plus-monthly:trial-${days}d`) => ({
+  id,
+  productId: "fasti_plus_monthly",
+  tags: [`free-trial-${days}d`],
+  isBasePlan: false,
+  freePhase: {
+    billingPeriod: { unit: "DAY", value: days, iso8601: `P${days}D` },
+    billingCycleCount: 1,
+    price: { amountMicros: 0, formatted: "$0.00", currencyCode: "CAD" },
+  },
+});
+const googleBaseOption = {
+  id: "fasti-plus-monthly",
+  productId: "fasti_plus_monthly",
+  tags: [],
+  isBasePlan: true,
+  freePhase: null,
+};
+const androidMonthlyPackage = {
+  product: {
+    identifier: "fasti_plus_monthly",
+    subscriptionOptions: [googleBaseOption, googleFreeOption(14), googleFreeOption(7)],
+    defaultOption: googleBaseOption,
+    introPrice: null,
+  },
+};
+const monthlyTrial = pickGoogleTrialOption(androidMonthlyPackage.product, "monthly");
+assert.equal(monthlyTrial?.id, "fasti-plus-monthly:trial-7d", "Android monthly must select the exact seven-day Play offer");
+assert.equal(googleTrialDaysFromOption(monthlyTrial), 7, "Android freePhase should resolve to seven trial days");
+assert.equal(introPriceFromPackage(androidMonthlyPackage, "monthly")?.freeTrialDays, 7, "Android monthly pricing exposes the trial to the paywall");
+
+const androidYearlyPackage = {
+  product: {
+    identifier: "fasti_pro_yearly",
+    subscriptionOptions: [{ ...googleFreeOption(14, "fasti-pro-yearly:trial-14d"), productId: "fasti_pro_yearly" }],
+    defaultOption: null,
+    introPrice: null,
+  },
+};
+assert.equal(pickGoogleTrialOption(androidYearlyPackage.product, "yearly")?.id, "fasti-pro-yearly:trial-14d", "Android annual must select the exact fourteen-day Play offer");
+assert.equal(introPriceFromPackage(androidYearlyPackage, "yearly")?.freeTrialDays, 14, "Android annual pricing exposes the trial to the paywall");
+
+const returningSubscriberPackage = { product: { identifier: "fasti_plus_monthly", subscriptionOptions: [googleBaseOption], defaultOption: googleBaseOption, introPrice: null } };
+assert.equal(pickGoogleTrialOption(returningSubscriberPackage.product, "monthly"), null, "returning subscribers without an eligible offer fall back to the base plan");
+assert.equal(introPriceFromPackage(returningSubscriberPackage, "monthly"), null, "the paywall must not promise an unavailable trial");
+assert.equal(trialDaysForPaywall("android", "monthly", null), 7, "Android paywalls explain the configured monthly trial even when this Play account is ineligible");
+assert.equal(trialDaysForPaywall("android", "yearly", null), 14, "Android paywalls explain the configured annual trial even when this Play account is ineligible");
+assert.equal(trialDaysForPaywall("android", "monthly", 10), 10, "an eligible offer returned by Play always wins over configured display copy");
+assert.equal(trialDaysForPaywall("ios", "monthly", null), null, "other stores must not advertise an unavailable Android trial");
 
 assert.equal(shouldFailClosedForAccountBilling("revenuecat", "synced"), false, "confirmed RevenueCat identity can read account entitlements");
 assert.equal(shouldFailClosedForAccountBilling("revenuecat", "failed"), false, "native RevenueCat identity failure must not destructively downgrade local store access");

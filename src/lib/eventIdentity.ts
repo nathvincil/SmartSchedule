@@ -108,6 +108,8 @@ function isUserAuthoredStandaloneReminder(e: SchedEvent): boolean {
 function isHandAuthored(e: SchedEvent): boolean {
   return !isDeviceMirror(e) &&
     !hasOwnDeviceIdentity(e) &&
+    !e.sharedPlanId &&
+    !e.sourceProposalId &&
     !e.importJobId &&
     !e.importLabel &&
     !e.courseId &&
@@ -132,6 +134,7 @@ function isLikelyAllDayTimedCalendarTwin(a: SchedEvent, b: SchedEvent, titleScor
 
 export function isDuplicateLikeEvent(a: SchedEvent, b: SchedEvent): boolean {
   if (!a || !b || a.id === b.id) return false;
+  if (a.sharedPlanId && b.sharedPlanId && a.sharedPlanId === b.sharedPlanId) return true;
   if (sameDeviceIdentity(a, b)) return true;
   // Two events that EACH link to a (different) native calendar entry are distinct entries the
   // device itself holds separately — never collapse them. Merging drops one native id, so the
@@ -306,6 +309,8 @@ export function mergeDuplicateEventPair(a: SchedEvent, b: SchedEvent): { event: 
     courseComponent: primary.courseComponent || secondary.courseComponent,
     courseSection: primary.courseSection || secondary.courseSection,
     seriesKey: primary.seriesKey || secondary.seriesKey,
+    sharedPlanId: primary.sharedPlanId || secondary.sharedPlanId,
+    sourceProposalId: primary.sourceProposalId || secondary.sourceProposalId,
   };
 
   return { event, keptId: primary.id, removedId: secondary.id };

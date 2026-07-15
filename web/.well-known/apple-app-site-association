@@ -6,7 +6,8 @@
         "appIDs": ["YFRGT73H75.com.getfasti.app"],
         "components": [
           { "/": "/s/*", "comment": "Shared schedule invite links" },
-          { "/": "/g/*", "comment": "Group invite links" }
+          { "/": "/g/*", "comment": "Group invite links" },
+          { "/": "/p/*", "comment": "People profile invite links" }
         ]
       }
     ]

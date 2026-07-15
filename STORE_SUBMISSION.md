@@ -13,7 +13,7 @@ few **[PLACEHOLDERS]** before submitting. App display name: **Fasti**. Bundle ID
 | App name (icon) | **Fasti** |
 | Category (primary) | Productivity |
 | Category (secondary) | Education |
-| Age rating | 4+ (Apple) / Everyone (Google) |
+| Age rating | Target audience 13+; disclose messaging/UGC and use each store's calculated rating |
 | Price | Free (with in-app subscriptions) |
 | Languages | English, Spanish, French, German, Portuguese |
 | Support URL | https://getfasti.com/support *(or a contact page / mailto)* |
@@ -92,6 +92,7 @@ WORK & MONEY
 STAY IN SYNC
 • Two-way sync with your device calendar
 • Optional cloud backup across your devices
+• Private messages and groups for planning with people you choose
 
 Free to start. Upgrade to Plus or Pro for more imports, planner help, and study game plans.
 
@@ -130,12 +131,27 @@ Account:
 - Google Sign-In and Sign in with Apple are optional and are only used for account/cloud sync features.
 - Account deletion is available in-app under Settings -> Account sync -> Delete account.
 
+Social / UGC safety (requires the two review accounts below):
+- People -> select a person shows visible Report and Block actions. Reports ask for a reason, optional notes, and include a Safety Support email path.
+- In a chat, every incoming text message has Report beneath it and in its action menu. Planner responses and proposal cards also have a visible Report action.
+- People -> Groups -> expand a group shows Report group.
+- Before an account first sends a message/reaction or creates/renames a group under the current rules, Fasti requires explicit acceptance of the Terms and Community Rules.
+- Social posts are checked before submission. Report payloads contain only the target ID, reason, and optional reporter notes; the server captures review evidence. Reported users are not notified.
+- Blocking stops direct contact. Existing content in a shared group may remain visible. Published safety contact: support@getfasti.com.
+
 Billing:
 - Subscriptions are handled with StoreKit through RevenueCat.
 - Test with Apple sandbox / TestFlight billing as needed.
 ```
-### Demo account
-Not required (no login needed to use the app). If asked, note: "No account required."
+### Demo accounts
+No account is required for the core planner. App Review needs two signed-in accounts to test private social/UGC safety:
+
+```
+Reviewer account A: [REVIEWER_A_EMAIL] / [REVIEWER_A_PASSWORD]
+Reviewer account B: [REVIEWER_B_EMAIL] / [REVIEWER_B_PASSWORD]
+```
+
+Pre-connect both accounts, add both to one non-empty group, and leave one incoming message plus one planner card visible. Confirm the credentials and backend moderation endpoints work in the production review environment before submission.
 
 ### App Privacy questionnaire (Data Collection)
 Answer **Yes** to "Do you collect data?". **"Used to track you" = NO for every item** (no ads, no cross-app tracking, no ATT).
@@ -145,13 +161,15 @@ Answer **Yes** to "Do you collect data?". **"Used to track you" = NO for every i
 | Contact Info → Email Address *(only if user signs in)* | Linked | App Functionality |
 | User Content → Photos or Videos *(uploaded schedule images)* | Not Linked | App Functionality |
 | User Content → Other User Content *(events/notes, if synced)* | Linked | App Functionality |
+| User Content → Other User Content *(social profile, messages, groups, reactions, report notes)* | Linked | App Functionality, Safety & Security |
+| Other Data *(conduct acceptance, report/block records and moderation evidence)* | Linked | Safety & Security, App Functionality |
 | Financial Info → Other Financial Info *(wages/expenses user types, if synced)* | Linked | App Functionality |
 | Location → Coarse Location | Not Linked | App Functionality |
 | Identifiers → Device ID *(install ID for usage limits)* | Not Linked | App Functionality |
 | Purchases → Purchase History | Linked | App Functionality |
 
-### Age Rating questionnaire (→ results in 4+)
-Answer **None / No** to everything: Cartoon/Fantasy/Realistic Violence = None; Sexual Content/Nudity = None; Profanity = None; Alcohol/Tobacco/Drugs = None; Mature/Suggestive = None; Horror = None; Gambling = No; Contests = No; Unrestricted Web Access = **No**; Medical/Treatment Info = No. → **Age 4+.**
+### Age Rating questionnaire
+Do not reuse the old blanket **4+ / None** answers. Declare that the app contains private messaging, user-generated content, and user-to-user groups, and disclose the in-app content controls (pre-post filtering, reporting, and blocking). Answer content-frequency questions from the actual seeded/review environment, keep Unrestricted Web Access = **No**, and use App Store Connect's calculated rating. The product target audience remains **13+**.
 
 ### Subscription display metadata (per product — set in App Store Connect)
 - **Plus (Monthly)** — Display Name: `Fasti Plus` · Description: `More schedule imports, planner edits, money tools, calendar & cloud sync.`
@@ -171,35 +189,47 @@ Fasti: Class Schedule Planner
 
 ### Short description (80 max)
 ```
-Snap your class schedule — study, shifts, pay & commute, planned & in sync.
+Snap schedules, plan shifts and money, and coordinate with people you choose.
 ```
-> ASO: Google indexes the short description too; keep the top keywords (schedule, study, shifts, pay) in it.
+> ASO: Google indexes the short description too; keep schedule, shifts, money, and planning language natural and specific.
 ### Full description (4000 max)
 ```
 Your schedule, finally sorted.
 
-Snap a screenshot of your timetable or syllabus and Fasti fills in a clean, organized week in seconds — no more typing classes in one by one.
+Snap a timetable, syllabus, roster, or schedule and turn it into real calendar events without typing everything one by one. Fasti keeps classes, shifts, reminders, tasks, money, and plans with people in one calm place.
 
-Then it does what a calendar can't: it reviews your week, balances study, work and rest, tracks your shifts and pay, and checks your commute so you're never late.
+IMPORT A SCHEDULE
+- Turn screenshots, PDFs, and pasted text into events
+- Pull class times, deadlines, exams, and recurring schedules into your calendar
+- Review each import before it is added
 
-📸 SNAP & IMPORT
-• Turn a screenshot, PDF, or pasted text into real events — accurate to the minute
-• Read a full syllabus into deadlines, exams, and class times automatically
+PLAN YOUR WEEK
+- See day, week, and month views that keep busy days readable
+- Add recurring events, reminders, tasks, notes, locations, colors, and priorities
+- Ask Planner to create, move, or adjust plans, then preview and rewind the change
+- Spot conflicts without treating all-day reminders as timed events
 
-🧠 PLAN SMARTER
-• A weekly review that spots overload, missed study, and conflicts
-• Recurring and alternating schedules, reminders, and a focused "today" view
-• A planner you can talk to: "Am I overbooked?" "Make a study plan for my midterm."
+WORK, MONEY, AND SCHOOL
+- Track shifts, wages, commissions, expenses, paydays, and expected pay
+- Organize courses, sources, deadlines, goals, and study plans in one workspace
+- Use commute timing to know when to leave
 
-💼 WORK & MONEY
-• Track shifts, wages, commission, and expenses
-• See expected pay and where your time really goes
+PLAN WITH PEOPLE YOU CHOOSE
+- Share only the schedules or categories you choose
+- Invite a contact using your device's message app
+- Chat, react, propose a different time, and accept or decline schedule changes
+- Control each share, leave it, or stop it at any time
 
-☁️ STAY IN SYNC
-• Two-way sync with your device calendar
-• Optional cloud backup across devices
+KEEP IT IN SYNC
+- Optional cloud backup across your devices
+- Optional two-way device-calendar sync
+- Your schedule stays yours: sharing is opt-in and you choose what others can see
 
-Free to start. Upgrade to Plus or Pro for more imports, planner help, and study game plans. Subscriptions auto-renew; manage in Google Play. Terms: https://getfasti.com/terms · Privacy: https://getfasti.com/privacy
+Free to start. Upgrade to Plus or Pro for more imports, planner help, calendar sync, and study game plans. Subscriptions auto-renew and can be managed in Google Play.
+
+Terms: https://getfasti.com/terms
+Privacy: https://getfasti.com/privacy
+Support: https://getfasti.com/support
 ```
 
 ### Data safety form
@@ -216,17 +246,20 @@ Free to start. Upgrade to Plus or Pro for more imports, planner help, and study 
 | Photos and videos → Photos | Yes | uploaded schedule images (processed, not stored) |
 | Files & docs | Yes | uploaded PDFs/text for import |
 | Calendar → Calendar events | Yes (if enabled) | optional two-way sync |
+| Contacts | Yes (only if enabled) | optional matching uses contact email hashes; selected names and phone numbers stay on-device for a system message invite |
+| App activity → User-generated content | Yes | social profiles, private messages, groups, reactions, and optional report notes |
+| App info and performance → Other app activity | Yes | conduct acceptance and report/block status for safety enforcement |
 | App activity → other actions | Optional | usage limits |
 | Device or other IDs | Yes | install ID for fair-use limits |
 | Purchases (handled by Google Play) | — | billing |
 
 - **Processed ephemerally?** Mark uploaded images/files as **not stored** where the option exists.
 
-### Content rating (IARC questionnaire → Everyone / PEGI 3)
-Category: **Utility/Productivity**. Answer **No** to: violence, sexual content, profanity, controlled substances, gambling, user-to-user communication, sharing user content publicly. **Does the app share the user's location with others?** No (location stays with the user). → **Everyone / PEGI 3.**
+### Content rating (IARC questionnaire)
+Category: **Utility/Productivity**. Answer **Yes** to user-to-user communication / digital user interaction and disclose private messages, groups, UGC reporting, filtering, and blocking. Public posting remains **No** and location sharing with other users remains **No**. Answer content questions from actual app behavior and use the calculated rating and interactive-content descriptors; do not force the former **Everyone / PEGI 3** result.
 
 ### Other required declarations
-- **App category:** Productivity. **Tags:** calendar, planner, education, students.
+- **App category:** Productivity. **Tags:** calendar, planner, education, students. Select only the matching built-in Play tags; do not add an unrelated tag just for keyword reach.
 - **Target audience & content:** Ages 13+ (avoid the "designed for children" / Families program).
 - **Ads:** **No, this app does not contain ads.**
 - **Government app:** No. **COVID/health:** No.
@@ -246,7 +279,7 @@ frames them at store-ready sizes in `marketing/out/`.
 ### Generated sizes
 **Apple:** `appstore-69-1..8.png` at **1320 × 2868 px** and `appstore-65-1..8.png` at **1242 × 2688 px**.
 **Apple iPad:** `appstore-ipad-13-1..8.png` at **2064 × 2752 px**.
-**Google Play:** `play-phone-1..8.png` at **1080 × 1920 px** plus `play-feature-1024x500.png`.
+**Google Play:** `marketing/playstore-upload/01-*.png` through `08-*.png` at **1080 × 1920 px**, `feature-graphic-1024x500.png`, and `app-icon-512.png`. This is the white storefront set that matches the Apple screenshots.
 
 ### The 8 frames (in order)
 1. **Import review** — Caption: **"Snap your schedule. Sorted in seconds."**
@@ -264,7 +297,16 @@ frames them at store-ready sizes in `marketing/out/`.
 ```
 
 ### Feature graphic (Google, 1024×500)
-Dark aurora background, the **Fasti** wordmark + tagline **"Snap your schedule. Sorted."**
+Bright white grid background, the **Fasti** wordmark, icon, and tagline **"Your classes, shifts, money, and plans with people in one calm schedule."**
+
+### Play Console uploader
+`marketing/playstore-listing.en-US.json` is the source of truth for the English listing, tags, category, and release notes. Generate the white artwork, then validate it before writing to Play:
+```bash
+./marketing/capture.sh
+npm run android:listing:check
+npm run android:listing:publish
+```
+The uploader replaces only the English phone screenshots, feature graphic, and icon. It follows the Play Console account's review policy. This account is configured for automatic metadata review, so a successful write updates the listing without changing the Android release track.
 
 ### App icon
 1024×1024, no transparency, no rounded corners (stores round it). Use the Fasti mark on the purple→teal gradient.
@@ -278,14 +320,17 @@ Dark aurora background, the **Fasti** wordmark + tagline **"Snap your schedule. 
 - [ ] App record created (bundle `com.getfasti.app`)
 - [ ] 4 subscriptions created with exact IDs + prices + localized names + review screenshot
 - [ ] RevenueCat connected (In-App Purchase Key, Shared Secret, Server Notifications V2); `appl_` key in `.env`; rebuilt
-- [ ] App Privacy answers entered · Age rating 4+ · Privacy URL set
+- [ ] App Privacy answers include social/safety data · messaging/UGC age-rating answers are accurate · Privacy URL set
+- [ ] Two working review accounts are pre-connected with a group, message, and planner card
+- [ ] Review notes include exact Report, Block, Community Rules, and Safety Support paths
 - [ ] 6.7" screenshots + icon uploaded
 - [ ] Build archived & uploaded via Xcode; subscriptions attached to the version
 - [ ] Review notes pasted; Submit
 
 **Google**
 - [ ] Play Console app created; store listing (title/short/full) + feature graphic + screenshots + icon
-- [ ] Data safety form completed · Content rating (Everyone) · Target audience 13+ · Ads = No
+- [ ] Data safety form includes social/safety data · IARC declares user interaction · Target audience 13+ · Ads = No
+- [ ] UGC policy declaration and in-app reporting/blocking paths verified on the production backend
 - [ ] Subscriptions created (base plans) matching RevenueCat; `goog_` key in `.env`; rebuilt
 - [ ] RevenueCat ↔ Play connected (service account + RTDN)
 - [ ] Signed AAB uploaded to Internal testing; license testers added; tested a purchase
@@ -294,4 +339,26 @@ Dark aurora background, the **Fasti** wordmark + tagline **"Snap your schedule. 
 **Both**
 - [ ] Host `privacy.html`, `terms.html`, `delete-account.html`, and `support.html` at getfasti.com (clean URLs: `/privacy`, `/terms`, `/delete-account`, `/support`)
 - [ ] Set up a working `support@getfasti.com` (or swap the email in the legal pages)
-```
+- [ ] Run the UGC backend release gate below; do not submit with client-only moderation
+
+---
+
+# 5. UGC backend release gate
+
+The client contract is defined in `src/lib/moderation.ts`. Every endpoint requires Firebase authentication and JSON responses. The preflight endpoint is only immediate UX feedback; mutation endpoints must repeat conduct and content checks server-side so a modified client cannot bypass them.
+
+| Endpoint | Request JSON | Success JSON |
+|---|---|---|
+| `POST /api/moderation/conduct/accept` | `{ "version": "2026-07-13" }` | `{ "ok": true, "acceptedVersion": "2026-07-13", "acceptedAt": "<server ISO timestamp>" }` |
+| `POST /api/moderation/preflight` | `{ "surface": "chat_message" \| "chat_reaction" \| "group_name" \| "group_photo", "text": "<candidate>" }` | `{ "ok": true, "allowed": true \| false }` |
+| `POST /api/moderation/report` | `{ "targetType": "user" \| "message" \| "group", "targetId": "<id>", "reason": "harassment" \| "hate_or_threats" \| "sexual_content" \| "privacy_or_impersonation" \| "spam_or_scam" \| "other", "details"?: "<max 1000 chars>" }` | `{ "ok": true, "reportId": "<id>", "createdAt": "<server ISO timestamp>" }` |
+| `POST /api/moderation/block` | `{ "targetUid": "<uid>" }` | `{ "ok": true, "pairId": "<social pair id>", "blockedAt": "<server ISO timestamp>" }` |
+
+Backend requirements:
+
+- `conduct/accept` stores account ID, exact policy version, and a server timestamp. Reject unsupported versions.
+- `preflight` fails closed and returns no rule internals or flagged-text echo. Rate-limit it without logging unrelated user data.
+- `report` verifies the reporter could access the target, prevents target probing, snapshots the target and only the context needed for review server-side, supports idempotency/deduplication, and queues prompt human review. Never trust client-supplied content as evidence.
+- `block` must create/update the existing social pair so the current `/api/social/respond` `{ "pairId": "...", "action": "unblock" }` path still works. Enforce the block both ways for direct messages, connection requests, direct shares, group invitations/adds, notifications, and typing signals.
+- Existing `POST /api/chat/send`, `/api/chat/edit`, `/api/chat/react`, `/api/group/create`, and `/api/group/update` mutations must reject accounts that have not accepted version `2026-07-13` and must repeat authoritative moderation before writing.
+- Reports and blocks must be auditable, access-controlled, retained under the Privacy Policy, and excluded from analytics payloads.

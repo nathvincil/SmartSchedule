@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowUp, Check, ClipboardList, GraduationCap, Paperclip, RotateCcw, SlidersHorizontal, SquarePen, UploadCloud } from "lucide-react";
+import { CalendarCheck2, CalendarPlus, Check, FileUp, GraduationCap, Paperclip, SendHorizontal, SquarePen, X } from "lucide-react";
 import { useStore } from "../lib/store";
 import { computeWeek } from "../lib/diagnostics";
-import { ApiError, askAssistant, compactPlannerEventContext, generateGamePlan, isQuotaError, plannerSyncContext } from "../lib/ai";
-import type { AppChangeSet, ChatMessage, EventChange, PlannerAppChange, PlannerReply, PlannerLastApplyResult } from "../lib/types";
+import { ApiError, askAssistant, askAssistantWithFiles, compactPlannerEventContext, generateGamePlan, isQuotaError, plannerSyncContext } from "../lib/ai";
+import type { AppChangeSet, ChangeSet, ChatMessage, EventChange, PlannerAppChange, PlannerReply, PlannerLastApplyResult } from "../lib/types";
 import type { BackgroundImportInput } from "../lib/importJob";
 import { Tap, Spinner, spring } from "../components/ui";
 import Paywall from "../components/Paywall";
 import SchedulePreview from "../components/SchedulePreview";
+import AppDataPreview from "../components/AppDataPreview";
 import UpsellCard from "../components/UpsellCard";
 import { haptics } from "../lib/haptics";
 import { todayISO } from "../lib/date";
@@ -17,6 +18,10 @@ import { useT } from "../lib/useT";
 import { summarizeMoney } from "../lib/finance";
 import { upcomingPaydays, debtSummary, affordability, moneyHealth, classifyRecurring, canAfford, financialSnapshot } from "../lib/pay";
 import { wantsPlannerAppMutation } from "../lib/plannerAppRepair";
+import { compressImageForUpload } from "../lib/imageCompress";
+import { plannerVisionFileKind, validatePlannerVisionFiles } from "../lib/plannerVision";
+import { buildEventChangesPreviewChangeSet } from "../lib/plannerEventActions";
+import type { PaywallContext } from "../lib/paywallContext";
 
 const SUGGESTION_KEYS = ["assist.s1", "assist.s2", "assist.s3", "assist.s4", "assist.gameplan"];
 // v3 contract: the calendar fields the client validates/coerces. Anything else
@@ -29,6 +34,7 @@ const PLANNER_KNOWN_CALENDAR_FIELDS = [
 ];
 const GAMEPLAN_RE = /\b(game ?plan|study plan|plan de estudio|plan d'?[ée]tude|lernplan|plano de estudo|cram|revisi|réviser)\b/i;
 type PlannerImportPayload = ({ source: "file"; file: File } | { source: "text"; text: string }) & Omit<BackgroundImportInput, "source">;
+type PlannerVisionAttachment = { file: File; name: string; kind: "image" | "pdf" | "text"; size: number };
 
 export default function AssistantScreen({
   keyboardOpen = false,
@@ -39,6 +45,7 @@ export default function AssistantScreen({
 }) {
   const t = useT();
   const events = useStore((s) => s.events);
+  const sharedEvents = useStore((s) => s.sharedEvents);
   const expenses = useStore((s) => s.expenses);
   const debts = useStore((s) => s.debts);
   const userGoals = useStore((s) => s.userGoals);
@@ -65,6 +72,7 @@ export default function AssistantScreen({
   const syncStoreEntitlement = useStore((s) => s.syncStoreEntitlement);
   const applyChanges = useStore((s) => s.applyChanges);
   const undoChangeSet = useStore((s) => s.undoChangeSet);
+  const redoChangeSet = useStore((s) => s.redoChangeSet);
   const applyAppChanges = useStore((s) => s.applyAppChanges);
   const undoAppChangeSet = useStore((s) => s.undoAppChangeSet);
   const messages = useStore((s) => s.chatMessages);
@@ -97,6 +105,11 @@ export default function AssistantScreen({
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [paywall, setPaywall] = useState<null | "plus" | "pro">(null);
+  const [paywallContext, setPaywallContext] = useState<PaywallContext | undefined>(undefined);
+  const [stagedAttachments, setStagedAttachments] = useState<PlannerVisionAttachment[]>([]);
+  const [visualContextAttachments, setVisualContextAttachments] = useState<PlannerVisionAttachment[]>([]);
+  const [visionAttachmentError, setVisionAttachmentError] = useState("");
+  const [preparingAttachments, setPreparingAttachments] = useState(false);
   const [localImportActive, setLocalImportActive] = useState(false);
   const [liveImportMods, setLiveImportMods] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -108,6 +121,7 @@ export default function AssistantScreen({
   // v3 self-correction: what actually applied vs failed last turn, echoed to the
   // server next turn so the planner can fix its own mistakes without a developer.
   const lastApplyResult = useRef<PlannerLastApplyResult | null>(null);
+  const visionSessionRef = useRef("");
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
@@ -206,28 +220,52 @@ export default function AssistantScreen({
     setInput("");
   };
 
-  const startFileImports = (files: FileList | File[]) => {
-    if (!onStartImport) return;
-    Array.from(files).forEach((file) => {
-      if (file.type.startsWith("audio/")) {
-        addChatMessages([{ id: rid(), role: "assistant", text: "Voice import is turned off for now. Type your request, or attach a screenshot, PDF, text file, CSV, or ICS schedule." }]);
-        haptics.warning();
-        return;
-      }
-      queuePlannerImport({
-        source: "file",
+  const stageVisionAttachments = async (files: FileList | File[]) => {
+    const picked = Array.from(files);
+    const valid = validatePlannerVisionFiles(picked);
+    if (!valid.ok) {
+      setVisionAttachmentError(valid.message);
+      haptics.warning();
+      return;
+    }
+    setPreparingAttachments(true);
+    setVisionAttachmentError("");
+    try {
+      // Keep the prepared File objects in memory. Follow-ups resend the exact same
+      // bytes, which lets the server safely recognize this as one visual context.
+      const prepared = await Promise.all(picked.map((file) => compressImageForUpload(file)));
+      const preparedValid = validatePlannerVisionFiles(prepared);
+      if (!preparedValid.ok) throw new Error(preparedValid.message);
+      const next = prepared.map((file) => ({
         file,
-        label: `Planner file import · ${file.name}`,
-        category: "other",
-        recurrence: "none",
-        kind: "schedule",
-        variation: "a",
-      }, `Schedule import: ${file.name}`);
-    });
+        name: file.name || "attachment",
+        kind: plannerVisionFileKind(file) || "text",
+        size: file.size,
+      } satisfies PlannerVisionAttachment));
+      setStagedAttachments(next);
+      setVisualContextAttachments([]);
+      visionSessionRef.current = "";
+      haptics.success();
+    } catch (error) {
+      setVisionAttachmentError(error instanceof Error ? error.message : "I couldn't prepare those attachments. Try a smaller image or PDF.");
+      haptics.error();
+    } finally {
+      setPreparingAttachments(false);
+    }
+  };
+
+  const clearVisualContext = () => {
+    setStagedAttachments([]);
+    setVisualContextAttachments([]);
+    setVisionAttachmentError("");
+    visionSessionRef.current = "";
+    haptics.selection();
   };
 
   const send = async (text?: string) => {
-    const msg = (text ?? input).trim();
+    const typed = (text ?? input).trim();
+    const turnAttachments = stagedAttachments.length ? stagedAttachments : visualContextAttachments;
+    const msg = typed || (turnAttachments.length ? "Analyze the attached file(s) and help me with them." : "");
     if (!msg || busy) return;
     if (wantsProtectedAppEdit(msg)) {
       addChatMessages([
@@ -285,21 +323,31 @@ export default function AssistantScreen({
       return;
     }
 
-    if (planAiLimit >= 0 && freshUsage().aiAsks >= planAiLimit) { haptics.warning(); setPaywall(planTier === "free" ? "plus" : "pro"); return; }
+    if (planAiLimit >= 0 && freshUsage().aiAsks >= planAiLimit) { haptics.warning(); setPaywallContext(planTier === "free" ? "aiAsks" : "aiAsksPro"); setPaywall(planTier === "free" ? "plus" : "pro"); return; }
 
     haptics.impact("medium");
     // snapshot prior turns for the model BEFORE appending this exchange
     const history = recentHistory();
     const pending: ChatMessage = { id: rid(), role: "assistant", text: "", pending: true };
-    addChatMessages([{ id: rid(), role: "user", text: msg }, pending]);
+    addChatMessages([{
+      id: rid(),
+      role: "user",
+      text: msg,
+      ...(turnAttachments.length ? {
+        attachments: turnAttachments.map(({ name, kind, size }) => ({ name, kind, size })),
+      } : {}),
+    }, pending]);
     setInput("");
     setBusy(true);
-    await runRequest(msg, pending.id, history);
+    await runRequest(msg, pending.id, history, turnAttachments);
   };
 
   /** Runs the planner work (gating already passed) and fills in the pending message. */
-  const runRequest = async (msg: string, pendingId: string, history: { role: string; text: string }[]) => {
-    const { isGamePlan, isRefine } = computeIntent(msg);
+  const runRequest = async (msg: string, pendingId: string, history: { role: string; text: string }[], visionAttachments: PlannerVisionAttachment[] = []) => {
+    const { isGamePlan: detectedGamePlan, isRefine } = computeIntent(msg);
+    // A visual turn must use the multimodal planner even if the prompt happens to
+    // contain "study plan". The normal game-plan endpoint cannot see the source.
+    const isGamePlan = detectedGamePlan && visionAttachments.length === 0;
     const requestTier = useStore.getState().tier;
     const requestLimits = TIERS[requestTier].limits;
     const thinkingTimers = [
@@ -338,6 +386,18 @@ export default function AssistantScreen({
           financial,
           payProfile: investmentProfile,
           events: compactPlannerEventContext(events, { today: todayISO(), max: 100 }),
+          // Other people's shared events — read-only awareness for scheduling context
+          // (conflicts, "when are we free", "what does X have going on"). Never a
+          // target for "changes", which only ever mutates the user's OWN calendar.
+          sharedEvents: Object.values(sharedEvents).slice(0, 150).map((e) => ({
+            title: e.title,
+            category: e.category,
+            date: e.date,
+            start: e.start,
+            end: e.end,
+            allDay: !!e.allDay,
+            ownerName: e.shareOwnerName,
+          })),
           expenses: expenses.slice(0, 80),
           debts: debts.slice(0, 40),
           userGoals: userGoals.slice(0, 40),
@@ -430,7 +490,23 @@ export default function AssistantScreen({
           },
           ...plannerSyncContext(events, calendarSync),
         };
-        const res = await askAssistant(msg, context, history, language, requestLimits.aiEdits, requestLimits.plannerAppEdits);
+        const res = visionAttachments.length
+          ? await askAssistantWithFiles({
+              message: msg,
+              context,
+              history,
+              files: visionAttachments.map((attachment) => attachment.file),
+              lang: language,
+              allowEdits: requestLimits.aiEdits,
+              allowAppChanges: requestLimits.plannerAppEdits,
+              visionSession: visionSessionRef.current || undefined,
+            })
+          : await askAssistant(msg, context, history, language, requestLimits.aiEdits, requestLimits.plannerAppEdits);
+        if (visionAttachments.length) {
+          setVisualContextAttachments(visionAttachments);
+          setStagedAttachments([]);
+          if (res.visionSession) visionSessionRef.current = res.visionSession;
+        }
         if (!res.fallback) bumpAiAsks();
         finishWithChanges(pendingId, msg, res.reply, res.changes, res.appChanges, t("assist.changeLabel"), res.plannerReply);
       }
@@ -444,7 +520,7 @@ export default function AssistantScreen({
           return;
         }
         haptics.warning();
-        if (freshTier !== "pro") setPaywall(freshTier === "free" ? "plus" : "pro");
+        if (freshTier !== "pro") { setPaywallContext(freshTier === "free" ? "aiAsks" : "aiAsksPro"); setPaywall(freshTier === "free" ? "plus" : "pro"); }
         setMsg(pendingId, { pending: false, text: t("limit.aiBody", { n: freshLimits.aiAsksPerMonth, tier: TIERS[freshTier].name }) });
       } else {
         haptics.error();
@@ -465,6 +541,7 @@ export default function AssistantScreen({
     if (!ok) return;
     pendingRetry.current = null;
     if (aiLimit >= 0 && freshUsage().aiAsks >= aiLimit) {
+      setPaywallContext(tier === "free" ? "aiAsks" : "aiAsksPro");
       setPaywall(tier === "free" ? "plus" : "pro");
       return;
     }
@@ -554,14 +631,14 @@ export default function AssistantScreen({
     >
       <div className="app-fixed-page flex items-center gap-2 mb-3 shrink-0">
         <div className="w-9 h-9 rounded-2xl flex items-center justify-center" style={{ background: "var(--grad)" }}>
-          <ClipboardList size={18} color="#fff" />
+          <CalendarCheck2 size={18} color="#fff" />
         </div>
         <div className="flex-1 min-w-0">
           <h1 className="text-[20px] font-bold leading-none">{t("assist.title")}</h1>
           <span className="text-[11px]" style={{ color: "var(--text-dim)" }}>{t("assist.subtitle")}</span>
         </div>
         {messages.length > 0 && (
-          <Tap haptic="light" onClick={() => { clearChat(); lastPlan.current = null; haptics.selection(); }}
+          <Tap haptic="light" onClick={() => { clearChat(); lastPlan.current = null; clearVisualContext(); haptics.selection(); }}
             className="w-9 h-9 rounded-full glass flex items-center justify-center shrink-0" aria-label={t("assist.newChat")}>
             <SquarePen size={16} color="var(--accent-soft)" />
           </Tap>
@@ -573,7 +650,7 @@ export default function AssistantScreen({
           <div className="pt-6">
             <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} transition={spring} className="text-center mb-6">
               <div className="w-14 h-14 rounded-3xl mx-auto mb-3 flex items-center justify-center" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
-                <ClipboardList size={25} color="var(--accent-soft)" />
+                <CalendarCheck2 size={25} color="var(--accent-soft)" />
               </div>
               <p className="text-[15px] font-semibold">{t("assist.askAnything")}</p>
               <p className="text-[13px] mt-1" style={{ color: "var(--text-dim)" }}>{t("assist.askSub")}</p>
@@ -592,7 +669,7 @@ export default function AssistantScreen({
         ) : (
           <div className="space-y-3 pt-2">
             {messages.map((m) => (
-              <Bubble key={m.id} m={m} onRewind={(id) => undoChangeSet(id)} onAppRewind={(id) => undoAppChangeSet(id)} onUpgrade={(tt) => setPaywall(tt)} onSend={(text) => send(text)} onConfirmApply={applyPendingConfirm} onConfirmCancel={cancelPendingConfirm} />
+              <Bubble key={m.id} m={m} onRewind={(id) => undoChangeSet(id)} onRestore={(id) => redoChangeSet(id)} onAppRewind={(id) => undoAppChangeSet(id)} onUpgrade={(tt, context) => { setPaywallContext(context); setPaywall(tt); }} onSend={(text) => send(text)} onConfirmApply={applyPendingConfirm} onConfirmCancel={cancelPendingConfirm} />
             ))}
           </div>
         )}
@@ -602,27 +679,46 @@ export default function AssistantScreen({
         className="app-fixed-page pt-2 shrink-0"
         style={{ paddingBottom: keyboardOpen ? "calc(var(--safe-bottom) + 10px)" : "calc(var(--safe-bottom) + 100px)" }}
       >
-        <div data-tour="tour-assistant-composer" className="glass rounded-[24px] flex items-end gap-2 p-2 pl-3">
+        {(stagedAttachments.length > 0 || visualContextAttachments.length > 0 || visionAttachmentError) && (
+          <div className="mb-2 px-1">
+            {visionAttachmentError && <div className="mb-2 text-[12px] font-medium" style={{ color: "var(--danger)" }}>{visionAttachmentError}</div>}
+            {(stagedAttachments.length > 0 || visualContextAttachments.length > 0) && (
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                {(stagedAttachments.length ? stagedAttachments : visualContextAttachments).map((attachment) => (
+                  <div key={`${attachment.name}_${attachment.size}`} className="flex max-w-[190px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px]" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                    <Paperclip size={12} color="var(--accent-soft)" />
+                    <span className="truncate">{attachment.name}</span>
+                  </div>
+                ))}
+                <Tap haptic="light" onClick={clearVisualContext} ariaLabel="Clear attached file context"
+                  className="w-7 h-7 shrink-0 rounded-full flex items-center justify-center" style={{ background: "var(--fill)" }}>
+                  <X size={14} color="var(--text-dim)" />
+                </Tap>
+              </div>
+            )}
+          </div>
+        )}
+        <div data-tour="tour-assistant-composer" className="planner-composer glass rounded-[24px] flex items-end gap-2 p-2 pl-3">
           <input
             ref={fileInputRef}
             type="file"
             multiple
-            accept="image/*,application/pdf,text/*,.txt,.csv,.ics"
+            accept="image/*,application/pdf,text/plain,text/csv,.txt,.csv,.ics,.md"
             className="hidden"
             onChange={(e) => {
-              if (e.currentTarget.files?.length) startFileImports(e.currentTarget.files);
+              if (e.currentTarget.files?.length) void stageVisionAttachments(e.currentTarget.files);
               e.currentTarget.value = "";
             }}
           />
           <Tap
             haptic="light"
-            disabled={!onStartImport}
+            disabled={preparingAttachments || busy}
             onClick={() => fileInputRef.current?.click()}
             className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
             style={{ background: "var(--fill)", color: "var(--text-dim)" }}
-            ariaLabel="Attach schedule file"
+            ariaLabel="Attach images or files for the planner"
           >
-            <Paperclip size={16} />
+            <FileUp size={16} />
           </Tap>
           <Tap
             haptic="light"
@@ -632,30 +728,47 @@ export default function AssistantScreen({
             style={{ background: input.trim() && onStartImport ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "var(--fill)", color: input.trim() && onStartImport ? "var(--accent-soft)" : "var(--text-dim)" }}
             ariaLabel="Import typed schedule"
           >
-            <UploadCloud size={16} />
+            <CalendarPlus size={16} />
           </Tap>
           <textarea value={input} onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
             placeholder={t("assist.placeholder")} rows={1}
             className="flex-1 min-w-0 bg-transparent outline-none resize-none text-[15px] py-2 max-h-28" style={{ color: "var(--text)" }} />
-          <Tap haptic="medium" disabled={!input.trim() || busy} onClick={() => send()}
+          <Tap haptic="medium" disabled={(!input.trim() && stagedAttachments.length === 0 && visualContextAttachments.length === 0) || busy || preparingAttachments} onClick={() => send()}
             className="w-10 h-10 rounded-full flex items-center justify-center shrink-0"
-            style={{ background: input.trim() && !busy ? "var(--grad)" : "var(--fill-2)" }}>
-            {busy ? <Spinner size={16} /> : <ArrowUp size={18} color="#fff" />}
+            style={{ background: (input.trim() || stagedAttachments.length || visualContextAttachments.length) && !busy ? "var(--grad)" : "var(--fill-2)" }}>
+            {busy ? <Spinner size={16} /> : <SendHorizontal size={18} color="#fff" />}
           </Tap>
         </div>
       </div>
 
-      <Paywall open={!!paywall} onClose={() => setPaywall(null)} highlight={paywall || "plus"} source="assistant" />
+      <Paywall open={!!paywall} onClose={() => { setPaywall(null); setPaywallContext(undefined); }} highlight={paywall || "plus"} source="assistant" context={paywallContext} />
     </motion.div>
   );
 }
 
-function Bubble({ m, onRewind, onAppRewind, onUpgrade, onSend, onConfirmApply, onConfirmCancel }: { m: ChatMessage; onRewind: (id: string) => void; onAppRewind: (id: string) => void; onUpgrade: (t: "plus" | "pro") => void; onSend: (text: string) => void; onConfirmApply: (id: string) => void; onConfirmCancel: (id: string) => void }) {
+function Bubble({ m, onRewind, onRestore, onAppRewind, onUpgrade, onSend, onConfirmApply, onConfirmCancel }: { m: ChatMessage; onRewind: (id: string) => void; onRestore: (id: string) => void; onAppRewind: (id: string) => void; onUpgrade: (t: "plus" | "pro", context?: PaywallContext) => void; onSend: (text: string) => void; onConfirmApply: (id: string) => void; onConfirmCancel: (id: string) => void }) {
   const t = useT();
   const isUser = m.role === "user";
+  const events = useStore((s) => s.events);
+  const previewAppChanges = useStore((s) => s.previewAppChanges);
   const changeSet = useStore((s) => (m.changeSetId ? s.history.find((c) => c.id === m.changeSetId) : undefined));
   const appChangeSet = useStore((s) => (m.appChangeSetId ? s.appHistory.find((c) => c.id === m.appChangeSetId) : undefined));
+  const pendingSchedulePreview = useMemo(() => {
+    const pending = m.pendingConfirm;
+    if (!pending?.changes.length) return null;
+    return buildEventChangesPreviewChangeSet({
+      events,
+      changes: pending.changes,
+      label: pending.label,
+      idSeed: m.id,
+    });
+  }, [events, m.id, m.pendingConfirm]);
+  const pendingAppPreview = useMemo(() => {
+    const pending = m.pendingConfirm;
+    if (!pending?.appChanges.length) return null;
+    return previewAppChanges(pending.appChanges, pending.label);
+  }, [m.pendingConfirm, previewAppChanges]);
   return (
     <motion.div initial={{ opacity: 0, y: 12, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={spring}
       className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
@@ -663,18 +776,38 @@ function Bubble({ m, onRewind, onAppRewind, onUpgrade, onSend, onConfirmApply, o
         <div className="rounded-3xl px-4 py-3 text-[14.5px] leading-relaxed"
           style={isUser ? { background: "var(--grad)", color: "#fff", borderBottomRightRadius: 8 } : { background: "var(--card)", border: "1px solid var(--card-border)", borderBottomLeftRadius: 8 }}>
           {m.pending ? <PendingPlannerText text={m.text} /> : <span style={{ whiteSpace: "pre-wrap" }}>{m.text}</span>}
+          {isUser && m.attachments?.length ? (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {m.attachments.map((attachment) => (
+                <span key={`${attachment.name}_${attachment.size}`} className="inline-flex max-w-[180px] items-center gap-1 rounded-lg px-2 py-1 text-[11px]" style={{ background: "rgba(255,255,255,.18)" }}>
+                  <Paperclip size={11} />
+                  <span className="truncate">{attachment.name}</span>
+                </span>
+              ))}
+            </div>
+          ) : null}
         </div>
         {m.plannerReply && !m.pending && (
-          <PlannerReplyView m={m} onSend={onSend} onConfirmApply={() => onConfirmApply(m.id)} onConfirmCancel={() => onConfirmCancel(m.id)} />
+          <PlannerReplyView
+            m={m}
+            pendingSchedulePreview={pendingSchedulePreview}
+            pendingAppPreview={pendingAppPreview}
+            onSend={onSend}
+            onConfirmApply={() => onConfirmApply(m.id)}
+            onConfirmCancel={() => onConfirmCancel(m.id)}
+          />
         )}
-        {changeSet && <SchedulePreview changeSet={changeSet} onRewind={() => onRewind(changeSet.id)} />}
-        {appChangeSet && <AppChangePreview changeSet={appChangeSet} onRewind={() => onAppRewind(appChangeSet.id)} />}
+        {changeSet && <SchedulePreview changeSet={changeSet} onRewind={() => onRewind(changeSet.id)} onRestore={() => onRestore(changeSet.id)} />}
+        {appChangeSet && <AppDataPreview changeSet={appChangeSet} onRewind={() => onAppRewind(appChangeSet.id)} />}
         {m.upsell && (
           <UpsellCard
             tier={m.upsell}
             abilityKey={m.upsellAbility || (m.upsell === "pro" ? "assist.ability.gamePlan" : "assist.ability.aiEdits")}
             excludePerk={m.upsell === "pro" ? "perk.gamePlan" : "perk.aiEdits"}
-            onUpgrade={() => onUpgrade(m.upsell!)}
+            onUpgrade={() => onUpgrade(
+              m.upsell!,
+              m.upsellAbility === "assist.ability.gamePlan" ? "gamePlan" : m.upsell === "pro" ? "appEdits" : undefined,
+            )}
           />
         )}
       </div>
@@ -685,7 +818,21 @@ function Bubble({ m, onRewind, onAppRewind, onUpgrade, onSend, onConfirmApply, o
 // v3 generic structured-reply renderer. The client never interprets plan/option
 // semantics — it relays label/prompt text back — so new conversational patterns
 // ship server-only. Confirm shows a review gate; nothing applies until Apply.
-function PlannerReplyView({ m, onSend, onConfirmApply, onConfirmCancel }: { m: ChatMessage; onSend: (text: string) => void; onConfirmApply: () => void; onConfirmCancel: () => void }) {
+function PlannerReplyView({
+  m,
+  pendingSchedulePreview,
+  pendingAppPreview,
+  onSend,
+  onConfirmApply,
+  onConfirmCancel,
+}: {
+  m: ChatMessage;
+  pendingSchedulePreview: ChangeSet | null;
+  pendingAppPreview: AppChangeSet | null;
+  onSend: (text: string) => void;
+  onConfirmApply: () => void;
+  onConfirmCancel: () => void;
+}) {
   const pr = m.plannerReply;
   if (!pr) return null;
   // Presence-driven, not kind-driven: options/plan/chips/gate render whenever the
@@ -706,26 +853,30 @@ function PlannerReplyView({ m, onSend, onConfirmApply, onConfirmCancel }: { m: C
         </div>
       )}
       {showConfirmGate && (
-        <div className="glass rounded-2xl p-3.5">
-          {!!pr.plan?.steps?.length && (
-            <div className="space-y-1.5 mb-3">
-              {pr.plan.steps.map((step, i) => (
-                <div key={i} className="flex items-start gap-2 text-[13px]">
-                  <div className="w-4 h-4 rounded-full flex items-center justify-center shrink-0 mt-0.5" style={{ background: "var(--fill-2)" }}>
-                    <Check size={10} color="var(--text-dim)" strokeWidth={3} />
+        <div className="space-y-2">
+          {pendingSchedulePreview && <SchedulePreview changeSet={pendingSchedulePreview} />}
+          {pendingAppPreview && <AppDataPreview changeSet={pendingAppPreview} />}
+          <div className="glass rounded-2xl p-3.5">
+            {!!pr.plan?.steps?.length && (
+              <div className="space-y-1.5 mb-3">
+                {pr.plan.steps.map((step, i) => (
+                  <div key={i} className="flex items-start gap-2 text-[13px]">
+                    <div className="w-4 h-4 rounded-full flex items-center justify-center shrink-0 mt-0.5" style={{ background: "var(--fill-2)" }}>
+                      <Check size={10} color="var(--text-dim)" strokeWidth={3} />
+                    </div>
+                    <span style={{ color: "var(--text)" }}>{step.label}</span>
                   </div>
-                  <span style={{ color: "var(--text)" }}>{step.label}</span>
-                </div>
-              ))}
+                ))}
+              </div>
+            )}
+            <div className="flex gap-2">
+              <Tap haptic="medium" onClick={onConfirmApply} className="flex-1 py-2.5 rounded-xl text-[13px] font-bold text-center" style={{ background: "var(--grad)", color: "#fff" }}>
+                Apply
+              </Tap>
+              <Tap haptic="light" onClick={onConfirmCancel} className="flex-1 py-2.5 rounded-xl text-[13px] font-semibold text-center glass" style={{ color: "var(--text-dim)" }}>
+                Cancel
+              </Tap>
             </div>
-          )}
-          <div className="flex gap-2">
-            <Tap haptic="medium" onClick={onConfirmApply} className="flex-1 py-2.5 rounded-xl text-[13px] font-bold text-center" style={{ background: "var(--grad)", color: "#fff" }}>
-              Apply
-            </Tap>
-            <Tap haptic="light" onClick={onConfirmCancel} className="flex-1 py-2.5 rounded-xl text-[13px] font-semibold text-center glass" style={{ color: "var(--text-dim)" }}>
-              Cancel
-            </Tap>
           </div>
         </div>
       )}
@@ -738,45 +889,6 @@ function PlannerReplyView({ m, onSend, onConfirmApply, onConfirmCancel }: { m: C
               {chip.label}
             </Tap>
           ))}
-        </div>
-      )}
-    </motion.div>
-  );
-}
-
-function AppChangePreview({ changeSet, onRewind }: { changeSet: AppChangeSet; onRewind: () => void }) {
-  const t = useT();
-  const rewound = changeSet.undone;
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={spring}
-      className="glass rounded-2xl p-3.5 mt-2"
-      style={{ borderColor: rewound ? "var(--card-border)" : "color-mix(in srgb, var(--accent) 35%, transparent)" }}
-    >
-      <div className="flex items-center gap-2 mb-2">
-        <div className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}>
-          <SlidersHorizontal size={14} color={rewound ? "var(--text-dim)" : "var(--accent-soft)"} />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="text-[12px] font-semibold truncate" style={{ color: rewound ? "var(--text-dim)" : "var(--text)" }}>
-            {rewound ? t("preview.rewound") : changeSet.label}
-          </div>
-          <div className="text-[11px] truncate" style={{ color: "var(--text-dim)" }}>
-            {changeSet.summaries.slice(0, 3).join(" · ")}
-          </div>
-        </div>
-      </div>
-      {!rewound ? (
-        <Tap haptic="medium" onClick={() => { haptics.warning(); onRewind(); }}
-          className="w-full mt-2 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-[12.5px] font-semibold"
-          style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
-          <RotateCcw size={14} /> {t("preview.rewind")}
-        </Tap>
-      ) : (
-        <div className="w-full mt-2 flex items-center justify-center gap-1.5 py-2.5 text-[12.5px] font-semibold" style={{ color: "#4ade80" }}>
-          <Check size={14} /> {t("preview.reverted")}
         </div>
       )}
     </motion.div>

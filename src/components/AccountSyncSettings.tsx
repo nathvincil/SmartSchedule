@@ -8,6 +8,7 @@ import { deleteCloudAccount, pullCloudState, pushLocalState, signInWithApple, si
 import { useStore } from "../lib/store";
 import { TIERS } from "../lib/tiers";
 import { isOwnerDebugEmail } from "../lib/debugEntitlement";
+import { friendlyApiError } from "../lib/apiErrors";
 import Paywall from "./Paywall";
 import { PrimaryButton, Tap } from "./ui";
 import { useT } from "../lib/useT";
@@ -56,7 +57,7 @@ export default function AccountSyncSettings() {
       setMessage(ok);
       haptics.success();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : t("sync.error"));
+      setMessage(friendlyApiError(err, t));
       haptics.error();
     } finally {
       setBusy(null);
@@ -192,7 +193,7 @@ export default function AccountSyncSettings() {
 
         {visibleMessage && <div className="text-[11.5px] text-center" style={{ color: "var(--text-dim)" }}>{visibleMessage}</div>}
       </div>
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="account_sync_settings" />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="account_sync_settings" context="cloudSync" />
     </div>
   );
 }

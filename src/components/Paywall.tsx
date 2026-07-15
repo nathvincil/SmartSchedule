@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { BadgeCheck, BadgePercent, Check, ShieldCheck } from "lucide-react";
+import { Capacitor } from "@capacitor/core";
 import { Sheet, PrimaryButton, Tap, playfulSpring, spring } from "./ui";
 import { TIERS, type Tier, yearlyPerMonth, yearlySavingsPct } from "../lib/tiers";
+import { PAYWALL_CONTEXT_TIER, type PaywallContext } from "../lib/paywallContext";
 import { useStore } from "../lib/store";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
-import { billingMode, getStorePlanPrices, purchaseTier, restorePurchases, manageSubscription, type StorePlanPrices } from "../lib/billing";
+import { billingMode, getStorePlanPrices, purchaseTier, restorePurchases, manageSubscription, trialDaysForPaywall, type StorePlanPrices } from "../lib/billing";
 import { storeSettingsLabel } from "../lib/platformStore";
 import type { BillingInterval } from "../lib/types";
 import { trackAnalyticsEvent } from "../lib/analytics";
@@ -30,20 +32,28 @@ export default function Paywall({
   onClose,
   highlight,
   source = "other",
+  context,
 }: {
   open: boolean;
   onClose: () => void;
   highlight?: Tier;
   source?: string;
+  /** The specific feature the user just tried to use — drives contextual copy that
+   *  explains what's locked and what unlocking it gives, plus auto-selects the tier. */
+  context?: PaywallContext;
 }) {
   const t = useT();
+  // When a feature context is given, the tier that unlocks it takes precedence so the
+  // right plan is highlighted/pre-selected even if the call site didn't pass `highlight`.
+  const contextTier: Tier | undefined = context ? PAYWALL_CONTEXT_TIER[context] : undefined;
+  const effectiveHighlight = highlight || contextTier;
   const tier = useStore((s) => s.tier);
   const subscription = useStore((s) => s.subscription);
   const subscribe = useStore((s) => s.subscribe);
   const applyStoreEntitlement = useStore((s) => s.applyStoreEntitlement);
   const cancelSubscription = useStore((s) => s.cancelSubscription);
   const changeInterval = useStore((s) => s.changeInterval);
-  const [picked, setPicked] = useState<Tier>(highlight && highlight !== "free" ? highlight : "plus");
+  const [picked, setPicked] = useState<Tier>(effectiveHighlight && effectiveHighlight !== "free" ? effectiveHighlight : "plus");
   // Default to yearly — the discounted per-month framing lifts annual take-rate,
   // and annual lock-in is the single biggest fix for student-semester churn.
   // NB: setter is NOT named setInterval — that shadows the global timer and was the
@@ -97,8 +107,8 @@ export default function Paywall({
   }, [open]);
 
   useEffect(() => {
-    if (open && highlight && highlight !== "free") setPicked(highlight);
-  }, [highlight, open]);
+    if (open && effectiveHighlight && effectiveHighlight !== "free") setPicked(effectiveHighlight);
+  }, [effectiveHighlight, open]);
 
   useEffect(() => {
     let cancelled = false;
@@ -262,19 +272,36 @@ export default function Paywall({
         animate={open ? "show" : "hidden"}
         className="pb-1"
       >
-      <motion.div variants={paywallItem} transition={playfulSpring} className="flex items-start gap-3 mb-4">
-        <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)" }}>
-          <motion.span
-            initial={{ rotate: -10, scale: 0.86 }}
-            animate={{ rotate: 0, scale: 1 }}
-            transition={{ ...playfulSpring, delay: 0.2 }}
-            className="inline-flex"
-          >
-            <ShieldCheck size={22} color="var(--accent-soft)" />
-          </motion.span>
-        </div>
-        <p className="text-[14px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("paywall.sub")}</p>
-      </motion.div>
+      {context ? (
+        /* Feature-specific header: names exactly what the user just tried to do, what
+           it does, and which plan unlocks it — so the pitch matches their situation. */
+        <motion.div variants={paywallItem} transition={playfulSpring} className="rounded-2xl p-3.5 mb-4" style={{ background: "color-mix(in srgb, var(--accent) 11%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 26%, transparent)" }}>
+          <div className="flex items-center gap-2 mb-1.5">
+            <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 20%, transparent)" }}>
+              <ShieldCheck size={14} color="var(--accent-soft)" />
+            </span>
+            <span className="text-[15px] font-bold leading-tight">{t(`paywall.ctx.${context}.title`)}</span>
+            <span className="ml-auto text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0" style={{ background: "var(--grad)", color: "#fff" }}>
+              {t("paywall.ctxTag", { tier: TIERS[effectiveHighlight && effectiveHighlight !== "free" ? effectiveHighlight : "plus"].name })}
+            </span>
+          </div>
+          <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t(`paywall.ctx.${context}.body`)}</p>
+        </motion.div>
+      ) : (
+        <motion.div variants={paywallItem} transition={playfulSpring} className="flex items-start gap-3 mb-4">
+          <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)" }}>
+            <motion.span
+              initial={{ rotate: -10, scale: 0.86 }}
+              animate={{ rotate: 0, scale: 1 }}
+              transition={{ ...playfulSpring, delay: 0.2 }}
+              className="inline-flex"
+            >
+              <ShieldCheck size={22} color="var(--accent-soft)" />
+            </motion.span>
+          </div>
+          <p className="text-[14px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("paywall.sub")}</p>
+        </motion.div>
+      )}
 
       {/* Proactive annual-upgrade nudge for active monthly subscribers — lifts LTV and cuts
           churn (annual retains far better than monthly). One tap switches the plan. */}
@@ -316,6 +343,11 @@ export default function Paywall({
           const active = picked === key;
           const isCurrent = tier === key;
           const popular = key === "plus";
+          const eligiblePlanTrialDays = key === "free" ? null : storePriceFor(key)?.introPrice?.freeTrialDays || null;
+          const planTrialDays = key === "free"
+            ? null
+            : trialDaysForPaywall(Capacitor.getPlatform(), interval, eligiblePlanTrialDays);
+          const planTrialLabel = planTrialDays ? t("billing.freeTrialDays", { days: planTrialDays }) : "";
           return (
             <motion.div key={key} variants={paywallItem} transition={playfulSpring} whileTap={{ scale: 0.975 }}>
 	              <Tap haptic="selection" onClick={() => { if (key !== picked) trackPaywall("paywall_navigate", `plan_${key}`, { action: "plan_select", value: key }); setPicked(key); }} className="w-full text-left rounded-3xl p-4 relative overflow-hidden block"
@@ -345,6 +377,13 @@ export default function Paywall({
                     {t("paywall.billedYearlyShort", { price: fullPriceFor(key, "yearly") })} · −{yearlySavingsPct(key)}%
                   </div>
                 )}
+                {planTrialDays && (
+                  <div className="inline-flex items-center gap-1.5 mt-2 px-2.5 py-1 rounded-lg text-[11.5px] font-bold"
+                    style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)", color: "var(--accent-soft)" }}>
+                    <BadgeCheck size={13} />
+                    {t("billing.trialIncluded", { trial: planTrialLabel })}
+                  </div>
+                )}
                 <div className="text-[12.5px] mt-0.5 mb-3" style={{ color: "var(--text-dim)" }}>{t(info.tagline)}</div>
                 <div className="space-y-1.5">
                   {info.perks.map((p) => (
@@ -362,7 +401,12 @@ export default function Paywall({
         })}
       </div>
 
-      <motion.div variants={paywallItem} transition={{ ...playfulSpring, delay: 0.24 }} className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1" style={{ background: "linear-gradient(180deg, transparent, color-mix(in srgb, var(--bg) 78%, transparent) 18%, var(--bg) 100%)" }}>
+      <motion.div
+        variants={paywallItem}
+        transition={{ ...playfulSpring, delay: 0.24 }}
+        className="sticky bottom-0 z-10 -mx-6 px-6 pt-3 pb-1"
+        style={{ background: "var(--bg)", boxShadow: "0 -12px 24px color-mix(in srgb, var(--bg) 94%, transparent)" }}
+      >
         {picked !== "free" && picked !== tier && (
           <div className="h-4 mb-1.5 flex items-center justify-center overflow-hidden">
             <AnimatePresence mode="wait">

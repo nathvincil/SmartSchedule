@@ -169,7 +169,13 @@ export function courseItemToEvent(course: Course, item: CourseItem): Omit<SchedE
 }
 
 export function buildStudyPlan(course: Course, items: CourseItem[], existingEvents: SchedEvent[]): Omit<SchedEvent, "id">[] {
-  const today = dayjs().startOf("day");
+  return buildStudyPlanForDate(course, items, existingEvents, dayjs().format("YYYY-MM-DD"));
+}
+
+/** Deterministic study-plan builder for release tests and date-anchored callers. */
+export function buildStudyPlanForDate(course: Course, items: CourseItem[], existingEvents: SchedEvent[], todayISO: string): Omit<SchedEvent, "id">[] {
+  const today = dayjs(todayISO).startOf("day");
+  if (!today.isValid()) return [];
   const planned: Omit<SchedEvent, "id">[] = [];
   const targets = items
     .filter((item) => item.status === "approved" && item.date && ["deadline", "exam", "quiz"].includes(item.type))

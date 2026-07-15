@@ -3,17 +3,28 @@ import assert from "node:assert/strict";
 process.env.PORT = "0";
 process.env.ALLOW_UNAUTHENTICATED_API = "1";
 
-const { registerPushToken, unregisterPushToken, pushTokensForUid, sendPushToUid } = await import("../server.ts");
+const { registerPushToken, unregisterPushToken, pushTokenRecordsForUid, pushTokensForUid, sendPushToUid, shouldDeliverPush } = await import("../server.ts");
+const { buildChatActivityNotification } = await import("../src/lib/pushNotify.ts");
 
 const uid = `test-uid-${Date.now()}`;
 const token = `test-token-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 // Register, then look it up.
 {
-  const res = await registerPushToken(uid, { token, platform: "ios" });
+  const res = await registerPushToken(uid, {
+    token,
+    platform: "ios",
+    notificationsEnabled: true,
+    sharingEnabled: true,
+    chatNotificationsEnabled: false,
+    mutedChatIds: ["chat-a", "chat-a", "", " chat-b "],
+  });
   assert.equal(res.status, 200, "registering a token succeeds");
   const tokens = await pushTokensForUid(uid);
   assert.ok(tokens.includes(token), "the registered token is returned for that uid");
+  const record = (await pushTokenRecordsForUid(uid)).find((item: any) => item.token === token);
+  assert.equal(record?.chatNotificationsEnabled, false, "chat delivery preference is persisted with the device token");
+  assert.deepEqual(record?.mutedChatIds, ["chat-a", "chat-b"], "muted chat ids are trimmed and de-duplicated");
 }
 
 // Re-registering the same token (e.g. app relaunch) doesn't duplicate it.
@@ -21,6 +32,54 @@ const token = `test-token-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   await registerPushToken(uid, { token, platform: "ios" });
   const tokens = await pushTokensForUid(uid);
   assert.equal(tokens.filter((t) => t === token).length, 1, "re-registering the same token does not duplicate it");
+}
+
+// Delivery gates are enforced before FCM, with old records remaining enabled.
+{
+  assert.equal(shouldDeliverPush({}, { kind: "sharing:chat_message", chatId: "chat-a" }), true, "legacy token records remain deliverable");
+  assert.equal(shouldDeliverPush({ notificationsEnabled: false }, { kind: "sharing:share_created" }), false, "global notifications gate every push");
+  assert.equal(shouldDeliverPush({ sharingEnabled: false }, { kind: "sharing:share_created" }), false, "sharing rollout gate blocks sharing pushes");
+  assert.equal(shouldDeliverPush({ chatNotificationsEnabled: false }, { kind: "sharing:chat_message", chatId: "chat-a" }), false, "chat preference blocks chat and proposal pushes");
+  assert.equal(shouldDeliverPush({ mutedChatIds: ["chat-a"] }, { kind: "sharing:proposal", chatId: "chat-a" }), false, "thread mute blocks proposal notifications for that thread");
+  assert.equal(shouldDeliverPush({ mutedChatIds: ["chat-a"] }, { kind: "sharing:proposal", chatId: "chat-b" }), true, "thread mute does not block another chat");
+  assert.equal(shouldDeliverPush({ chatNotificationsEnabled: false }, { kind: "sharing:connect_request" }), true, "non-chat sharing alerts keep their independent gate");
+}
+
+// Remote chat copy uses the same identity and privacy rules as active-app delivery.
+{
+  const t = (key: string, vars?: Record<string, string | number>): string => ({
+    "people.notify.someone": "Someone",
+    "people.notify.groupTitle": "New group message",
+    "people.notify.groupFrom": `${vars?.name || "Someone"} sent a message`,
+    "people.notify.messageTitle": String(vars?.name || "Someone"),
+    "people.notify.newActivity": "New activity in Fasti",
+  }[key] || key);
+  const profile = { uid: "maya-uid", displayName: "opaque_uid_123456789", handle: "maya" };
+  const dm = { kind: "dm" as const, profiles: [profile] };
+  const group = { kind: "group" as const, groupName: "Study Crew", profiles: [profile] };
+  const textMessage = { senderUid: profile.uid, type: "text" as const, text: "Can we meet at 4?" };
+
+  assert.deepEqual(buildChatActivityNotification(dm, textMessage, "viewer-uid", t), {
+    title: "@maya",
+    body: "Can we meet at 4?",
+  }, "1:1 push copy falls back to a username without repeating it in the body");
+  assert.deepEqual(buildChatActivityNotification(group, textMessage, "viewer-uid", t), {
+    title: "Study Crew",
+    body: "@maya: Can we meet at 4?",
+  }, "group push copy visibly attributes text to the sender");
+  assert.deepEqual(buildChatActivityNotification({ ...group, profiles: [] }, textMessage, "viewer-uid", t), {
+    title: "Study Crew",
+    body: "Someone: Can we meet at 4?",
+  }, "a missing/deleted push profile never falls back to an opaque uid");
+  assert.deepEqual(buildChatActivityNotification(group, {
+    senderUid: profile.uid,
+    type: "planner",
+    text: "Private calendar proposal event_01HZK8TQ9MPRIVATE",
+  }, "viewer-uid", t), {
+    title: "Study Crew",
+    body: "@maya sent a message",
+  }, "planner push copy attributes the requester without exposing calendar details");
+  assert.equal(buildChatActivityNotification(group, { ...textMessage, senderUid: "viewer-uid" }, "viewer-uid", t), null, "self-authored activity does not produce a push copy");
 }
 
 // A request with no token is rejected, not silently accepted.

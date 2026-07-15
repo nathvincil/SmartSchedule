@@ -1,6 +1,9 @@
 import { Capacitor } from "@capacitor/core";
 import { peopleHubApi } from "./peopleHub";
 
+// Expose the same privacy-safe chat copy to push-delivery integrations.
+export { buildChatActivityNotification } from "./notify";
+
 let _mod: typeof import("@capacitor/push-notifications") | null = null;
 async function mod() {
   if (_mod) return _mod;
@@ -14,6 +17,34 @@ async function mod() {
 
 let cachedToken: string | null = null;
 let listenersAttached = false;
+type PushPreferences = {
+  notificationsEnabled: boolean;
+  sharingEnabled: boolean;
+  chatNotificationsEnabled: boolean;
+  mutedChatIds: string[];
+};
+let currentPreferences: PushPreferences = {
+  notificationsEnabled: true,
+  sharingEnabled: true,
+  chatNotificationsEnabled: true,
+  mutedChatIds: [],
+};
+
+function cleanPreferences(input: Partial<PushPreferences>): PushPreferences {
+  return {
+    notificationsEnabled: input.notificationsEnabled !== false,
+    sharingEnabled: input.sharingEnabled !== false,
+    chatNotificationsEnabled: input.chatNotificationsEnabled !== false,
+    mutedChatIds: [...new Set((Array.isArray(input.mutedChatIds) ? input.mutedChatIds : []).filter((id) => typeof id === "string" && id.trim()).map((id) => id.trim()))].slice(0, 250),
+  };
+}
+
+async function registerTokenWithServer(token: string): Promise<void> {
+  await peopleHubApi("/api/push/register", {
+    method: "POST",
+    body: JSON.stringify({ token, platform: Capacitor.getPlatform(), ...currentPreferences }),
+  });
+}
 
 /** Requests permission and registers this device for remote push. No-ops on web
  *  or if the native plugin isn't linked in yet (i.e. before a build that includes
@@ -35,10 +66,7 @@ export async function registerForPushNotifications(): Promise<void> {
       listenersAttached = true;
       await PushNotifications.addListener("registration", (token) => {
         cachedToken = token.value;
-        void peopleHubApi("/api/push/register", {
-          method: "POST",
-          body: JSON.stringify({ token: token.value, platform: Capacitor.getPlatform() }),
-        }).catch(() => {});
+        void registerTokenWithServer(token.value).catch(() => {});
       });
       await PushNotifications.addListener("registrationError", () => {
         /* best-effort — push is additive, never surfaced as a user-facing error */
@@ -56,10 +84,24 @@ export async function registerForPushNotifications(): Promise<void> {
   }
 }
 
+/** Keep server-side delivery gates in step with toggles and per-thread mutes. If
+ * this device is already registered, updating preferences does not prompt the OS. */
+export async function syncPushNotificationPreferences(input: Partial<PushPreferences>): Promise<void> {
+  currentPreferences = cleanPreferences(input);
+  if (!currentPreferences.notificationsEnabled || !currentPreferences.sharingEnabled) {
+    await unregisterPushNotifications();
+    return;
+  }
+  if (cachedToken) {
+    await registerTokenWithServer(cachedToken).catch(() => {});
+    return;
+  }
+  await registerForPushNotifications();
+}
+
 export async function unregisterPushNotifications(): Promise<void> {
   if (!cachedToken) return;
   const token = cachedToken;
-  cachedToken = null;
   try {
     await peopleHubApi("/api/push/unregister", { method: "POST", body: JSON.stringify({ token }) });
   } catch {

@@ -107,17 +107,25 @@ export default function TourOverlay() {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const hasSpot = ready && !!rect && rect.width > 0;
+  const compactHeight = vh < 480;
 
   // card placement: when anchored, pin above/below the target with absolute px
   // coords (NOT translate — framer-motion owns `transform` for the enter animation).
   // When unanchored, the card is centered by a flex wrapper in the tree below.
   let cardPos: CSSProperties = {};
   if (hasSpot && rect) {
-    const placeBelow = step.placement === "bottom" ? true : step.placement === "top" ? false : rect.top + rect.height < vh * 0.5;
     const left = clamp(rect.left + rect.width / 2 - CARD_W / 2, 16, Math.max(16, vw - CARD_W - 16));
-    cardPos = placeBelow
-      ? { left, top: Math.min(rect.top + rect.height + 14, vh - 220) }
-      : { left, bottom: Math.max(16, vh - rect.top + 14) };
+    if (compactHeight) {
+      // Landscape phones have too little vertical room to safely infer the
+      // card height from a fixed constant. Pinning it inside the viewport keeps
+      // every line and control reachable while the spotlight remains visible.
+      cardPos = { left, top: 16 };
+    } else {
+      const placeBelow = step.placement === "bottom" ? true : step.placement === "top" ? false : rect.top + rect.height < vh * 0.5;
+      cardPos = placeBelow
+        ? { left, top: Math.min(rect.top + rect.height + 14, vh - 220) }
+        : { left, bottom: Math.max(16, vh - rect.top + 14) };
+    }
   }
 
   const card = (
@@ -134,6 +142,9 @@ export default function TourOverlay() {
         background: "var(--card)",
         border: "1px solid var(--card-border)",
         boxShadow: "0 24px 64px -16px rgba(0,0,0,0.75)",
+        maxHeight: "calc(100dvh - 32px)",
+        overflowY: "auto",
+        overscrollBehavior: "contain",
         ...cardPos,
       }}
     >

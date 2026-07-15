@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Fasti — AI schedule planner for classes, shifts &amp; money</title>
-<meta name="description" content="Fasti is an AI schedule planner for students and busy workers. Import class schedules, shifts and syllabi, plan commutes, forecast pay, and know what is next." />
+<title>Fasti — AI student planner for classes, shifts, deadlines &amp; money</title>
+<meta name="description" content="Fasti is an AI student planner for class schedules, syllabi, assignments, exams, work shifts and student budgets. Import your timetable, share plans with people you trust, and use your schedule on desktop." />
 <meta name="robots" content="index, follow, max-image-preview:large" />
-<meta name="keywords" content="AI schedule planner, student planner app, class schedule app, shift planner, work schedule import, syllabus planner, pay forecast app, commute planner" />
+<meta name="keywords" content="AI student planner, student planner app, class schedule planner, college schedule app, university planner, syllabus planner, assignment tracker, exam planner, study schedule app, shift planner, student budget planner, pay forecast app, commute planner, shared schedule app, shared calendar for couples, study group planner, desktop planner" />
 <meta name="application-name" content="Fasti" />
 <meta name="apple-mobile-web-app-title" content="Fasti" />
 <meta name="author" content="Fasti" />
@@ -21,8 +21,8 @@
 <meta property="og:type" content="website" />
 <meta property="og:locale" content="en_CA" />
 <meta property="og:site_name" content="Fasti" />
-<meta property="og:title" content="Fasti — AI schedule planner for classes, shifts &amp; money" />
-<meta property="og:description" content="Import schedules and syllabi, plan commutes, forecast pay, and keep your whole week in one calm place." />
+<meta property="og:title" content="Fasti — AI student planner for classes, shifts &amp; money" />
+<meta property="og:description" content="Import class schedules and syllabi, plan study blocks, track deadlines, forecast pay, and keep your student week in one calm place." />
 <meta property="og:url" content="https://getfasti.com/" />
 <meta property="og:image" content="https://getfasti.com/og-image.png" />
 <meta property="og:image:type" content="image/png" />
@@ -30,8 +30,8 @@
 <meta property="og:image:height" content="630" />
 <meta property="og:image:alt" content="Fasti app preview showing a smart schedule, pay forecast, and commute planning." />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="Fasti — AI schedule planner for classes, shifts &amp; money" />
-<meta name="twitter:description" content="Import schedules and syllabi, plan commutes, forecast pay, and keep your whole week in one calm place." />
+<meta name="twitter:title" content="Fasti — AI student planner for classes, shifts &amp; money" />
+<meta name="twitter:description" content="Import class schedules and syllabi, plan study blocks, track deadlines, forecast pay, and keep your student week in one calm place." />
 <meta name="twitter:image" content="https://getfasti.com/og-image.png" />
 <meta name="twitter:image:alt" content="Fasti app preview showing schedule, money, and commute tools." />
 
@@ -41,8 +41,8 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <link rel="manifest" href="/site.webmanifest" />
 
-<link rel="preload" href="/styles.css?v=20260607" as="style" />
-<link rel="stylesheet" href="/styles.css?v=20260607" />
+<link rel="preload" href="/styles.css?v=20260714-sharing" as="style" />
+<link rel="stylesheet" href="/styles.css?v=20260714-sharing" />
 <link rel="preload" href="/screenshots/landing/today-dashboard.png" as="image" />
 <script async src="https://www.googletagmanager.com/gtag/js?id=G-X9PBNZHX1J"></script>
 <script src="/google-tag.js?v=20260703" defer></script>
@@ -54,9 +54,9 @@
   "@type": "SoftwareApplication",
   "name": "Fasti",
   "alternateName": "Fasti Planner",
-  "operatingSystem": "iOS, Android",
+  "operatingSystem": "Web, iOS, Android",
   "applicationCategory": "ProductivityApplication",
-  "description": "AI schedule planner that imports class schedules, work shifts, syllabi and routines, then connects calendar, commute, weather, money and planning help.",
+  "description": "AI student planner that imports class schedules, work shifts, syllabi, assignments and routines, then connects calendar, study time, commute, weather, student budget and planning help.",
   "url": "https://getfasti.com/",
   "image": "https://getfasti.com/og-image.png",
   "screenshot": [
@@ -68,11 +68,14 @@
     "https://getfasti.com/screenshots/landing/commute-check.png"
   ],
   "featureList": [
-    "AI schedule import from screenshots, PDFs and pasted text",
-    "Class schedule, syllabus and shift planning",
+    "AI class schedule import from screenshots, PDFs and pasted text",
+    "Student syllabus, assignment, exam and shift planning",
+    "Study block planning and weekly overload checks",
     "Pay forecasting and expense tracking",
     "Commute, weather and leave-by reminders",
     "Planner chat with reviewable calendar changes",
+    "Private shared schedules, group coordination and reviewable edits",
+    "Signed-in desktop web app with cloud sync",
     "Two-way calendar sync and cloud backup"
   ],
   "audience": [
@@ -114,13 +117,13 @@
   "mainEntity": [
     {
       "@type": "Question",
-      "name": "What can Fasti read?",
-      "acceptedAnswer": { "@type": "Answer", "text": "Fasti can read screenshots, photos, PDFs and pasted text for schedules and syllabi, then turn them into editable calendar events." }
+      "name": "Can Fasti import my class schedule or syllabus?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Fasti can read screenshots, photos, PDFs and pasted text for class schedules, syllabi, assignments and shifts, then turn them into editable calendar events." }
     },
     {
       "@type": "Question",
-      "name": "Is Fasti only for students?",
-      "acceptedAnswer": { "@type": "Answer", "text": "No. Fasti adapts to students, working students, professionals, freelancers, parents and anyone managing changing schedules." }
+      "name": "Is Fasti for college and university students?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Fasti is built for students juggling classes, work shifts, exams, assignments, commutes and money. It also adapts to professionals, freelancers and parents." }
     },
     {
       "@type": "Question",
@@ -149,6 +152,7 @@
     </button>
     <nav class="nav-links" id="primary-nav" aria-label="Primary">
       <a href="#features">Features</a>
+      <a href="#sharing">Share plans</a>
       <a href="#how">How it works</a>
       <a href="#pricing">Pricing</a>
       <a href="/app">Web app</a>
@@ -180,9 +184,9 @@
     </div>
     <div class="wrap hero-layer">
       <div class="hero-copy">
-        <span class="kicker">For weeks that don&apos;t sit still</span>
-        <h1>Your whole week, in one calm place.</h1>
-        <p class="sub">Bring in the schedule you already have. Fasti turns it into a day that&apos;s planned before you wake up — what&apos;s next, when to leave, what it costs, and the weather waiting outside.</p>
+        <span class="kicker">AI planner for student weeks</span>
+        <h1>Classes, shifts, deadlines, and money in one calm planner.</h1>
+        <p class="sub">Bring in your class timetable, syllabus, work roster, and plans. Fasti turns them into a week that&apos;s ready before you wake up — what&apos;s next, when to study, when to leave, what it costs, and the weather waiting outside.</p>
         <div class="hero-actions" id="get">
           <a class="btn btn-primary webapp-cta" href="/app" aria-label="Open Fasti web app for Pro subscribers">Open Pro web app</a>
           <a class="badge" href="https://apps.apple.com/app/id6775917727" target="_blank" rel="noopener" aria-label="Download Fasti on the App Store">
@@ -195,7 +199,7 @@
           </a>
         </div>
         <div class="hero-facts" aria-label="Fasti highlights">
-          <span>2 min setup</span>
+          <span>2 min class import</span>
           <span>Private by default</span>
           <span>In-app subscription</span>
         </div>
@@ -205,9 +209,9 @@
 
   <section class="proof">
     <div class="wrap proof-grid">
-      <p><strong>Schedule import</strong><span>Photos, PDFs and pasted text become editable events.</span></p>
-      <p><strong>Live day view</strong><span>Next event, commute state and weekly pressure in one glance.</span></p>
-      <p><strong>Money view</strong><span>Income, expenses and pay cycles stay connected to your calendar.</span></p>
+      <p><strong>Class schedule import</strong><span>Photos, PDFs, syllabi and pasted text become editable events.</span></p>
+      <p><strong>Student day view</strong><span>Classes, study time, commute state and weekly pressure in one glance.</span></p>
+      <p><strong>Student money view</strong><span>Work shifts, pay cycles, income and expenses stay connected to your calendar.</span></p>
     </div>
   </section>
 
@@ -215,13 +219,13 @@
   <section class="section feature-story" id="features">
     <div class="wrap">
       <p class="eyebrow">More than a calendar</p>
-      <h2 class="h2">It understands what a day actually costs.</h2>
-      <p class="lede">Fasti connects what you have to do, where you have to be, how long it takes, what the weather changes, and what it all means for your money — so the plan thinks a step ahead of you.</p>
+      <h2 class="h2">A student planner that understands what a week actually costs.</h2>
+      <p class="lede">Fasti connects classes, labs, shifts, deadlines, study blocks, commutes, weather, and student money — so the plan thinks a step ahead of you.</p>
       <div class="features">
         <article class="card">
           <div class="ic"><svg fill="none" stroke-width="2" viewBox="0 0 24 24"><path d="M3 9a2 2 0 0 1 2-2h3l2-2h4l2 2h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/></svg></div>
-          <h3>Snap &amp; import</h3>
-          <p>Photograph a class schedule, shift roster or syllabus and Fasti turns it into recurring, editable events without forcing you to wait around.</p>
+          <h3>Snap &amp; import school</h3>
+          <p>Photograph a class schedule, shift roster, exam list or syllabus and Fasti turns it into recurring, editable events without forcing you to wait around.</p>
         </article>
         <article class="card">
           <div class="ic"><svg fill="none" stroke-width="2" viewBox="0 0 24 24"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></div>
@@ -297,6 +301,58 @@
           <img src="/screenshots/landing/planner-update.jpg" alt="Fasti Planner turning a plain-language request into a previewed Before/After calendar change." width="660" height="1087" loading="lazy" />
         </div>
       </figure>
+    </div>
+  </section>
+
+  <!-- SHARING + DESKTOP WEB -->
+  <section class="section together" id="sharing">
+    <div class="wrap together-grid">
+      <div class="together-copy">
+        <p class="eyebrow">Plan together, privately</p>
+        <h2 class="h2">Share the plans that matter, not your whole life.</h2>
+        <p class="lede">Coordinate a study group, roommate schedule, family plan, or date night without turning your personal calendar into a group chat. You choose exactly what leaves your calendar.</p>
+        <div class="together-points">
+          <article>
+            <span class="point-icon" aria-hidden="true">01</span>
+            <div><h3>Choose the scope</h3><p>Share a course, category, import group, or a specific date range. Private events stay private.</p></div>
+          </article>
+          <article>
+            <span class="point-icon" aria-hidden="true">02</span>
+            <div><h3>Keep everyone in the loop</h3><p>Chat beside the plan, send an invite link, and see the shared events in one calm place.</p></div>
+          </article>
+          <article>
+            <span class="point-icon" aria-hidden="true">03</span>
+            <div><h3>Approve changes first</h3><p>Edits become a clear proposal. Nothing changes for the other person until they accept it.</p></div>
+          </article>
+        </div>
+      </div>
+      <figure class="together-shot">
+        <div class="together-phone">
+          <img src="/screenshots/landing/share-planner-chat.png" alt="Fasti Planner conversation for coordinating study time around a work shift." width="660" height="1434" loading="lazy" />
+        </div>
+        <figcaption class="share-float"><span class="share-float-mark" aria-hidden="true">+</span><span><strong>Shared plans stay intentional.</strong><small>Invite, propose, accept.</small></span></figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="section web-workspace" id="webapp">
+    <div class="wrap web-workspace-grid">
+      <figure class="desktop-shot">
+        <div class="browser-chrome" aria-hidden="true"><span></span><span></span><span></span><p>getfasti.com/app</p></div>
+        <img src="/screenshots/landing/desktop-week-view.png" alt="Fasti weekly calendar shown on a wide screen with classes, shifts, and study blocks organized by day." width="2048" height="2732" loading="lazy" />
+      </figure>
+      <div class="web-workspace-copy">
+        <p class="eyebrow">Fasti Web App</p>
+        <h2 class="h2">Your whole week, open on desktop.</h2>
+        <p class="lede">When you need more room than a phone gives you, open Fasti in your browser. Your cloud-synced schedule, shared plans, workspace, money tools, and Planner stay with you across devices.</p>
+        <ul class="web-list">
+          <li><strong>See more at once.</strong><span>Review a full week, course work, and shared plans from a larger screen.</span></li>
+          <li><strong>Pick up exactly where you left off.</strong><span>Changes sync with your signed-in Fasti account in real time.</span></li>
+          <li><strong>Built for focused planning.</strong><span>Make a big edit at your desk, then keep the day moving on your phone.</span></li>
+        </ul>
+        <a class="btn btn-primary webapp-cta" href="/app" aria-label="Open Fasti web app for Pro subscribers">Open Fasti on desktop</a>
+        <p class="web-access-note">Available to signed-in Pro members with cloud sync.</p>
+      </div>
     </div>
   </section>
 
@@ -420,8 +476,10 @@
       <div class="faq">
         <details><summary>Is Fasti really private?</summary><p>Yes. Your schedule lives on your device by default. Imports are processed to extract events and then discarded — we don't keep your uploads, we don't sell data, and we don't use it for advertising or cross-app tracking. See our <a href="/privacy">Privacy Policy</a>.</p></details>
         <details><summary>Do I need an account?</summary><p>No for the mobile app. You can start on iOS without signing in. The web app at <a href="/app">getfasti.com/app</a> requires a signed-in Pro subscription so your plan can be verified before access.</p></details>
-        <details><summary>What can Fasti read?</summary><p>Screenshots, photos, PDFs and pasted text of schedules and syllabi. Fasti reads them automatically, fills in your events, then forgets the file.</p></details>
-        <details><summary>Is it only for students?</summary><p>No. Fasti tailors itself to students, working students, professionals, freelancers and parents — the suggestions and layout adapt to you.</p></details>
+        <details><summary>Can I share my schedule with someone?</summary><p>Yes. Share only the course, category, import group, date range, or events you choose. Shared changes are sent as proposals for the other person to accept, so nobody's calendar is silently overwritten.</p></details>
+        <details><summary>Can I use Fasti on my computer?</summary><p>Yes. Open <a href="/app">getfasti.com/app</a> on a desktop browser and sign in with the same account. The web app is available to Pro members with cloud sync.</p></details>
+        <details><summary>Can Fasti import my class schedule or syllabus?</summary><p>Yes. Screenshots, photos, PDFs and pasted text of class schedules, syllabi, assignment lists, exam dates and work rosters can become editable calendar events. Fasti reads them automatically, fills in your events, then forgets the file.</p></details>
+        <details><summary>Is Fasti for college and university students?</summary><p>Yes. Fasti is built for students juggling classes, labs, shifts, assignments, exams, commutes and money. It also adapts to working professionals, freelancers and parents.</p></details>
         <details><summary>How do I cancel?</summary><p>Manage or cancel in your App Store / Google Play subscription settings. The app shows the price and first renewal date before you subscribe, and you keep access until the end of the paid period.</p></details>
         <details><summary>How do I delete my data?</summary><p>Clear everything in-app under Settings, or request account deletion any time. See <a href="/delete-account">Delete your account &amp; data</a>.</p></details>
       </div>

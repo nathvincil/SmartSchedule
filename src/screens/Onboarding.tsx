@@ -1608,8 +1608,7 @@ function PermissionsStep({
   importing?: boolean;
 }) {
   const [states, setStates] = useState<Record<PermKey, PermState>>({ notifications: "prompt", calendar: "prompt", location: "prompt" });
-  const [busy, setBusy] = useState<PermKey | "all" | null>(null);
-  const [promptSequenceCompleted, setPromptSequenceCompleted] = useState(false);
+  const [busy, setBusy] = useState<PermKey | null>(null);
 
   useEffect(() => {
     for (const item of PERMISSION_ITEMS) {
@@ -1617,8 +1616,8 @@ function PermissionsStep({
     }
   }, []);
 
-  const ask = async (key: PermKey) => {
-    if (busy) return;
+  const ask = async (key: PermKey): Promise<PermState | null> => {
+    if (busy) return null;
     setBusy(key);
     haptics.impact("medium");
     try {
@@ -1627,32 +1626,19 @@ function PermissionsStep({
       if (key === "notifications" && s === "granted") onNotificationsGranted();
       if (key === "location" && s === "granted") onLocationGranted();
       s === "granted" ? haptics.success() : haptics.warning();
+      return s;
     } finally {
       setBusy(null);
     }
   };
 
-  const askAll = async () => {
+  const enableNotificationsAndContinue = async () => {
     if (busy) return;
-    setBusy("all");
-    haptics.impact("medium");
-    try {
-      for (const item of PERMISSION_ITEMS) {
-        if (states[item.key] === "granted" || states[item.key] === "unavailable") continue;
-        const s = await requestPermission(item.key);
-        setStates((p) => ({ ...p, [item.key]: s }));
-        if (item.key === "notifications" && s === "granted") onNotificationsGranted();
-        if (item.key === "location" && s === "granted") onLocationGranted();
-      }
-      haptics.success();
-    } finally {
-      setPromptSequenceCompleted(true);
-      setBusy(null);
-    }
+    await ask("notifications");
+    onDone();
   };
 
-  const allDecided = PERMISSION_ITEMS.every((i) => states[i.key] !== "prompt");
-  const canContinueLater = promptSequenceCompleted || allDecided;
+  const notificationsDecided = states.notifications !== "prompt";
 
   return (
     <div className="flex flex-col items-center text-center pt-2">
@@ -1686,10 +1672,12 @@ function PermissionsStep({
                 </span>
               ) : unavailable ? (
                 <span className="shrink-0 text-[11px] font-semibold px-2" style={{ color: "var(--text-dim)" }}>n/a</span>
-              ) : (
+              ) : key === "notifications" ? (
                 <Tap haptic="selection" disabled={!!busy} onClick={() => ask(key)} className="shrink-0 px-3 h-8 rounded-full text-[12.5px] font-bold flex items-center justify-center disabled:opacity-50" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
-                  {busy === key ? <Spinner size={12} /> : "Continue"}
+                  {busy === key ? <Spinner size={12} /> : "Enable"}
                 </Tap>
+              ) : (
+                <span className="shrink-0 text-[11px] font-semibold px-2" style={{ color: "var(--text-dim)" }}>In context</span>
               )}
             </motion.div>
           );
@@ -1697,18 +1685,16 @@ function PermissionsStep({
       </div>
 
       <div className="mt-7 w-full max-w-[21rem]">
-        {allDecided ? (
+        {notificationsDecided ? (
           <PrimaryButton onClick={onDone}>Continue</PrimaryButton>
         ) : (
-          <PrimaryButton onClick={askAll} loading={busy === "all"}>
-            <span className="inline-flex items-center gap-2"><ShieldCheck size={16} /> Continue</span>
+          <PrimaryButton onClick={enableNotificationsAndContinue} loading={busy === "notifications"}>
+            <span className="inline-flex items-center gap-2"><BellRing size={16} /> Enable notifications</span>
           </PrimaryButton>
         )}
-        {canContinueLater && (
-          <Tap haptic="light" onClick={onDone} className="w-full text-center py-3 text-sm mt-1 font-semibold" style={{ color: "var(--text-dim)" }}>
-            {allDecided ? "Done" : "Not now"}
-          </Tap>
-        )}
+        <Tap haptic="light" onClick={onDone} disabled={!!busy} className="w-full text-center py-3 text-sm mt-1 font-semibold disabled:opacity-50" style={{ color: "var(--text-dim)" }}>
+          {notificationsDecided ? "Done" : "Not now"}
+        </Tap>
       </div>
 
       {importing && (

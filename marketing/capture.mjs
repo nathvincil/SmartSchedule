@@ -10,8 +10,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const OUT = path.join(__dirname, "out");
 const RAW = path.join(OUT, "screens");
+const FASTI_ICON = path.join(ROOT, "public", "app-icon.png");
+const IOS_UPLOAD = path.join(__dirname, "ios-appstore-upload");
+const IOS_65_UPLOAD = path.join(__dirname, "ios-65-appstore-upload");
+const IPAD_UPLOAD = path.join(__dirname, "ipad-appstore-upload");
+const PLAY_UPLOAD = path.join(__dirname, "playstore-upload");
 const HOST = "127.0.0.1";
-const PORT = Number(process.env.MARKETING_PORT || 4179);
+const PORT = Number(process.env.MARKETING_PORT || 4189);
 const APP_URL = `http://${HOST}:${PORT}`;
 const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -54,7 +59,7 @@ const SCENES = [
   },
   {
     id: "courses",
-    tab: "Courses",
+    tab: ["Workspace", "Courses", "tour-global-bottom-tab-courses"],
     after: [{ click: "MATH 240" }],
     eyebrow: "Course workspace",
     title: "Turn syllabi into deadlines",
@@ -101,6 +106,24 @@ const OUTPUTS = [
   { name: "appstore-ipad-13", platform: "ipad", width: 2064, height: 2752 },
   { name: "play-phone", platform: "android", width: 1080, height: 1920 },
 ];
+
+const CAPTURE_PLATFORMS = (process.env.MARKETING_CAPTURE_PLATFORMS || Object.keys(APP_DEVICES).join(","))
+  .split(",")
+  .map((value) => value.trim())
+  .filter((value) => Object.hasOwn(APP_DEVICES, value));
+
+const APPLE_UPLOAD_NAMES = [
+  "01-import-schedule.png",
+  "02-today-dashboard.png",
+  "03-money-forecast.png",
+  "04-ai-planner-update.png",
+  "05-courses-syllabi.png",
+  "06-week-calendar.png",
+  "07-planner-chat.png",
+  "08-commute-leave-by.png",
+];
+
+const PLAY_UPLOAD_NAMES = APPLE_UPLOAD_NAMES;
 
 function iso(offset = 0) {
   const d = new Date(Date.now() + offset * DAY_MS);
@@ -513,7 +536,7 @@ function baseState(scene) {
     tier: "pro",
     promo: null,
     language: "en",
-    themeMode: "dark",
+    themeMode: "light",
     accent: "default",
     mapsProvider: "auto",
     usage: { month: monthKey(), uploads: 2, aiAsks: 4 },
@@ -600,7 +623,7 @@ async function startVite() {
   console.log(`Starting Vite at ${APP_URL}`);
   const child = spawn("npx", ["vite", "--host", HOST, "--port", String(PORT), "--strictPort"], {
     cwd: ROOT,
-    env: { ...process.env, BROWSER: "none" },
+    env: { ...process.env, BROWSER: "none", VITE_WEB_APP_REQUIRES_CLOUD_SYNC: "false" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout.on("data", (chunk) => process.stdout.write(chunk));
@@ -677,13 +700,9 @@ async function captureScreen(browser, scene, platform) {
   await page.evaluate(() => document.fonts?.ready);
   await sleep(1800);
 
-  if (scene.tab) await clickControl(page, scene.tab);
-  if (scene.openImport) {
-    await clickControl(page, "Open actions");
-    await clickControl(page, "Import");
-  }
+  if (scene.tab) await clickAnyControl(page, Array.isArray(scene.tab) ? scene.tab : [scene.tab]);
   for (const step of scene.after || []) {
-    if (step.click) await clickControl(page, step.click);
+    if (step.click) await clickAnyControl(page, Array.isArray(step.click) ? step.click : [step.click]);
   }
   await page.evaluate((scrollTop) => {
     document.querySelector(".app-main-scroll")?.scrollTo({ top: scrollTop, left: 0, behavior: "instant" });
@@ -780,20 +799,51 @@ function weatherStub(url) {
 }
 
 async function clickControl(page, label) {
-  const clicked = await page.evaluate((target) => {
+  const result = await page.evaluate((target) => {
     const norm = (value) => String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
     const exact = norm(target);
-    const controls = Array.from(document.querySelectorAll("button,[role='button']"));
+    const controls = Array.from(document.querySelectorAll("button,[role='button'],a,[aria-label],[data-tour]"))
+      .filter((el) => {
+        const box = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return box.width > 0 && box.height > 0 && style.visibility !== "hidden" && style.display !== "none";
+      });
     const match = controls.find((el) => norm(el.getAttribute("aria-label")) === exact)
+      || controls.find((el) => norm(el.getAttribute("data-tour")) === exact)
       || controls.find((el) => norm(el.textContent) === exact)
       || controls.find((el) => norm(el.textContent).includes(exact));
-    if (!match) return false;
+    if (!match) {
+      return {
+        clicked: false,
+        available: controls.slice(0, 28).map((el) => (
+          norm(el.getAttribute("aria-label"))
+          || norm(el.textContent)
+          || norm(el.getAttribute("data-tour"))
+          || el.tagName.toLowerCase()
+        )).filter(Boolean),
+      };
+    }
     match.scrollIntoView({ block: "center", inline: "center" });
     match.click();
-    return true;
+    return { clicked: true, available: [] };
   }, label);
-  if (!clicked) throw new Error(`Could not click control: ${label}`);
+  if (!result.clicked) {
+    throw new Error(`Could not click control: ${label}. Available controls: ${result.available.join(" | ")}`);
+  }
   await sleep(500);
+}
+
+async function clickAnyControl(page, labels) {
+  let lastError = null;
+  for (const label of labels) {
+    try {
+      await clickControl(page, label);
+      return;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError || new Error(`Could not click any control: ${labels.join(", ")}`);
 }
 
 function sleep(ms) {
@@ -863,38 +913,47 @@ function stageSvg(scene, output, layout) {
   const subStart = titleY + titleLines.length * Math.round(titleSize * 1.08) + Math.round(subSize * 0.82);
   const brandY = h - Math.round(platform === "iphone" ? h * 0.035 : h * 0.033);
   const shadowRx = platform === "iphone" ? Math.round(layout.phoneW * 0.12) : Math.round(layout.phoneW * 0.10);
+  const logoSize = platform === "ipad" ? 50 : 36;
+  const logoTextSize = platform === "ipad" ? 36 : 30;
+  const logoW = platform === "ipad" ? 214 : 192;
+  const logoH = platform === "ipad" ? 70 : 60;
+  const brandX = Math.round(x - logoW / 2);
+  const brandTop = Math.round(brandY - logoH / 2);
 
   return `
     <svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
       <defs>
         <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stop-color="#11131b"/>
-          <stop offset="0.45" stop-color="#090a0f"/>
-          <stop offset="1" stop-color="#15110f"/>
+          <stop offset="0" stop-color="#ffffff"/>
+          <stop offset="0.56" stop-color="#fbfbfd"/>
+          <stop offset="1" stop-color="#f3f7fb"/>
         </linearGradient>
         <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
           <stop offset="0" stop-color="${scene.accent}"/>
           <stop offset="1" stop-color="#18e0c8"/>
         </linearGradient>
+        <radialGradient id="aura" cx="50%" cy="50%" r="70%">
+          <stop offset="0" stop-color="${scene.accent}" stop-opacity="0.16"/>
+          <stop offset="1" stop-color="${scene.accent}" stop-opacity="0"/>
+        </radialGradient>
         <filter id="phoneShadow" x="-50%" y="-20%" width="200%" height="160%">
-          <feDropShadow dx="0" dy="${Math.round(h * 0.018)}" stdDeviation="${Math.round(w * 0.04)}" flood-color="#000000" flood-opacity="0.62"/>
+          <feDropShadow dx="0" dy="${Math.round(h * 0.018)}" stdDeviation="${Math.round(w * 0.04)}" flood-color="#0f172a" flood-opacity="0.22"/>
         </filter>
       </defs>
       <rect width="${w}" height="${h}" fill="url(#bg)"/>
-      <path d="M${-w * 0.05},${h * 0.19} C${w * 0.22},${h * 0.08} ${w * 0.44},${h * 0.13} ${w * 0.66},${h * 0.02} L${w * 1.08},0 L${w * 1.08},${h * 0.2} C${w * 0.74},${h * 0.28} ${w * 0.46},${h * 0.21} ${-w * 0.05},${h * 0.34} Z" fill="${scene.accent}" opacity="0.14"/>
-      <path d="M0,${h * 0.78} C${w * 0.26},${h * 0.70} ${w * 0.55},${h * 0.82} ${w},${h * 0.66} L${w},${h} L0,${h} Z" fill="#18e0c8" opacity="0.09"/>
-      <g opacity="0.055">
-        ${Array.from({ length: 15 }, (_, i) => `<path d="M0 ${Math.round((i + 1) * h / 16)} H${w}" stroke="#ffffff" stroke-width="1"/>`).join("")}
-        ${Array.from({ length: 8 }, (_, i) => `<path d="M${Math.round((i + 1) * w / 9)} 0 V${h}" stroke="#ffffff" stroke-width="1"/>`).join("")}
+      <circle cx="${Math.round(w * 0.14)}" cy="${Math.round(h * 0.18)}" r="${Math.round(w * 0.46)}" fill="url(#aura)"/>
+      <circle cx="${Math.round(w * 0.88)}" cy="${Math.round(h * 0.8)}" r="${Math.round(w * 0.34)}" fill="#18e0c8" opacity="0.10"/>
+      <g opacity="0.58">
+        ${Array.from({ length: 15 }, (_, i) => `<path d="M0 ${Math.round((i + 1) * h / 16)} H${w}" stroke="#e7ecf4" stroke-width="1"/>`).join("")}
+        ${Array.from({ length: 8 }, (_, i) => `<path d="M${Math.round((i + 1) * w / 9)} 0 V${h}" stroke="#edf1f7" stroke-width="1"/>`).join("")}
       </g>
       <rect x="${layout.phoneX}" y="${layout.phoneY}" width="${layout.phoneW}" height="${layout.phoneH}" rx="${shadowRx}" fill="#000" opacity="0.48" filter="url(#phoneShadow)"/>
-      <text x="${x}" y="${eyeY}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="${eyeSize}" font-weight="800" letter-spacing="${Math.round(eyeSize * 0.16)}" fill="${scene.accent}">${escapeXml(scene.eyebrow.toUpperCase())}</text>
-      ${titleLines.map((line, i) => `<text x="${x}" y="${titleY + i * Math.round(titleSize * 1.02)}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="${titleSize}" font-weight="850" fill="#ffffff">${escapeXml(line)}</text>`).join("")}
-      ${subtitleLines.map((line, i) => `<text x="${x}" y="${subStart + i * Math.round(subSize * 1.32)}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="${subSize}" font-weight="560" fill="#d3d6e8">${escapeXml(line)}</text>`).join("")}
-      <g transform="translate(${Math.round(x - 96)}, ${brandY - 30})">
-        <rect width="192" height="60" rx="30" fill="rgba(255,255,255,0.085)" stroke="rgba(255,255,255,0.14)"/>
-        <rect x="16" y="12" width="36" height="36" rx="10" fill="url(#accent)"/>
-        <text x="66" y="39" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="30" font-weight="800" fill="#ffffff">Fasti</text>
+      <text x="${x}" y="${eyeY}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="${eyeSize}" font-weight="820" letter-spacing="${Math.round(eyeSize * 0.13)}" fill="${scene.accent}">${escapeXml(scene.eyebrow.toUpperCase())}</text>
+      ${titleLines.map((line, i) => `<text x="${x}" y="${titleY + i * Math.round(titleSize * 1.02)}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="${titleSize}" font-weight="860" fill="#0f172a">${escapeXml(line)}</text>`).join("")}
+      ${subtitleLines.map((line, i) => `<text x="${x}" y="${subStart + i * Math.round(subSize * 1.32)}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="${subSize}" font-weight="580" fill="#5f6675">${escapeXml(line)}</text>`).join("")}
+      <g transform="translate(${brandX}, ${brandTop})">
+        <rect width="${logoW}" height="${logoH}" rx="${Math.round(logoH / 2)}" fill="#ffffff" stroke="#e4e9f2"/>
+        <text x="${Math.round(logoH * 0.27 + logoSize + 16)}" y="${Math.round(logoH / 2 + logoTextSize * 0.34)}" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="${logoTextSize}" font-weight="840" fill="#0f172a">Fasti</text>
       </g>
     </svg>
   `;
@@ -928,13 +987,13 @@ async function deviceImage(screenPath, platform, outerW, outerH) {
     <svg xmlns="http://www.w3.org/2000/svg" width="${outerW}" height="${outerH}" viewBox="0 0 ${outerW} ${outerH}">
       <defs>
         <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stop-color="#2e3038"/>
-          <stop offset="0.36" stop-color="#07080c"/>
-          <stop offset="1" stop-color="#1d2029"/>
+          <stop offset="0" stop-color="#ffffff"/>
+          <stop offset="0.45" stop-color="#eef2f7"/>
+          <stop offset="1" stop-color="#d9e1ec"/>
         </linearGradient>
       </defs>
       <rect x="0" y="0" width="${outerW}" height="${outerH}" rx="${outerRadius}" fill="url(#metal)"/>
-      <rect x="${Math.round(outerW * 0.012)}" y="${Math.round(outerW * 0.012)}" width="${outerW - Math.round(outerW * 0.024)}" height="${outerH - Math.round(outerW * 0.024)}" rx="${outerRadius - Math.round(outerW * 0.012)}" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="${Math.max(1, Math.round(outerW * 0.006))}"/>
+      <rect x="${Math.round(outerW * 0.012)}" y="${Math.round(outerW * 0.012)}" width="${outerW - Math.round(outerW * 0.024)}" height="${outerH - Math.round(outerW * 0.024)}" rx="${outerRadius - Math.round(outerW * 0.012)}" fill="none" stroke="rgba(15,23,42,0.13)" stroke-width="${Math.max(1, Math.round(outerW * 0.006))}"/>
     </svg>
   `;
   const overlay = platform === "iphone"
@@ -970,10 +1029,22 @@ async function deviceImage(screenPath, platform, outerW, outerH) {
 async function composeFramed(scene, screenPath, output, index) {
   const layout = layoutFor(output);
   const device = await deviceImage(screenPath, output.platform, layout.phoneW, layout.phoneH);
+  const logoSize = output.platform === "ipad" ? 50 : 36;
+  const logoW = output.platform === "ipad" ? 214 : 192;
+  const logoH = output.platform === "ipad" ? 70 : 60;
+  const logo = await roundedImage(FASTI_ICON, logoSize, logoSize, Math.round(logoSize * 0.28));
+  const brandX = Math.round(output.width / 2 - logoW / 2);
+  const brandY = output.height - Math.round(output.platform === "iphone" ? output.height * 0.035 : output.height * 0.033);
+  const brandTop = Math.round(brandY - logoH / 2);
+  const logoLeft = brandX + Math.round(logoH * 0.27);
+  const logoTop = brandTop + Math.round((logoH - logoSize) / 2);
   const canvas = sharp(Buffer.from(stageSvg(scene, output, layout)));
   const file = path.join(OUT, `${output.name}-${index + 1}.png`);
   await canvas
-    .composite([{ input: device, top: layout.phoneY, left: layout.phoneX }])
+    .composite([
+      { input: device, top: layout.phoneY, left: layout.phoneX },
+      { input: logo, top: logoTop, left: logoLeft },
+    ])
     .png()
     .toFile(file);
   const meta = await sharp(file).metadata();
@@ -981,6 +1052,161 @@ async function composeFramed(scene, screenPath, output, index) {
     throw new Error(`${path.basename(file)} rendered at ${meta.width}x${meta.height}, expected ${output.width}x${output.height}`);
   }
   console.log(`Rendered ${path.basename(file)} (${output.width}x${output.height})`);
+}
+
+function redditGridSvg(panels, layouts, size) {
+  const { width: w, height: h } = size;
+  const font = "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+  const panelMarkup = panels.map((panel, i) => {
+    const layout = layouts[i];
+    const titleLines = panel.titleLines || wrapText(panel.title, 14, 2);
+    const subtitleLines = wrapText(panel.subtitle, 23, 4);
+    const titleY = layout.y + 112;
+    const subtitleY = titleY + titleLines.length * 39 + 30;
+    const count = `${String(i + 1).padStart(2, "0")} / ${String(panels.length).padStart(2, "0")}`;
+    return `
+      <g>
+        <rect x="${layout.x}" y="${layout.y}" width="${layout.cardW}" height="${layout.cardH}" rx="18" fill="#ffffff" stroke="#e4e8f0" stroke-width="2"/>
+        <path d="M ${layout.x + layout.cardW * 0.48} ${layout.y + layout.cardH} C ${layout.x + layout.cardW * 0.82} ${layout.y + layout.cardH * 0.78}, ${layout.x + layout.cardW * 0.82} ${layout.y + layout.cardH * 0.44}, ${layout.x + layout.cardW} ${layout.y + layout.cardH * 0.38} L ${layout.x + layout.cardW} ${layout.y + layout.cardH} Z" fill="${panel.accent}" opacity="0.13"/>
+        <path d="M ${layout.x + layout.cardW * 0.72} ${layout.y} C ${layout.x + layout.cardW * 0.93} ${layout.y + layout.cardH * 0.14}, ${layout.x + layout.cardW * 0.86} ${layout.y + layout.cardH * 0.32}, ${layout.x + layout.cardW} ${layout.y + layout.cardH * 0.42} L ${layout.x + layout.cardW} ${layout.y} Z" fill="${panel.accent}" opacity="0.08"/>
+        <g transform="translate(${layout.x + 30}, ${layout.y + 28})">
+          <text x="32" y="21" font-family="${font}" font-size="18" font-weight="820" fill="#121826">Fasti</text>
+        </g>
+        <text x="${layout.x + 30}" y="${layout.y + 78}" font-family="${font}" font-size="16" font-weight="860" letter-spacing="2" fill="${panel.accent}">${escapeXml(panel.label.toUpperCase())}</text>
+        ${titleLines.map((line, lineIndex) => `<text x="${layout.x + 30}" y="${titleY + lineIndex * 39}" font-family="${font}" font-size="32" font-weight="880" fill="#121826">${escapeXml(line)}</text>`).join("")}
+        ${subtitleLines.map((line, lineIndex) => `<text x="${layout.x + 31}" y="${subtitleY + lineIndex * 27}" font-family="${font}" font-size="19" font-weight="560" fill="#5d6675">${escapeXml(line)}</text>`).join("")}
+        <text x="${layout.x + 30}" y="${layout.y + layout.cardH - 32}" font-family="${font}" font-size="16" font-weight="760" fill="#98a1af">${count}</text>
+        <rect x="${layout.phoneX + 8}" y="${layout.phoneY + 16}" width="${layout.phoneW - 16}" height="${layout.phoneH - 22}" rx="36" fill="#101827" opacity="0.16" filter="url(#cardPhoneShadow)"/>
+      </g>
+    `;
+  }).join("");
+
+  return `
+    <svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
+      <defs>
+        <linearGradient id="pageBg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#ffffff"/>
+          <stop offset="0.62" stop-color="#f8fafc"/>
+          <stop offset="1" stop-color="#eef7f8"/>
+        </linearGradient>
+        <filter id="cardPhoneShadow" x="-45%" y="-20%" width="190%" height="160%">
+          <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#0f172a" flood-opacity="0.22"/>
+        </filter>
+      </defs>
+      <rect width="${w}" height="${h}" fill="url(#pageBg)"/>
+      <g opacity="0.45">
+        ${Array.from({ length: 14 }, (_, i) => `<path d="M0 ${Math.round((i + 1) * h / 15)} H${w}" stroke="#e9edf3" stroke-width="1"/>`).join("")}
+        ${Array.from({ length: 18 }, (_, i) => `<path d="M${Math.round((i + 1) * w / 19)} 0 V${h}" stroke="#eef2f7" stroke-width="1"/>`).join("")}
+      </g>
+      ${panelMarkup}
+    </svg>
+  `;
+}
+
+async function composeRedditGrid(iphoneScreens) {
+  const panels = [
+    {
+      label: "Import",
+      title: "Snap any schedule.",
+      titleLines: ["Snap any", "schedule."],
+      subtitle: "Photos, PDFs, syllabi, and rosters become calendar-ready events.",
+      accent: "#18e0c8",
+      screenIndex: 0,
+    },
+    {
+      label: "Today",
+      title: "Your week in one calm view.",
+      titleLines: ["Your week in", "one calm view."],
+      subtitle: "Classes, shifts, tasks, and commute checks stay readable.",
+      accent: "#7c5cff",
+      screenIndex: 1,
+    },
+    {
+      label: "Money",
+      title: "See money clearly.",
+      titleLines: ["See money", "clearly."],
+      subtitle: "Paydays, expenses, net cash, and bills update from your schedule.",
+      accent: "#4ade80",
+      screenIndex: 2,
+    },
+    {
+      label: "Planner",
+      title: "Ask for changes.",
+      titleLines: ["Ask for", "changes."],
+      subtitle: "Move events, add study blocks, or rewind Planner updates.",
+      accent: "#ff6b9d",
+      screenIndex: 3,
+    },
+    {
+      label: "Courses",
+      title: "Turn syllabi into plans.",
+      titleLines: ["Turn syllabi", "into plans."],
+      subtitle: "Deadlines, exams, sources, and course work stay linked.",
+      accent: "#c084fc",
+      screenIndex: 4,
+    },
+    {
+      label: "Commute",
+      title: "Leave on time.",
+      titleLines: ["Leave", "on time."],
+      subtitle: "Live commute checks help you protect tight transitions.",
+      accent: "#f59e0b",
+      screenIndex: 7,
+    },
+  ];
+
+  const width = 1800;
+  const height = 1200;
+  const margin = 36;
+  const gap = 24;
+  const cardW = 560;
+  const cardH = 552;
+  const phoneW = 204;
+  const phoneH = 442;
+  const layouts = panels.map((_, i) => {
+    const col = i % 3;
+    const row = Math.floor(i / 3);
+    const x = margin + col * (cardW + gap);
+    const y = margin + row * (cardH + gap);
+    return {
+      x,
+      y,
+      cardW,
+      cardH,
+      phoneW,
+      phoneH,
+      phoneX: x + cardW - phoneW - 18,
+      phoneY: y + 78,
+    };
+  });
+
+  const composites = [];
+  for (const [i, panel] of panels.entries()) {
+    const screenPath = iphoneScreens[panel.screenIndex];
+    if (!screenPath) throw new Error(`Missing iPhone screen for Reddit panel ${panel.label}`);
+    const layout = layouts[i];
+    composites.push({
+      input: await roundedImage(FASTI_ICON, 26, 26, 7),
+      left: layout.x + 30,
+      top: layout.y + 25,
+    });
+    composites.push({
+      input: await deviceImage(screenPath, "iphone", layout.phoneW, layout.phoneH),
+      left: layout.phoneX,
+      top: layout.phoneY,
+    });
+  }
+
+  const file = path.join(OUT, "social-reddit-grid-1800x1200.png");
+  await sharp(Buffer.from(redditGridSvg(panels, layouts, { width, height })))
+    .composite(composites)
+    .png()
+    .toFile(file);
+  const meta = await sharp(file).metadata();
+  if (meta.width !== width || meta.height !== height) {
+    throw new Error(`${path.basename(file)} rendered at ${meta.width}x${meta.height}, expected ${width}x${height}`);
+  }
+  console.log(`Rendered ${path.basename(file)} (${width}x${height})`);
 }
 
 async function captureStatic(browser, width, height, fileName, url) {
@@ -992,28 +1218,63 @@ async function captureStatic(browser, width, height, fileName, url) {
   console.log(`Rendered ${fileName} (${width}x${height})`);
 }
 
+async function copyAppleUploadSets() {
+  await fs.rm(IOS_UPLOAD, { recursive: true, force: true });
+  await fs.rm(IOS_65_UPLOAD, { recursive: true, force: true });
+  await fs.rm(IPAD_UPLOAD, { recursive: true, force: true });
+  await fs.mkdir(IOS_UPLOAD, { recursive: true });
+  await fs.mkdir(IOS_65_UPLOAD, { recursive: true });
+  await fs.mkdir(IPAD_UPLOAD, { recursive: true });
+  for (const [i, name] of APPLE_UPLOAD_NAMES.entries()) {
+    await fs.copyFile(path.join(OUT, `appstore-69-${i + 1}.png`), path.join(IOS_UPLOAD, name));
+    await fs.copyFile(path.join(OUT, `appstore-65-${i + 1}.png`), path.join(IOS_65_UPLOAD, name));
+    await fs.copyFile(path.join(OUT, `appstore-ipad-13-${i + 1}.png`), path.join(IPAD_UPLOAD, name));
+  }
+  console.log(`Copied Apple upload sets to ${path.relative(ROOT, IOS_UPLOAD)}, ${path.relative(ROOT, IOS_65_UPLOAD)}, and ${path.relative(ROOT, IPAD_UPLOAD)}`);
+}
+
+async function copyPlayUploadSet() {
+  await fs.rm(PLAY_UPLOAD, { recursive: true, force: true });
+  await fs.mkdir(PLAY_UPLOAD, { recursive: true });
+  const copyOpaquePng = async (source, destination) => {
+    await sharp(source).flatten({ background: "#ffffff" }).png().toFile(destination);
+  };
+  for (const [index, name] of PLAY_UPLOAD_NAMES.entries()) {
+    await copyOpaquePng(path.join(OUT, `play-phone-${index + 1}.png`), path.join(PLAY_UPLOAD, name));
+  }
+  await copyOpaquePng(path.join(OUT, "play-feature-1024x500.png"), path.join(PLAY_UPLOAD, "feature-graphic-1024x500.png"));
+  await copyOpaquePng(path.join(ROOT, "web", "icon-512.png"), path.join(PLAY_UPLOAD, "app-icon-512.png"));
+  console.log(`Copied Play upload set to ${path.relative(ROOT, PLAY_UPLOAD)}`);
+}
+
 async function main() {
+  if (!CAPTURE_PLATFORMS.length) throw new Error("MARKETING_CAPTURE_PLATFORMS must include iphone, ipad, and/or android");
   await fs.rm(OUT, { recursive: true, force: true });
   await fs.mkdir(RAW, { recursive: true });
   const server = await startVite();
   const browser = await launchBrowser();
   try {
     const screens = {};
-    for (const platform of Object.keys(APP_DEVICES)) {
+    for (const platform of CAPTURE_PLATFORMS) {
       screens[platform] = [];
       for (const scene of SCENES) {
         screens[platform].push(await captureScreen(browser, scene, platform));
       }
     }
     for (const [i, scene] of SCENES.entries()) {
-      for (const output of OUTPUTS) {
+      for (const output of OUTPUTS.filter((candidate) => CAPTURE_PLATFORMS.includes(candidate.platform))) {
         await composeFramed(scene, screens[output.platform][i], output, i);
       }
+    }
+    if (screens.iphone && screens.ipad) {
+      await composeRedditGrid(screens.iphone);
+      await copyAppleUploadSets();
     }
     const promo = `file://${path.join(__dirname, "promo.html")}`;
     await captureStatic(browser, 1024, 500, "play-feature-1024x500.png", promo);
     await captureStatic(browser, 1200, 630, "social-wide-1200x630.png", promo);
     await captureStatic(browser, 1080, 1080, "social-square-1080x1080.png", promo);
+    if (screens.android) await copyPlayUploadSet();
     console.log(`All images are in ${OUT}`);
   } finally {
     await browser.close();

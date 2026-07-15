@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import dayjs from "dayjs";
-import { ImagePlus, FileText, Check, X, Lock, Tag, Trash2, BellOff, CheckCircle2, AlertCircle, Repeat, Plus, ClipboardPaste, CalendarRange, Search, ChevronDown, ChevronUp } from "lucide-react";
+import { ImagePlus, FileText, Check, X, Lock, Tag, Trash2, BellOff, CheckCircle2, AlertCircle, Repeat, Plus, ClipboardPaste, CalendarRange, Search, ChevronDown, ChevronUp, Share2 } from "lucide-react";
 import { useStore } from "../lib/store";
 import { CATEGORY_META } from "../lib/theme";
 import { fmtTime } from "../lib/date";
@@ -14,6 +14,8 @@ import { haptics } from "../lib/haptics";
 import { filterDuplicateMeetings } from "../lib/courseSync";
 import { alignImportDateToPeriod, defaultImportPeriod, defaultImportRecurrence, importPeriodError, importRecurrenceEnd, type ImportJob, type ImportKind, type ImportVariation } from "../lib/importJob";
 import { deleteImportPayload } from "../lib/importPayloadStore";
+import ShareScheduleFlow from "../components/ShareScheduleFlow";
+import { shareScopeForImport } from "../lib/shareScope";
 import type { Category, Recurrence, SchedEvent } from "../lib/types";
 
 const IMPORT_CATS = Object.keys(CATEGORY_META) as Category[];
@@ -76,7 +78,11 @@ export default function ImportScreen({
   const updateEvent = useStore((s) => s.updateEvent);
   const syncCoursesFromSchedule = useStore((s) => s.syncCoursesFromSchedule);
   const markRetentionAction = useStore((s) => s.markRetentionAction);
+  const sharingConfig = useStore((s) => s.sharingConfig);
   const limits = TIERS[tier].limits;
+  const sharingEnabled = sharingConfig?.sharing.enabled === true;
+  const [shareFlowOpen, setShareFlowOpen] = useState(false);
+  const [shareImportId, setShareImportId] = useState<string | null>(null);
 
   const fileRef = useRef<HTMLInputElement>(null);
   const [mode, setMode] = useState<"choose" | "setup" | "text">("choose");
@@ -357,6 +363,7 @@ export default function ImportScreen({
     markRetentionAction(`ret:import:${jb.id}`);
     setReviewId(null);
     haptics.success();
+    void import("../lib/review").then((m) => m.maybeRequestReviewAfterPositiveOutcome("import_accepted"));
     onDone();
   };
 
@@ -473,7 +480,9 @@ export default function ImportScreen({
                       key={j.id}
                       job={j}
                       siblings={importJobs}
+                      sharingEnabled={sharingEnabled}
                       onAccept={() => { haptics.impact("light"); setReviewId(j.id); }}
+                      onShare={j.accepted ? () => { haptics.selection(); setShareImportId(j.id); setShareFlowOpen(true); } : undefined}
                       onDeactivate={() => { haptics.selection(); updateImportJob(j.id, { dismissed: true }); }}
                       onDelete={() => requestDeleteImport(j)}
                       onAddAlternate={(parent, nextVariation) => {
@@ -563,7 +572,7 @@ export default function ImportScreen({
         </>
       )}
 
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="import" />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="import" context="import" />
       <Sheet open={!!deletePromptJob} onClose={() => setDeletePromptJobId(null)} title={t("import.deletePromptTitle")}>
         {deletePromptJob && (
           <div className="pb-1">
@@ -624,6 +633,11 @@ export default function ImportScreen({
           });
           setAlternateContext(null);
         }}
+      />
+      <ShareScheduleFlow
+        open={shareFlowOpen}
+        onClose={() => { setShareFlowOpen(false); setShareImportId(null); }}
+        initialScope={shareImportId ? shareScopeForImport(shareImportId) : null}
       />
     </div>
   );
@@ -751,7 +765,7 @@ function AlternateScheduleSheet({
   );
 }
 
-function ImportJobRow({ job, onAccept, onDeactivate, onDelete, siblings, onAddAlternate }: { job: ImportJob; onAccept: () => void; onDeactivate: () => void; onDelete: () => void; siblings: ImportJob[]; onAddAlternate?: (parent: ImportJob, nextVariation: "b" | "c") => void }) {
+function ImportJobRow({ job, onAccept, onDeactivate, onDelete, siblings, onAddAlternate, onShare, sharingEnabled }: { job: ImportJob; onAccept: () => void; onDeactivate: () => void; onDelete: () => void; siblings: ImportJob[]; onAddAlternate?: (parent: ImportJob, nextVariation: "b" | "c") => void; onShare?: () => void; sharingEnabled?: boolean }) {
   const t = useT();
   const m = CATEGORY_META[job.category] || CATEGORY_META.other;
   const count = job.results?.length ?? 0;
@@ -816,6 +830,11 @@ function ImportJobRow({ job, onAccept, onDeactivate, onDelete, siblings, onAddAl
         {(ready || errored) && !job.dismissed && (
           <Tap haptic="selection" onClick={onDeactivate} className="px-3 py-2 rounded-xl text-[12.5px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
             <BellOff size={14} /> {t("import.deactivate")}
+          </Tap>
+        )}
+        {accepted && sharingEnabled && onShare && (
+          <Tap haptic="selection" onClick={onShare} className="px-3 py-2 rounded-xl text-[12.5px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
+            <Share2 size={14} /> {t("import.share")}
           </Tap>
         )}
         <Tap haptic="heavy" onClick={onDelete} className={`${ready ? "px-3" : "flex-1"} py-2 rounded-xl text-[12.5px] font-semibold flex items-center justify-center gap-1.5`} style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}>

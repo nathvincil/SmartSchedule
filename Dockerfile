@@ -9,10 +9,13 @@ WORKDIR /app
 # puppeteer is a dev-only tool (never used by the server at runtime); skip its
 # Chrome download so `npm ci` doesn't fail in the slim build image (no unzip/tar).
 ENV PUPPETEER_SKIP_DOWNLOAD=true
+ENV NPM_CONFIG_FETCH_RETRIES=5
+ENV NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=20000
+ENV NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=120000
 COPY package*.json ./
 RUN npm ci
 COPY server.ts tsconfig.json ./
-COPY src/lib/date.ts src/lib/eventIdentity.ts src/lib/eventSanitize.ts src/lib/plannerAppRepair.ts src/lib/plannerDateGuard.ts src/lib/plannerRequestBudget.ts src/lib/recurrenceScope.ts src/lib/shareProjection.ts src/lib/types.ts ./src/lib/
+COPY src/lib/date.ts src/lib/eventIdentity.ts src/lib/eventSanitize.ts src/lib/plannerAppRepair.ts src/lib/plannerDateGuard.ts src/lib/plannerRequestBudget.ts src/lib/plannerVision.ts src/lib/recurrenceScope.ts src/lib/sharedEventIdentity.ts src/lib/shareProjection.ts src/lib/types.ts ./src/lib/
 RUN npx esbuild server.ts \
       --bundle --platform=node --format=esm --target=esnext \
       --packages=external --outfile=dist-server/server.js
@@ -22,6 +25,9 @@ FROM node:22-slim
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PUPPETEER_SKIP_DOWNLOAD=true
+ENV NPM_CONFIG_FETCH_RETRIES=5
+ENV NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=20000
+ENV NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=120000
 COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=builder /app/dist-server ./dist-server

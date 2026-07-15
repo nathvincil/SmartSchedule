@@ -8,6 +8,8 @@
  * copied link where file-sharing isn't supported. (No native plugin → the build stays green.)
  */
 
+import { copyTextToClipboard } from "./clipboard";
+
 export interface ShareCardContent {
   kicker: string; // small label, e.g. "Time on the calendar"
   big: string;    // hero stat, e.g. "1,240h"
@@ -126,7 +128,7 @@ export async function shareCard(c: ShareCardContent, shareText: string, url = `h
     a.download = "fasti.png";
     a.click();
     setTimeout(() => URL.revokeObjectURL(dl), 4000);
-    await navigator.clipboard?.writeText?.(url).catch(() => {});
+    await copyTextToClipboard(url);
     return "downloaded";
   } catch {
     return "unsupported";

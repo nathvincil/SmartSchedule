@@ -5,7 +5,10 @@ import { nearestIosCalendarColor, normalizeHexColor, type IosCalendarColor } fro
 const native = Capacitor?.isNativePlatform?.() ?? false;
 const IOS_FASTI_CALENDAR_CACHE_KEY = "fasti-ios-color-calendar-ids-v1";
 const IOS_FASTI_CALENDAR_PREFIX = "Fasti";
+const FASTI_SHARED_CALENDAR_CACHE_KEY = "fasti-shared-calendar-id-v1";
+const FASTI_SHARED_CALENDAR_TITLE = "Fasti Shared";
 const iosCalendarInflight = new Map<string, Promise<string | null>>();
+let sharedCalendarInflight: Promise<string | null> | null = null;
 
 /** Resolve to `fallback` if a native call hasn't settled in `ms` — never hang the UI. */
 function withTimeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -119,6 +122,47 @@ async function ensureIosColorCalendar(c: any, requestedColor?: string): Promise<
 
   iosCalendarInflight.set(target.key, promise);
   return promise;
+}
+
+async function ensureFastiSharedCalendar(c: any, requestedColor?: string): Promise<string | null> {
+  if (sharedCalendarInflight) return sharedCalendarInflight;
+  sharedCalendarInflight = (async () => {
+    const color = normalizeHexColor(requestedColor) || "#7657ff";
+    const calendarsResult = await callCalendar<any>(c, "listCalendars", undefined, 8000, null);
+    const calendars: any[] = Array.isArray(calendarsResult)
+      ? calendarsResult
+      : calendarsResult?.result ?? calendarsResult?.calendars ?? [];
+    const usable = (calendar: any) => !!calendar?.id && calendar?.allowsContentModifications !== false && calendar?.isImmutable !== true;
+    let cachedId = "";
+    try { cachedId = localStorage.getItem(FASTI_SHARED_CALENDAR_CACHE_KEY) || ""; } catch { /* cache is optional */ }
+    const existing = calendars.find((calendar) => usable(calendar) && calendar.id === cachedId)
+      || calendars.find((calendar) => usable(calendar) && calendar.title === FASTI_SHARED_CALENDAR_TITLE);
+    if (existing?.id) {
+      const id = String(existing.id);
+      try { localStorage.setItem(FASTI_SHARED_CALENDAR_CACHE_KEY, id); } catch { /* cache is optional */ }
+      return id;
+    }
+
+    const writable = calendars.find(usable);
+    const androidAccount = Capacitor.getPlatform() === "android" && writable
+      ? {
+          ...(writable.accountName ? { accountName: String(writable.accountName) } : {}),
+          ...(writable.ownerAccount || writable.accountName ? { ownerAccount: String(writable.ownerAccount || writable.accountName) } : {}),
+        }
+      : {};
+    const created = await callCalendar<any>(c, "createCalendar", {
+      title: FASTI_SHARED_CALENDAR_TITLE,
+      color,
+      ...androidAccount,
+    }, 10000, null);
+    const id = created?.id ?? created?.result?.id;
+    if (!id) return null;
+    try { localStorage.setItem(FASTI_SHARED_CALENDAR_CACHE_KEY, String(id)); } catch { /* cache is optional */ }
+    return String(id);
+  })().finally(() => {
+    sharedCalendarInflight = null;
+  });
+  return sharedCalendarInflight;
 }
 
 async function callCalendar<T>(c: any, name: string, args?: unknown, timeoutMs = 12000, fallback: T | null = null): Promise<T | null> {
@@ -279,12 +323,14 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
 }
 
 /** Create an event in the OS calendar. Returns its native id (or null). */
-export async function createDeviceEvent(e: { title: string; startMs: number; endMs: number; location?: string; notes?: string; allDay?: boolean; color?: string; calendarColor?: string }): Promise<string | null> {
+export async function createDeviceEvent(e: { title: string; startMs: number; endMs: number; location?: string; notes?: string; allDay?: boolean; color?: string; calendarColor?: string; calendarKind?: "shared" }): Promise<string | null> {
   const wrapped = await plugin();
   const c = wrapped?.p;
   if (!c) return null;
   const color = normalizeHexColor(e.color);
-  const calendarId = await ensureIosColorCalendar(c, e.calendarColor || color);
+  const calendarId = e.calendarKind === "shared"
+    ? await ensureFastiSharedCalendar(c, e.calendarColor || color)
+    : await ensureIosColorCalendar(c, e.calendarColor || color);
   const r = await callCalendar<any>(c, "createEvent", {
     title: e.title,
     calendarId: calendarId || undefined,
@@ -311,13 +357,15 @@ export async function commitCalendarChanges(): Promise<void> {
 /** Update an existing OS calendar event. Returns false on unsupported/missing events or timeout. */
 export async function modifyDeviceEvent(
   id: string,
-  e: { title: string; startMs: number; endMs: number; location?: string; notes?: string; allDay?: boolean; color?: string; calendarColor?: string }
+  e: { title: string; startMs: number; endMs: number; location?: string; notes?: string; allDay?: boolean; color?: string; calendarColor?: string; calendarKind?: "shared" }
 ): Promise<boolean> {
   const wrapped = await plugin();
   const c = wrapped?.p;
   if (!c) return false;
   const color = normalizeHexColor(e.color);
-  const calendarId = await ensureIosColorCalendar(c, e.calendarColor || color);
+  const calendarId = e.calendarKind === "shared"
+    ? await ensureFastiSharedCalendar(c, e.calendarColor || color)
+    : await ensureIosColorCalendar(c, e.calendarColor || color);
   const r = await callCalendar<void | null>(c, "modifyEvent", {
     id,
     title: e.title,

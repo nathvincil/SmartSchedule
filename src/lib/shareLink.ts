@@ -35,8 +35,10 @@ export async function revokeShareLink(token: string): Promise<void> {
   await peopleHubApi("/api/share/link/revoke", { method: "POST", body: JSON.stringify({ token }) });
 }
 
-/** Extracts a `/s/<token>` share-link token from a full URL or bare path, or null if not a share link. */
+/** Extracts a share-link token from a `/s/<token>` web link or a `fasti://claim/<token>`
+ *  deep link (the format s.js's "Open in Fasti" button actually generates — these two
+ *  patterns must stay in sync or a tap on that button silently loses the invite). */
 export function shareLinkTokenFromUrl(url: string): string | null {
-  const match = url.match(/\/s\/([A-Za-z0-9_-]+)/);
+  const match = url.match(/\/s\/([A-Za-z0-9_-]+)/) || url.match(/fasti:\/\/claim\/([A-Za-z0-9_-]+)/i);
   return match ? match[1] : null;
 }

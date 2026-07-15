@@ -4,6 +4,7 @@ import { UsersRound, X } from "lucide-react";
 import { Spinner, Tap, PrimaryButton, spring } from "./ui";
 import { joinGroup, previewGroupInvite, type GroupInvitePreview } from "../lib/groups";
 import { haptics } from "../lib/haptics";
+import { friendlyApiError } from "../lib/apiErrors";
 import { useT } from "../lib/useT";
 
 export default function GroupInviteClaimScreen({ token, onClose, onClaimed }: { token: string; onClose: () => void; onClaimed: () => void }) {
@@ -21,7 +22,7 @@ export default function GroupInviteClaimScreen({ token, onClose, onClaimed }: { 
         const res = await previewGroupInvite(token);
         if (!cancelled) setPreview(res);
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : t("people.groupInvite.unavailable"));
+        if (!cancelled) setError(friendlyApiError(err, t));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -39,7 +40,7 @@ export default function GroupInviteClaimScreen({ token, onClose, onClaimed }: { 
       haptics.success();
       onClaimed();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("people.groups.joinFailed"));
+      setError(friendlyApiError(err, t));
       haptics.error();
     } finally {
       setJoining(false);

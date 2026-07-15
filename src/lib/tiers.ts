@@ -134,7 +134,7 @@ export function yearlySavingsPct(tier: Tier): number {
   return Math.round((1 - y / (m * 12)) * 100);
 }
 
-export const ALL_ACCENTS = ["default", "sunset", "ocean", "forest", "rose", "mono"] as const;
+export const ALL_ACCENTS = ["default", "sunset", "ocean", "forest", "rose", "mono", "lavender", "mint", "amber", "midnight", "candy", "lagoon"] as const;
 export type Accent = (typeof ALL_ACCENTS)[number];
 
 export const ACCENT_META: Record<Accent, { label: string; minTier: Tier; colors: [string, string] }> = {
@@ -144,6 +144,12 @@ export const ACCENT_META: Record<Accent, { label: string; minTier: Tier; colors:
   forest: { label: "Forest", minTier: "pro", colors: ["#22c55e", "#a3e635"] },
   rose: { label: "Rose", minTier: "pro", colors: ["#f43f5e", "#a855f7"] },
   mono: { label: "Graphite", minTier: "pro", colors: ["#9aa0b4", "#d6d6df"] },
+  lavender: { label: "Lavender", minTier: "plus", colors: ["#8b5cf6", "#ec4899"] },
+  mint: { label: "Mint", minTier: "plus", colors: ["#10b981", "#67e8f9"] },
+  amber: { label: "Amber", minTier: "pro", colors: ["#f59e0b", "#ef4444"] },
+  midnight: { label: "Midnight", minTier: "pro", colors: ["#6366f1", "#06b6d4"] },
+  candy: { label: "Candy", minTier: "pro", colors: ["#fb7185", "#f0abfc"] },
+  lagoon: { label: "Lagoon", minTier: "pro", colors: ["#14b8a6", "#3b82f6"] },
 };
 
 const RANK: Record<Tier, number> = { free: 0, plus: 1, pro: 2 };

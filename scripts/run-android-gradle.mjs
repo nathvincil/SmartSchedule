@@ -60,7 +60,9 @@ if (releaseTarget || process.env.FASTI_RELEASE_BUILD === "true") {
   });
   if ((preflight.status ?? 1) !== 0) process.exit(preflight.status ?? 1);
 }
-const cleanResult = spawnSync(process.execPath, [path.join(root, "scripts", "clean-capacitor-generated.mjs"), "--reset-plugin-builds"], {
+const cleanArgs = [path.join(root, "scripts", "clean-capacitor-generated.mjs"), "--reset-plugin-builds"];
+if (releaseTarget || process.env.FASTI_RELEASE_BUILD === "true") cleanArgs.push("--reset-gradle");
+const cleanResult = spawnSync(process.execPath, cleanArgs, {
   cwd: root,
   stdio: "inherit",
 });

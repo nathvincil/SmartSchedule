@@ -93,5 +93,15 @@ const reclaim = claimShareLinkInMemory(links, shares, social, { uid: "newbie", t
 assert.equal(reclaim.status, 410, "claiming a link cannot resurrect a connection the owner has since blocked");
 assert.equal(reclaim.body.error, "link_unavailable", "block-blocked claim reads identically to any other unavailable link");
 
+// Regression: s.js's "Open in Fasti" button generates a `fasti://claim/<token>` deep
+// link — the app's own parser must recognize it, or tapping that button silently loses
+// the invite (this was broken: the parser only matched the /s/<token> web link form).
+{
+  const { shareLinkTokenFromUrl } = await import("../src/lib/shareLink.ts");
+  assert.equal(shareLinkTokenFromUrl("https://getfasti.com/s/abcXYZ123"), "abcXYZ123", "web link form still parses");
+  assert.equal(shareLinkTokenFromUrl("fasti://claim/abcXYZ123"), "abcXYZ123", "deep link form s.js actually generates now parses");
+  assert.equal(shareLinkTokenFromUrl("fasti://planner"), null, "unrelated deep links are not misparsed as share tokens");
+}
+
 console.log("share link self-test passed");
 process.exit(0);

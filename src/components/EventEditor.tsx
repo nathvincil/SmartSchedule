@@ -15,7 +15,7 @@ import { useT } from "../lib/useT";
 import { CommuteMethodMark, RIDESHARE_METHODS, STANDARD_COMMUTE_METHODS } from "./CommuteMethodMark";
 import { isPayEvent } from "../lib/finance";
 import { IOS_CALENDAR_COLOR_PALETTE } from "../lib/calendarColors";
-import { detachRecurringOccurrencePatch, recurringOccurrenceDonePatch, recurringSeriesDonePatch } from "../lib/recurrenceScope";
+import { matchingMeetingGroupSiblings, recurringDonePatchForScope, scopedEventDeletePlan, scopedEventMutationPlan } from "../lib/recurrenceScope";
 import { trackAnalyticsEvent } from "../lib/analytics";
 
 const CATS = Object.keys(CATEGORY_META) as Category[];
@@ -128,24 +128,21 @@ export default function EventEditor({
   const norm = (s?: string) => (s || "").trim().toLowerCase().replace(/\s+/g, " ");
   const sigTitle = norm(initial?.title ?? e.title);          // identity = the original title
   const sigStart = (initial?.start ?? e.start) || "";        // …at its original time-of-day
-  const sigDow = dayjs(initial?.date ?? e.date).day();       // …on its original weekday
   const sigSeries = initial?.seriesKey ?? e.seriesKey;
   const sameFamily = (x: SchedEvent) =>
     e.courseId ? x.courseId === e.courseId
       : e.importLabel ? x.importLabel === e.importLabel
         : true; // hand-made events: the title+weekday+time identity below is the only guard
   const groupSiblings = myId
-    ? allEvents.filter(
-        (x) =>
-          x.id !== myId &&
-          !x.cancelled &&
-          (sigSeries
-            ? x.seriesKey === sigSeries
-            : norm(x.title) === sigTitle &&     // ENGR TUT ≠ ENGR LEC
-              (x.start || "") === sigStart &&   // same start time → tells sections/slots apart
-              dayjs(x.date).day() === sigDow) && // same weekday → Mon slot ≠ Wed slot
-          sameFamily(x),
-      )
+    ? matchingMeetingGroupSiblings(allEvents, {
+        id: myId,
+        title: sigTitle,
+        start: sigStart,
+        date: initial?.date ?? e.date,
+        seriesKey: sigSeries,
+        courseId: e.courseId,
+        importLabel: e.importLabel,
+      })
     : [];
   const groupLabel =
     (initial?.title || e.title || "").trim() ||
@@ -156,7 +153,14 @@ export default function EventEditor({
 
   // live time-clash detection — any other event (recurring ones expanded) that
   // overlaps this one on its date. Warns as the user picks the date/time.
-  const conflicts = conflictsFor({ id: myId, date: e.date, start: e.start, end: e.end }, allEvents);
+  const conflicts = conflictsFor({
+    id: myId,
+    date: e.date,
+    start: e.start,
+    end: e.end,
+    allDay: e.allDay,
+    reminder: e.reminder,
+  }, allEvents);
 
   // changing a title → offer to rename the same-named siblings too. This is
   // intentionally based on the original title, so typing the new name does not
@@ -250,7 +254,7 @@ export default function EventEditor({
     if (!myId || !wasRecurringEvent) return false;
     const base = allEvents.find((x) => x.id === myId);
     if (!base) return false;
-    updateEvent(myId, recurringOccurrenceDonePatch(base, occurrenceDate, !!e.done));
+    updateEvent(myId, recurringDonePatchForScope(base, occurrenceDate, !!e.done, "this"));
     return true;
   };
 
@@ -378,28 +382,15 @@ export default function EventEditor({
         onClose();
         return;
       }
-      // detach this single occurrence as a one-off carrying the edit; exclude its date from the series
-      const {
-        recurrence: _r,
-        recurrenceEnd: _re,
-        recurrenceStepDays: _rs,
-        exDates: _x,
-        doneDates: _doneDates,
-        undoneDates: _undoneDates,
-        deviceSyncIds: _deviceSyncIds,
-        extId: _extId,
-        deviceDirty: _deviceDirty,
-        deviceDeletePending: _deviceDeletePending,
-        deviceLocalEditAt: _deviceLocalEditAt,
-        deviceLocalRevision: _deviceLocalRevision,
-        deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
-        deviceSyncBaseline: _deviceSyncBaseline,
-        origin: _origin,
-        ...rest
-      } = e as Omit<SchedEvent, "id"> & { exDates?: string[] };
-      addEvent({ ...rest, recurrence: "none" });
       const base = allEvents.find((x) => x.id === myId);
-      updateEvent(myId, detachRecurringOccurrencePatch(base || {}, initial!.date!));
+      if (base) {
+        const occurrence = { ...base, ...initial, id: myId, date: occurrenceDate } as SchedEvent;
+        const plan = scopedEventMutationPlan(base, occurrence, e, "this");
+        if (plan.kind === "detach") {
+          updateEvent(plan.eventId, plan.seriesPatch);
+          addEvent(plan.detached);
+        }
+      }
     } else if (scope === "group") {
       // save THIS event with the new values, then copy the new start/end onto
       // every sibling meeting so they all match the time you just entered.
@@ -409,10 +400,11 @@ export default function EventEditor({
         updateEvent(sib.id, { start: e.start, end: e.end });
       }
     } else if (scope === "series" && onlyRecurringDoneChanged && myId) {
-      updateEvent(myId, recurringSeriesDonePatch(!!e.done));
+      const base = allEvents.find((x) => x.id === myId) || ({ done: initial?.done } as SchedEvent);
+      updateEvent(myId, recurringDonePatchForScope(base, occurrenceDate, !!e.done, "series"));
     } else {
       const payload = doneChanged
-        ? { ...savePayload(e), ...recurringSeriesDonePatch(!!e.done) }
+        ? { ...savePayload(e), ...recurringDonePatchForScope(seriesBase || e, occurrenceDate, !!e.done, "series") }
         : savePayload(e);
       onSave(payload); // "series" (recurring) or "only this event" (non-recurring)
     }
@@ -424,7 +416,10 @@ export default function EventEditor({
   const deleteThisOccurrence = () => {
     if (!myId || !wasRecurringEvent) return;
     const base = allEvents.find((x) => x.id === myId);
-    updateEvent(myId, detachRecurringOccurrencePatch(base || {}, occurrenceDate));
+    if (!base) return;
+    const occurrence = { ...base, ...initial, id: myId, date: occurrenceDate } as SchedEvent;
+    const plan = scopedEventDeletePlan(base, occurrence, "this");
+    if (plan.kind === "exclude") updateEvent(plan.eventId, plan.seriesPatch);
     haptics.warning();
     setDeleteScopePrompt(false);
     onClose();
@@ -803,6 +798,7 @@ export default function EventEditor({
         <div className="flex gap-3 pt-1 min-w-0">
           {onDelete && initial?.id && (
             <Tap
+              aria-label={t("editor.delete")}
               haptic="heavy"
               onClick={() => {
                 if (wasRecurringEvent) {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import dayjs from "dayjs";
 import { computeWeek } from "../src/lib/diagnostics";
+import { buildFirstWeekLoop } from "../src/lib/retention";
 import { buildWeeklyReviewDiagnosis, semanticScheduleSignature } from "../src/lib/weeklyReview";
 import type { Goals, SchedEvent } from "../src/lib/types";
 
@@ -78,5 +79,24 @@ const emptyReview = buildWeeklyReviewDiagnosis({
 });
 assert.match(emptyReview.headline, /open/i, "empty weeks should still get a helpful local brief");
 assert.ok(emptyReview.insights.length >= 2, "empty week brief should not render as blank");
+
+const overlapEvents: SchedEvent[] = [
+  event({ id: "long-block", title: "Lab", date: "2026-06-29", start: "09:00", end: "15:22" }),
+  event({ id: "shift", title: "Shift", category: "work", date: "2026-06-29", start: "10:00", end: "20:00" }),
+];
+const overlapLoop = buildFirstWeekLoop({
+  events: overlapEvents,
+  goals,
+  persona: "student",
+  areas: [],
+  metrics: computeWeek(overlapEvents, goals, dayjs("2026-06-29")),
+  checkIns: [],
+  importJobs: [],
+  onboardedAt: dayjs("2026-06-29").valueOf(),
+  now: dayjs("2026-06-29T08:00:00"),
+});
+const conflictAction = overlapLoop.actions.find((action) => action.intent === "fixConflict");
+assert.match(conflictAction?.body || "", /by 5h 22min\./, "conflict cards should use a readable hour-and-minute duration");
+assert.doesNotMatch(conflictAction?.body || "", /322 min/, "conflict cards must not expose raw long minute totals");
 
 console.log("Weekly review self-test passed");

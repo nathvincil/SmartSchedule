@@ -20,9 +20,19 @@ Output lands in `marketing/out/`:
 | `play-feature-1024x500.png` | 1024×500 | Play Console — **Feature graphic (required)** |
 | `social-wide-1200x630.png` | 1200×630 | Open Graph / Twitter / ads |
 | `social-square-1080x1080.png` | 1080×1080 | Instagram / square ads |
+| `social-reddit-grid-1800x1200.png` | 1800x1200 | Reddit / community launch posts, six real app panels |
 | `screens/iphone-*.png` | raw app captures | Intermediate real iPhone app screenshots |
 | `screens/ipad-*.png` | raw app captures | Intermediate real iPad app screenshots |
 | `screens/android-*.png` | raw app captures | Intermediate real Android app screenshots |
+
+Upload-ready Apple copies are also written with stable names:
+
+| Folder | Size | Use |
+|--------|------|-----|
+| `marketing/ios-appstore-upload/` | 1320x2868 | Primary iPhone 6.9" App Store screenshots |
+| `marketing/ios-65-appstore-upload/` | 1242x2688 | iPhone 6.5" fallback screenshots |
+| `marketing/ipad-appstore-upload/` | 2064x2752 | iPad 13" App Store screenshots |
+| `marketing/playstore-upload/` | 1080x1920 phone images + 1024x500 feature graphic + 512x512 icon | Ready-to-upload Play Store set |
 
 The 8 scenes are:
 
@@ -37,14 +47,14 @@ The 8 scenes are:
 
 ## Edit
 - App screenshot scenes, demo data, captions, and device containers: `capture.mjs`.
-- Brand lockup for feature graphic / social images: `promo.html`.
+- Brand lockup for feature graphic / social images: `promo.html`. The Play feature graphic is intentionally bright white to match the Apple screenshot family.
 - Legacy static frame prototype: `frame.html`.
 Then re-run `capture.sh`.
 
 ## Store rules baked in
 - App Store screenshots have **no transparency / no rounded device frame bleed** and use the
   required 6.9" iPhone + 13" iPad sizes, with 6.5" iPhone fallback output too.
-- Play **feature graphic is exactly 1024×500** (Play rejects anything else).
+- Play **feature graphic is exactly 1024×500** (Play rejects anything else), and the packaged `app-icon-512.png` is 512×512 with an opaque background.
 - Captions are truthful and avoid price/superlative claims that violate review guidelines.
 - Use the **official** Apple "Download on the App Store" and Google Play badges in store/marketing
   contexts — the badges in the website are brand-styled buttons; swap in the official artwork

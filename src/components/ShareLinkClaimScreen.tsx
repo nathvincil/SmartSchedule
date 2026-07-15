@@ -4,6 +4,7 @@ import { Calendar, X } from "lucide-react";
 import { Spinner, Tap, PrimaryButton, spring } from "./ui";
 import { claimShareLink, previewShareLink, type ShareLinkPreview } from "../lib/shareLink";
 import { haptics } from "../lib/haptics";
+import { friendlyApiError } from "../lib/apiErrors";
 import { useT } from "../lib/useT";
 
 export default function ShareLinkClaimScreen({ token, onClose, onClaimed }: { token: string; onClose: () => void; onClaimed: () => void }) {
@@ -21,7 +22,7 @@ export default function ShareLinkClaimScreen({ token, onClose, onClaimed }: { to
         const res = await previewShareLink(token);
         if (!cancelled) setPreview(res);
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : t("people.link.unavailable"));
+        if (!cancelled) setError(friendlyApiError(err, t));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -39,7 +40,7 @@ export default function ShareLinkClaimScreen({ token, onClose, onClaimed }: { to
       haptics.success();
       onClaimed();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("people.link.claimFailed"));
+      setError(friendlyApiError(err, t));
       haptics.error();
     } finally {
       setClaiming(false);
