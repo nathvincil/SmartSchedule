@@ -451,7 +451,13 @@ async function main() {
   console.log(`[submit:ios] submitted: ${created.data?.id || "ok"} state=${created.data?.attributes?.state || "unknown"}`);
 }
 
-main().catch((error) => {
+const keepAlive = setInterval(() => {}, 1_000);
+
+try {
+  await main();
+} catch (error) {
   console.error(`[submit:ios] ${compactErrors(error)}`);
   process.exit(1);
-});
+} finally {
+  clearInterval(keepAlive);
+}

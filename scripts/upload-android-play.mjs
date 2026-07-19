@@ -8,6 +8,9 @@ import dotenv from "dotenv";
 import { GoogleAuth } from "google-auth-library";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// Keep Node alive while a Play API fetch is in flight. Some Node/undici builds
+// otherwise allow an unresolved request to end the process before it reports.
+const keepAlive = setInterval(() => {}, 1_000);
 for (const file of [".env", ".env.local", ".env.production", ".env.production.local"]) {
   const fullPath = path.join(root, file);
   if (fs.existsSync(fullPath)) dotenv.config({ path: fullPath, override: false });
@@ -26,6 +29,8 @@ for (let index = 2; index < process.argv.length; index += 1) {
     args.set(key, "true");
   }
 }
+
+clearInterval(keepAlive);
 
 const packageName = args.get("package") || process.env.ANDROID_PACKAGE_NAME || "com.getfasti.app";
 const versionName = args.get("version") || process.env.ANDROID_VERSION_NAME || "1.6.5";
@@ -162,3 +167,5 @@ try {
     }
   }
 }
+
+clearInterval(keepAlive);
