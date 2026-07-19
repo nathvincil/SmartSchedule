@@ -60,8 +60,16 @@ const result = spawnSync(
     "--p8-file-path",
     p8Path,
     "--show-progress",
+    "--output-format",
+    "json",
   ],
-  { stdio: "inherit" }
+  { encoding: "utf8" }
 );
 
-process.exit(result.status ?? 1);
+if (result.stdout) process.stdout.write(result.stdout);
+if (result.stderr) process.stderr.write(result.stderr);
+
+const output = `${result.stdout || ""}\n${result.stderr || ""}`;
+if (result.error || result.status !== 0 || /Upload failed\.|Validation failed|"product-errors"\s*:\s*\[\s*\{/i.test(output)) {
+  process.exit(result.status || 1);
+}
