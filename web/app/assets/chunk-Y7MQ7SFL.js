@@ -1,0 +1,1 @@
+import{e as r}from"/app/assets/chunk-OQJA7AYB.js";r();function f(t){let e=t.title.trim().toLowerCase();return!!(e.startsWith("prep buffer for")||/\bbuffer\b/.test(e)&&(e.includes("prep")||e.includes("commute")||e.includes("travel"))||(t.notes||"").includes("Added from first-week commute loop"))}function i(t){return`Prep buffer for ${t}`}export{f as a,i as b};

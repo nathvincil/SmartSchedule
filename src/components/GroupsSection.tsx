@@ -13,6 +13,7 @@ import { useStore } from "../lib/store";
 import type { SocialConnection } from "../lib/types";
 import { useT } from "../lib/useT";
 import { watchCloudUser } from "../lib/cloudSync";
+import { socialProfileNameForViewer } from "../lib/userFacingText";
 import { auth, authenticatedFirestoreSubscription, db } from "../lib/firebase";
 import {
   MAX_REPORT_DETAILS_LENGTH,
@@ -31,9 +32,16 @@ function groupActionErrorMessage(error: unknown, t: (key: string, vars?: Record<
   return friendlyApiError(error, t);
 }
 
+function sameGroups(current: Group[], next: Group[]): boolean {
+  if (current === next) return true;
+  if (current.length !== next.length) return false;
+  return current.every((group, index) => JSON.stringify(group) === JSON.stringify(next[index]));
+}
+
 export default function GroupsSection({ onMessage }: { onMessage?: (group: Group) => void }) {
   const t = useT();
   const tier = useStore((s) => s.tier);
+  const contactNicknames = useStore((s) => s.contactNicknames);
   const canCreateGroup = tier === "plus" || tier === "pro";
   const [open, setOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -69,7 +77,8 @@ export default function GroupsSection({ onMessage }: { onMessage?: (group: Group
     if (!silent) setLoading(true);
     if (!silent) setError("");
     try {
-      setGroups(await fetchMyGroups());
+      const nextGroups = await fetchMyGroups();
+      setGroups((current) => sameGroups(current, nextGroups) ? current : nextGroups);
       setLoaded(true);
     } catch {
       if (!silent) setError(t("people.groups.loadFailed"));
@@ -409,10 +418,10 @@ export default function GroupsSection({ onMessage }: { onMessage?: (group: Group
                           return (
                             <div key={member.uid} className="flex items-center gap-2.5 rounded-[12px] px-2.5 py-2" style={{ background: "var(--fill-2)" }}>
                               <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 overflow-hidden text-[12px] font-semibold" style={{ background: "color-mix(in srgb, var(--accent) 11%, transparent)", color: "var(--accent-soft)" }}>
-                                {(member.profile.displayName || member.profile.handle || "F").trim().charAt(0).toUpperCase() || "F"}
+                                {socialProfileNameForViewer(member.profile, contactNicknames, "F").trim().charAt(0).toUpperCase() || "F"}
                               </div>
                               <div className="min-w-0 flex-1 text-[13px] font-semibold truncate">
-                                {member.profile.displayName || member.profile.handle || member.uid}
+                                {socialProfileNameForViewer(member.profile, contactNicknames, t("people.profile.shareNameFallback"))}
                                 {member.role === "owner" && <span className="ml-1.5 text-[10.5px] font-semibold" style={{ color: "var(--text-dim)" }}>{t("people.groups.owner")}</span>}
                               </div>
                               {group.isOwner && member.role !== "owner" && (
@@ -467,9 +476,9 @@ export default function GroupsSection({ onMessage }: { onMessage?: (group: Group
                                   style={{ background: "var(--fill)" }}
                                 >
                                   <div className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 overflow-hidden text-[11px] font-semibold" style={{ background: "color-mix(in srgb, var(--accent) 11%, transparent)", color: "var(--accent-soft)" }}>
-                                    {(c.profile.displayName || c.profile.handle || "F").trim().charAt(0).toUpperCase() || "F"}
+                                    {socialProfileNameForViewer(c.profile, contactNicknames, "F").trim().charAt(0).toUpperCase() || "F"}
                                   </div>
-                                  <div className="min-w-0 flex-1 text-[13px] font-semibold truncate">{c.profile.displayName || c.profile.handle || c.otherUid}</div>
+                                  <div className="min-w-0 flex-1 text-[13px] font-semibold truncate">{socialProfileNameForViewer(c.profile, contactNicknames, t("people.profile.shareNameFallback"))}</div>
                                   {busy === `add:${group.groupId}:${c.otherUid}` ? <Spinner size={13} /> : <UserPlus size={14} color="var(--accent)" />}
                                 </Tap>
                               ));

@@ -115,7 +115,7 @@ body.scrolled header { background: rgba(13, 13, 21, .86); box-shadow: 0 16px 46p
 body.nav-open .menu-toggle span:nth-child(1) { transform: translateY(6px) rotate(45deg); }
 body.nav-open .menu-toggle span:nth-child(2) { opacity: 0; }
 body.nav-open .menu-toggle span:nth-child(3) { transform: translateY(-6px) rotate(-45deg); }
-@media (max-width: 760px) {
+@media (max-width: 980px) {
   .menu-toggle { display: grid; }
   .nav-links {
     position: fixed;
@@ -364,12 +364,78 @@ footer { border-top: 1px solid var(--card-border); padding: 56px 0 44px; margin-
 .foot .brand { margin-bottom: 14px; }
 .foot p { color: var(--text-mute); font-size: 13.5px; max-width: 300px; }
 .foot-links { display: flex; gap: 52px; flex-wrap: wrap; }
+.foot-col h2,
 .foot-col h4 { font-size: 12.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--text-dim); margin-bottom: 15px; }
 .foot-col a { display: block; color: var(--text-mute); font-size: 14px; margin-bottom: 10px; transition: color .2s; }
 .foot-col a:hover { color: var(--text); }
 .foot-bottom { margin-top: 44px; padding-top: 24px; border-top: 1px solid var(--card-border); display: flex; justify-content: space-between; gap: 14px; flex-wrap: wrap; color: var(--text-mute); font-size: 13px; }
 .foot-bottom a { color: var(--text-mute); transition: color .2s; }
 .foot-bottom a:hover { color: var(--text); }
+
+/* Student-guide directory: descriptive internal links without another wall of cards. */
+.guide-directory {
+  border-top: 1px solid var(--card-border);
+  border-bottom: 1px solid var(--card-border);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.guide-directory .lede {
+  max-width: 760px;
+  margin-bottom: 34px;
+}
+
+.guide-directory-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--card-border);
+}
+
+.guide-directory-grid a {
+  min-width: 0;
+  padding: 22px 22px 22px 0;
+  border-bottom: 1px solid var(--card-border);
+}
+
+.guide-directory-grid a:nth-child(odd) {
+  border-right: 1px solid var(--card-border);
+}
+
+.guide-directory-grid a:nth-child(even) {
+  padding-left: 22px;
+}
+
+.guide-directory-grid strong,
+.guide-directory-grid span {
+  display: block;
+}
+
+.guide-directory-grid strong {
+  margin-bottom: 5px;
+  color: var(--text);
+  font-size: 17px;
+}
+
+.guide-directory-grid span {
+  color: var(--text-dim);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.guide-directory-grid a:hover strong {
+  color: #82f1e4;
+}
+
+@media (max-width: 680px) {
+  .guide-directory-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .guide-directory-grid a,
+  .guide-directory-grid a:nth-child(even) {
+    padding: 18px 0;
+    border-right: 0;
+  }
+}
 
 /* legal / doc pages */
 .doc { max-width: 780px; margin: 0 auto; padding: 60px 24px 96px; }
@@ -482,6 +548,18 @@ footer { border-top: 1px solid var(--card-border); padding: 56px 0 44px; margin-
   color: var(--text-mute);
   line-height: 1.45;
 }
+.beta-field-guide {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--card-border);
+  line-height: 1.45;
+}
+.beta-field-guide strong {
+  color: var(--accent-soft);
+}
+.beta-field-guide span {
+  color: var(--text-dim);
+}
 .beta-form label {
   display: grid;
   gap: 7px;
@@ -489,6 +567,29 @@ footer { border-top: 1px solid var(--card-border); padding: 56px 0 44px; margin-
   font-size: 13px;
   font-weight: 650;
   margin-bottom: 14px;
+}
+.beta-field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.beta-field-status {
+  flex: 0 0 auto;
+  color: var(--text-mute);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  text-transform: uppercase;
+}
+.beta-field-status.is-required {
+  color: var(--accent-soft);
+}
+.beta-field-help {
+  color: var(--text-mute);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
 }
 .beta-form input,
 .beta-form select,
@@ -543,6 +644,16 @@ footer { border-top: 1px solid var(--card-border); padding: 56px 0 44px; margin-
   min-height: 18px;
   margin-top: 2px;
   accent-color: var(--accent);
+}
+.beta-consent-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 650;
+  margin-bottom: 3px;
 }
 .beta-form .btn {
   width: 100%;
@@ -1287,7 +1398,7 @@ details {
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 980px) {
   .nav-links {
     background: rgba(8, 9, 13, .985);
   }

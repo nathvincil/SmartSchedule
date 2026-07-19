@@ -1237,8 +1237,8 @@ async function testAcceptedShareCreatesUpdatesAndRevokesManagedDeviceEvent() {
   assert.equal(accepted?.pushed, 1, "accepting a share creates its managed OS-calendar copy");
   assert.equal(device.calls.created.length, 1, "accepted share creates exactly one device event");
   assert.equal(device.calls.created[0].calendarKind, "shared", "shared writes target the dedicated Fasti Shared calendar");
-  assert.equal(device.events[0].title, "[Shared] Shared dinner", "device title identifies shared ownership at a glance");
-  assert.match(device.events[0].notes || "", /Shared via Fasti by Owner Name \(@owner\)/);
+  assert.equal(device.events[0].title, "[Owner Name] Shared dinner", "device title identifies the shared source at a glance");
+  assert.match(device.events[0].notes || "", /Shared via Fasti by Owner Name/);
   assert.match(device.events[0].notes || "", /Fasti shared ID:/, "stable marker supports relinking without duplicates");
   assert.equal(useStore.getState().events.length, 0, "recipient projection never becomes an owned Fasti event");
   assert.ok(Object.values(useStore.getState().sharedEvents)[0]?.extId, "device-local id is retained with the shared projection");
@@ -1250,14 +1250,24 @@ async function testAcceptedShareCreatesUpdatesAndRevokesManagedDeviceEvent() {
   // latest approved projection while leaving the server-owned shared content untouched.
   Object.assign(device.events[0], { title: "Unapproved device rename", modifiedAt: Date.now() + 1_000 });
   await sync();
-  assert.equal(device.events[0].title, "[Shared] Shared dinner", "unapproved native edits are restored from the approved projection");
+  assert.equal(device.events[0].title, "[Owner Name] Shared dinner", "unapproved native edits are restored from the approved projection");
   assert.equal(Object.values(useStore.getState().sharedEvents)[0]?.title, "Shared dinner", "native edits never mutate shared source data");
 
   useStore.getState().setSharedEvents([{ ...projection, title: "Approved dinner rename", location: "Cafe" }]);
   await sync();
   assert.equal(device.events.length, 1, "approved owner edit updates in place without duplication");
-  assert.equal(device.events[0].title, "[Shared] Approved dinner rename");
+  assert.equal(device.events[0].title, "[Owner Name] Approved dinner rename");
   assert.equal(device.events[0].location, "Cafe");
+
+  useStore.getState().setContactNickname("owner-user", "Bae");
+  await sync();
+  assert.equal(device.events.length, 1, "renaming a shared source must not create another native event");
+  assert.equal(device.events[0].title, "[Bae] Approved dinner rename", "native title follows a viewer nickname retroactively");
+  assert.match(device.events[0].notes || "", /Shared via Fasti by Bae/);
+  useStore.getState().setContactNickname("owner-user", "");
+  await sync();
+  assert.equal(device.events.length, 1, "resetting a shared source nickname remains in-place");
+  assert.equal(device.events[0].title, "[Owner Name] Approved dinner rename", "reset returns to the canonical shared source name");
 
   const key = Object.keys(useStore.getState().sharedEvents)[0];
   useStore.getState().removeSharedEvents([key]);

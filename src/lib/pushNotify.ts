@@ -99,6 +99,17 @@ export async function syncPushNotificationPreferences(input: Partial<PushPrefere
   await registerForPushNotifications();
 }
 
+/**
+ * A native registration token may arrive while Firebase is still restoring the
+ * signed-in account. Retry the cached token after every successful sign-in so
+ * an otherwise valid device never misses remote delivery because its first
+ * authenticated API call was too early. The server upsert is idempotent.
+ */
+export async function retryCachedPushRegistration(): Promise<void> {
+  if (!cachedToken) return;
+  await registerTokenWithServer(cachedToken).catch(() => {});
+}
+
 export async function unregisterPushNotifications(): Promise<void> {
   if (!cachedToken) return;
   const token = cachedToken;

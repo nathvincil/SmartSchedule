@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import dayjs from "dayjs";
 import { computeWeek } from "../src/lib/diagnostics";
-import { buildFirstWeekLoop } from "../src/lib/retention";
+import { buildFirstWeekLoop, computeWeekHealth } from "../src/lib/retention";
 import { buildWeeklyReviewDiagnosis, semanticScheduleSignature } from "../src/lib/weeklyReview";
 import type { Goals, SchedEvent } from "../src/lib/types";
 
@@ -98,5 +98,12 @@ const overlapLoop = buildFirstWeekLoop({
 const conflictAction = overlapLoop.actions.find((action) => action.intent === "fixConflict");
 assert.match(conflictAction?.body || "", /by 5h 22min\./, "conflict cards should use a readable hour-and-minute duration");
 assert.doesNotMatch(conflictAction?.body || "", /322 min/, "conflict cards must not expose raw long minute totals");
+const overlapHealth = computeWeekHealth(
+  computeWeek(overlapEvents, goals, dayjs("2026-06-29")),
+  goals,
+  overlapEvents,
+  { completedActionIds: [], dismissedActionIds: [], streakDates: [] },
+);
+assert.equal(overlapHealth.score, 68, "a single overlap remains visible without overwhelming the week-health score");
 
 console.log("Weekly review self-test passed");

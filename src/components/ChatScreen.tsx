@@ -46,8 +46,9 @@ import { friendlyApiError, upgradeTierFromError } from "../lib/apiErrors";
 import type { ChangeSet, SchedEvent, SocialChatMessage, SocialProfile } from "../lib/types";
 import type { ProposalCard as ProposalCardData } from "../lib/proposals";
 import { respondToProposal } from "../lib/proposals";
-import { looksLikeFastiScheduleText, safeEventTitleForDisplay, safePersonNameForDisplay, sanitizePlannerChatDisplayText } from "../lib/userFacingText";
+import { looksLikeFastiScheduleText, safeEventTitleForDisplay, safePersonNameForDisplay, sanitizePlannerChatDisplayText, socialProfileNameForViewer } from "../lib/userFacingText";
 import { chatMessageSenderLabel } from "../lib/notify";
+import { requestPeopleActivityRefresh } from "../lib/peopleActivity";
 import { useT } from "../lib/useT";
 import { spring, playfulSpring, Spinner, Tap } from "./ui";
 import type { Group } from "../lib/groups";
@@ -88,8 +89,8 @@ function savePlannerPreviewMap(map: Record<string, string>): void {
   }
 }
 
-function initials(profile: SocialProfile): string {
-  const source = profile.displayName || profile.handle || "F";
+function initials(profile: SocialProfile, nicknames: Record<string, string> = {}): string {
+  const source = socialProfileNameForViewer(profile, nicknames, "F");
   return source.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "F";
 }
 
@@ -110,6 +111,15 @@ function dayLabel(dayKey: string): string {
 type PendingMessage = SocialChatMessage & { pending?: boolean; failed?: boolean };
 type ActiveChatReport = { target: ModerationReportTarget; senderUid?: string; title: string };
 
+function sameMessageTimeline(current: PendingMessage[], next: PendingMessage[]): boolean {
+  if (current.length !== next.length) return false;
+  try {
+    return current.every((message, index) => JSON.stringify(message) === JSON.stringify(next[index]));
+  } catch {
+    return false;
+  }
+}
+
 type ChatScreenProps =
   | { profile: SocialProfile; group?: never; onClose: () => void }
   | { group: Group; profile?: never; onClose: () => void };
@@ -127,12 +137,13 @@ export default function ChatScreen(props: ChatScreenProps) {
   // instead of never discovering the feature exists.
   const plannerChatEnabled = sharingConfig?.sharing.plannerChat === true;
   const myUid0 = auth?.currentUser?.uid || "";
+  const contactNicknames = useStore((s) => s.contactNicknames);
   const targetChatId = useMemo(() => {
     if (group) return groupChatId(group.groupId);
     return myUid0 && profile ? dmChatId(myUid0, profile.uid) : null;
   }, [group, myUid0, profile]);
   const targetKey = group ? `group:${group.groupId}` : `dm:${profile?.uid || ""}`;
-  const targetName = group?.name || profile?.displayName || profile?.handle || "";
+  const targetName = group?.name || socialProfileNameForViewer(profile, contactNicknames, t("people.profile.shareNameFallback"));
   const messageTarget = group ? { groupId: group.groupId } : { toUid: profile?.uid };
   const groupProfiles = useMemo(
     () => group?.members.map((member) => ({ ...member.profile, uid: member.uid })) || [],
@@ -172,6 +183,8 @@ export default function ChatScreen(props: ChatScreenProps) {
   // from thread membership (which doesn't exist until the first message).
   const myUidRef = useRef<string>(auth?.currentUser?.uid || "");
   const chatIdRef = useRef<string | null>(null);
+  const readAcknowledgedMessageRef = useRef("");
+  const readInFlightMessageRef = useRef("");
   const longPressTimer = useRef<number | null>(null);
   const lastTapRef = useRef<{ id: string; at: number } | null>(null);
   const appliedPlannerSelfActionMessagesRef = useRef<Set<string>>(new Set());
@@ -226,13 +239,36 @@ export default function ChatScreen(props: ChatScreenProps) {
         applyOwnPlannerSelfActionsFromMessages(res.messages);
         setMessages((prev) => {
           const fresh = [...res.messages].reverse();
-          if (initial) return fresh;
+          if (initial) return sameMessageTimeline(prev, fresh) ? prev : fresh;
           const merged = [...prev.filter((m) => m.pending), ...fresh];
           const byId = new Map<string, PendingMessage>();
           for (const m of merged) byId.set(m.id, m);
-          return [...byId.values()].sort((a, b) => a.ts.localeCompare(b.ts));
+          const next = [...byId.values()].sort((a, b) => a.ts.localeCompare(b.ts));
+          return sameMessageTimeline(prev, next) ? prev : next;
         });
-        if (res.thread.chatId) void markChatRead(res.thread.chatId).catch(() => {});
+        // A sender can delete the newest message before the recipient opens the
+        // thread. The thread watermark still identifies that unread delivery, so
+        // acknowledge it even when the filtered message list is empty.
+        const newestMessageId = res.messages[0]?.id || String(res.thread.lastMessageAt || "thread");
+        if (
+          res.thread.chatId
+          && (res.thread.unread || 0) > 0
+          && newestMessageId
+          && newestMessageId !== readAcknowledgedMessageRef.current
+          && newestMessageId !== readInFlightMessageRef.current
+        ) {
+          readInFlightMessageRef.current = newestMessageId;
+          void markChatRead(res.thread.chatId)
+            .then(() => {
+              if (readInFlightMessageRef.current !== newestMessageId) return;
+              readAcknowledgedMessageRef.current = newestMessageId;
+              readInFlightMessageRef.current = "";
+              requestPeopleActivityRefresh();
+            })
+            .catch(() => {
+              if (readInFlightMessageRef.current === newestMessageId) readInFlightMessageRef.current = "";
+            });
+        }
       } catch (err) {
         // Thread may not exist yet before the first message — that's normal.
         if (initial && err instanceof Error && /chat_not_found|404/i.test(err.message)) {
@@ -335,6 +371,8 @@ export default function ChatScreen(props: ChatScreenProps) {
 
   useEffect(() => {
     chatIdRef.current = null;
+    readAcknowledgedMessageRef.current = "";
+    readInFlightMessageRef.current = "";
     setChatId(null);
     void load(true);
     // Typing has no Firestore signal, so it still needs a fast poll. Message delivery is
@@ -686,6 +724,7 @@ export default function ChatScreen(props: ChatScreenProps) {
     message.senderUid,
     groupProfiles,
     t("people.notify.someone"),
+    contactNicknames,
   );
 
   return (
@@ -698,7 +737,7 @@ export default function ChatScreen(props: ChatScreenProps) {
           <ArrowLeft size={18} />
         </Tap>
         <div className="w-9 h-9 rounded-full flex items-center justify-center text-[13px] font-semibold shrink-0 overflow-hidden" style={{ background: "color-mix(in srgb, var(--accent) 11%, transparent)", color: "var(--accent-soft)" }}>
-          {(group?.photoRef || profile?.photoRef) ? <img src={group?.photoRef || profile?.photoRef} alt="" className="w-full h-full object-cover" /> : group ? <UsersRound size={16} /> : profile ? initials(profile) : <UserRound size={16} />}
+          {(group?.photoRef || profile?.photoRef) ? <img src={group?.photoRef || profile?.photoRef} alt="" className="w-full h-full object-cover" /> : group ? <UsersRound size={16} /> : profile ? initials(profile, contactNicknames) : <UserRound size={16} />}
         </div>
         <div className="min-w-0 flex-1">
           <div className="text-[15px] font-bold truncate">{targetName}</div>

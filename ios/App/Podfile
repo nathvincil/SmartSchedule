@@ -31,6 +31,9 @@ target 'App' do
   # Add your Pods here
   # Enable native Google Sign-In for @capacitor-firebase/authentication
   pod 'CapacitorFirebaseAuthentication/Google', :path => '../../node_modules/@capacitor-firebase/authentication'
+  # FCM provides a Firebase registration token on iOS. The Capacitor push
+  # plugin itself receives APNs registration, but the API delivers through FCM.
+  pod 'FirebaseMessaging', '~> 11.7.0'
 end
 
 post_install do |installer|

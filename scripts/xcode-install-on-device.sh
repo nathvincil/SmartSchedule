@@ -1,7 +1,7 @@
 #!/bin/sh
-# Post-launch helper: ensure the .app is pushed to a connected iPhone/iPad.
-# Used as an Xcode scheme post-action so Run (⌘R) installs even when Xcode's
-# generic device destination would otherwise only build.
+# Optional post-build helper for installing a signed .app on a connected
+# iPhone/iPad. Xcode Run installs automatically; invoke this only after the
+# standard signing step has completed.
 
 set -e
 

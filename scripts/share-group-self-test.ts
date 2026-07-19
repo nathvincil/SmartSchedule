@@ -21,6 +21,7 @@ const {
   createShareMemoryState,
   createSocialMemoryState,
   listMyGroupsInMemory,
+  listSharesMineInMemory,
   previewGroupInviteInMemory,
   socialPairId,
   upsertSocialProfileInMemory,
@@ -105,6 +106,7 @@ const share = applyShareCreateInMemory(shares, social, { uid: "owner", tier: "pl
   autoSync: true,
 }, config, { shareId: "group_share" });
 assert.equal(share.status, 200);
+assert.equal(listSharesMineInMemory(shares, social, "owner", groups).owned.find((grant: any) => grant.shareId === "group_share")?.groupName, "Team", "group share summaries carry the audience name for offline clients");
 shares.ownerEvents.set("owner", [event]);
 applyShareReprojectInMemory(shares, { uid: "owner", tier: "plus" }, { shareId: "group_share", events: [event] }, config, { skipDebounce: true, nowMs: 1 });
 assert.ok(shares.events.get("group_share__shift")?.recipientUids.includes("friend"), "group share projection includes joined member");

@@ -21,6 +21,7 @@ import { isReceivedSharedProjection, preferredSharedProjection, sharedProjection
 import { syncLog } from "./syncDebug";
 import { runSyncTransaction } from "./syncCoordinator";
 import { categoryMeta } from "./theme";
+import { sharedSourceNameForViewer } from "./userFacingText";
 
 type CalendarDeviceAdapter = {
   calendarPlatformSupported: typeof calendarPlatformSupported;
@@ -624,17 +625,18 @@ function deviceEventColor(event: Pick<DeviceEvent, "color" | "notes" | "nativeCo
 }
 
 /** Build the device-calendar description for an event, embedding priority/tags. */
-const SHARED_DEVICE_TITLE_PREFIX = "[Shared] ";
 
 export function sharedDeviceMarker(e: Pick<SharedSchedEvent, "shareId" | "id">): string {
   return `Fasti shared ID: ${encodeURIComponent(e.shareId)}:${encodeURIComponent(e.id)}`;
 }
 
 function deviceTitle(e: SchedEvent): string {
-  return isReceivedSharedProjection(e) ? `${SHARED_DEVICE_TITLE_PREFIX}${e.title}` : e.title;
+  if (!isReceivedSharedProjection(e)) return e.title;
+  const sourceName = sharedSourceNameForViewer(e, useStore.getState().contactNicknames, "Shared");
+  return `[${sourceName}] ${e.title}`;
 }
 
-function deviceNotes(e: Pick<SchedEvent, "id" | "notes" | "priority" | "tags" | "tasks" | "done" | "color" | "category"> & Partial<Pick<SharedSchedEvent, "shareId" | "shareOwnerUid" | "shareOwnerName" | "shareOwnerHandle">>): string | undefined {
+function deviceNotes(e: Pick<SchedEvent, "id" | "notes" | "priority" | "tags" | "tasks" | "done" | "color" | "category"> & Partial<Pick<SharedSchedEvent, "shareId" | "shareOwnerUid" | "shareOwnerName" | "shareOwnerHandle" | "shareGroupName">>): string | undefined {
   const base = stripDeviceFooter(e.notes);
   const lines: string[] = [];
   const marker = priorityMarker(e.priority);
@@ -648,7 +650,7 @@ function deviceNotes(e: Pick<SchedEvent, "id" | "notes" | "priority" | "tags" | 
   }
   if (color) lines.push(`Fasti color: ${color}`);
   if (e.shareId && e.shareOwnerUid) {
-    const owner = e.shareOwnerHandle ? `${e.shareOwnerName || "Someone"} (@${e.shareOwnerHandle})` : e.shareOwnerName || "Someone";
+    const owner = sharedSourceNameForViewer(e, useStore.getState().contactNicknames, "Someone");
     lines.push(`Shared via Fasti by ${owner}`);
     lines.push("Managed by Fasti sharing; propose changes in Fasti.");
     lines.push(sharedDeviceMarker(e as Pick<SharedSchedEvent, "shareId" | "id">));

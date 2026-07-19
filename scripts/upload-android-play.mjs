@@ -28,8 +28,8 @@ for (let index = 2; index < process.argv.length; index += 1) {
 }
 
 const packageName = args.get("package") || process.env.ANDROID_PACKAGE_NAME || "com.getfasti.app";
-const versionName = args.get("version") || process.env.ANDROID_VERSION_NAME || "1.6.4";
-const versionCode = args.get("version-code") || process.env.ANDROID_VERSION_CODE || "44";
+const versionName = args.get("version") || process.env.ANDROID_VERSION_NAME || "1.6.5";
+const versionCode = args.get("version-code") || process.env.ANDROID_VERSION_CODE || "45";
 const track = args.get("track") || process.env.GOOGLE_PLAY_TRACK || "internal";
 const status = args.get("status") || process.env.GOOGLE_PLAY_RELEASE_STATUS || "completed";
 const skipUpload = args.get("skip-upload") === "true";
@@ -44,6 +44,14 @@ if (!fs.existsSync(keyFile)) throw new Error(`Google Play service account not fo
 if (!skipUpload && !fs.existsSync(aabPath)) throw new Error(`Android App Bundle not found: ${aabPath}`);
 if (!/^\d+$/.test(versionCode)) throw new Error(`Invalid Android version code: ${versionCode}`);
 if (!new Set(["draft", "inProgress", "halted", "completed"]).has(status)) throw new Error(`Invalid Play release status: ${status}`);
+
+console.log("[upload:play] verifying Google sign-in against the Play app-signing certificate");
+const authCheck = spawnSync(process.execPath, [path.join(root, "scripts", "android-auth-preflight.mjs")], {
+  cwd: root,
+  stdio: "inherit",
+  env: process.env,
+});
+if ((authCheck.status ?? 1) !== 0) throw new Error("Android Google sign-in preflight failed; release was not uploaded.");
 
 if (!skipTrialVerify) {
   console.log("[upload:play] verifying Android trial offers before release");

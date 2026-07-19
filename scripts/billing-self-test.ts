@@ -17,7 +17,14 @@ const {
   storeEntitlementFromCustomerInfo,
   trialDaysForPaywall,
 } = await import("../src/lib/billing");
-const { shouldFailClosedForAccountBilling, shouldPreserveLocalEntitlementWhileIdentityPending } = await import("../src/lib/accountBilling");
+const {
+  ACCOUNT_BILLING_RETRY_DELAYS_MS,
+  higherAccountTier,
+  shouldContinueAccountBillingRetry,
+  shouldFailClosedForAccountBilling,
+  shouldPreserveLocalEntitlementWhileIdentityPending,
+  shouldRetryAccountBillingSync,
+} = await import("../src/lib/accountBilling");
 
 function reset() {
   storage.clear();
@@ -86,6 +93,59 @@ assert.equal(shouldFailClosedForAccountBilling("simulated", "unavailable"), fals
 assert.equal(shouldPreserveLocalEntitlementWhileIdentityPending("revenuecat", "failed"), true, "RevenueCat identity failure keeps local entitlement while the store retries");
 assert.equal(shouldPreserveLocalEntitlementWhileIdentityPending("revenuecat", "unavailable"), true, "RevenueCat unavailable keeps local entitlement while the store retries");
 assert.equal(shouldPreserveLocalEntitlementWhileIdentityPending("revenuecat", "synced"), false, "confirmed identity should read the real account entitlement");
+assert.deepEqual([...ACCOUNT_BILLING_RETRY_DELAYS_MS], [1000, 3000, 8000], "account entitlement recovery uses a short, bounded native retry schedule");
+assert.equal(shouldContinueAccountBillingRetry("account-a", "account-a"), true, "billing recovery may continue for the active account");
+assert.equal(shouldContinueAccountBillingRetry("account-a", "account-b"), false, "billing recovery stops after an account switch");
+assert.equal(shouldContinueAccountBillingRetry("account-a", null), false, "billing recovery stops after sign-out");
+assert.equal(higherAccountTier("plus", "pro"), "pro", "the strongest verified entitlement must win across account and store sources");
+assert.equal(higherAccountTier("pro", "plus"), "pro", "a lower store tier must not replace a stronger account grant");
+assert.equal(
+  shouldRetryAccountBillingSync({ ok: false, mode: "revenuecat", identity: "unavailable", tier: "free" }),
+  true,
+  "a cold RevenueCat identity is retried instead of leaving a returning subscriber on the device tier",
+);
+assert.equal(
+  shouldRetryAccountBillingSync({ ok: false, mode: "square", identity: "unavailable", tier: "free" }),
+  false,
+  "web billing does not spin a native RevenueCat retry loop",
+);
+
+reset();
+useStore.getState().applyAccountEntitlement("pro");
+assert.equal(useStore.getState().tier, "pro", "a backend-verified Pro account unlocks native features");
+assert.equal(useStore.getState().subscription?.source, "account", "server access is tracked separately from a store purchase");
+useStore.getState().applyStoreEntitlement({
+  tier: "plus",
+  productIdentifier: "fasti_plus_monthly",
+  renewsAt: future,
+  willRenew: true,
+});
+assert.equal(useStore.getState().tier, "pro", "a lower RevenueCat callback cannot downgrade a stronger account grant");
+assert.equal(useStore.getState().subscription?.source, "account", "the stronger account grant remains the active source");
+
+useStore.getState().applyAccountEntitlement("free");
+assert.equal(useStore.getState().tier, "free", "a verified account revocation clears an account-only grant");
+useStore.getState().applyStoreEntitlement({
+  tier: "plus",
+  productIdentifier: "fasti_plus_monthly",
+  renewsAt: future,
+  willRenew: true,
+});
+useStore.getState().applyAccountEntitlement("free");
+assert.equal(useStore.getState().tier, "plus", "a free account response cannot revoke an independently valid store purchase");
+assert.equal(useStore.getState().subscription?.source, "store");
+
+reset();
+useStore.getState().applyAccountEntitlement("plus");
+useStore.getState().applyAccountEntitlement("free");
+useStore.getState().applyStoreEntitlement({
+  tier: "pro",
+  productIdentifier: "fasti_pro_yearly",
+  renewsAt: future,
+  willRenew: true,
+});
+assert.equal(useStore.getState().tier, "pro", "an equal-or-stronger store entitlement takes over after account reconciliation");
+assert.equal(useStore.getState().subscription?.source, "store");
 
 const androidActiveProductOnly = storeEntitlementFromCustomerInfo({
   entitlements: { active: {} },

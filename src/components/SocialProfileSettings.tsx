@@ -2,11 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import type { User } from "firebase/auth";
 import { AtSign, Check, Copy, ImagePlus, Mail, Share2, Trash2, UserRound } from "lucide-react";
 import { PrimaryButton, Spinner, Tap } from "./ui";
-import { fetchMySocialProfile, saveSocialProfile, socialHandleErrorMessage } from "../lib/peopleHub";
+import { bootstrapSocialProfile, saveSocialProfile, socialHandleErrorMessage } from "../lib/peopleHub";
 import { socialProfileInviteUrl } from "../lib/socialProfileInvite";
 import { haptics } from "../lib/haptics";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { useT } from "../lib/useT";
+import { useStore } from "../lib/store";
 import type { SocialProfile } from "../lib/types";
 
 const HANDLE_RE = /^[a-z0-9_]{3,20}$/;
@@ -55,11 +56,6 @@ function shareLines(profile: SocialProfile, email: string, t: (key: string, vars
       copyValue: email,
     });
   }
-  lines.push({
-    label: t("people.profile.shareUid"),
-    value: profile.uid,
-    copyValue: profile.uid,
-  });
   return lines;
 }
 
@@ -76,6 +72,7 @@ function buildShareText(profile: SocialProfile, email: string, inviteUrl: string
 
 export default function SocialProfileSettings({ user }: { user: User | null }) {
   const t = useT();
+  const onboardingName = useStore((s) => s.userProfile.name);
   const [profile, setProfile] = useState<SocialProfile | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -98,7 +95,7 @@ export default function SocialProfileSettings({ user }: { user: User | null }) {
     }
     let alive = true;
     setLoading(true);
-    void fetchMySocialProfile()
+    void bootstrapSocialProfile(onboardingName)
       .then((next) => {
         if (!alive) return;
         setProfile(next);
@@ -116,7 +113,7 @@ export default function SocialProfileSettings({ user }: { user: User | null }) {
         if (alive) setLoading(false);
       });
     return () => { alive = false; };
-  }, [user?.uid, t]);
+  }, [user?.uid, onboardingName, t]);
 
   const handleValid = useMemo(() => !handle || HANDLE_RE.test(normalizeHandleInput(handle)), [handle]);
   const dirty = useMemo(() => {

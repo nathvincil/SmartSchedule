@@ -28,7 +28,7 @@ import { PLANNER_VISION_LIMITS, plannerVisionFileKind, validatePlannerVisionFile
 import { diffProjection, projectEventsForShare, SHARE_BASE_FIELDS, SHARE_TOGGLE_FIELDS, type ProjectedEvent, type ShareFilter } from "./src/lib/shareProjection";
 import { sharedPlanIdForPlannerMessage, sharedPlanIdForProposal } from "./src/lib/sharedEventIdentity";
 import { sanitizeStoredEvent } from "./src/lib/eventSanitize";
-import type { PlannerAppChange, SchedEvent, ShareAudience, ShareGrantSummary, SharePermissions, SharingConfig, SocialConnection, SocialProfile } from "./src/lib/types";
+import type { PlannerAppChange, SchedEvent, ShareAudience, ShareGrantSummary, ShareOfferPreview, ShareOfferPreviewEvent, SharePermissions, SharingConfig, SocialConnection, SocialProfile } from "./src/lib/types";
 
 const PORT = Number(process.env.PORT || 8787);
 const PROJECT = process.env.GOOGLE_CLOUD_PROJECT || "ai-studio-applet-webapp-b5618";
@@ -1269,11 +1269,14 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
       // paid tier may skip the current-account lookup below; otherwise a
       // recently granted Firebase claim would remain invisible until the
       // bearer token naturally refreshes.
-      const cachedEntitlement = entitlements.find((candidate) => candidate === "plus" || candidate === "pro") || null;
+      const cachedEntitlement = entitlements.reduce<ServerTier>(
+        (best, candidate) => higherServerTier(best, candidate || "free"),
+        "free",
+      );
       // If a custom claim was granted after this device minted its bearer token,
       // read the current account record once. This makes a newly-provisioned
       // subscription immediately usable on iOS, Android, and web alike.
-      const tier = cachedEntitlement || await currentFirebaseClaimsTier(verified.uid);
+      const tier = cachedEntitlement !== "free" ? cachedEntitlement : await currentFirebaseClaimsTier(verified.uid);
       return {
         tier,
         subject: quotaSubjectForRequest(req, verified.uid).subject,
@@ -2242,7 +2245,7 @@ function feedbackDocToEntry(id: string, raw: any): FeedbackEntry {
   };
 }
 
-type AppUser = { uid: string; email?: string; tier: ServerTier };
+type AppUser = { uid: string; email?: string; name?: string; tier: ServerTier };
 type SocialConnectionRecordStatus = "pending" | "accepted" | "blocked_by_a" | "blocked_by_b";
 type SocialConnectionAction = "accept" | "decline" | "block" | "unblock" | "remove";
 type SocialConnectionRecord = {
@@ -2270,6 +2273,12 @@ type SocialProfilePatch =
   | {
     ok: true;
     displayName?: string;
+    /** A trusted, account-owned name supplied by the app's onboarding profile.
+     * It is deliberately separate from a manual display-name edit so a later
+     * account bootstrap can repair legacy automatic profiles without replacing
+     * a name the person chose in People. */
+    onboardingName?: string;
+    ensureDefaultHandle: boolean;
     handleSpecified: boolean;
     handle?: string | null;
     photoRef?: string;
@@ -2394,6 +2403,11 @@ type ShareProposalRecord = {
    * lets every participant render the same exact Before/After review even when
    * the event is not present in their private local calendar. */
   previewEvent?: Partial<SchedEvent>;
+  /** Internal identity of an accepted group-plan event. Preview payloads are
+   * intentionally privacy-safe and omit this, but finalization needs it to
+   * find each participant's locally-generated copy rather than relying on a
+   * device-specific event id. */
+  targetSharedPlanId?: string;
   eventTitle?: string;
   note?: string;
   status: ShareProposalStatus;
@@ -2710,7 +2724,9 @@ function parseSocialHandle(value: unknown): { ok: true; handle: string | null } 
 
 function sanitizeSocialProfilePatch(input: any): SocialProfilePatch {
   const displayName = hasOwn(input, "displayName") ? cleanSocialDisplayName(input?.displayName) : undefined;
+  const onboardingName = hasOwn(input, "onboardingName") ? cleanSocialDisplayName(input?.onboardingName) : undefined;
   const photoRef = hasOwn(input, "photoRef") ? cleanPortalText(input?.photoRef, 200) : undefined;
+  const ensureDefaultHandle = input?.ensureDefaultHandle === true;
   const handleSpecified = hasOwn(input, "handle");
   const discoverableByEmailSpecified = hasOwn(input, "discoverableByEmail");
   const discoverableByHandleSpecified = hasOwn(input, "discoverableByHandle");
@@ -2720,6 +2736,8 @@ function sanitizeSocialProfilePatch(input: any): SocialProfilePatch {
     return {
       ok: true,
       displayName,
+      ...(onboardingName ? { onboardingName } : {}),
+      ensureDefaultHandle,
       handleSpecified,
       handle: parsed.handle,
       photoRef,
@@ -2732,6 +2750,8 @@ function sanitizeSocialProfilePatch(input: any): SocialProfilePatch {
   return {
     ok: true,
     displayName,
+    ...(onboardingName ? { onboardingName } : {}),
+    ensureDefaultHandle,
     handleSpecified: false,
     photoRef,
     discoverableByEmailSpecified,
@@ -2746,12 +2766,13 @@ function fallbackSocialProfile(uid: string): SocialProfile {
 }
 
 function normalizeSocialProfile(uid: string, raw: any): SocialProfile {
+  const handle = normalizeSocialHandle(raw?.handle);
+  const validHandle = /^[a-z0-9_]{3,20}$/.test(handle) && !RESERVED_SOCIAL_HANDLES.has(handle) ? handle : "";
   const profile: SocialProfile = {
     uid,
-    displayName: cleanSocialDisplayName(raw?.displayName) || "Fasti User",
+    displayName: safeUserFacingText(cleanSocialDisplayName(raw?.displayName), "", 60) || validHandle || "Fasti User",
   };
-  const handle = normalizeSocialHandle(raw?.handle);
-  if (/^[a-z0-9_]{3,20}$/.test(handle) && !RESERVED_SOCIAL_HANDLES.has(handle)) profile.handle = handle;
+  if (validHandle) profile.handle = validHandle;
   const photoRef = cleanPortalText(raw?.photoRef, 200);
   if (photoRef) profile.photoRef = photoRef;
   if (raw?.discoverableByEmail === true) profile.discoverableByEmail = true;
@@ -2780,6 +2801,93 @@ function handleDiscoverable(profile: SocialProfile): boolean {
   return !!profile.handle && profile.discoverableByHandle !== false;
 }
 
+function preferredSocialDisplayName(user: Pick<AppUser, "email" | "name">): string {
+  const providerName = cleanSocialDisplayName(user.name);
+  if (providerName && !isLikelyEmail(providerName)) {
+    const safeProviderName = safeUserFacingText(providerName, "", 60);
+    if (safeProviderName) return safeProviderName;
+  }
+  const emailLocalPart = cleanSocialDisplayName(normalizeEmail(user.email).split("@")[0]);
+  return safeUserFacingText(emailLocalPart, "Fasti User", 60);
+}
+
+function shouldRepairAutomaticSocialName(profile: SocialProfile, user: Pick<AppUser, "email" | "name">, preferred: string): boolean {
+  const current = cleanSocialDisplayName(profile.displayName);
+  if (!current || current === "Fasti User" || looksLikeOpaqueUserFacingId(current)) return current !== preferred;
+  const emailLocalPart = cleanSocialDisplayName(normalizeEmail(user.email).split("@")[0]);
+  return !!emailLocalPart && current.toLowerCase() === emailLocalPart.toLowerCase() && current !== preferred;
+}
+
+/**
+ * Turns the name a person chose during onboarding into a readable People
+ * username. The resulting candidate is intentionally conservative: it is
+ * stable, URL-safe, and leaves room for a numeric suffix when another member
+ * already owns the same name.
+ */
+export function socialHandleBaseFromName(value: unknown): string {
+  const ascii = cleanSocialDisplayName(value)
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .replace(/_+/g, "_");
+  const base = ascii.length >= 3 ? ascii : "fasti_user";
+  const nonReserved = RESERVED_SOCIAL_HANDLES.has(base) ? `${base}_user` : base;
+  return nonReserved.slice(0, 20);
+}
+
+function socialHandleCandidate(base: string, ordinal: number): string {
+  const suffix = ordinal <= 1 ? "" : `_${ordinal}`;
+  return `${base.slice(0, Math.max(1, 20 - suffix.length))}${suffix}`;
+}
+
+function hasAutomaticSocialHandle(profile: SocialProfile, user: Pick<AppUser, "email" | "name">): boolean {
+  if (!profile.handle) return true;
+  const emailLocalPart = cleanSocialDisplayName(normalizeEmail(user.email).split("@")[0]);
+  const providerName = cleanSocialDisplayName(user.name);
+  return [emailLocalPart, providerName]
+    .filter(Boolean)
+    .some((source) => profile.handle === socialHandleBaseFromName(source));
+}
+
+function autoSocialHandleCandidates(uid: string, name: string): string[] {
+  const base = socialHandleBaseFromName(name);
+  const candidates: string[] = [];
+  for (let ordinal = 1; ordinal <= 999; ordinal += 1) candidates.push(socialHandleCandidate(base, ordinal));
+
+  // The normal name_2/name_3 sequence covers ordinary collisions. The
+  // deterministic fallback keeps the rare high-volume case readable without
+  // making a random identifier appear in a user-facing profile.
+  const seed = Number.parseInt(createHash("sha256").update(uid).digest("hex").slice(0, 8), 16) % 900_000;
+  for (let offset = 0; offset < 10_000; offset += 1) candidates.push(socialHandleCandidate(base, 1_000 + ((seed + offset) % 900_000)));
+  return candidates;
+}
+
+function firstAvailableSocialHandleInMemory(state: SocialMemoryState, uid: string, name: string): string {
+  for (const candidate of autoSocialHandleCandidates(uid, name)) {
+    const owner = state.handles.get(candidate)?.uid;
+    if (!owner || owner === uid) return candidate;
+  }
+  throw Object.assign(new Error("auto_handle_unavailable"), { status: 503 });
+}
+
+async function firstAvailableSocialHandleInTransaction(
+  tx: Transaction,
+  fs: Firestore,
+  uid: string,
+  name: string,
+): Promise<{ handle: string; ref: DocumentReference }> {
+  const handles = fs.collection("social_handles");
+  for (const candidate of autoSocialHandleCandidates(uid, name)) {
+    const ref = handles.doc(candidate);
+    const snap = await tx.get(ref);
+    const owner = snap.exists ? cleanPortalText(snap.data()?.uid, 160) : "";
+    if (!owner || owner === uid) return { handle: candidate, ref };
+  }
+  throw Object.assign(new Error("auto_handle_unavailable"), { status: 503 });
+}
+
 function syncSocialEmailDiscoverabilityInMemory(
   state: SocialMemoryState,
   uid: string,
@@ -2804,6 +2912,7 @@ export function upsertSocialProfileInMemory(
   const patch = sanitizeSocialProfilePatch(input);
   if (!patch.ok) return patch;
   const existing = state.profiles.get(cleanUid);
+  const now = opts.now || isoNow();
   let handle = existing?.handle;
   if (patch.handleSpecified) {
     const nextHandle = patch.handle || undefined;
@@ -2812,10 +2921,20 @@ export function upsertSocialProfileInMemory(
       if (owner && owner !== cleanUid) return { ok: false, status: 409, error: "handle_taken" };
     }
     if (handle && handle !== nextHandle) state.handles.delete(handle);
-    if (nextHandle) state.handles.set(nextHandle, { uid: cleanUid, handle: nextHandle, updatedAt: opts.now || isoNow() });
+    if (nextHandle) state.handles.set(nextHandle, { uid: cleanUid, handle: nextHandle, updatedAt: now });
     handle = nextHandle;
+  } else {
+    const onboardingName = patch.onboardingName ? safeUserFacingText(patch.onboardingName, "", 60) : "";
+    const shouldRefreshAutomaticHandle = patch.ensureDefaultHandle && !!onboardingName && (!handle || (
+      !!existing && hasAutomaticSocialHandle(existing, { email: opts.email })
+    ));
+    if (shouldRefreshAutomaticHandle || (patch.ensureDefaultHandle && !handle)) {
+      const nextHandle = firstAvailableSocialHandleInMemory(state, cleanUid, onboardingName || existing?.displayName || "Fasti User");
+      if (handle && handle !== nextHandle) state.handles.delete(handle);
+      state.handles.set(nextHandle, { uid: cleanUid, handle: nextHandle, updatedAt: now });
+      handle = nextHandle;
+    }
   }
-  const now = opts.now || isoNow();
   let discoverableByEmail = existing?.discoverableByEmail === true;
   let discoverableByHandle = existing?.discoverableByHandle;
   if (patch.discoverableByEmailSpecified) {
@@ -2826,9 +2945,14 @@ export function upsertSocialProfileInMemory(
   if (patch.discoverableByHandleSpecified) {
     discoverableByHandle = patch.discoverableByHandle === true;
   }
+  const onboardingName = patch.onboardingName ? safeUserFacingText(patch.onboardingName, "", 60) : "";
+  const adoptOnboardingName = !!onboardingName && (!existing || (
+    shouldRepairAutomaticSocialName(existing, { email: opts.email }, onboardingName)
+    && hasAutomaticSocialHandle(existing, { email: opts.email })
+  ));
   const profile: SocialProfile = {
     uid: cleanUid,
-    displayName: patch.displayName || existing?.displayName || "Fasti User",
+    displayName: patch.displayName || (adoptOnboardingName ? onboardingName : existing?.displayName) || onboardingName || "Fasti User",
     ...(handle ? { handle } : {}),
     ...(patch.photoRef !== undefined
       ? patch.photoRef ? { photoRef: patch.photoRef } : {}
@@ -3236,6 +3360,7 @@ async function requireAppUser(req: Request, res: Response, next: NextFunction) {
     (res.locals as any).appUser = {
       uid: verified.uid,
       email: trusted.email || verified.email,
+      name: verified.name,
       tier: trusted.tier,
     } satisfies AppUser;
     return next();
@@ -3367,6 +3492,7 @@ async function upsertSocialProfile(user: AppUser, input: any): Promise<{ status:
       const profileRef = fs.collection("social_profiles").doc(user.uid);
       const profileSnap = await tx.get(profileRef);
       const existing = profileSnap.exists ? normalizeSocialProfile(profileSnap.id, profileSnap.data()) : null;
+      const now = isoNow();
       let handle = existing?.handle;
       let nextHandleRef: DocumentReference | null = null;
       let oldHandleRef: DocumentReference | null = null;
@@ -3380,8 +3506,18 @@ async function upsertSocialProfile(user: AppUser, input: any): Promise<{ status:
         }
         if (handle && handle !== nextHandle) oldHandleRef = fs.collection("social_handles").doc(handle);
         handle = nextHandle;
+      } else {
+        const onboardingName = patch.onboardingName ? safeUserFacingText(patch.onboardingName, "", 60) : "";
+        const shouldRefreshAutomaticHandle = patch.ensureDefaultHandle && !!onboardingName && (!handle || (
+          !!existing && hasAutomaticSocialHandle(existing, user)
+        ));
+        if (shouldRefreshAutomaticHandle || (patch.ensureDefaultHandle && !handle)) {
+          const autoHandle = await firstAvailableSocialHandleInTransaction(tx, fs, user.uid, onboardingName || existing?.displayName || preferredSocialDisplayName(user));
+          if (handle && handle !== autoHandle.handle) oldHandleRef = fs.collection("social_handles").doc(handle);
+          handle = autoHandle.handle;
+          nextHandleRef = autoHandle.ref;
+        }
       }
-      const now = isoNow();
       let discoverableByEmail = existing?.discoverableByEmail === true;
       let discoverableByHandle = existing?.discoverableByHandle;
       if (patch.discoverableByEmailSpecified) {
@@ -3399,9 +3535,14 @@ async function upsertSocialProfile(user: AppUser, input: any): Promise<{ status:
       if (patch.discoverableByHandleSpecified) {
         discoverableByHandle = patch.discoverableByHandle === true;
       }
+      const onboardingName = patch.onboardingName ? safeUserFacingText(patch.onboardingName, "", 60) : "";
+      const adoptOnboardingName = !!onboardingName && (!existing || (
+        shouldRepairAutomaticSocialName(existing, user, onboardingName)
+        && hasAutomaticSocialHandle(existing, user)
+      ));
       const nextProfile: SocialProfile = {
         uid: user.uid,
-        displayName: patch.displayName || existing?.displayName || cleanSocialDisplayName(user.email?.split("@")[0]) || "Fasti User",
+        displayName: patch.displayName || (adoptOnboardingName ? onboardingName : existing?.displayName) || onboardingName || preferredSocialDisplayName(user),
         ...(handle ? { handle } : {}),
         ...(patch.photoRef !== undefined
           ? patch.photoRef ? { photoRef: patch.photoRef } : {}
@@ -4828,7 +4969,10 @@ function nextShareIdInMemory(state: ShareMemoryState): string {
   return id;
 }
 
-function shareGrantSummaryInMemory(grant: ShareGrantRecord, socialState: SocialMemoryState): ShareGrantSummaryWithFilter {
+function shareGrantSummaryInMemory(grant: ShareGrantRecord, socialState: SocialMemoryState, groupState?: GroupMemoryState): ShareGrantSummaryWithFilter {
+  const groupName = grant.audience.type === "group" && grant.audience.groupId
+    ? groupState?.groups.get(grant.audience.groupId)?.name
+    : undefined;
   return {
     shareId: grant.shareId,
     ownerUid: grant.ownerUid,
@@ -4844,11 +4988,71 @@ function shareGrantSummaryInMemory(grant: ShareGrantRecord, socialState: SocialM
     ...(grant.revokedAt ? { revokedAt: grant.revokedAt } : {}),
     ownerProfile: socialState.profiles.get(grant.ownerUid) || fallbackSocialProfile(grant.ownerUid),
     recipientProfiles: grant.audience.uids.map((uid) => socialState.profiles.get(uid) || fallbackSocialProfile(uid)),
+    ...(groupName ? { groupName } : {}),
   };
 }
 
 function shareEventRecordsForGrant(state: ShareMemoryState, shareId: string): ShareEventRecord[] {
   return [...state.events.values()].filter((record) => record.shareId === shareId);
+}
+
+const SHARE_OFFER_PREVIEW_LIMIT = 250;
+
+/** The invitation preview deliberately exposes only scheduling metadata. The
+ * recipient can decide whether to accept without seeing notes, tasks, photos,
+ * locations, or any other private event data. */
+function shareOfferPreviewEvent(record: ShareEventRecord): ShareOfferPreviewEvent {
+  const raw = record.event && typeof record.event === "object" ? record.event as Record<string, unknown> : {};
+  const reminder = raw.reminder === true;
+  const allDay = raw.allDay === true && !reminder;
+  const color = cleanPortalText(raw.color, 16);
+  return {
+    id: cleanPortalText(raw.id, 180) || record.event.id || record.id,
+    title: safeUserFacingText(raw.title, "Event", 120),
+    ...(cleanPortalText(raw.category, 48) ? { category: cleanPortalText(raw.category, 48) } : {}),
+    ...( /^#[0-9a-f]{6}$/i.test(color) ? { color } : {}),
+    date: cleanPortalText(raw.date, 16),
+    start: cleanPortalText(raw.start, 8) || (allDay || reminder ? "00:00" : "09:00"),
+    end: cleanPortalText(raw.end, 8) || (allDay ? "23:59" : reminder ? (cleanPortalText(raw.start, 8) || "00:00") : "10:00"),
+    allDay,
+    reminder,
+    ...(raw.cancelled === true ? { cancelled: true } : {}),
+  };
+}
+
+function shareOfferPreviewForGrant(grant: ShareGrantRecord, records: ShareEventRecord[]): ShareOfferPreview {
+  const ordered = [...records]
+    .sort((a, b) => {
+      const left = shareOfferPreviewEvent(a);
+      const right = shareOfferPreviewEvent(b);
+      return `${left.date}|${left.start}|${left.title}`.localeCompare(`${right.date}|${right.start}|${right.title}`);
+    });
+  return {
+    shareId: grant.shareId,
+    ownerUid: grant.ownerUid,
+    eventCount: Math.max(0, grant.eventCount, records.length),
+    createdAt: grant.createdAt,
+    updatedAt: grant.updatedAt,
+    autoSync: grant.autoSync,
+    permissions: grant.permissions,
+    events: ordered.slice(0, SHARE_OFFER_PREVIEW_LIMIT).map(shareOfferPreviewEvent),
+    truncated: ordered.length > SHARE_OFFER_PREVIEW_LIMIT,
+  };
+}
+
+export function getShareOfferPreviewInMemory(
+  shareState: ShareMemoryState,
+  socialState: SocialMemoryState,
+  user: { uid: string },
+  rawShareId: unknown,
+): ShareOperationResult {
+  const shareId = cleanPortalText(rawShareId, 120);
+  const grant = shareId ? shareState.grants.get(shareId) : null;
+  if (!grant || grant.status !== "active" || !grant.audience.uids.includes(user.uid)) return shareFailure(404, "share_not_found");
+  if (isSharePairBlocked(socialState, grant.ownerUid, user.uid)) return shareFailure(404, "share_not_found");
+  const offer = shareState.offers.get(shareOfferId(shareId, user.uid));
+  if (offer?.status === "declined") return shareFailure(410, "share_revoked");
+  return { status: 200, body: { ok: true, preview: shareOfferPreviewForGrant(grant, shareEventRecordsForGrant(shareState, shareId)) } };
 }
 
 function acceptedShareRecipientUidsInMemory(state: ShareMemoryState, shareId: string): string[] {
@@ -5075,6 +5279,7 @@ export function applyShareLeaveInMemory(
   if (grant.ownerUid === user.uid) return shareFailure(400, "owner_cannot_leave_share");
   if (!grant.audience.uids.includes(user.uid)) return shareFailure(403, "share_forbidden");
   const now = opts.now || isoNow();
+  if (grant.ownerUid !== user.uid) bumpShareInboxInMemory(socialState, grant.ownerUid, "shareUpdates", 1, now);
   const previousRecipients = [...grant.audience.uids];
   const remaining = previousRecipients.filter((uid) => uid !== user.uid);
   setShareOfferStatusInMemory(shareState, socialState, shareId, user.uid, "declined", now);
@@ -5121,6 +5326,7 @@ export function applyShareRespondInMemory(
     return applyShareLeaveInMemory(shareState, socialState, user, { shareId }, { now });
   }
   setShareOfferStatusInMemory(shareState, socialState, shareId, user.uid, "accepted", now);
+  if (grant.ownerUid !== user.uid) bumpShareInboxInMemory(socialState, grant.ownerUid, "shareUpdates", 1, now);
   for (const record of shareEventRecordsForGrant(shareState, shareId)) {
     const recipientUids = [...new Set([...record.recipientUids, user.uid])].filter(Boolean);
     shareState.events.set(record.id, { ...record, recipientUids, updatedAt: now, rev: grant.rev + 1 });
@@ -5242,24 +5448,25 @@ function receivedGrantSummaryInMemory(
   socialState: SocialMemoryState,
   grant: ShareGrantRecord,
   recipientUid: string,
+  groupState?: GroupMemoryState,
 ): ShareGrantSummaryWithFilter {
   const offer = shareState.offers.get(shareOfferId(grant.shareId, recipientUid));
   return {
-    ...shareGrantSummaryInMemory(grant, socialState),
+    ...shareGrantSummaryInMemory(grant, socialState, groupState),
     offerStatus: offer?.status ?? "pending",
   };
 }
 
-export function listSharesMineInMemory(shareState: ShareMemoryState, socialState: SocialMemoryState, uid: string): { owned: ShareGrantSummaryWithFilter[]; received: ShareGrantSummaryWithFilter[] } {
+export function listSharesMineInMemory(shareState: ShareMemoryState, socialState: SocialMemoryState, uid: string, groupState?: GroupMemoryState): { owned: ShareGrantSummaryWithFilter[]; received: ShareGrantSummaryWithFilter[] } {
   const clean = cleanUid(uid);
   const grants = [...shareState.grants.values()];
   return {
     owned: grants
       .filter((grant) => grant.ownerUid === clean)
-      .map((grant) => shareGrantSummaryInMemory(grant, socialState)),
+      .map((grant) => shareGrantSummaryInMemory(grant, socialState, groupState)),
     received: grants
       .filter((grant) => grant.status === "active" && grant.audience.uids.includes(clean) && !isSocialPairBlockedInMemory(socialState, grant.ownerUid, clean))
-      .map((grant) => receivedGrantSummaryInMemory(shareState, socialState, grant, clean)),
+      .map((grant) => receivedGrantSummaryInMemory(shareState, socialState, grant, clean, groupState)),
   };
 }
 
@@ -5321,11 +5528,13 @@ function bumpChatUnreadInMemory(socialState: SocialMemoryState, chatId: string, 
   }
 }
 
-function clearChatUnreadInMemory(socialState: SocialMemoryState, uid: string, chatId: string, now = isoNow()): void {
+function clearChatUnreadInMemory(socialState: SocialMemoryState, uid: string, chatId: string, now = isoNow()): boolean {
   const previous = socialState.inbox.get(uid) || { uid, pendingRequests: 0, pendingShareOffers: 0, pendingProposals: 0, shareUpdates: 0, unreadByChat: {}, updatedAt: now };
   const unreadByChat = { ...(previous.unreadByChat || {}) };
+  if (!Object.prototype.hasOwnProperty.call(unreadByChat, chatId)) return false;
   delete unreadByChat[chatId];
   socialState.inbox.set(uid, { ...previous, uid, unreadByChat, updatedAt: now });
+  return true;
 }
 
 function chatThreadData(record: ChatThreadRecord): Record<string, unknown> {
@@ -5590,6 +5799,10 @@ export function applyChatReadInMemory(
   const thread = chatId ? chatState.threads.get(chatId) : null;
   if (!thread) return collaborationFailure(404, "chat_not_found");
   if (!chatThreadAllowsUserInMemory(thread, user.uid, groupState, socialState)) return collaborationFailure(404, "chat_not_found");
+  const unreadByChat = socialState.inbox.get(user.uid)?.unreadByChat || {};
+  if (!Object.prototype.hasOwnProperty.call(unreadByChat, chatId)) {
+    return { status: 200, body: { ok: true, idempotent: true } };
+  }
   const memberMeta = { ...thread.memberMeta, [user.uid]: { ...(thread.memberMeta[user.uid] || {}), lastReadTs: cleanPortalText(body?.ts, 64) || now } };
   chatState.threads.set(chatId, { ...thread, memberMeta, updatedAt: now });
   clearChatUnreadInMemory(socialState, user.uid, chatId, now);
@@ -5751,6 +5964,7 @@ async function clearChatUnreadFirestore(fs: Firestore, uid: string, chatId: stri
     if (!snap.exists) return;
     const raw = snap.data() || {};
     const unreadByChat = { ...(raw.unreadByChat && typeof raw.unreadByChat === "object" ? raw.unreadByChat : {}) };
+    if (!Object.prototype.hasOwnProperty.call(unreadByChat, chatId)) return;
     delete unreadByChat[chatId];
     tx.set(ref, { uid, unreadByChat, updatedAt: now }, { merge: true });
   });
@@ -6071,11 +6285,36 @@ async function applyChatRead(user: AppUser, body: any): Promise<ShareOperationRe
   const chatId = cleanPortalText(body?.chatId, 180);
   const thread = chatId ? await resolveChatThreadForMember(chatId, user.uid) : null;
   if (!thread) return collaborationFailure(404, "chat_not_found");
-  const memberMeta = { ...thread.memberMeta, [user.uid]: { ...(thread.memberMeta[user.uid] || {}), lastReadTs: cleanPortalText(body?.ts, 64) || now } };
-  const next = { ...thread, memberMeta, updatedAt: now };
-  await fs.collection("chat_threads").doc(chatId).set(chatThreadData(next), { merge: false });
-  mirrorChatToMemory(chatMemory, next);
-  await clearChatUnreadFirestore(fs, user.uid, chatId, now);
+  const threadRef = fs.collection("chat_threads").doc(chatId);
+  const inboxRef = fs.collection("social_inbox").doc(user.uid);
+  const result = await fs.runTransaction(async (tx) => {
+    const [threadSnap, inboxSnap] = await Promise.all([tx.get(threadRef), tx.get(inboxRef)]);
+    const inboxData = inboxSnap.exists ? inboxSnap.data() || {} : {};
+    const unreadByChat = {
+      ...(inboxData.unreadByChat && typeof inboxData.unreadByChat === "object" ? inboxData.unreadByChat : {}),
+    };
+    if (!Object.prototype.hasOwnProperty.call(unreadByChat, chatId)) return { idempotent: true as const };
+
+    const currentThread = threadSnap.exists ? chatThreadFromRaw(chatId, threadSnap.data()) : null;
+    if (!currentThread || currentThread.closed || !currentThread.memberUids.includes(user.uid)) {
+      return { idempotent: false as const, missing: true as const };
+    }
+    const memberMeta = {
+      ...currentThread.memberMeta,
+      [user.uid]: { ...(currentThread.memberMeta[user.uid] || {}), lastReadTs: cleanPortalText(body?.ts, 64) || now },
+    };
+    const next = { ...currentThread, memberMeta, updatedAt: now };
+    delete unreadByChat[chatId];
+    tx.set(threadRef, chatThreadData(next), { merge: false });
+    tx.set(inboxRef, { uid: user.uid, unreadByChat, updatedAt: now }, { merge: true });
+    return { idempotent: false as const, next };
+  });
+  if (result.idempotent) {
+    return { status: 200, body: { ok: true, idempotent: true } };
+  }
+  if (!result.next) return collaborationFailure(404, "chat_not_found");
+  mirrorChatToMemory(chatMemory, result.next);
+  clearChatUnreadInMemory(socialMemory, user.uid, chatId, now);
   return { status: 200, body: { ok: true } };
 }
 
@@ -6263,7 +6502,9 @@ export function applyShareProposeInMemory(
   const rememberedGroup = groupId ? groupMemory.groups.get(groupId) : null;
   const trustedGroupMembers = uniqueCleanStrings(opts.groupMemberUids || rememberedGroup?.memberUids, 50, 160);
   const isGroup = !!groupId;
-  if ((!grant || grant.status !== "active") && !(kind === "create" && isGroup && trustedGroupMembers.includes(user.uid))) {
+  const isSyntheticGroupScope = isGroup && rawShareId === `group:${groupId}`;
+  const allowsSyntheticGroupPlanEdit = kind !== "create" && isSyntheticGroupScope && trustedGroupMembers.includes(user.uid);
+  if ((!grant || grant.status !== "active") && !(isGroup && trustedGroupMembers.includes(user.uid) && (kind === "create" || allowsSyntheticGroupPlanEdit))) {
     return collaborationFailure(404, "share_not_found");
   }
   if (grant) {
@@ -6277,6 +6518,9 @@ export function applyShareProposeInMemory(
   let current: ProposalTime;
   let newEvent: (Partial<SchedEvent> & { title: string; category: string }) | undefined;
   let record: ShareEventRecord | undefined;
+  let existingEvent: Record<string, unknown> | undefined;
+  let targetSharedPlanId = "";
+  let syntheticSource: ShareProposalRecord | undefined;
   let eventTitle = "";
   if (kind === "create") {
     const eventPayload = body?.event;
@@ -6294,12 +6538,25 @@ export function applyShareProposeInMemory(
       ...time,
     };
   } else {
-    if (!grant) return collaborationFailure(404, "share_not_found");
     record = shareState.events.get(shareEventDocId(shareId, eventId));
-    const existing = record ? proposalEventCurrentFromProjection(record) : null;
+    if (!grant) {
+      const owned = (shareState.ownerEvents.get(user.uid) || []).find((event) => event.id === eventId && !event.cancelled);
+      const sourceProposalId = cleanPortalText(owned?.sourceProposalId, 160);
+      targetSharedPlanId = cleanPortalText(owned?.sharedPlanId, 180);
+      const source = sourceProposalId ? proposalState.proposals.get(sourceProposalId) : undefined;
+      const acceptedParticipants = source?.acceptedParticipantUids?.length
+        ? source.acceptedParticipantUids
+        : source?.participantUids.filter((uid) => source.responseByUid?.[uid] === "accepted") || [];
+      if (!owned || !targetSharedPlanId || !source || source.kind !== "create" || source.groupId !== groupId || source.status !== "accepted" || !acceptedParticipants.includes(user.uid)) {
+        return collaborationFailure(409, "event_not_in_share");
+      }
+      syntheticSource = source;
+      existingEvent = owned as unknown as Record<string, unknown>;
+    }
+    const existing = record ? proposalEventCurrentFromProjection(record) : proposalTime(existingEvent);
     if (!existing) return collaborationFailure(409, "event_not_in_share");
     current = existing;
-    eventTitle = safeUserFacingText(record?.event?.title, "", 120);
+    eventTitle = safeUserFacingText(record?.event?.title || existingEvent?.title, "", 120);
   }
 
   let proposed: ProposalTime | null = current;
@@ -6309,15 +6566,14 @@ export function applyShareProposeInMemory(
     proposed = proposalTimeForCurrent(body?.proposed, current);
     if (!proposed) return collaborationFailure(400, "invalid_proposal_time");
     if (sameProposalTime(current, proposed)) return collaborationFailure(400, "proposal_unchanged");
-    proposalBase = proposalRawTimeBase(record?.event);
+    proposalBase = proposalRawTimeBase(record?.event || existingEvent);
   } else if (kind === "edit") {
-    if (!grant) return collaborationFailure(404, "share_not_found");
-    if (user.uid !== grant.ownerUid && grant.permissions.edit !== true) return collaborationFailure(403, "share_forbidden");
-    const sanitized = sanitizeSharedEventPatch(body?.patch, grant.filter);
+    if (grant && user.uid !== grant.ownerUid && grant.permissions.edit !== true) return collaborationFailure(403, "share_forbidden");
+    const sanitized = sanitizeSharedEventPatch(body?.patch, grant?.filter || GROUP_CREATE_PROPOSAL_FILTER);
     if (!sanitized.ok) return collaborationFailure(sanitized.status, sanitized.error);
-    editPatch = meaningfulSharedEventPatch(record?.event || {}, sanitized.patch);
+    editPatch = meaningfulSharedEventPatch(record?.event || existingEvent || {}, sanitized.patch);
     if (!Object.keys(editPatch).length) return collaborationFailure(400, "proposal_unchanged");
-    proposalBase = baseForSharedEventPatch(record?.event || {}, editPatch);
+    proposalBase = baseForSharedEventPatch(record?.event || existingEvent || {}, editPatch);
     proposed = proposalTimeFromEditPatch(current, editPatch);
     if (!proposed) return collaborationFailure(400, "invalid_proposal_time");
   }
@@ -6328,8 +6584,12 @@ export function applyShareProposeInMemory(
   if (chainDepth > PROPOSAL_MAX_CHAIN_DEPTH) return collaborationFailure(400, "chain_too_deep");
   const accepted = grant ? acceptedShareRecipientUidsInMemory(shareState, shareId) : [];
   const shareParticipants = grant ? [...new Set([grant.ownerUid, ...accepted])] : [];
+  const syntheticParticipants = syntheticSource?.acceptedParticipantUids?.length
+    ? syntheticSource.acceptedParticipantUids
+    : syntheticSource?.participantUids.filter((uid) => syntheticSource?.responseByUid?.[uid] === "accepted") || [];
   let participantUids = isGroup
-    ? (trustedGroupMembers.length ? trustedGroupMembers : shareParticipants).filter((uid) => !grant || shareParticipants.includes(uid))
+    ? (syntheticSource ? syntheticParticipants : (trustedGroupMembers.length ? trustedGroupMembers : shareParticipants))
+      .filter((uid) => trustedGroupMembers.includes(uid) && (!grant || shareParticipants.includes(uid)))
     : shareParticipants;
   participantUids = [...new Set(participantUids)];
   if (isGroup) participantUids = participantUids.filter((uid) => uid === user.uid || !isSharePairBlocked(socialState, user.uid, uid));
@@ -6350,7 +6610,7 @@ export function applyShareProposeInMemory(
   if (!proposedFinal) return collaborationFailure(400, "invalid_proposal_time");
   const id = nextMemoryId("prop", proposalState.nextId++);
   const expiresAt = new Date(Date.parse(now) + 14 * 24 * 60 * 60 * 1000).toISOString();
-  const proposalOwnerUid = kind === "create" ? (isGroup ? user.uid : toUid) : grant!.ownerUid;
+  const proposalOwnerUid = (kind === "create" || syntheticSource) ? (isGroup ? user.uid : toUid) : grant!.ownerUid;
   const responseByUid: Record<string, ShareProposalDecision> | undefined = isGroup
     ? Object.fromEntries(participantUids.map((uid) => [uid, uid === user.uid ? "accepted" : "pending"]))
     : undefined;
@@ -6368,7 +6628,8 @@ export function applyShareProposeInMemory(
     ...(newEvent ? { newEvent } : {}),
     ...(editPatch ? { patch: editPatch } : {}),
     ...(proposalBase && Object.keys(proposalBase).length ? { base: proposalBase } : {}),
-    ...(proposalPreviewEvent(record?.event) ? { previewEvent: proposalPreviewEvent(record?.event) } : {}),
+    ...(proposalPreviewEvent(record?.event || existingEvent) ? { previewEvent: proposalPreviewEvent(record?.event || existingEvent) } : {}),
+    ...(targetSharedPlanId ? { targetSharedPlanId } : {}),
     ...(eventTitle ? { eventTitle } : {}),
     ...(cleanNote(body?.note) ? { note: cleanNote(body.note) } : {}),
     status: "pending",
@@ -6651,6 +6912,7 @@ function shareProposalData(record: ShareProposalRecord): Record<string, unknown>
     ...(record.patch ? { patch: record.patch } : {}),
     ...(record.base ? { base: record.base } : {}),
     ...(record.previewEvent ? { previewEvent: record.previewEvent } : {}),
+    ...(record.targetSharedPlanId ? { targetSharedPlanId: record.targetSharedPlanId } : {}),
     ...(record.newEvent ? { newEvent: record.newEvent } : {}),
     ...(record.eventTitle ? { eventTitle: record.eventTitle } : {}),
     ...(record.note ? { note: record.note } : {}),
@@ -6700,6 +6962,7 @@ function shareProposalFromRaw(id: string, raw: any): ShareProposalRecord {
     ...(sanitizeStoredProposalPatch(raw?.patch) ? { patch: sanitizeStoredProposalPatch(raw.patch) } : {}),
     ...(sanitizeStoredProposalPatch(raw?.base) ? { base: sanitizeStoredProposalPatch(raw.base) } : {}),
     ...(proposalPreviewEvent(raw?.previewEvent) ? { previewEvent: proposalPreviewEvent(raw.previewEvent) } : {}),
+    ...(cleanPortalText(raw?.targetSharedPlanId, 180) ? { targetSharedPlanId: cleanPortalText(raw.targetSharedPlanId, 180) } : {}),
     ...(raw?.newEvent && typeof raw.newEvent === "object" && cleanPortalText(raw.newEvent.title, 120) ? {
       newEvent: {
         ...(sanitizeStoredProposalPatch(raw.newEvent) || {}),
@@ -6765,7 +7028,9 @@ async function proposeRescheduleFirestore(
   const grant = rawShareId ? await loadShareGrantFirestore(fs, rawShareId) : null;
   const group = groupId ? await loadShareGroupFirestore(fs, groupId) : null;
   const isGroupRequest = !!group && !group.disbanded;
-  if ((!grant || grant.status !== "active") && !(kind === "create" && isGroupRequest)) return collaborationFailure(404, "share_not_found");
+  const isSyntheticGroupScope = isGroupRequest && rawShareId === `group:${groupId}`;
+  const allowsSyntheticGroupPlanEdit = kind !== "create" && isSyntheticGroupScope;
+  if ((!grant || grant.status !== "active") && !(isGroupRequest && (kind === "create" || allowsSyntheticGroupPlanEdit))) return collaborationFailure(404, "share_not_found");
   const accepted = grant ? await acceptedShareRecipientUidsFirestore(fs, rawShareId, grant.audience.uids) : [];
   if (grant) {
     const isParticipant = grant.ownerUid === user.uid || (grant.audience.uids.includes(user.uid) && accepted.includes(user.uid));
@@ -6785,6 +7050,9 @@ async function proposeRescheduleFirestore(
   let proposalBase: Partial<SchedEvent> | undefined;
   let proposalEventTitle = "";
   let existingRecord: ShareEventRecord | null = null;
+  let existingEvent: Record<string, unknown> | undefined;
+  let targetSharedPlanId = "";
+  let syntheticSource: ShareProposalRecord | null = null;
   if (kind === "create") {
     // No existing event to reference — the proposal itself carries the full new
     // event. eventId is just an opaque placeholder; the owner's client mints its
@@ -6809,15 +7077,39 @@ async function proposeRescheduleFirestore(
       reminder: time.reminder === true,
     };
   } else {
-    if (!grant) return collaborationFailure(404, "share_not_found");
     eventId = cleanPortalText(body?.eventId, 160);
-    const records = await readShareEventsFirestore(fs, shareId);
-    const record = records.find((r) => r.event.id === eventId);
-    existingRecord = record || null;
-    const existing = record ? proposalEventCurrentFromProjection(record) : null;
+    if (grant) {
+      const records = await readShareEventsFirestore(fs, shareId);
+      const record = records.find((r) => r.event.id === eventId);
+      existingRecord = record || null;
+    } else {
+      const syncSnap = await ownerSyncStateRef(fs, user.uid).get();
+      const syncRaw = syncSnap.exists ? syncSnap.data() : null;
+      let ownedEvents: SchedEvent[] = [];
+      try {
+        const parsed = syncRaw?.payload ? parseOwnerSyncPayload(syncRaw.payload) : null;
+        ownedEvents = Array.isArray(parsed?.state.events) ? parsed!.state.events as SchedEvent[] : [];
+      } catch {
+        return collaborationFailure(409, "event_not_in_share");
+      }
+      const owned = ownedEvents.find((event) => event.id === eventId && !event.cancelled);
+      const sourceProposalId = cleanPortalText(owned?.sourceProposalId, 160);
+      targetSharedPlanId = cleanPortalText(owned?.sharedPlanId, 180);
+      const sourceSnap = sourceProposalId ? await fs.collection("share_proposals").doc(sourceProposalId).get() : null;
+      const source = sourceSnap?.exists ? shareProposalFromRaw(sourceSnap.id, sourceSnap.data()) : null;
+      const acceptedParticipants = source?.acceptedParticipantUids?.length
+        ? source.acceptedParticipantUids
+        : source?.participantUids.filter((uid) => source.responseByUid?.[uid] === "accepted") || [];
+      if (!owned || !targetSharedPlanId || !source || source.kind !== "create" || source.groupId !== groupId || source.status !== "accepted" || !acceptedParticipants.includes(user.uid)) {
+        return collaborationFailure(409, "event_not_in_share");
+      }
+      existingEvent = owned as unknown as Record<string, unknown>;
+      syntheticSource = source;
+    }
+    const existing = existingRecord ? proposalEventCurrentFromProjection(existingRecord) : proposalTime(existingEvent);
     if (!existing) return collaborationFailure(409, "event_not_in_share");
     current = existing;
-    proposalEventTitle = safeUserFacingText(record?.event?.title, "", 120);
+    proposalEventTitle = safeUserFacingText(existingRecord?.event?.title || existingEvent?.title, "", 120);
   }
 
   let proposed: ProposalTime | null = current;
@@ -6830,7 +7122,7 @@ async function proposeRescheduleFirestore(
     if (sameProposalTime(current, proposed)) {
       return collaborationFailure(400, "proposal_unchanged");
     }
-    proposalBase = proposalRawTimeBase(existingRecord?.event);
+    proposalBase = proposalRawTimeBase(existingRecord?.event || existingEvent);
     counterOfPid = cleanPortalText(body?.counterOfPid, 160);
     if (counterOfPid) {
       const snap = await fs.collection("share_proposals").doc(counterOfPid).get();
@@ -6840,19 +7132,21 @@ async function proposeRescheduleFirestore(
     chainDepth = (parent?.chainDepth || 0) + (parent ? 1 : 0);
     if (chainDepth > PROPOSAL_MAX_CHAIN_DEPTH) return collaborationFailure(400, "chain_too_deep");
   } else if (kind === "edit") {
-    if (!grant) return collaborationFailure(404, "share_not_found");
-    if (user.uid !== grant.ownerUid && grant.permissions.edit !== true) return collaborationFailure(403, "share_forbidden");
-    const sanitized = sanitizeSharedEventPatch(body?.patch, grant.filter);
+    if (grant && user.uid !== grant.ownerUid && grant.permissions.edit !== true) return collaborationFailure(403, "share_forbidden");
+    const sanitized = sanitizeSharedEventPatch(body?.patch, grant?.filter || GROUP_CREATE_PROPOSAL_FILTER);
     if (!sanitized.ok) return collaborationFailure(sanitized.status, sanitized.error);
-    editPatch = meaningfulSharedEventPatch(existingRecord?.event || {}, sanitized.patch);
+    editPatch = meaningfulSharedEventPatch(existingRecord?.event || existingEvent || {}, sanitized.patch);
     if (!Object.keys(editPatch).length) return collaborationFailure(400, "proposal_unchanged");
-    proposalBase = baseForSharedEventPatch(existingRecord?.event || {}, editPatch);
+    proposalBase = baseForSharedEventPatch(existingRecord?.event || existingEvent || {}, editPatch);
     proposed = proposalTimeFromEditPatch(current, editPatch);
     if (!proposed) return collaborationFailure(400, "invalid_proposal_time");
   }
   const shareParticipants = grant ? [...new Set([grant.ownerUid, ...accepted])] : [];
+  const syntheticParticipants = syntheticSource?.acceptedParticipantUids?.length
+    ? syntheticSource.acceptedParticipantUids
+    : syntheticSource?.participantUids.filter((uid) => syntheticSource?.responseByUid?.[uid] === "accepted") || [];
   let allowedParticipants = group
-    ? group.memberUids.filter((uid) => kind === "create" || shareParticipants.includes(uid))
+    ? group.memberUids.filter((uid) => syntheticSource ? syntheticParticipants.includes(uid) : kind === "create" || shareParticipants.includes(uid))
     : shareParticipants;
   const unblockedParticipants: string[] = [];
   for (const uid of allowedParticipants) {
@@ -6873,7 +7167,7 @@ async function proposeRescheduleFirestore(
   // DM creates belong to their recipient. Group proposals keep the source owner
   // for preview/reprojection; their frozen acceptor set controls every calendar
   // copy written during master finalization.
-  const proposalOwnerUid = kind === "create" ? (group ? user.uid : toUid) : grant!.ownerUid;
+  const proposalOwnerUid = (kind === "create" || syntheticSource) ? (group ? user.uid : toUid) : grant!.ownerUid;
   const responseByUid: Record<string, ShareProposalDecision> | undefined = group
     ? Object.fromEntries(allowedParticipants.map((uid) => [uid, uid === user.uid ? "accepted" : "pending"]))
     : undefined;
@@ -6891,7 +7185,8 @@ async function proposeRescheduleFirestore(
     ...(newEvent ? { newEvent } : {}),
     ...(editPatch ? { patch: editPatch } : {}),
     ...(proposalBase && Object.keys(proposalBase).length ? { base: proposalBase } : {}),
-    ...(proposalPreviewEvent(existingRecord?.event || newEvent) ? { previewEvent: proposalPreviewEvent(existingRecord?.event || newEvent) } : {}),
+    ...(proposalPreviewEvent(existingRecord?.event || existingEvent || newEvent) ? { previewEvent: proposalPreviewEvent(existingRecord?.event || existingEvent || newEvent) } : {}),
+    ...(targetSharedPlanId ? { targetSharedPlanId } : {}),
     ...(proposalEventTitle ? { eventTitle: proposalEventTitle } : {}),
     ...(cleanNote(body?.note) ? { note: cleanNote(body.note) } : {}),
     status: "pending",
@@ -6988,7 +7283,8 @@ type ProposalParticipantApplyResult =
   | { ok: false; error: "event_changed" };
 
 function proposalTargetEventIndex(proposal: ShareProposalRecord, events: SchedEvent[]): number {
-  const sharedPlanId = cleanPortalText((proposal.previewEvent as Record<string, unknown> | undefined)?.sharedPlanId, 180);
+  const sharedPlanId = cleanPortalText(proposal.targetSharedPlanId, 180)
+    || cleanPortalText((proposal.previewEvent as Record<string, unknown> | undefined)?.sharedPlanId, 180);
   if (sharedPlanId) {
     const byPlan = events.findIndex((event) => event.sharedPlanId === sharedPlanId && !event.cancelled);
     if (byPlan >= 0) return byPlan;
@@ -7600,6 +7896,97 @@ function normalizedPlannerConversationText(value: string): string {
     .replace(/[’']/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+type AcceptedGroupPlanPromptEvent = PlannerChatOwnEventPrompt & {
+  sharedPlanId: string;
+  sourceProposalId: string;
+};
+
+function acceptedGroupPlanPromptEvent(raw: unknown): AcceptedGroupPlanPromptEvent | null {
+  const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const event = plannerChatOwnEventForPrompt(source);
+  const sharedPlanId = cleanPortalText(source.sharedPlanId, 180);
+  const sourceProposalId = cleanPortalText(source.sourceProposalId, 160);
+  return event && sharedPlanId && sourceProposalId ? { ...event, sharedPlanId, sourceProposalId } : null;
+}
+
+export function acceptedGroupPlanEventsForSubmittedIds(
+  syncedEvents: unknown[],
+  submittedEventIds: Iterable<string>,
+): AcceptedGroupPlanPromptEvent[] {
+  const submitted = new Set([...submittedEventIds].map((id) => cleanPortalText(id, 160)).filter(Boolean));
+  if (!submitted.size) return [];
+  return (Array.isArray(syncedEvents) ? syncedEvents : [])
+    .filter((raw) => {
+      const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+      return submitted.has(cleanPortalText(source.id, 160));
+    })
+    .map(acceptedGroupPlanPromptEvent)
+    .filter((event: AcceptedGroupPlanPromptEvent | null): event is AcceptedGroupPlanPromptEvent => !!event);
+}
+
+function plannerRequestedDurationMinutes(message: string): number | null {
+  const text = normalizedPlannerConversationText(message);
+  if (!/\b(?:make|change|update|set|turn|extend|shorten)\b/.test(text)) return null;
+  const hours = text.match(/\b(\d{1,2})\s*(?:h|hr|hrs|hour|hours)\s*(?:(?:and\s*)?(\d{1,2})\s*(?:m|min|mins|minute|minutes)?)?\b/);
+  if (hours) {
+    const value = Number(hours[1]) * 60 + Number(hours[2] || 0);
+    return value >= 5 && value <= 12 * 60 ? value : null;
+  }
+  const minutes = text.match(/\b(\d{1,3})\s*(?:m|min|mins|minute|minutes)\b/);
+  if (!minutes) return null;
+  const value = Number(minutes[1]);
+  return value >= 5 && value <= 12 * 60 ? value : null;
+}
+
+function plannerClockMinutes(value: string): number | null {
+  const match = /^(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return null;
+  const minutes = Number(match[1]) * 60 + Number(match[2]);
+  return minutes >= 0 && minutes < 24 * 60 ? minutes : null;
+}
+
+function plannerClockFromMinutes(value: number): string | null {
+  if (!Number.isFinite(value) || value < 0 || value >= 24 * 60) return null;
+  return `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
+}
+
+/**
+ * A duration-only correction is a particularly common group follow-up. The
+ * action is deterministic once its target is unambiguous, so do not leave it
+ * to a model response that could sound successful while emitting no mutation.
+ */
+export function inferAcceptedGroupPlanDurationEdits(
+  message: string,
+  history: PlannerChatHistoryTurn[],
+  events: AcceptedGroupPlanPromptEvent[],
+): Array<{ eventId: string; end: string }> {
+  const duration = plannerRequestedDurationMinutes(message);
+  if (!duration || !events.length) return [];
+  const schedulable = events.filter((event): event is AcceptedGroupPlanPromptEvent & { title: string; start: string; end: string } =>
+    !!event.title && !!event.start && !!event.end,
+  );
+  if (!schedulable.length) return [];
+  const text = normalizedPlannerConversationText(message);
+  const refersToSeveral = /\b(?:them|those|these|all of (?:them|those|these)|sessions|events)\b/.test(text);
+  const historyText = normalizedPlannerConversationText((history || []).slice(-6).map((turn) => turn.text).join(" "));
+  const titleWords = (title: string) => normalizedPlannerConversationText(title)
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length >= 3 && !["event", "events", "session", "sessions", "group"].includes(word));
+  const matchedTitles = new Set(schedulable
+    .filter((event) => titleWords(event.title).some((word) => text.includes(word) || historyText.includes(word)))
+    .map((event) => normalizedPlannerConversationText(event.title)));
+  const uniqueTitles = new Set(schedulable.map((event) => normalizedPlannerConversationText(event.title)));
+  const targets = matchedTitles.size
+    ? schedulable.filter((event) => matchedTitles.has(normalizedPlannerConversationText(event.title)))
+    : refersToSeveral && uniqueTitles.size === 1 ? schedulable : [];
+  return targets.flatMap((event) => {
+    if (event.allDay || event.reminder) return [];
+    const start = plannerClockMinutes(event.start);
+    const end = start == null ? null : plannerClockFromMinutes(start + duration);
+    return end && end !== event.end ? [{ eventId: event.eventId, end }] : [];
+  });
 }
 
 export function buildPlannerChatConversationContents(history: PlannerChatHistoryTurn[], currentMessage: string): Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> {
@@ -9626,6 +10013,7 @@ function sharedEventForClient(record: ShareEventRecord, grant: ShareGrantSummary
     shareOwnerUid: grant.ownerUid,
     shareOwnerName: safeSocialDisplay(profile, "Shared calendar"),
     ...(profile.handle ? { shareOwnerHandle: profile.handle } : {}),
+    ...(grant.groupName ? { shareGroupName: grant.groupName } : {}),
     shareRev: record.rev,
     sharePermissions: grant.permissions,
     shareCapabilities: { tasks: grant.filter.includeTasks === true },
@@ -9655,7 +10043,7 @@ export function listSharedEventsForRecipientInMemory(
   socialState: SocialMemoryState,
   uid: string,
 ): Record<string, unknown>[] {
-  const { received } = listSharesMineInMemory(shareState, socialState, uid);
+  const { received } = listSharesMineInMemory(shareState, socialState, uid, groupMemory);
   const events: Record<string, unknown>[] = [];
   for (const grant of received) {
     if (grant.status !== "active" || grant.offerStatus !== "accepted") continue;
@@ -9686,6 +10074,22 @@ async function listSharedEventsForUser(user: AppUser, opts: { repair?: boolean }
     }
   }
   return { events, repaired };
+}
+
+async function getShareOfferPreview(user: AppUser, rawShareId: unknown): Promise<ShareOperationResult> {
+  const shareId = cleanPortalText(rawShareId, 120);
+  const fs = shareStore();
+  if (!fs) return getShareOfferPreviewInMemory(shareMemory, socialMemory, user, shareId);
+  const grant = shareId ? await loadShareGrantFirestore(fs, shareId) : null;
+  // Use not-found for every inaccessible state. A share invitation must not
+  // become an oracle for calendar/share existence outside its audience.
+  if (!grant || grant.status !== "active" || !grant.audience.uids.includes(user.uid)) return shareFailure(404, "share_not_found");
+  if (await isSocialPairBlockedAsync(grant.ownerUid, user.uid)) return shareFailure(404, "share_not_found");
+  const offerSnap = await fs.collection("share_offers").doc(shareOfferId(shareId, user.uid)).get();
+  const offer = offerSnap.exists ? shareOfferFromRaw(offerSnap.id, offerSnap.data()) : null;
+  if (offer?.status === "declined") return shareFailure(410, "share_revoked");
+  const records = await readShareEventsFirestore(fs, shareId);
+  return { status: 200, body: { ok: true, preview: shareOfferPreviewForGrant(grant, records) } };
 }
 
 function ownerSyncStateRef(fs: Firestore, ownerUid: string): DocumentReference {
@@ -9803,8 +10207,11 @@ async function revokeShareGrantFirestore(fs: Firestore, grant: ShareGrantRecord,
   return next;
 }
 
-async function shareGrantSummaryFirestore(grant: ShareGrantRecord, profiles?: Map<string, SocialProfile>): Promise<ShareGrantSummaryWithFilter> {
+async function shareGrantSummaryFirestore(grant: ShareGrantRecord, profiles?: Map<string, SocialProfile>, groupNames?: Map<string, string>): Promise<ShareGrantSummaryWithFilter> {
   const profileMap = profiles || await getSocialProfilesByUid([grant.ownerUid, ...grant.audience.uids]);
+  const groupName = grant.audience.type === "group" && grant.audience.groupId
+    ? groupNames?.get(grant.audience.groupId)
+    : undefined;
   return {
     shareId: grant.shareId,
     ownerUid: grant.ownerUid,
@@ -9820,6 +10227,7 @@ async function shareGrantSummaryFirestore(grant: ShareGrantRecord, profiles?: Ma
     ...(grant.revokedAt ? { revokedAt: grant.revokedAt } : {}),
     ownerProfile: profileMap.get(grant.ownerUid) || fallbackSocialProfile(grant.ownerUid),
     recipientProfiles: grant.audience.uids.map((uid) => profileMap.get(uid) || fallbackSocialProfile(uid)),
+    ...(groupName ? { groupName } : {}),
   };
 }
 
@@ -9913,6 +10321,7 @@ async function leaveShare(user: AppUser, body: any): Promise<ShareOperationResul
   if (!grant.audience.uids.includes(user.uid)) return shareFailure(403, "share_forbidden");
   const now = isoNow();
   await setShareOfferFirestore(fs, grant, user.uid, "declined", now);
+  await bumpShareUpdateCountersFirestore(fs, [grant.ownerUid], now);
   const remaining = grant.audience.uids.filter((uid) => uid !== user.uid);
   if (!remaining.length) {
     const revoked = await revokeShareGrantFirestore(fs, grant, now);
@@ -10011,9 +10420,7 @@ async function respondToShare(user: AppUser, body: any): Promise<ShareOperationR
   await setShareOfferFirestore(fs, grant, user.uid, "accepted", now);
   const repaired = await repairShareRecipientAccessFirestore(fs, grant, user.uid, now);
   const records = await readShareEventsFirestore(fs, shareId);
-  if (records.length) {
-    await bumpShareUpdateCountersFirestore(fs, [user.uid], now);
-  }
+  await bumpShareUpdateCountersFirestore(fs, [grant.ownerUid], now);
   const updatedGrant = await loadShareGrantFirestore(fs, shareId);
   return { status: 200, body: { ok: true, grant: updatedGrant || grant, materializedEvents: records.length, repaired } };
 }
@@ -10164,7 +10571,7 @@ async function mutateShare(user: AppUser, body: any): Promise<ShareOperationResu
 
 async function listSharesMine(user: AppUser): Promise<{ owned: ShareGrantSummaryWithFilter[]; received: ShareGrantSummaryWithFilter[] }> {
   const fs = shareStore();
-  if (!fs) return listSharesMineInMemory(shareMemory, socialMemory, user.uid);
+  if (!fs) return listSharesMineInMemory(shareMemory, socialMemory, user.uid, groupMemory);
   const col = fs.collection("share_grants");
   const [ownedSnap, receivedSnap] = await Promise.all([
     col.where("ownerUid", "==", user.uid).limit(500).get(),
@@ -10174,7 +10581,19 @@ async function listSharesMine(user: AppUser): Promise<{ owned: ShareGrantSummary
   for (const doc of [...ownedSnap.docs, ...receivedSnap.docs]) byId.set(doc.id, shareGrantFromRaw(doc.id, doc.data()));
   const all = [...byId.values()];
   const profiles = await getSocialProfilesByUid([...new Set(all.flatMap((grant) => [grant.ownerUid, ...grant.audience.uids]))]);
-  const summaries = await Promise.all(all.map((grant) => shareGrantSummaryFirestore(grant, profiles)));
+  const groupIds = [...new Set(all
+    .filter((grant) => grant.audience.type === "group" && grant.audience.groupId)
+    .map((grant) => grant.audience.groupId as string))];
+  const groupNames = new Map<string, string>();
+  if (groupIds.length) {
+    const groupSnaps = await fs.getAll(...groupIds.map((groupId) => fs.collection("share_groups").doc(groupId)));
+    for (const snap of groupSnaps) {
+      if (!snap.exists) continue;
+      const group = shareGroupFromRaw(snap.id, snap.data());
+      if (!group.disbanded) groupNames.set(group.groupId, group.name);
+    }
+  }
+  const summaries = await Promise.all(all.map((grant) => shareGrantSummaryFirestore(grant, profiles, groupNames)));
   const owned = summaries.filter((grant) => grant.ownerUid === user.uid);
   const receivedCandidates = summaries.filter((grant) => grant.status === "active" && grant.audience.uids.includes(user.uid));
   const pairSnaps = receivedCandidates.length
@@ -12333,9 +12752,15 @@ app.get("/api/social/me", socialLimit, requireAppUser, async (req, res) => {
     const user = currentAppUser(res);
     let profile = await getSocialProfileByUid(user.uid);
     if (!profile) {
-      const boot = await upsertSocialProfile(user, { displayName: cleanSocialDisplayName(user.email?.split("@")[0]) || "Fasti User" });
+      const boot = await upsertSocialProfile(user, { displayName: preferredSocialDisplayName(user) });
       if (boot.status !== 200) return res.status(boot.status).json(boot.body);
       profile = boot.body.profile;
+    } else {
+      const preferredName = preferredSocialDisplayName(user);
+      if (shouldRepairAutomaticSocialName(profile, user, preferredName)) {
+        const repaired = await upsertSocialProfile(user, { displayName: preferredName });
+        if (repaired.status === 200) profile = repaired.body.profile;
+      }
     }
     return res.json({ ok: true, profile });
   } catch (e: any) {
@@ -12539,6 +12964,16 @@ app.get("/api/share/mine", requireAppUser, shareLimit, async (_req, res) => {
   } catch (e: any) {
     console.error("[share] mine error:", e?.message || e);
     return res.status(500).json({ ok: false, error: "share_mine_failed" });
+  }
+});
+
+app.get("/api/share/:shareId/preview", requireAppUser, shareLimit, async (req, res) => {
+  try {
+    const result = await getShareOfferPreview(currentAppUser(res), req.params.shareId);
+    return res.status(result.status).json(result.body);
+  } catch (e: any) {
+    console.error("[share] preview error:", e?.message || e);
+    return res.status(500).json({ ok: false, error: "share_offer_preview_failed" });
   }
 });
 
@@ -12789,6 +13224,38 @@ app.post("/api/chat/planner", chatLimit, requireAppUser, async (req, res) => {
     const myEventsForPrompt: PlannerChatOwnEventPrompt[] = myEventsRaw
       .map((raw: unknown) => plannerChatOwnEventForPrompt(raw))
       .filter((event: PlannerChatOwnEventPrompt | null): event is PlannerChatOwnEventPrompt => !!event);
+    // A group-create proposal materializes one local copy per accepter. Those
+    // copies are deliberately not share_grant projections, so they need their
+    // own verified group-plan routing path for later edits/reschedules/deletes.
+    // The API verifies the identity again before persisting anything.
+    // Older shipped clients deliberately omit internal sharing metadata from the
+    // planner request. Resolve the submitted event IDs against this user's cloud
+    // calendar instead, so group-plan edits work immediately after a server deploy
+    // and never depend on a native app update. Proposal persistence re-verifies the
+    // source proposal and membership before it writes anything.
+    const submittedEventIds = new Set(myEventsForPrompt.map((event) => event.eventId));
+    let groupPlanEventSources: unknown[] = myEventsRaw;
+    if (isGroup && fsForCandidates && submittedEventIds.size) {
+      try {
+        const ownSyncSnap = await ownerSyncStateRef(fsForCandidates, user.uid).get();
+        const ownSyncRaw = ownSyncSnap.exists ? ownSyncSnap.data() : null;
+        const ownSync = ownSyncRaw?.payload ? parseOwnerSyncPayload(ownSyncRaw.payload) : null;
+        const syncedEvents = Array.isArray(ownSync?.state.events) ? ownSync.state.events : [];
+        groupPlanEventSources = syncedEvents.filter((event: unknown) => {
+          const source = event && typeof event === "object" && !Array.isArray(event) ? event as Record<string, unknown> : {};
+          return submittedEventIds.has(cleanPortalText(source.id, 160));
+        });
+      } catch (error: any) {
+        // The later proposal endpoint remains authoritative. Falling back keeps the
+        // chat usable while a newly accepted event is still reaching cloud sync.
+        console.warn("[chat] could not resolve group-plan events from owner sync:", error?.message || error);
+      }
+    }
+    const acceptedGroupPlanEvents: AcceptedGroupPlanPromptEvent[] = isGroup
+      ? acceptedGroupPlanEventsForSubmittedIds(groupPlanEventSources, submittedEventIds)
+      : [];
+    const acceptedGroupPlanIds = new Set(acceptedGroupPlanEvents.map((event) => event.eventId));
+    const groupPlanScope = isGroup && thread.groupId ? `group:${thread.groupId}` : "";
 
     if (!candidates.length && !myEventsForPrompt.length) {
       const routed = await routePlannerResult(user, {
@@ -12845,6 +13312,8 @@ MY SHARE CONNECTIONS (grantsForPrompt — shareId to use for a "create" proposal
 ${JSON.stringify(grantsForPrompt)}
 YOUR OWN CALENDAR (myEvents — full create/edit/delete access, copy eventId exactly for edit/delete):
 ${JSON.stringify(myEventsForPrompt)}
+${isGroup ? `ACCEPTED GROUP PLAN EVENTS (these are already accepted group events. For any change to one, emit a proposal using shareId ${JSON.stringify(groupPlanScope)} and its eventId; never use selfActions, even if the asker owns a local copy):
+${JSON.stringify(acceptedGroupPlanEvents.map(({ sharedPlanId: _sharedPlanId, sourceProposalId: _sourceProposalId, ...event }) => event))}` : ""}
 SHARED EVENTS (sharedEvents — propose-only, copy shareId + eventId exactly):
 ${JSON.stringify(candidates)}
 FREE SLOTS (already computed for you — everyone in this conversation is free during every one of these windows, over the next 14 days, work-hours 08:00–22:00; this is the ONLY correct source for "when are we free" — never guess or compute it yourself from the raw event lists):
@@ -12918,7 +13387,10 @@ OUTPUT: a single JSON object { "reply": string, "selfActions": [ { "kind": "crea
       .map((p: any) => ({ ...p, kind: p?.kind === "delete" ? "delete" : p?.kind === "create" ? "create" : p?.kind === "edit" ? "edit" : "reschedule" }))
       .filter((p: any) => p.kind === "create"
         ? allowShareId.has(cleanPortalText(p?.shareId, 120))
-        : allowEvent.has(`${cleanPortalText(p?.shareId, 120)}::${cleanPortalText(p?.eventId, 160)}`));
+        : allowEvent.has(`${cleanPortalText(p?.shareId, 120)}::${cleanPortalText(p?.eventId, 160)}`)
+          || (isGroup
+            && cleanPortalText(p?.shareId, 120) === groupPlanScope
+            && acceptedGroupPlanIds.has(cleanPortalText(p?.eventId, 160))));
 
     // selfActions are validated the same way — edit/delete must reference an eventId
     // that's actually one of THIS user's own events (never an id borrowed from
@@ -12971,19 +13443,36 @@ OUTPUT: a single JSON object { "reply": string, "selfActions": [ { "kind": "crea
           continue;
         }
         const candidate = action.eventId ? requesterSharedById.get(action.eventId) : undefined;
-        if (!candidate) {
+        const groupPlanEvent = action.eventId ? acceptedGroupPlanEvents.find((event) => event.eventId === action.eventId) : undefined;
+        if (!candidate && !groupPlanEvent) {
           requesterOnlyActions.push(action);
           continue;
         }
+        const shareId = candidate?.shareId || groupPlanScope;
+        const eventId = candidate?.eventId || groupPlanEvent!.eventId;
+        if (proposals.some((proposal: any) => cleanPortalText(proposal?.eventId, 160) === eventId && cleanPortalText(proposal?.shareId, 120) === shareId)) continue;
         if (action.kind === "delete") {
-          proposals.push({ kind: "delete", shareId: candidate.shareId, eventId: candidate.eventId });
+          proposals.push({ kind: "delete", shareId, eventId });
           continue;
         }
         const safeNext = proposalPreviewEvent(action.event) || {};
-        const patch = meaningfulSharedEventPatch(candidate as unknown as Record<string, unknown>, safeNext);
-        if (Object.keys(patch).length) proposals.push({ kind: "edit", shareId: candidate.shareId, eventId: candidate.eventId, patch });
+        const patch = meaningfulSharedEventPatch((candidate || myEventById.get(eventId) || {}) as Record<string, unknown>, safeNext);
+        if (Object.keys(patch).length) proposals.push({ kind: "edit", shareId, eventId, patch });
       }
       selfActions.splice(0, selfActions.length, ...requesterOnlyActions);
+
+      // Deterministic recovery for clear follow-ups such as "make them 1h15
+      // instead." It fills the one gap a chat model must never be allowed to
+      // paper over with prose: accepted group plan edits always become prompts.
+      const alreadyTargeted = new Set(proposals
+        .filter((proposal: any) => cleanPortalText(proposal?.shareId, 120) === groupPlanScope)
+        .map((proposal: any) => cleanPortalText(proposal?.eventId, 160)));
+      const durationEdits = inferAcceptedGroupPlanDurationEdits(message, conversationTurns, acceptedGroupPlanEvents)
+        .filter((edit) => !alreadyTargeted.has(edit.eventId));
+      for (const edit of durationEdits) proposals.push({ kind: "edit", shareId: groupPlanScope, eventId: edit.eventId, patch: { end: edit.end } });
+      if (durationEdits.length) {
+        planned.reply = `I prepared ${durationEdits.length === 1 ? "the 1 hour 15 minute change" : `${durationEdits.length} changes to 1 hour 15 minutes`} for the group to review.`;
+      }
     }
     proposals = withPlannerCreateProposalBackfill({
       userUid: user.uid,

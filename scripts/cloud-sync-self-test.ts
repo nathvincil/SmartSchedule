@@ -111,6 +111,44 @@ function payload(state: Record<string, unknown>, deleted?: Record<string, unknow
   return JSON.stringify({ state, deleted, version: 0 });
 }
 
+function accountPrefs(updatedAt: number, patch: Record<string, unknown> = {}) {
+  return {
+    version: 1,
+    updatedAt,
+    persona: "general",
+    userProfile: {},
+    languageAuto: false,
+    language: "en",
+    themeMode: "dark",
+    accent: "default",
+    mapsProvider: "auto",
+    soundEffectsEnabled: true,
+    notifPrefs: {
+      enabled: false,
+      eventReminders: true,
+      leadMinutes: 30,
+      dailyCheckin: true,
+      checkinHour: 20,
+      morningSummary: false,
+      summaryHour: 7,
+      predayReminders: true,
+      predayHour: 20,
+      chatNotifications: true,
+    },
+    calendarAutoSync: true,
+    widgetOrder: ["health", "today"],
+    todayCards: ["ring", "goals"],
+    tourSeen: true,
+    seenFlows: { welcome: true },
+    pendingImportDemo: false,
+    bottomTabs: ["home", "calendar", "assistant"],
+    peopleDockDefaultApplied: true,
+    collapsedSettingsSections: ["feedback"],
+    settingsSectionDefaultsApplied: true,
+    ...patch,
+  };
+}
+
 async function testDebtSyncsButEntitlementsDoNot() {
   resetStore({
     debts: [debt("debt-1")],
@@ -603,6 +641,101 @@ async function testFreshInstallMergeKeepsRemoteCustomGoals() {
   );
 }
 
+async function testAccountPreferencesFollowTheAccountButNativePermissionsStayLocal() {
+  resetStore({
+    themeMode: "dark",
+    accent: "default",
+    mapsProvider: "auto",
+    language: "en",
+    languageAuto: false,
+    accountPrefsUpdatedAt: 12,
+    calendarSync: { enabled: true, auto: false, lastSync: 777, nudgeCount: 2 },
+  });
+  const saved = sync.parsePayload(sync.currentSyncPayload());
+  const prefs = saved.state.accountPrefs as any;
+  assert.equal(prefs?.updatedAt, 12, "the payload carries a stable account-preferences revision");
+  assert.equal((saved.state as any).tier, undefined, "subscription tier is never copied from the local store");
+  assert.equal((saved.state as any).subscription, undefined, "subscription records stay RevenueCat-owned");
+  assert.equal((saved.state as any).calendarSync, undefined, "native calendar linkage is never copied into cloud data");
+
+  const remotePrefs = accountPrefs(250, {
+    persona: "professional",
+    userProfile: { name: "Avery", region: "CA" },
+    language: "fr",
+    themeMode: "light",
+    accent: "sunset",
+    mapsProvider: "google",
+    soundEffectsEnabled: false,
+    notifPrefs: { enabled: true, eventReminders: false, leadMinutes: 10, dailyCheckin: false, checkinHour: 18, morningSummary: true, summaryHour: 8, predayReminders: false, predayHour: 19, chatNotifications: false },
+    calendarAutoSync: true,
+    widgetOrder: ["today", "ask"],
+    todayCards: ["money", "pay"],
+    bottomTabs: ["home", "calendar", "people", "assistant"],
+  });
+  sync.applyPayloadUnsafe(payload({ accountPrefs: remotePrefs }), "remote-preferences", "remote-preferences-hash");
+
+  const restored = useStore.getState();
+  assert.equal(restored.persona, "professional", "persona follows a returning account");
+  assert.equal(restored.userProfile.name, "Avery", "profile details follow a returning account");
+  assert.equal(restored.language, "fr", "manual language follows the account");
+  assert.equal(restored.themeMode, "light", "appearance follows the account");
+  assert.equal(restored.mapsProvider, "google", "map preference follows the account");
+  assert.equal(restored.notifPrefs.eventReminders, false, "notification preference follows the account");
+  assert.equal(restored.calendarSync.auto, true, "calendar auto-sync intent follows the account");
+  assert.equal(restored.calendarSync.enabled, true, "native calendar permission/link state remains local");
+  assert.equal(restored.calendarSync.lastSync, 777, "a remote restore never fakes a local calendar sync");
+  assert.equal(restored.calendarSync.nudgeCount, 2, "device-local calendar nudge state remains untouched");
+}
+
+async function testNewestAccountPreferencesWinWithoutFreshDefaultsErasingThem() {
+  const remote = payload({ accountPrefs: accountPrefs(200, { themeMode: "light", userProfile: { name: "Remote profile" } }) });
+  const freshDevice = payload({ accountPrefs: accountPrefs(0, { themeMode: "dark", userProfile: {} }) });
+  const mergedRemote = sync.parsePayload(sync.mergePayloads(freshDevice, remote));
+  assert.equal((mergedRemote.state.accountPrefs as any)?.themeMode, "light", "fresh-device defaults cannot overwrite existing account settings");
+  assert.equal((mergedRemote.state.accountPrefs as any)?.userProfile?.name, "Remote profile", "existing account profile survives a fresh-device merge");
+
+  const newerLocal = payload({ accountPrefs: accountPrefs(300, { themeMode: "dark", userProfile: { name: "Newest profile" } }) });
+  const mergedLocal = sync.parsePayload(sync.mergePayloads(newerLocal, remote));
+  assert.equal((mergedLocal.state.accountPrefs as any)?.themeMode, "dark", "the newer intentional preference change wins");
+  assert.equal((mergedLocal.state.accountPrefs as any)?.userProfile?.name, "Newest profile", "newer profile edits win as one account preference revision");
+}
+
+async function testLocalSettingsChangesAdvanceTheAccountPreferenceRevision() {
+  resetStore({ accountPrefsUpdatedAt: 40 });
+  useStore.getState().setThemeMode("light");
+  const afterTheme = useStore.getState().accountPrefsUpdatedAt;
+  assert.ok(afterTheme > 40, "appearance changes advance the account preference revision");
+  useStore.getState().setNotifPrefs({ leadMinutes: 15 });
+  const afterNotifications = useStore.getState().accountPrefsUpdatedAt;
+  assert.ok(afterNotifications > afterTheme, "notification changes advance the account preference revision");
+  useStore.getState().setCalendarSync({ auto: !useStore.getState().calendarSync.auto });
+  assert.ok(useStore.getState().accountPrefsUpdatedAt > afterNotifications, "calendar auto-sync intent changes advance the account preference revision");
+}
+
+async function testLegacySettingsMigrateWithoutFreshDeviceDefaultsOverwritingThem() {
+  resetStore();
+  storage.set("smartschedule-v1", JSON.stringify({
+    state: {
+      onboarded: true,
+      onboardedAt: 123_456,
+      persona: "professional",
+      userProfile: { name: "Legacy Avery" },
+      themeMode: "light",
+      accent: "sunset",
+    },
+    version: 0,
+  }));
+  await useStore.persist.rehydrate();
+  const migrated = useStore.getState();
+  assert.equal(migrated.accountPrefsUpdatedAt, 123_456, "an already-onboarded legacy profile receives a stable preference revision");
+  const migratedPayload = sync.parsePayload(sync.currentSyncPayload());
+  assert.equal((migratedPayload.state.accountPrefs as any)?.userProfile?.name, "Legacy Avery", "legacy profile settings are published after the migration");
+
+  resetStore({ accountPrefsUpdatedAt: 0, onboarded: false });
+  const freshPayload = sync.parsePayload(sync.currentSyncPayload());
+  assert.equal(freshPayload.state.accountPrefs, undefined, "a fresh device does not publish default preferences over a legacy account");
+}
+
 await testDebtSyncsButEntitlementsDoNot();
 await testEventMoneyAndWorkspacePayloadCoverage();
 await testDuplicateSameIdRepairKeepsAllTasks();
@@ -614,6 +747,10 @@ await testDistinctUserTimedEventsDoNotMergeAway();
 await testInvestmentProfileMergeUnionsJobsAndKeepsNewerFields();
 await testUserGoalMergePreservesSavedProgress();
 await testFreshInstallMergeKeepsRemoteCustomGoals();
+await testAccountPreferencesFollowTheAccountButNativePermissionsStayLocal();
+await testNewestAccountPreferencesWinWithoutFreshDefaultsErasingThem();
+await testLocalSettingsChangesAdvanceTheAccountPreferenceRevision();
+await testLegacySettingsMigrateWithoutFreshDeviceDefaultsOverwritingThem();
 await testRemoteDeleteOfLinkedEventBecomesNativeTombstone();
 await testMergeDoesNotResurrectDeletedRecords();
 await testApplyPreservesLocalDeviceDirtyLinkage();

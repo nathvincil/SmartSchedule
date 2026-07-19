@@ -10,7 +10,7 @@
 <script src="/canonical-host.js"></script>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-<link rel="stylesheet" href="/styles.css?v=20260626-beta" />
+<link rel="stylesheet" href="/styles.css?v=20260715-beta-fields" />
 <script async src="https://www.googletagmanager.com/gtag/js?id=G-X9PBNZHX1J"></script>
 <script src="/google-tag.js?v=20260703" defer></script>
 </head>
@@ -54,19 +54,22 @@
         <h2>Tester details</h2>
         <p id="beta-count-hint">The first 50 Android beta signups get 30 days of Pro.</p>
         <p class="beta-note">One Google Play email can be used once. Re-submitting updates details only; it will not create another reward.</p>
+        <p class="beta-field-guide"><strong>Required</strong> fields add you to the tester list. <span>Optional</span> details help us understand your setup.</p>
       </div>
 
       <label>
-        <span>Name</span>
-        <input name="name" autocomplete="name" required maxlength="120" />
+        <span class="beta-field-label"><span>Name</span><span class="beta-field-status is-required">Required</span></span>
+        <input name="name" autocomplete="name" required maxlength="120" placeholder="Your name" />
       </label>
       <label>
-        <span>Contact email</span>
-        <input name="email" type="email" autocomplete="email" required maxlength="240" />
+        <span class="beta-field-label"><span>Contact email</span><span class="beta-field-status is-required">Required</span></span>
+        <input name="email" type="email" autocomplete="email" required maxlength="240" placeholder="you@example.com" aria-describedby="beta-contact-help" />
+        <span class="beta-field-help" id="beta-contact-help">Used for beta access updates and support.</span>
       </label>
       <label>
-        <span>Google Play email</span>
-        <input name="playEmail" type="email" autocomplete="email" required maxlength="240" />
+        <span class="beta-field-label"><span>Google Play email</span><span class="beta-field-status is-required">Required</span></span>
+        <input name="playEmail" type="email" autocomplete="email" required maxlength="240" placeholder="The email used in Google Play" aria-describedby="beta-play-email-help" />
+        <span class="beta-field-help" id="beta-play-email-help">This must match the Google account you use to install the beta.</span>
       </label>
       <label class="beta-hp" tabindex="-1" aria-hidden="true">
         <span>Company website</span>
@@ -75,23 +78,24 @@
 
       <div class="beta-grid">
         <label>
-          <span>Country / region</span>
+          <span class="beta-field-label"><span>Country / region</span><span class="beta-field-status">Optional</span></span>
           <input name="country" autocomplete="country-name" maxlength="80" />
         </label>
         <label>
-          <span>Android version</span>
+          <span class="beta-field-label"><span>Android version</span><span class="beta-field-status">Optional</span></span>
           <input name="androidVersion" inputmode="decimal" maxlength="80" placeholder="14, 15..." />
         </label>
       </div>
 
       <label>
-        <span>Device</span>
+        <span class="beta-field-label"><span>Device</span><span class="beta-field-status">Optional</span></span>
         <input name="device" maxlength="120" placeholder="Pixel, Samsung, OnePlus..." />
       </label>
 
       <label>
-        <span>Tester profile</span>
+        <span class="beta-field-label"><span>Tester profile</span><span class="beta-field-status">Optional</span></span>
         <select name="testerType">
+          <option value="" selected>Select a profile</option>
           <option value="student">Student</option>
           <option value="student-worker">Student with a job</option>
           <option value="worker">Working professional</option>
@@ -101,13 +105,13 @@
       </label>
 
       <label>
-        <span>Anything I should know?</span>
+        <span class="beta-field-label"><span>Anything I should know?</span><span class="beta-field-status">Optional</span></span>
         <textarea name="notes" rows="3" maxlength="1000" placeholder="Schedule source, school/work setup, device quirks..."></textarea>
       </label>
 
       <label class="beta-check">
         <input name="consent" type="checkbox" required />
-        <span>I agree to receive the Android beta link and understand the Pro month is tied to the email I use to sign in.</span>
+        <span><span class="beta-consent-title">Consent <span class="beta-field-status is-required">Required</span></span>I agree to receive the Android beta link and understand the Pro month is tied to the email I use to sign in.</span>
       </label>
 
       <button class="btn btn-primary" type="submit" id="android-beta-submit">Sign up for beta</button>
@@ -119,7 +123,7 @@
 <footer>
   <div class="wrap foot-bottom">
     <span>© <span id="yr"></span> Fasti</span>
-    <span><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="mailto:support@getfasti.com">support@getfasti.com</a></span>
+    <span><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="mailto:getfasti.support@gmail.com">getfasti.support@gmail.com</a></span>
   </div>
 </footer>
 

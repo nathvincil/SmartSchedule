@@ -1,3 +1,5 @@
+import type { SocialProfile } from "./types";
+
 export function isOpaqueUserFacingToken(value: unknown): boolean {
   const text = String(value || "").trim();
   if (!text) return true;
@@ -23,6 +25,66 @@ export function safePersonNameForDisplay(value: unknown, fallback = "someone"): 
   const text = String(value || "").trim();
   if (!text || isOpaqueUserFacingToken(text)) return fallback;
   return text;
+}
+
+type SocialIdentity = Pick<SocialProfile, "uid"> & Partial<Pick<SocialProfile, "displayName" | "handle">>;
+
+/**
+ * Nicknames are viewer-local aliases, not account names. Keep the value small and
+ * presentation-safe because it can be rendered in titles, notifications, and the
+ * native calendar. Unicode letters, emoji, and punctuation remain valid; controls
+ * and line breaks do not.
+ */
+export const MAX_CONTACT_NICKNAME_LENGTH = 48;
+
+export function normalizeContactNickname(value: unknown): string {
+  const text = (typeof value === "string" ? value : "")
+    .normalize("NFKC")
+    .replace(/[\u0000-\u001F\u007F\u0080-\u009F]/g, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return Array.from(text).slice(0, MAX_CONTACT_NICKNAME_LENGTH).join("").trim();
+}
+
+/** Human-facing social name. The uid is routing data and is never a display fallback. */
+export function socialProfileNameForDisplay(profile: SocialIdentity | null | undefined, fallback = "Fasti user"): string {
+  const uid = String(profile?.uid || "").trim();
+  const displayName = safePersonNameForDisplay(profile?.displayName, "").replace(/\s+/g, " ").trim();
+  if (displayName && displayName !== uid) return displayName;
+  const handle = socialProfileHandleForDisplay(profile);
+  return handle ? handle.slice(1) : fallback;
+}
+
+/** Resolves a private alias first, while preserving the canonical profile fallback. */
+export function socialProfileNameForViewer(
+  profile: SocialIdentity | null | undefined,
+  nicknames: Readonly<Record<string, string>> | null | undefined,
+  fallback = "Fasti user",
+): string {
+  const uid = String(profile?.uid || "").trim();
+  const nickname = uid ? normalizeContactNickname(nicknames?.[uid]) : "";
+  return nickname || socialProfileNameForDisplay(profile, fallback);
+}
+
+/** Shared calendar source label: group name wins, then the viewer's person alias. */
+export function sharedSourceNameForViewer(
+  source: { shareOwnerUid?: string; shareOwnerName?: string; shareOwnerHandle?: string; shareGroupName?: string },
+  nicknames: Readonly<Record<string, string>> | null | undefined,
+  fallback = "Shared calendar",
+): string {
+  const groupName = safePersonNameForDisplay(source.shareGroupName, "").replace(/\s+/gu, " ").trim();
+  if (groupName) return groupName;
+  return socialProfileNameForViewer({
+    uid: String(source.shareOwnerUid || ""),
+    displayName: source.shareOwnerName,
+    handle: source.shareOwnerHandle,
+  }, nicknames, fallback);
+}
+
+/** Returns an explicit, user-chosen @handle or an empty string. Never returns uid. */
+export function socialProfileHandleForDisplay(profile: SocialIdentity | null | undefined): string {
+  const handle = String(profile?.handle || "").trim().replace(/^@+/, "").toLowerCase();
+  return /^[a-z0-9_]{3,20}$/.test(handle) ? `@${handle}` : "";
 }
 
 export function sanitizePlannerChatDisplayText(value: unknown): string {

@@ -23,6 +23,16 @@ if (!existsSync(ipaPath)) {
   process.exit(1);
 }
 
+const appleSignInCheck = spawnSync(
+  process.execPath,
+  [path.join(root, "scripts", "verify-ios-apple-signin-artifact.mjs"), ipaPath],
+  { stdio: "inherit" },
+);
+if (appleSignInCheck.status !== 0) {
+  console.error("[upload:testflight] Refusing to upload an IPA that has not passed the signed Apple sign-in verification.");
+  process.exit(appleSignInCheck.status ?? 1);
+}
+
 if (!existsSync(p8Path)) {
   console.error(`[upload:testflight] API key file not found: ${p8Path}`);
   process.exit(1);

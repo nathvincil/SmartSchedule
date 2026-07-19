@@ -4,7 +4,7 @@ import { retryUnauthorizedOnce } from "./authRetry";
 import { friendlyApiError } from "./apiErrors";
 import { fetchSharedEventsFromApi } from "./shareSync";
 import { useStore } from "./store";
-import type { SchedEvent, ShareGrantSummary, SocialConnection, SocialProfile } from "./types";
+import type { SchedEvent, ShareGrantSummary, ShareOfferPreview, SocialConnection, SocialProfile } from "./types";
 import type { ShareFilter } from "./shareProjection";
 
 export type PeopleHubShares = { ok: true; owned: ShareGrantSummary[]; received: ShareGrantSummary[] };
@@ -99,6 +99,23 @@ export async function lookupSocialProfile(handleOrUid: string): Promise<SocialPr
 
 export async function fetchMySocialProfile(): Promise<SocialProfile> {
   const res = await peopleHubApi<ProfileResponse>("/api/social/me");
+  return res.profile;
+}
+
+/**
+ * Creates or repairs the People profile using the name chosen during Fasti
+ * onboarding. The server claims any default username atomically so two people
+ * named Alex never race into the same handle.
+ */
+export async function bootstrapSocialProfile(onboardingName?: string): Promise<SocialProfile> {
+  const cleanName = onboardingName?.trim();
+  const res = await peopleHubApi<ProfileResponse>("/api/social/profile", {
+    method: "POST",
+    body: JSON.stringify({
+      ...(cleanName ? { onboardingName: cleanName } : {}),
+      ensureDefaultHandle: true,
+    }),
+  });
   return res.profile;
 }
 
@@ -198,6 +215,13 @@ export async function respondShare(shareId: string, action: "accept" | "decline"
   await peopleHubApi("/api/share/respond", { method: "POST", body: JSON.stringify({ shareId, action }) });
   invalidatePeopleHubCache();
   if (action === "accept") await fetchSharedEventsFromApi().catch(() => {});
+}
+
+export async function fetchShareOfferPreview(shareId: string): Promise<ShareOfferPreview> {
+  const clean = shareId.trim();
+  if (!clean) throw new Error("share_not_found");
+  const res = await peopleHubApi<{ ok: true; preview: ShareOfferPreview }>(`/api/share/${encodeURIComponent(clean)}/preview`);
+  return res.preview;
 }
 
 export async function sendShareUpdate(shareId: string, events: SchedEvent[]): Promise<void> {

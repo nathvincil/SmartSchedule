@@ -8,13 +8,15 @@ import { expandEvents } from "./date";
 import { repairEventCollection, sanitizeStoredEvent, type EventRepairResult } from "./eventSanitize";
 import { isDuplicateLikeEvent } from "./eventIdentity";
 import { isReceivedSharedProjection } from "./sharedEventIdentity";
-import type { EventLink, SchedEvent } from "./types";
+import type { BottomDockTab, EventLink, NotifPrefs, Persona, SchedEvent, UserProfile } from "./types";
 import { syncLog } from "./syncDebug";
 import { runSyncTransaction } from "./syncCoordinator";
 import { clearImportPayloads } from "./importPayloadStore";
 import { sanitizeReminderImportEvents } from "./reminderGroups";
 import type { Course } from "./types";
 import type { ImportJob } from "./importJob";
+import { ALL_ACCENTS, type Accent } from "./tiers";
+import { normalizeContactNickname } from "./userFacingText";
 
 const STORAGE_KEY = "smartschedule-v1";
 const META_KEY = "smartschedule-sync-meta-v1";
@@ -23,16 +25,11 @@ const SYNC_DOC_PATH = ["apps", "smartschedule", "users"] as const;
 const CLOUD_PUSH_QUIET_MS = 1500;
 const DELETED_RECORD_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
-// What syncs to the cloud = real cross-device DATA. Device-/UI-specific PREFERENCES are
-// deliberately NOT here: they live in this device's localStorage only. Syncing them caused the
-// "my settings reset to default when I reopen the app" bug — on launch the cloud copy (possibly
-// stale, or written by another device / an older build) would overwrite what the user just set.
-// Excluded on purpose: calendarSync + notifPrefs (per-device: each device has its own calendar
-// links and notification permissions — these must never be clobbered by another device), and
-// language/themeMode/accent/mapsProvider/widgetOrder (UI presets that should feel stable and
-// instant from local storage, never reverted by a cloud round-trip), and sharedEvents/shareView
-// (recipient-side share materialization + local hide state; never part of the owner's canonical
-// events and never echoed into another user's reprojection).
+// What syncs to the cloud = cross-device data plus a versioned account-preferences envelope.
+// The envelope restores intentional settings after a sign-in without copying device authority:
+// calendar links, last-sync state, OS notification authorization, and recipient-side share
+// materialization stay local. This prevents a second phone from inheriting native ids or a
+// permission grant it has never received while still making the app feel like the same account.
 const SYNC_KEYS = [
   "onboarded",
   "areas",
@@ -56,7 +53,31 @@ const SYNC_KEYS = [
 ] as const;
 
 type SyncKey = (typeof SYNC_KEYS)[number];
-type SyncState = Partial<Record<SyncKey, unknown>>;
+interface AccountPreferences {
+  version: 1;
+  updatedAt: number;
+  persona: Persona;
+  userProfile: UserProfile;
+  languageAuto: boolean;
+  language?: string;
+  themeMode: "light" | "dark" | "system";
+  accent: Accent;
+  mapsProvider: "auto" | "apple" | "google";
+  soundEffectsEnabled: boolean;
+  notifPrefs: NotifPrefs;
+  calendarAutoSync: boolean;
+  widgetOrder: string[];
+  todayCards: string[];
+  tourSeen: boolean;
+  seenFlows: Record<string, boolean>;
+  pendingImportDemo: boolean;
+  bottomTabs: BottomDockTab[];
+  peopleDockDefaultApplied: boolean;
+  collapsedSettingsSections: string[];
+  settingsSectionDefaultsApplied: boolean;
+  contactNicknames: Record<string, string>;
+}
+type SyncState = Partial<Record<SyncKey, unknown>> & { accountPrefs?: AccountPreferences };
 const RECORD_SYNC_KEYS = [
   "events",
   "expenses",
@@ -168,9 +189,34 @@ function shouldFallbackToRedirect(err: unknown): boolean {
     code === "auth/operation-not-supported-in-this-environment";
 }
 
-export function authErrorMessage(err: unknown): string {
+export function authErrorMessage(err: unknown, provider?: "apple" | "google"): string {
   const code = typeof err === "object" && err && "code" in err ? String((err as { code?: unknown }).code || "") : "";
-  if (/redirecting/i.test(err instanceof Error ? err.message : "")) return "Redirecting to sign in...";
+  const message = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  const numericStatus = /^(?:error:\s*)?(\d+)\s*:/i.exec(message)?.[1] || (/^\d+$/.test(code) ? code : "");
+  if (/redirecting/i.test(message)) return "Redirecting to sign in...";
+  // The native Apple framework returns these errors before Firebase receives a
+  // credential. Never expose the framework's opaque error text to customers.
+  if (provider === "apple" && /(?:AuthenticationServices\.)?AuthorizationError.*\b1001\b|ASAuthorizationError.*\b1001\b/i.test(message)) {
+    return "Sign-in was closed before it finished.";
+  }
+  if (provider === "apple" && /(?:AuthenticationServices\.)?AuthorizationError.*\b1000\b|ASAuthorizationError.*\b1000\b/i.test(message)) {
+    return "Apple sign-in is unavailable on this device right now. Check that you are signed in to iCloud with two-factor authentication, then try again.";
+  }
+  if (provider !== "apple" && (numericStatus === "10" || /developer[_ ]error|api(?:exception)?\s*:?\s*10\b/i.test(message))) {
+    return "Google sign-in is not available in this version yet. Update Fasti from Google Play, then try again.";
+  }
+  if (numericStatus === "7") {
+    return "Network connection failed during sign-in. Check your connection and try again.";
+  }
+  if (numericStatus === "16" || numericStatus === "12501") {
+    return "Sign-in was closed before it finished.";
+  }
+  if (provider !== "apple" && (numericStatus === "17" || numericStatus === "18")) {
+    return "Google services are not available on this device. Enable or update Google Play services, then try again.";
+  }
+  if (provider !== "apple" && /attempt to invoke virtual method|nullpointerexception|null object reference/i.test(message)) {
+    return "Google services are not available on this device. Enable or update Google Play services, then try again.";
+  }
   if (code === "auth/unauthorized-domain") {
     return "This domain is not authorized for sign-in yet. Add both getfasti.com and www.getfasti.com in Firebase Authentication > Settings > Authorized domains.";
   }
@@ -180,6 +226,7 @@ export function authErrorMessage(err: unknown): string {
   if (code === "auth/network-request-failed") return "Network connection failed during sign-in. Check your connection and try again.";
   if (code === "auth/account-exists-with-different-credential") return "This email already uses a different sign-in method. Try the same Apple or Google account you used in the app.";
   if (code === "auth/invalid-credential") return "That sign-in credential was rejected. Try again with the same account you used in the app.";
+  if (numericStatus) return provider === "apple" ? "Apple sign-in didn't complete. Please try again." : provider === "google" ? "Google sign-in didn't complete. Please try again." : "Sign-in didn't complete. Please try again.";
   return err instanceof Error && err.message ? err.message : "Sign-in didn't complete. Please try again.";
 }
 
@@ -260,6 +307,10 @@ export async function signOutCloud() {
   } catch {
     /* sign-out must still succeed even if the billing reset hiccups */
   }
+  // The next account on this device must never inherit this account's revision
+  // baseline. Its own restore will establish a fresh baseline before realtime
+  // sync starts.
+  clearCloudSyncSessionMetadata();
   emitStatus({ active: false, syncing: false, paused: false, userEmail: undefined, message: "Signed out" });
 }
 
@@ -658,6 +709,61 @@ export async function pullCloudState(user: User): Promise<boolean> {
   });
 }
 
+/**
+ * Reconcile an account immediately after authentication. Unlike the explicit
+ * "Download" action above, this path preserves any work the user made before
+ * the account finished restoring (for example offline changes on a freshly
+ * installed device), then writes the merged result back against the revision
+ * that was read. This makes every sign-in surface safe to use as an account
+ * restore point rather than relying on whichever screen happens to start the
+ * realtime listener first.
+ */
+export async function restoreCloudStateAfterSignIn(
+  user: User,
+  isStillCurrent: () => boolean = () => true,
+  options: { writeBack?: boolean } = {},
+): Promise<boolean> {
+  return runSyncTransaction("cloud:sign-in-restore", async () => {
+    if (!db) throw new Error("Cloud sync is not configured");
+    if (!isStillCurrent()) return false;
+
+    const snap = await getDoc(syncRef(user));
+    if (!isStillCurrent()) return false;
+    const data = snap.data() as CloudDoc | undefined;
+
+    if (!snap.exists() || !data?.payload || !data.revision) {
+      // First account connection: establish the cloud copy from the current
+      // device only when the account is entitled to cloud sync. A free sign-in
+      // may still read an existing account, but it must not become an
+      // unadvertised cloud-write route.
+      if (!options.writeBack) return false;
+      await pushLocalStateUnsafe(user);
+      return true;
+    }
+
+    const remoteHash = hashPayload(data.payload);
+    const localPayload = currentSyncPayload();
+    const localHash = hashPayload(localPayload);
+    if (localHash === remoteHash) {
+      setSyncMetaFromPayload(data.payload, data.revision, remoteHash);
+      pausedForConflict = false;
+      emitStatus({ active: true, syncing: false, paused: false, lastSyncedAt: Date.now(), message: "Synced", error: undefined });
+      return true;
+    }
+
+    // Merge on every account restore instead of applying the remote snapshot
+    // wholesale. The merge is record-aware (events/tasks, money, workspace,
+    // goals, tombstones, and versioned preferences) and protects local changes
+    // made before or during the sign-in handoff.
+    const mergedPayload = mergePayloads(localPayload, data.payload);
+    applyPayloadUnsafe(mergedPayload, data.revision, remoteHash);
+    if (!isStillCurrent()) return false;
+    if (!options.writeBack) return true;
+    await pushLocalStateUnsafe(user, data.revision);
+    return true;
+  });
+}
+
 export async function loadCurrentSyncConflict(user: User): Promise<SyncConflict | null> {
   return runSyncTransaction("cloud:load-conflict", async () => {
     if (!db) throw new Error("Cloud sync is not configured");
@@ -907,10 +1013,210 @@ function restoreLocalStoreSnapshot(previousState: ReturnType<typeof useStore.get
   }
 }
 
+const SAFE_PERSONAS = new Set<Persona>(["student", "studentJob", "professional", "freelancer", "parent", "general"]);
+const SAFE_THEME_MODES = new Set<AccountPreferences["themeMode"]>(["light", "dark", "system"]);
+const SAFE_MAPS_PROVIDERS = new Set<AccountPreferences["mapsProvider"]>(["auto", "apple", "google"]);
+const SAFE_BOTTOM_TABS = new Set<BottomDockTab>(["home", "calendar", "courses", "money", "people", "assistant"]);
+const SAFE_ACCENTS = new Set<Accent>(ALL_ACCENTS);
+
+function safeText(value: unknown, max = 120): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const text = value.trim();
+  return text && text.length <= max ? text : undefined;
+}
+
+function safeBoolean(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+function safeStringArray(value: unknown, maxItems: number, maxText = 80): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map((item) => safeText(item, maxText)).filter((item): item is string => !!item))].slice(0, maxItems);
+}
+
+function safeHour(value: unknown, fallback: number): number {
+  const number = typeof value === "number" ? value : Number.NaN;
+  return Number.isInteger(number) && number >= 0 && number <= 23 ? number : fallback;
+}
+
+function safeLeadMinutes(value: unknown, fallback: number): number {
+  const number = typeof value === "number" ? value : Number.NaN;
+  return Number.isInteger(number) && number >= 0 && number <= 1440 ? number : fallback;
+}
+
+function safeNotifPrefs(value: unknown, fallback: NotifPrefs): NotifPrefs {
+  const source = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const overridesSource = source.importReminderOverrides && typeof source.importReminderOverrides === "object"
+    ? source.importReminderOverrides as Record<string, unknown>
+    : {};
+  const importReminderOverrides = Object.fromEntries(
+    Object.entries(overridesSource)
+      .map(([label, minutes]) => {
+        const cleanLabel = safeText(label, 160);
+        if (!cleanLabel) return null;
+        if (minutes === null) return [cleanLabel, null] as const;
+        const cleanMinutes = safeLeadMinutes(minutes, -1);
+        return cleanMinutes >= 0 ? [cleanLabel, cleanMinutes] as const : null;
+      })
+      .filter((entry): entry is readonly [string, number | null] => !!entry)
+      .slice(0, 80),
+  );
+  return {
+    enabled: safeBoolean(source.enabled, fallback.enabled),
+    eventReminders: safeBoolean(source.eventReminders, fallback.eventReminders),
+    leadMinutes: safeLeadMinutes(source.leadMinutes, fallback.leadMinutes),
+    dailyCheckin: safeBoolean(source.dailyCheckin, fallback.dailyCheckin),
+    checkinHour: safeHour(source.checkinHour, fallback.checkinHour),
+    morningSummary: safeBoolean(source.morningSummary, fallback.morningSummary),
+    summaryHour: safeHour(source.summaryHour, fallback.summaryHour),
+    predayReminders: safeBoolean(source.predayReminders, fallback.predayReminders !== false),
+    predayHour: safeHour(source.predayHour, fallback.predayHour ?? 20),
+    chatNotifications: safeBoolean(source.chatNotifications, fallback.chatNotifications !== false),
+    ...(Object.keys(importReminderOverrides).length ? { importReminderOverrides } : {}),
+  };
+}
+
+function accountPreferencesFromSource(source: Record<string, unknown>): AccountPreferences {
+  const rawProfile = source.userProfile && typeof source.userProfile === "object" ? source.userProfile as Record<string, unknown> : {};
+  const rawPrefs = source.notifPrefs && typeof source.notifPrefs === "object" ? source.notifPrefs as NotifPrefs : {} as NotifPrefs;
+  const persona = typeof source.persona === "string" && SAFE_PERSONAS.has(source.persona as Persona)
+    ? source.persona as Persona
+    : "general";
+  const languageAuto = safeBoolean(source.languageAuto, true);
+  const themeMode = typeof source.themeMode === "string" && SAFE_THEME_MODES.has(source.themeMode as AccountPreferences["themeMode"])
+    ? source.themeMode as AccountPreferences["themeMode"]
+    : "dark";
+  const accent = typeof source.accent === "string" && SAFE_ACCENTS.has(source.accent as Accent)
+    ? source.accent as Accent
+    : "default";
+  const mapsProvider = typeof source.mapsProvider === "string" && SAFE_MAPS_PROVIDERS.has(source.mapsProvider as AccountPreferences["mapsProvider"])
+    ? source.mapsProvider as AccountPreferences["mapsProvider"]
+    : "auto";
+  const rawCalendarSync = source.calendarSync && typeof source.calendarSync === "object" ? source.calendarSync as Record<string, unknown> : {};
+  const rawSeenFlows = source.seenFlows && typeof source.seenFlows === "object" ? source.seenFlows as Record<string, unknown> : {};
+  const seenFlows = Object.fromEntries(
+    Object.entries(rawSeenFlows)
+      .filter(([id, seen]) => !!safeText(id, 120) && seen === true)
+      .slice(0, 160),
+  ) as Record<string, boolean>;
+  const bottomTabs = safeStringArray(source.bottomTabs, 6, 24)
+    .filter((tab): tab is BottomDockTab => SAFE_BOTTOM_TABS.has(tab as BottomDockTab));
+  const updatedAt = typeof source.accountPrefsUpdatedAt === "number" && Number.isFinite(source.accountPrefsUpdatedAt)
+    ? Math.max(0, Math.floor(source.accountPrefsUpdatedAt))
+    : 0;
+  const rawNicknames = source.contactNicknames && typeof source.contactNicknames === "object" && !Array.isArray(source.contactNicknames)
+    ? source.contactNicknames as Record<string, unknown>
+    : {};
+  const contactNicknames = Object.fromEntries(
+    Object.entries(rawNicknames).slice(0, 500).flatMap(([rawUid, rawNickname]) => {
+      const uid = rawUid.trim().slice(0, 160);
+      const nickname = normalizeContactNickname(rawNickname);
+      return uid && nickname ? [[uid, nickname]] : [];
+    }),
+  );
+  return {
+    version: 1,
+    updatedAt,
+    persona,
+    userProfile: {
+      ...(safeText(rawProfile.name, 80) ? { name: safeText(rawProfile.name, 80) } : {}),
+      ...(safeText(rawProfile.birthday, 16) ? { birthday: safeText(rawProfile.birthday, 16) } : {}),
+      ...(safeText(rawProfile.region, 16) ? { region: safeText(rawProfile.region, 16) } : {}),
+    },
+    languageAuto,
+    ...(!languageAuto && safeText(source.language, 8) ? { language: safeText(source.language, 8) } : {}),
+    themeMode,
+    accent,
+    mapsProvider,
+    soundEffectsEnabled: safeBoolean(source.soundEffectsEnabled, true),
+    notifPrefs: safeNotifPrefs(rawPrefs, {
+      enabled: false,
+      eventReminders: true,
+      leadMinutes: 30,
+      dailyCheckin: true,
+      checkinHour: 20,
+      morningSummary: false,
+      summaryHour: 7,
+      predayReminders: true,
+      predayHour: 20,
+      chatNotifications: true,
+    }),
+    calendarAutoSync: safeBoolean(rawCalendarSync.auto, true),
+    widgetOrder: safeStringArray(source.widgetOrder, 24),
+    todayCards: safeStringArray(source.todayCards, 24),
+    tourSeen: safeBoolean(source.tourSeen, false),
+    seenFlows,
+    pendingImportDemo: safeBoolean(source.pendingImportDemo, false),
+    bottomTabs,
+    peopleDockDefaultApplied: safeBoolean(source.peopleDockDefaultApplied, true),
+    collapsedSettingsSections: safeStringArray(source.collapsedSettingsSections, 40),
+    settingsSectionDefaultsApplied: safeBoolean(source.settingsSectionDefaultsApplied, true),
+    contactNicknames,
+  };
+}
+
+function parseAccountPreferences(value: unknown): AccountPreferences | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const source = value as Record<string, unknown>;
+  if (source.version !== 1) return undefined;
+  return accountPreferencesFromSource({
+    ...source,
+    calendarSync: { auto: source.calendarAutoSync },
+    accountPrefsUpdatedAt: source.updatedAt,
+  });
+}
+
+function accountPreferencesPatch(preferences: AccountPreferences, current: Record<string, unknown>): Record<string, unknown> {
+  const currentNotifPrefs = current.notifPrefs as NotifPrefs | undefined;
+  const currentCalendarSync = current.calendarSync && typeof current.calendarSync === "object"
+    ? current.calendarSync as Record<string, unknown>
+    : {};
+  return {
+    persona: preferences.persona,
+    userProfile: preferences.userProfile,
+    languageAuto: preferences.languageAuto,
+    ...(!preferences.languageAuto && preferences.language ? { language: preferences.language } : {}),
+    themeMode: preferences.themeMode,
+    accent: preferences.accent,
+    mapsProvider: preferences.mapsProvider,
+    soundEffectsEnabled: preferences.soundEffectsEnabled,
+    notifPrefs: safeNotifPrefs(preferences.notifPrefs, currentNotifPrefs || preferences.notifPrefs),
+    // Only the user's auto-sync intent follows the account. `enabled`, native ids,
+    // sync timestamps, and permission/nudge state remain specific to this device.
+    calendarSync: { ...currentCalendarSync, auto: preferences.calendarAutoSync },
+    widgetOrder: preferences.widgetOrder,
+    todayCards: preferences.todayCards,
+    tourSeen: preferences.tourSeen,
+    seenFlows: preferences.seenFlows,
+    pendingImportDemo: preferences.pendingImportDemo,
+    bottomTabs: preferences.bottomTabs,
+    peopleDockDefaultApplied: preferences.peopleDockDefaultApplied,
+    collapsedSettingsSections: preferences.collapsedSettingsSections,
+    settingsSectionDefaultsApplied: preferences.settingsSectionDefaultsApplied,
+    contactNicknames: preferences.contactNicknames,
+    accountPrefsUpdatedAt: preferences.updatedAt,
+  };
+}
+
+function mergeAccountPreferences(remoteValue: unknown, localValue: unknown): AccountPreferences | undefined {
+  const remote = parseAccountPreferences(remoteValue);
+  const local = parseAccountPreferences(localValue);
+  if (!remote) return local;
+  if (!local) return remote;
+  // Equal revisions occur when a newly installed device has only defaults. Keep
+  // the remote copy in that tie so defaults never erase an existing account setup.
+  return local.updatedAt > remote.updatedAt ? local : remote;
+}
+
 function currentSyncPayload() {
   const source = useStore.getState() as unknown as Record<string, unknown>;
   const state: SyncState = {};
   for (const key of SYNC_KEYS) state[key] = source[key];
+  // A zero revision means this is a clean device with no explicit account
+  // preference migration yet. Do not write its defaults over an older account.
+  if (typeof source.accountPrefsUpdatedAt === "number" && source.accountPrefsUpdatedAt > 0) {
+    state.accountPrefs = accountPreferencesFromSource(source);
+  }
   if (Array.isArray(state.events)) {
     const repaired = repairEventCollection((state.events as SchedEvent[])
       .filter((e) => !isDeviceMirror(e) && !e.deviceDeletePending && !isReceivedSharedProjection(e))
@@ -931,6 +1237,8 @@ function currentSyncPayload() {
 
 function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
   const parsed = parsePayload(payload);
+  const remoteAccountPrefs = parsed.state.accountPrefs;
+  delete parsed.state.accountPrefs;
   const meta = getSyncMeta();
   parsed.deleted = mergeDeletedRecords(parsed.deleted, impliedRemoteDeletedRecords(parsed.state, meta.recordKeys));
   applyDeletedRecordsToState(parsed.state, parsed.deleted);
@@ -985,14 +1293,18 @@ function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
       if (Array.isArray(parsed.state.links)) parsed.state.links = rewireEventLinks(parsed.state.links as EventLink[], repaired);
       syncLog("cloud.apply", { incoming: incoming.length, localDevice: localDevice.length, localTombstones: localTombstones.length, remoteDeletedLinked: remoteDeletedLinked.length });
     }
+    const accountPrefsPatch = remoteAccountPrefs
+      ? accountPreferencesPatch(remoteAccountPrefs, useStore.getState() as unknown as Record<string, unknown>)
+      : {};
+    const stateToApply = { ...parsed.state, ...accountPrefsPatch };
     try {
-      useStore.setState(parsed.state as never, false);
+      useStore.setState(stateToApply as never, false);
     } catch (err) {
       // Zustand persist writes through localStorage after mutating in-memory state.
       // If storage is full/private, keep the applied in-memory state and continue.
       syncLog("cloud.apply.persistFailed", { message: err instanceof Error ? err.message : String(err) });
     }
-    writeMergedPersistedStore(parsed.state, parsed.version ?? 0);
+    writeMergedPersistedStore(stateToApply, parsed.version ?? 0);
     const nextHash = hash ?? hashPayload(payload);
     setSyncMeta({ ...getSyncMeta(), lastAppliedRevision: revision, lastSyncedHash: nextHash, lastSyncedAt: Date.now(), deletedRecords: parsed.deleted, recordKeys: cloudRecordKeys });
     // A successful apply means this device has reconciled with the cloud, so any prior
@@ -1014,6 +1326,8 @@ function parsePayload(payload: string): { state: SyncState; version?: number; de
   for (const key of SYNC_KEYS) {
     if (key in input) state[key] = input[key];
   }
+  const accountPrefs = parseAccountPreferences(input.accountPrefs);
+  if (accountPrefs) state.accountPrefs = accountPrefs;
   return { state, version: typeof raw?.version === "number" ? raw.version : 0, deleted: normalizeDeletedRecords(raw?.deleted) };
 }
 
@@ -1027,6 +1341,8 @@ function mergePayloads(localPayload: string, remotePayload: string) {
 
   merged.goals = mergeGoals(remote.goals, local.goals);
   merged.investmentProfile = mergeInvestmentProfiles(remote.investmentProfile, local.investmentProfile);
+  const accountPrefs = mergeAccountPreferences(remote.accountPrefs, local.accountPrefs);
+  if (accountPrefs) merged.accountPrefs = accountPrefs;
   merged.featurePrompts = { ...(remote.featurePrompts as object | undefined), ...(local.featurePrompts as object | undefined) };
   merged.syllabi = { ...(remote.syllabi as object | undefined), ...(local.syllabi as object | undefined) };
 
@@ -1747,6 +2063,12 @@ function clearSyncMeta() {
   } catch {
     /* best-effort */
   }
+}
+
+/** Clears only the local cloud reconciliation baseline, never the user's cloud document. */
+export function clearCloudSyncSessionMetadata() {
+  clearSyncMeta();
+  pausedForConflict = false;
 }
 
 function getDeviceId() {

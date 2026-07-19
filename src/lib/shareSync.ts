@@ -142,6 +142,7 @@ function sharedEventFromDoc(doc: ShareEventDocInput): SharedSchedEvent | null {
     shareOwnerUid: ownerUid,
     shareOwnerName: owner.name,
     ...(owner.handle ? { shareOwnerHandle: owner.handle } : {}),
+    ...(grant?.groupName ? { shareGroupName: grant.groupName } : {}),
     ...(typeof raw.rev === "number" ? { shareRev: raw.rev } : {}),
     ...(grant?.permissions ? { sharePermissions: grant.permissions } : {}),
     ...(sharedCapabilitiesFromGrant(grant) ? { shareCapabilities: sharedCapabilitiesFromGrant(grant) } : {}),
@@ -172,6 +173,7 @@ function normalizeSharedEventPayload(raw: unknown): SharedSchedEvent | null {
     shareOwnerUid: String(bag.shareOwnerUid),
     shareOwnerName,
     ...(typeof bag.shareOwnerHandle === "string" && bag.shareOwnerHandle ? { shareOwnerHandle: bag.shareOwnerHandle } : {}),
+    ...(typeof bag.shareGroupName === "string" && bag.shareGroupName.trim() ? { shareGroupName: bag.shareGroupName.trim() } : {}),
     ...(typeof bag.shareRev === "number" ? { shareRev: bag.shareRev } : {}),
     ...(bag.sharePermissions ? { sharePermissions: bag.sharePermissions } : {}),
     ...(bag.shareCapabilities ? { shareCapabilities: bag.shareCapabilities } : {}),
@@ -300,6 +302,7 @@ function optimisticSharedMutation(shareId: string, eventId: string, op: SharedEv
       shareOwnerUid: previous.shareOwnerUid,
       shareOwnerName: previous.shareOwnerName,
       shareOwnerHandle: previous.shareOwnerHandle,
+      shareGroupName: previous.shareGroupName,
       shareRev: previous.shareRev,
       sharePermissions: previous.sharePermissions,
     }]);

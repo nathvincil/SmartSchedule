@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
-import { Ban, Check, Eye, EyeOff, Flag, Link2, Mail, MessageCircle, RefreshCw, Share2, SlidersHorizontal, Trash2, UserMinus, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Ban, Eye, EyeOff, Flag, Link2, Mail, MessageCircle, Pencil, RefreshCw, Share2, SlidersHorizontal, Trash2, UserMinus, X, type LucideIcon } from "lucide-react";
 import { formatShareFilterSummary } from "../lib/shareScope";
-import { leaveShare, respondShare, respondSocialConnection, revokeShare, sendShareUpdate } from "../lib/peopleHub";
+import { leaveShare, respondSocialConnection, revokeShare, sendShareUpdate } from "../lib/peopleHub";
 import { createShareLink } from "../lib/shareLink";
 import { useStore, sharedEventStoreKey } from "../lib/store";
 import type { ShareGrantSummary, SharingConfig, SocialConnection, SocialProfile } from "../lib/types";
@@ -10,6 +10,7 @@ import { haptics } from "../lib/haptics";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { useT } from "../lib/useT";
 import { friendlyApiError, upgradeTierFromError } from "../lib/apiErrors";
+import { normalizeContactNickname, socialProfileHandleForDisplay, socialProfileNameForDisplay, socialProfileNameForViewer } from "../lib/userFacingText";
 import Paywall from "./Paywall";
 import { Sheet, Tap, Spinner, spring } from "./ui";
 import ShareScopeSheet from "./ShareScopeSheet";
@@ -25,8 +26,8 @@ import {
 
 type BusyKey = string | null;
 
-function initials(profile: SocialProfile): string {
-  const source = profile.displayName || profile.handle || "F";
+function initials(profile: SocialProfile, nicknames: Record<string, string> = {}): string {
+  const source = socialProfileNameForViewer(profile, nicknames, "F");
   return source.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "F";
 }
 
@@ -54,6 +55,7 @@ export default function PersonSheet({
   onChanged,
   onBlocked,
   onMessage,
+  onReviewOffer,
 }: {
   open: boolean;
   profile: SocialProfile | null;
@@ -64,6 +66,7 @@ export default function PersonSheet({
   onChanged: () => void | Promise<void>;
   onBlocked?: (profile: SocialProfile, pairId: string) => void;
   onMessage?: (profile: SocialProfile) => void;
+  onReviewOffer?: (grant: ShareGrantSummary) => void;
 }) {
   const t = useT();
   const importJobs = useStore((s) => s.importJobs);
@@ -71,6 +74,8 @@ export default function PersonSheet({
   const shareView = useStore((s) => s.shareView);
   const sharedEvents = useStore((s) => s.sharedEvents);
   const toggleShareHidden = useStore((s) => s.toggleShareHidden);
+  const contactNicknames = useStore((s) => s.contactNicknames);
+  const setContactNickname = useStore((s) => s.setContactNickname);
   const tier = useStore((s) => s.tier);
   const [shareOpen, setShareOpen] = useState(false);
   const [editingGrant, setEditingGrant] = useState<ShareGrantSummary | null>(null);
@@ -82,6 +87,14 @@ export default function PersonSheet({
   const [reportReason, setReportReason] = useState<ModerationReportReason>("harassment");
   const [reportDetails, setReportDetails] = useState("");
   const [reportResult, setReportResult] = useState("");
+  const [nicknameOpen, setNicknameOpen] = useState(false);
+  const [nicknameDraft, setNicknameDraft] = useState("");
+
+  const contactNickname = profile ? contactNicknames[profile.uid] || "" : "";
+  useEffect(() => {
+    setNicknameDraft(contactNickname);
+    setNicknameOpen(false);
+  }, [profile?.uid, contactNickname]);
 
   const outgoing = useMemo(
     () => profile ? shares.owned.filter((grant) => grant.status === "active" && grant.audience.uids.includes(profile.uid)) : [],
@@ -93,6 +106,18 @@ export default function PersonSheet({
   );
 
   if (!profile) return <Sheet open={false} onClose={onClose} title=""><div /></Sheet>;
+
+  const displayName = socialProfileNameForViewer(profile, contactNicknames, t("people.profile.shareNameFallback"));
+  const canonicalName = socialProfileNameForDisplay(profile, t("people.profile.shareNameFallback"));
+
+  const saveNickname = (value = nicknameDraft) => {
+    const next = normalizeContactNickname(value);
+    setContactNickname(profile.uid, next);
+    setNicknameDraft(next);
+    setNicknameOpen(false);
+    setToast(next ? t("people.nickname.saved") : t("people.nickname.resetDone"));
+    haptics.success();
+  };
 
   const run = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
@@ -184,12 +209,52 @@ export default function PersonSheet({
         <div className="space-y-4 pb-2">
           <div className="flex items-start gap-3">
             <div className="w-14 h-14 rounded-full flex items-center justify-center shrink-0 overflow-hidden text-[18px] font-semibold" style={{ background: "color-mix(in srgb, var(--accent) 11%, transparent)", color: "var(--accent-soft)" }}>
-              {initials(profile)}
+              {initials(profile, contactNicknames)}
             </div>
             <div className="min-w-0 flex-1">
-              <h2 className="text-[22px] font-semibold leading-tight truncate">{profile.displayName}</h2>
-              <div className="text-[13px] mt-1 truncate" style={{ color: "var(--text-dim)" }}>{profile.handle ? `@${profile.handle}` : profile.uid}</div>
+              <h2 className="text-[22px] font-semibold leading-tight truncate">{displayName}</h2>
+              {socialProfileHandleForDisplay(profile) && <div className="text-[13px] mt-1 truncate" style={{ color: "var(--text-dim)" }}>{socialProfileHandleForDisplay(profile)}</div>}
             </div>
+          </div>
+
+          <div className="rounded-[16px] p-3" style={{ background: "var(--bg-soft)", border: "1px solid var(--card-border)" }}>
+            {!nicknameOpen ? (
+              <div className="flex items-center gap-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[10.5px] uppercase tracking-[0.14em] font-semibold" style={{ color: "var(--text-dim)" }}>{t("people.nickname.label")}</div>
+                  <div className="text-[13px] font-semibold truncate mt-1">{displayName}</div>
+                  <div className="text-[11px] mt-0.5" style={{ color: "var(--text-dim)" }}>{contactNickname ? t("people.nickname.forYou") : canonicalName}</div>
+                </div>
+                <Tap haptic="light" onClick={() => { setNicknameDraft(contactNickname); setNicknameOpen(true); }} ariaLabel={t("people.nickname.edit")} className="w-9 h-9 rounded-[11px] flex items-center justify-center shrink-0" style={{ background: "var(--fill)", color: "var(--accent-soft)", border: "1px solid var(--card-border)" }}>
+                  <Pencil size={15} />
+                </Tap>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <label className="block text-[11px] font-semibold" style={{ color: "var(--text-dim)" }}>
+                  {t("people.nickname.inputLabel")}
+                  <input
+                    autoFocus
+                    value={nicknameDraft}
+                    onChange={(event) => setNicknameDraft(event.target.value)}
+                    onKeyDown={(event) => { if (event.key === "Enter") saveNickname(); if (event.key === "Escape") setNicknameOpen(false); }}
+                    maxLength={48}
+                    placeholder={canonicalName}
+                    className="mt-1.5 w-full rounded-[12px] px-3 py-2.5 text-[13px] outline-none"
+                    style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }}
+                  />
+                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <Tap haptic="light" disabled={!contactNickname} onClick={() => saveNickname("")} className="min-h-9 px-3 rounded-[11px] text-[12px] font-semibold" style={{ color: contactNickname ? "#ff8f9b" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+                    {t("people.nickname.reset")}
+                  </Tap>
+                  <div className="flex items-center gap-2">
+                    <Tap haptic="light" onClick={() => setNicknameOpen(false)} className="min-h-9 px-3 rounded-[11px] text-[12px] font-semibold" style={{ color: "var(--text-dim)" }}>{t("common.cancel")}</Tap>
+                    <Tap haptic="medium" onClick={saveNickname} className="min-h-9 px-3 rounded-[11px] text-[12px] font-semibold" style={{ background: "var(--accent)", color: "#fff" }}>{t("common.save")}</Tap>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-5 gap-2">
@@ -230,11 +295,11 @@ export default function PersonSheet({
             </div>
           )}
 
-          {toast && <div className="text-[12px] font-semibold text-center" style={{ color: [t("people.chat.comingSoon"), t("people.share.linkCopied"), t("people.share.icsCopied")].includes(toast) ? "var(--accent-soft)" : "#ff8f9b" }}>{toast}</div>}
+          {toast && <div className="text-[12px] font-semibold text-center" style={{ color: [t("people.chat.comingSoon"), t("people.share.linkCopied"), t("people.share.icsCopied"), t("people.nickname.saved"), t("people.nickname.resetDone")].includes(toast) ? "var(--accent-soft)" : "#ff8f9b" }}>{toast}</div>}
 
           <GrantSection title={t("people.sheet.outgoing")} empty={t("people.sheet.outgoingEmpty")}>
             {outgoing.map((grant) => (
-              <GrantCard key={grant.shareId} grant={grant} title={profile.displayName} summary={formatShareFilterSummary((grant.filter || {}) as ShareFilter, importJobs, t)}>
+              <GrantCard key={grant.shareId} grant={grant} title={displayName} summary={formatShareFilterSummary((grant.filter || {}) as ShareFilter, importJobs, t)}>
                 <Badge>{grant.autoSync ? t("people.badge.autoSyncing") : t("people.badge.manualSnapshot")}</Badge>
                 <Badge>{permissionLabel(grant, t)}</Badge>
                 <Badge>{t("people.badge.eventsShared", { n: grant.eventCount })}</Badge>
@@ -257,7 +322,7 @@ export default function PersonSheet({
               const pending = grant.offerStatus === "pending";
               const hiddenEventKeys = hiddenEventKeysForShare(grant.shareId, shareView.hiddenEventIds, sharedEvents);
               return (
-                <GrantCard key={grant.shareId} grant={grant} title={grant.ownerProfile?.displayName || profile.displayName} summary={formatShareFilterSummary((grant.filter || {}) as ShareFilter, importJobs, t)}>
+                <GrantCard key={grant.shareId} grant={grant} title={grant.groupName || socialProfileNameForViewer(grant.ownerProfile || profile, contactNicknames, displayName)} summary={formatShareFilterSummary((grant.filter || {}) as ShareFilter, importJobs, t)}>
                   {pending && <Badge>{t("people.shareOffer.pending")}</Badge>}
                   {!pending && <Badge>{permissionLabel(grant, t)}</Badge>}
                   <Badge>{t("people.badge.eventsShared", { n: grant.eventCount })}</Badge>
@@ -270,12 +335,11 @@ export default function PersonSheet({
                       />
                     </div>
                   )}
-                  <div className="grid grid-cols-2 gap-2 mt-3">
+                  <div className="grid grid-cols-2 gap-2 mt-3 w-full">
                     {pending ? (
-                      <>
-                        <MiniButton icon={Check} label={t("people.shareOffer.accept")} busy={busy === `accept:${grant.shareId}`} onClick={() => void run(`accept:${grant.shareId}`, () => respondShare(grant.shareId, "accept"))} />
-                        <MiniButton icon={X} label={t("people.shareOffer.decline")} busy={busy === `decline:${grant.shareId}`} onClick={() => void run(`decline:${grant.shareId}`, () => respondShare(grant.shareId, "decline"))} danger />
-                      </>
+                      <div className="col-span-2">
+                        <MiniButton icon={Eye} label={t("people.shareOffer.review")} onClick={() => { haptics.selection(); onReviewOffer?.(grant); }} />
+                      </div>
                     ) : (
                       <>
                         <MiniButton icon={hidden ? Eye : EyeOff} label={hidden ? t("people.share.show") : t("people.share.hide")} onClick={() => { toggleShareHidden("share", grant.shareId, !hidden); haptics.selection(); }} />
@@ -305,7 +369,7 @@ export default function PersonSheet({
   );
 }
 
-function ActionButton({ icon: Icon, label, onClick, busy, danger }: { icon: typeof Share2; label: string; onClick: () => void; busy?: boolean; danger?: boolean }) {
+function ActionButton({ icon: Icon, label, onClick, busy, danger }: { icon: LucideIcon; label: string; onClick: () => void; busy?: boolean; danger?: boolean }) {
   return (
     <Tap onClick={onClick} disabled={busy} className="min-h-[58px] rounded-[16px] p-2 flex flex-col items-center justify-center gap-1 text-[10.5px] font-semibold text-center" style={{ background: danger ? "color-mix(in srgb, #ff5c5c 12%, transparent)" : "var(--fill)", color: danger ? "#ff8f9b" : "var(--text)", border: "1px solid var(--card-border)" }}>
       {busy ? <Spinner size={16} /> : <Icon size={17} color={danger ? "#ff8f9b" : "var(--accent-soft)"} />}
@@ -346,7 +410,7 @@ function Badge({ children }: { children: React.ReactNode }) {
   return <span className="px-2 py-0.5 rounded-md text-[10.5px] font-semibold" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>{children}</span>;
 }
 
-function MiniButton({ icon: Icon, label, onClick, busy, danger }: { icon: typeof RefreshCw; label: string; onClick: () => void; busy?: boolean; danger?: boolean }) {
+function MiniButton({ icon: Icon, label, onClick, busy, danger }: { icon: LucideIcon; label: string; onClick: () => void; busy?: boolean; danger?: boolean }) {
   return (
     <Tap onClick={onClick} disabled={busy} className="min-h-10 px-3 py-2 rounded-[14px] flex items-center justify-center gap-1.5 text-[12px] font-semibold" style={{ background: danger ? "color-mix(in srgb, #ff5c5c 12%, transparent)" : "transparent", color: danger ? "#ff8f9b" : "var(--text)", border: "1px solid var(--card-border)" }}>
       {busy ? <Spinner size={14} /> : <Icon size={14} color={danger ? "#ff8f9b" : "var(--accent)"} />}

@@ -23,6 +23,7 @@ const {
   applySocialConnectionActionInMemory,
   acceptedProposalCreateEvent,
   addDaysToISODate,
+  acceptedGroupPlanEventsForSubmittedIds,
   buildPlannerChatConversationContents,
   chatPushSenderLabel,
   createChatMemoryState,
@@ -33,6 +34,7 @@ const {
   eventBusyIntervals,
   findPlannerOverlapConflict,
   findCommonFreeSlots,
+  inferAcceptedGroupPlanDurationEdits,
   listChatMessagesInMemory,
   plannerChatHistoryTurnsFromMessages,
   plannerMessageNeedsConversationContext,
@@ -53,6 +55,34 @@ const config: SharingConfig = {
 };
 
 assert.ok(PLANNER_CHAT_CLIENT_TIMEOUT_MS >= 60_000, "conversation Planner client must outlive the bounded complex AI request window");
+
+{
+  const groupEvents = [
+    { eventId: "gym-sat", title: "Gym Session", category: "fitness", date: "2026-07-18", start: "19:00", end: "20:00", sharedPlanId: "plan_gym", sourceProposalId: "proposal_gym" },
+    { eventId: "gym-sun", title: "Gym Session", category: "fitness", date: "2026-07-19", start: "09:00", end: "10:00", sharedPlanId: "plan_gym", sourceProposalId: "proposal_gym" },
+    { eventId: "gym-mon", title: "Gym Session", category: "fitness", date: "2026-07-20", start: "09:00", end: "10:00", sharedPlanId: "plan_gym", sourceProposalId: "proposal_gym" },
+  ];
+  const edits = inferAcceptedGroupPlanDurationEdits("Make them 1h15 instead", [
+    { role: "assistant", speaker: "Fasti", text: "I proposed three group gym sessions for Saturday, Sunday, and Monday." },
+  ], groupEvents);
+  assert.deepEqual(edits, [
+    { eventId: "gym-sat", end: "20:15" },
+    { eventId: "gym-sun", end: "10:15" },
+    { eventId: "gym-mon", end: "10:15" },
+  ], "an unambiguous group duration follow-up becomes exact edit targets, never a text-only success");
+  assert.deepEqual(inferAcceptedGroupPlanDurationEdits("make them 1h15", [], [
+    { ...groupEvents[0], allDay: true, start: "00:00", end: "23:59" },
+  ]), [], "all-day group headers are never converted into timed duration edits");
+
+  // Existing released clients send planner context without the internal
+  // sourceProposalId/sharedPlanId markers. The server looks up that event id in
+  // cloud sync, which must restore the group identity without a native build.
+  const resolved = acceptedGroupPlanEventsForSubmittedIds([
+    { id: "gym-sat", title: "Gym Session", category: "fitness", date: "2026-07-18", start: "19:00", end: "20:00", sharedPlanId: "plan_gym", sourceProposalId: "proposal_gym" },
+  ], [{ id: "gym-sat", title: "Gym Session", date: "2026-07-18", start: "19:00", end: "20:00" }].map((event) => event.id));
+  assert.equal(resolved.length, 1, "server sync restores group-plan identity from an older client's event id");
+  assert.deepEqual(inferAcceptedGroupPlanDurationEdits("Make them 1h15", [], resolved), [{ eventId: "gym-sat", end: "20:15" }]);
+}
 
 assert.equal(chatPushSenderLabel({ uid: "opaque_uid_123456", displayName: "Maya Chen", handle: "mayac" }), "Maya Chen", "FCM chat copy prefers the sender display name");
 assert.equal(chatPushSenderLabel({ uid: "opaque_uid_123456", displayName: "opaque_uid_123456", handle: "mayac" }), "@mayac", "FCM chat copy falls back to an attributed handle");

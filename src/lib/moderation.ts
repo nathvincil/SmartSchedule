@@ -1,5 +1,5 @@
 export const COMMUNITY_CONDUCT_VERSION = "2026-07-13";
-export const MODERATION_CONTACT_EMAIL = "support@getfasti.com";
+export const MODERATION_CONTACT_EMAIL = "getfasti.support@gmail.com";
 export const MAX_REPORT_DETAILS_LENGTH = 1000;
 export const MODERATION_API_PATHS = {
   acceptConduct: "/api/moderation/conduct/accept",

@@ -76,7 +76,7 @@ Before pressing submit, verify:
 - Terms URL is live.
 - App Description includes the Terms URL, or the EULA field is filled in App Store Connect.
 - Support URL is live.
-- Support email is correct wherever `support@getfasti.com` appears, or replace it everywhere first.
+- Support email is correct wherever `getfasti.support@gmail.com` appears.
 - Screenshots are uploaded for the required iPhone sizes and the 13-inch iPad size because Fasti supports iPad.
 - Age rating is completed.
 - App Privacy answers are completed.
@@ -129,10 +129,12 @@ Permissions:
 Account:
 - No login is required to use the core app.
 - Google Sign-In and Sign in with Apple are optional and are only used for account/cloud sync features.
+- Every Sign in with Apple surface uses Apple-provided button artwork, including the required Apple logo and localized title.
 - Account deletion is available in-app under Settings -> Account sync -> Delete account.
 
 Billing:
 - Subscriptions are handled with StoreKit through RevenueCat.
+- Yearly plans display the full billed annual amount as the primary price. The calculated monthly equivalent is smaller supporting text.
 - Test with Apple sandbox / TestFlight billing as needed.
 ```
 

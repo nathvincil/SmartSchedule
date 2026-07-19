@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { readFile, readdir } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
@@ -9,8 +10,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const EXPECTED_APP_ID = "com.getfasti.app";
 const EXPECTED_APP_GROUP = "group.com.getfasti.app";
 const EXPECTED_URL_SCHEME = "fasti";
-const EXPECTED_MARKETING_VERSION = "1.6.4";
-const EXPECTED_BUILD_NUMBER = "44";
+const EXPECTED_MARKETING_VERSION = "1.6.5";
+const EXPECTED_IOS_BUILD_NUMBER = "48";
+const EXPECTED_ANDROID_BUILD_NUMBER = "45";
+const EXPECTED_PLAY_SIGNING_SHA256 = "11:9C:ED:FE:38:6E:E8:F7:D4:D7:F7:63:F1:22:EA:98:83:F3:8C:F0:40:96:55:4E:54:6F:80:13:FD:82:9E:83";
+const EXPECTED_APP_LINK_HOSTS = ["getfasti.com", "www.getfasti.com"];
+const EXPECTED_APP_LINK_PATHS = ["/p/", "/g/", "/s/"];
 const REQUIRED_USER_DEFAULTS_REASONS = ["CA92.1", "1C8F.1"];
 const VALID_PLATFORMS = new Set(["all", "ios", "android"]);
 const REQUIRED_IOS_PRIVACY_STRINGS = {
@@ -334,8 +339,8 @@ async function main() {
     }
     const marketingVersion = extractPlistValue(infoPlist, "CFBundleShortVersionString");
     const buildNumber = extractPlistValue(infoPlist, "CFBundleVersion");
-    if (marketingVersion !== EXPECTED_MARKETING_VERSION || buildNumber !== EXPECTED_BUILD_NUMBER) {
-      errors.push(`iOS Info.plist version is \`${marketingVersion || "missing"} (${buildNumber || "missing"})\`, expected \`${EXPECTED_MARKETING_VERSION} (${EXPECTED_BUILD_NUMBER})\`.`);
+    if (marketingVersion !== EXPECTED_MARKETING_VERSION || buildNumber !== EXPECTED_IOS_BUILD_NUMBER) {
+      errors.push(`iOS Info.plist version is \`${marketingVersion || "missing"} (${buildNumber || "missing"})\`, expected \`${EXPECTED_MARKETING_VERSION} (${EXPECTED_IOS_BUILD_NUMBER})\`.`);
     }
   } else if (checkIos) {
     errors.push("Missing `ios/App/App/Info.plist`.");
@@ -344,9 +349,12 @@ async function main() {
   const iosProjectPath = path.join(root, "ios", "App", "App.xcodeproj", "project.pbxproj");
   if (checkIos && await exists(iosProjectPath)) {
     const project = await readFile(iosProjectPath, "utf8");
+    if (!/com\.apple\.SignInWithApple\s*=\s*\{\s*enabled\s*=\s*1;\s*\};/.test(project)) {
+      errors.push("Xcode target must enable the Sign in with Apple capability, not only declare its entitlement file.");
+    }
     for (const [setting, expected] of [
       ["MARKETING_VERSION", EXPECTED_MARKETING_VERSION],
-      ["CURRENT_PROJECT_VERSION", EXPECTED_BUILD_NUMBER],
+      ["CURRENT_PROJECT_VERSION", EXPECTED_IOS_BUILD_NUMBER],
     ]) {
       const values = [...project.matchAll(new RegExp(`\\b${setting}\\s*=\\s*([^;]+);`, "g"))]
         .map((match) => match[1].trim());
@@ -382,8 +390,46 @@ async function main() {
     if (!manifest.includes(`android:scheme="${EXPECTED_URL_SCHEME}"`) || !manifest.includes("android.intent.action.VIEW")) {
       errors.push(`AndroidManifest.xml is missing the \`${EXPECTED_URL_SCHEME}://\` VIEW intent filter for app deep links.`);
     }
+    if (!manifest.includes("androidx.work.impl.foreground.SystemForegroundService") || !manifest.includes('android:foregroundServiceType="dataSync"')) {
+      errors.push("AndroidManifest.xml must declare WorkManager's dataSync foreground service type for background schedule imports.");
+    }
+    if (!manifest.includes('android:autoVerify="true"')) {
+      errors.push("AndroidManifest.xml must enable Android App Link verification for shared schedule URLs.");
+    }
+    for (const host of EXPECTED_APP_LINK_HOSTS) {
+      for (const route of EXPECTED_APP_LINK_PATHS) {
+        if (!manifest.includes(`android:host="${host}" android:pathPrefix="${route}"`)) {
+          errors.push(`AndroidManifest.xml is missing the verified App Link route https://${host}${route}...`);
+        }
+      }
+    }
   } else if (checkAndroid) {
     errors.push("Missing `android/app/src/main/AndroidManifest.xml`.");
+  }
+
+  if (checkAndroid) {
+    const assetLinksPath = path.join(root, "web", ".well-known", "assetlinks.json");
+    if (!(await exists(assetLinksPath))) {
+      errors.push("Missing web/.well-known/assetlinks.json for verified Android App Links.");
+    } else {
+      try {
+        const statements = JSON.parse(await readFile(assetLinksPath, "utf8"));
+        const hasPlaySigningStatement = Array.isArray(statements) && statements.some((statement) => {
+          const relation = Array.isArray(statement?.relation) ? statement.relation : [];
+          const target = statement?.target || {};
+          const fingerprints = Array.isArray(target.sha256_cert_fingerprints) ? target.sha256_cert_fingerprints : [];
+          return relation.includes("delegate_permission/common.handle_all_urls")
+            && target.namespace === "android_app"
+            && target.package_name === EXPECTED_APP_ID
+            && fingerprints.some((fingerprint) => fingerprint.replace(/[^a-fA-F0-9]/g, "").toUpperCase() === EXPECTED_PLAY_SIGNING_SHA256.replace(/[^a-fA-F0-9]/g, "").toUpperCase());
+        });
+        if (!hasPlaySigningStatement) {
+          errors.push("web/.well-known/assetlinks.json must authorize com.getfasti.app with the Google Play app-signing SHA-256 certificate.");
+        }
+      } catch {
+        errors.push("web/.well-known/assetlinks.json must contain valid JSON.");
+      }
+    }
   }
 
   const androidBuildPath = path.join(root, "android", "app", "build.gradle");
@@ -391,14 +437,22 @@ async function main() {
     const androidBuild = await readFile(androidBuildPath, "utf8");
     const versionCode = androidBuild.match(/\bversionCode\s+(\d+)/)?.[1] || "";
     const versionName = androidBuild.match(/\bversionName\s+["']([^"']+)["']/)?.[1] || "";
-    if (versionName !== EXPECTED_MARKETING_VERSION || versionCode !== EXPECTED_BUILD_NUMBER) {
-      errors.push(`Android version is \`${versionName || "missing"} (${versionCode || "missing"})\`, expected \`${EXPECTED_MARKETING_VERSION} (${EXPECTED_BUILD_NUMBER})\`.`);
+    if (versionName !== EXPECTED_MARKETING_VERSION || versionCode !== EXPECTED_ANDROID_BUILD_NUMBER) {
+      errors.push(`Android version is \`${versionName || "missing"} (${versionCode || "missing"})\`, expected \`${EXPECTED_MARKETING_VERSION} (${EXPECTED_ANDROID_BUILD_NUMBER})\`.`);
     }
   } else if (checkAndroid) {
     errors.push("Missing `android/app/build.gradle`.");
   }
 
   if (checkAndroid) {
+    const androidAuthCheck = spawnSync(process.execPath, [path.join(root, "scripts", "android-auth-preflight.mjs")], {
+      cwd: root,
+      encoding: "utf8",
+      env: process.env,
+    });
+    if ((androidAuthCheck.status ?? 1) !== 0) {
+      errors.push(`Android Google sign-in preflight failed: ${(androidAuthCheck.stderr || androidAuthCheck.stdout || "unknown error").trim()}`);
+    }
     const androidRunner = await readFile(path.join(root, "scripts", "run-android-gradle.mjs"), "utf8");
     if (!androidRunner.includes('cleanArgs.push("--reset-gradle")')) {
       errors.push("Android release builds must purge Gradle intermediates before packaging.");
@@ -412,8 +466,8 @@ async function main() {
 
   const iosSubmitScript = await readFile(path.join(root, "scripts", "submit-ios-review.mjs"), "utf8");
   if (!iosSubmitScript.includes(`IOS_VERSION_STRING || "${EXPECTED_MARKETING_VERSION}"`)
-      || !iosSubmitScript.includes(`IOS_BUILD_NUMBER || "${EXPECTED_BUILD_NUMBER}"`)) {
-    errors.push(`iOS review submission defaults must be \`${EXPECTED_MARKETING_VERSION} (${EXPECTED_BUILD_NUMBER})\`.`);
+      || !iosSubmitScript.includes(`IOS_BUILD_NUMBER || "${EXPECTED_IOS_BUILD_NUMBER}"`)) {
+    errors.push(`iOS review submission defaults must be \`${EXPECTED_MARKETING_VERSION} (${EXPECTED_IOS_BUILD_NUMBER})\`.`);
   }
 
   const feedbackAdminKey = envValue(env, "FEEDBACK_ADMIN_KEY") || envValue(env, "ADMIN_VIEW_KEY");

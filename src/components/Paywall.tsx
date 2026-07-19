@@ -381,8 +381,8 @@ export default function Paywall({
                 <div className="flex items-baseline gap-1 mt-1">
                   {key !== "free" && interval === "yearly" ? (
                     <>
-                      <span className="text-2xl font-bold">{cardPriceFor(key)}</span>
-                      <span className="text-[12px]" style={{ color: "var(--text-dim)" }}>{t("paywall.perMonth")}</span>
+                      <span className="text-2xl font-bold">{fullPriceFor(key, "yearly")}</span>
+                      <span className="text-[12px]" style={{ color: "var(--text-dim)" }}>{t("paywall.perYear")}</span>
                     </>
                   ) : (
                     <>
@@ -392,8 +392,8 @@ export default function Paywall({
                   )}
                 </div>
                 {key !== "free" && interval === "yearly" && (
-                  <div className="text-[11.5px] mt-0.5 font-semibold" style={{ color: "var(--accent-soft)" }}>
-                    {t("paywall.billedYearlyShort", { price: fullPriceFor(key, "yearly") })} · −{yearlySavingsPct(key)}%
+                  <div className="text-[11.5px] mt-0.5 font-medium" style={{ color: "var(--text-dim)" }}>
+                    {t("paywall.monthlyEquivalent", { price: cardPriceFor(key) })} · −{yearlySavingsPct(key)}%
                   </div>
                 )}
                 {planTrialDays && (

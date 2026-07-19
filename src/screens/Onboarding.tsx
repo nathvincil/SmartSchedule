@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import { Capacitor } from "@capacitor/core";
 import dayjs from "dayjs";
 import type { User } from "firebase/auth";
 import { Activity, AlertCircle, Bell, BellRing, Briefcase, CalendarDays, Check, CheckCircle2, Clipboard, Clock, Cloud, CloudSun, ExternalLink, FileCheck2, FileText, GraduationCap, ListChecks, MapPinned, Navigation, Route, ScanLine, ShieldCheck, Upload, WalletCards } from "lucide-react";
@@ -15,11 +16,12 @@ import { PrimaryButton, Sheet, Spinner, Tap, spring } from "../components/ui";
 import { TIERS } from "../lib/tiers";
 import Paywall from "../components/Paywall";
 import { firebaseReady } from "../lib/firebase";
-import { syncAccountBillingIdentity } from "../lib/accountBilling";
-import { authErrorMessage, completeRedirectSignIn, pullCloudState, signInWithApple, signInWithGoogle, signOutCloud } from "../lib/cloudSync";
+import { hydrateSignedInAccount } from "../lib/accountHydration";
+import { authErrorMessage, completeRedirectSignIn, signInWithApple, signInWithGoogle, signOutCloud } from "../lib/cloudSync";
 import { checkPermission, requestPermission, type PermKey, type PermState } from "../lib/permissions";
 import { detectRegionFromLocation, defaultRegionFromLocale, regionLabel, type RegionDetectionSource } from "../lib/region";
 import { trackAnalyticsEvent } from "../lib/analytics";
+import AppleSignInButton from "../components/AppleSignInButton";
 
 // Named step indices — a calm Apple-style arc. The import is placed EARLY (right after
 // the first two value beats) on purpose: the read runs in the background while the user
@@ -292,8 +294,15 @@ export default function Onboarding({
   const [authOpen, setAuthOpen] = useState(false);
   const [authBusy, setAuthBusy] = useState<null | "apple" | "google" | "restore" | "signout">(null);
   const [authMsg, setAuthMsg] = useState("");
+  const [authSuccessNotice, setAuthSuccessNotice] = useState("");
   const [authRestoreUser, setAuthRestoreUser] = useState<User | null>(null);
   const [authRestoreFailed, setAuthRestoreFailed] = useState(false);
+
+  useEffect(() => {
+    if (!authSuccessNotice) return;
+    const timeout = window.setTimeout(() => setAuthSuccessNotice(""), 7000);
+    return () => window.clearTimeout(timeout);
+  }, [authSuccessNotice]);
 
   // Let returning users sign in up front and restore their account instead of
   // re-doing onboarding. If the cloud copy was already onboarded, pulling it flips
@@ -302,18 +311,23 @@ export default function Onboarding({
     setAuthRestoreUser(user);
     setAuthRestoreFailed(false);
     if (source === "redirect") setAuthOpen(true);
-    const billing = await syncAccountBillingIdentity(user).catch(() => null);
+    const hydration = await hydrateSignedInAccount(user);
     try {
-      const pulled = await pullCloudState(user);
+      if (hydration.cloudError) throw hydration.cloudError;
+      const pulled = hydration.cloudRestored;
       haptics.success();
       if (pulled && useStore.getState().onboarded) {
         // Remote data restored and already onboarded — App unmounts onboarding for us.
         setAuthOpen(false);
         return;
       }
-      // Signed in, but nothing to restore yet (new account). Keep going — their setup
-      // now syncs to this account automatically.
-      setAuthMsg(billing?.ok === false ? t("onboard.auth.billingCheckFailed") : t("onboard.auth.noData"));
+      // A valid first sign-in must not leave the authentication sheet open. Doing so
+      // makes a successful account connection look like a failed login when the
+      // account simply has no cloud state to restore yet.
+      setAuthMsg("");
+      setAuthOpen(false);
+      setAuthSuccessNotice(hydration.billing?.ok === false ? t("onboard.auth.billingCheckFailed") : t("onboard.auth.noData"));
+      setStep((current) => current === STEP.welcome ? STEP.storyImport : current);
     } catch (err) {
       console.error(`[onboarding] ${source} cloud restore failed`, err);
       haptics.warning();
@@ -340,7 +354,7 @@ export default function Onboarding({
         return;
       }
       haptics.error();
-      setAuthMsg(authErrorMessage(err));
+      setAuthMsg(authErrorMessage(err, provider));
       setAuthBusy(null);
     }
   };
@@ -1003,6 +1017,19 @@ export default function Onboarding({
       </div>
 
       <div className="relative z-10 mt-auto pt-8">
+        {authSuccessNotice && (
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 8 }}
+            className="mb-4 flex items-start gap-2.5 rounded-2xl px-3.5 py-3 text-[12.5px] leading-snug"
+            style={{ background: "color-mix(in srgb, #34c878 12%, var(--card))", border: "1px solid color-mix(in srgb, #34c878 35%, var(--card-border))", color: "var(--text)" }}
+            role="status"
+          >
+            <CheckCircle2 size={17} className="mt-0.5 shrink-0" color="#34c878" />
+            <span>{authSuccessNotice}</span>
+          </motion.div>
+        )}
         {step === STEP.ready ? (
           <>
             {/* ONE primary CTA: always "Continue" — opens the paid plan offer (no upload required).
@@ -1042,6 +1069,7 @@ export default function Onboarding({
         open={authOpen}
         busy={authBusy}
         msg={authMsg}
+        appleAvailable={Capacitor.getPlatform() !== "android"}
         onApple={() => signInExisting("apple")}
         onGoogle={() => signInExisting("google")}
         onRetry={authRestoreFailed && authRestoreUser ? () => { setAuthBusy("restore"); setAuthMsg(""); void restoreExistingUser(authRestoreUser, "retry"); } : undefined}
@@ -1067,6 +1095,7 @@ function AuthSheet({
   open,
   busy,
   msg,
+  appleAvailable,
   onApple,
   onGoogle,
   onRetry,
@@ -1076,6 +1105,7 @@ function AuthSheet({
   open: boolean;
   busy: null | "apple" | "google" | "restore" | "signout";
   msg: string;
+  appleAvailable: boolean;
   onApple: () => void;
   onGoogle: () => void;
   onRetry?: () => void;
@@ -1086,16 +1116,15 @@ function AuthSheet({
   return (
     <Sheet open={open} onClose={onClose} title={t("onboard.auth.title")}>
       <p className="text-[13.5px] leading-relaxed mb-5" style={{ color: "var(--text-dim)" }}>{t("onboard.auth.sub")}</p>
-      <div className="space-y-2.5">
-        <Tap
-          haptic="medium"
-          disabled={!!busy}
-          onClick={onApple}
-          className="w-full min-h-[50px] rounded-2xl flex items-center justify-center gap-2 text-[15px] font-bold disabled:opacity-50"
-          style={{ background: "var(--text)", color: "var(--bg)" }}
-        >
-          {busy === "apple" ? <Spinner /> : t("sync.signInApple")}
-        </Tap>
+      <div className="mx-auto w-full max-w-[375px] space-y-2.5">
+        {appleAvailable && (
+          <AppleSignInButton
+            label={t("sync.signInApple")}
+            disabled={!!busy}
+            loading={busy === "apple"}
+            onClick={onApple}
+          />
+        )}
         <Tap
           haptic="medium"
           disabled={!!busy}

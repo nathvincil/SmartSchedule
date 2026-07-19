@@ -317,7 +317,9 @@ export function computeWeekHealth(metrics: WeekMetrics, goals: Goals, expandedEv
   const workOver = Math.max(0, metrics.workHours - goals.maxWorkHours);
   const completedThisWeek = safeProgress.completedActionIds.filter((id) => id.startsWith("ret:")).length;
   const streak = currentStreak(safeProgress.streakDates);
-  const penalty = overloadedDays * 9 + metrics.tightTransitions.length * 8 + conflicts * 14 + Math.min(16, studyGap * 2) + Math.min(12, workOver * 1.4);
+  // An overlap is an actionable warning, not a verdict on the whole week. Keep
+  // it below a heavy day or repeated tight transitions in the health score.
+  const penalty = overloadedDays * 9 + metrics.tightTransitions.length * 8 + conflicts * 5 + Math.min(16, studyGap * 2) + Math.min(12, workOver * 1.4);
   const bonus = Math.min(10, completedThisWeek * 2 + streak);
   const score = Math.max(0, Math.min(100, Math.round(88 - penalty + bonus)));
   const label = score >= 78 ? "Healthy week" : score >= 58 ? "Tight week" : "At-risk week";

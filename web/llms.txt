@@ -2,7 +2,7 @@
 
 Fasti is an AI schedule planner for students, working students, shift workers, busy professionals, freelancers, and parents.
 
-Primary URL: https://getfasti.com/
+Primary URL: [Fasti](https://getfasti.com/)
 
 What Fasti does:
 - Imports schedules, syllabi, shifts, routines, screenshots, PDFs, photos, and pasted text into editable calendar events.
@@ -11,13 +11,19 @@ What Fasti does:
 - Supports iOS, Android testing, and a signed-in Pro web app.
 
 Important URLs:
-- Product: https://getfasti.com/
-- Web app: https://getfasti.com/app
-- Android beta: https://getfasti.com/android-beta
-- Creator partners: https://getfasti.com/creators
-- Support: https://getfasti.com/support
-- Privacy: https://getfasti.com/privacy
-- Terms: https://getfasti.com/terms
-- Account deletion: https://getfasti.com/delete-account
+- [Product overview](https://getfasti.com/)
+- [AI student planner guide](https://getfasti.com/student-planner)
+- [Class schedule planner](https://getfasti.com/class-schedule-planner)
+- [Syllabus to calendar](https://getfasti.com/syllabus-to-calendar)
+- [Study and exam planner](https://getfasti.com/study-planner)
+- [Student budget planner](https://getfasti.com/student-budget-planner)
+- [Shared student calendar](https://getfasti.com/shared-student-calendar)
+- [Web app](https://getfasti.com/app)
+- [Android beta](https://getfasti.com/android-beta)
+- [Creator partners](https://getfasti.com/creators)
+- [Support](https://getfasti.com/support)
+- [Privacy](https://getfasti.com/privacy)
+- [Terms](https://getfasti.com/terms)
+- [Account deletion](https://getfasti.com/delete-account)
 
-Contact: support@getfasti.com
+Contact: getfasti.support@gmail.com

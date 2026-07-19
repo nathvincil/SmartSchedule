@@ -4,7 +4,8 @@ import type { User } from "firebase/auth";
 import dayjs from "dayjs";
 import { AlertTriangle, Cloud, Download, LogIn, LogOut, RefreshCw, Upload, Lock, Trash2 } from "lucide-react";
 import { firebaseReady } from "../lib/firebase";
-import { deleteCloudAccount, pullCloudState, pushLocalState, signInWithApple, signInWithGoogle, signOutCloud, watchCloudUser, watchSyncStatus, type CloudSyncStatus } from "../lib/cloudSync";
+import { authErrorMessage, deleteCloudAccount, pullCloudState, pushLocalState, signInWithApple, signInWithGoogle, signOutCloud, watchCloudUser, watchSyncStatus, type CloudSyncStatus } from "../lib/cloudSync";
+import { hydrateSignedInAccount } from "../lib/accountHydration";
 import { useStore } from "../lib/store";
 import { TIERS } from "../lib/tiers";
 import { isOwnerDebugEmail } from "../lib/debugEntitlement";
@@ -13,6 +14,7 @@ import Paywall from "./Paywall";
 import { PrimaryButton, Tap } from "./ui";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
+import AppleSignInButton from "./AppleSignInButton";
 
 const appleSignInEnabled =
   Capacitor.getPlatform() === "ios" &&
@@ -57,11 +59,17 @@ export default function AccountSyncSettings() {
       setMessage(ok);
       haptics.success();
     } catch (err) {
-      setMessage(friendlyApiError(err, t));
+      setMessage(kind === "apple" || kind === "google" ? authErrorMessage(err, kind) : friendlyApiError(err, t));
       haptics.error();
     } finally {
       setBusy(null);
     }
+  };
+
+  const signIn = async (provider: "apple" | "google") => {
+    const user = provider === "apple" ? await signInWithApple() : await signInWithGoogle();
+    const hydration = await hydrateSignedInAccount(user);
+    if (hydration.cloudError) throw hydration.cloudError;
   };
 
   return (
@@ -87,13 +95,16 @@ export default function AccountSyncSettings() {
         </div>
 
         {!user ? (
-          <div className="space-y-2">
+          <div className="mx-auto w-full max-w-[375px] space-y-2">
             {appleSignInEnabled && (
-              <PrimaryButton disabled={!firebaseReady || !!busy} loading={busy === "apple"} onClick={() => run("apple", signInWithApple, t("sync.signedIn"))}>
-                <span className="inline-flex items-center gap-2"><LogIn size={16} /> {t("sync.signInApple")}</span>
-              </PrimaryButton>
+              <AppleSignInButton
+                label={t("sync.signInApple")}
+                disabled={!firebaseReady || !!busy}
+                loading={busy === "apple"}
+                onClick={() => void run("apple", () => signIn("apple"), t("sync.signedIn"))}
+              />
             )}
-            <Tap haptic="medium" disabled={!firebaseReady || !!busy} onClick={() => run("google", signInWithGoogle, t("sync.signedIn"))}
+            <Tap haptic="medium" disabled={!firebaseReady || !!busy} onClick={() => run("google", () => signIn("google"), t("sync.signedIn"))}
               className="w-full py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-2"
               style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)", opacity: !firebaseReady || busy ? 0.55 : 1 }}>
               <LogIn size={16} /> {t("sync.signInGoogle")}

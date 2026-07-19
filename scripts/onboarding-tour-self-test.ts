@@ -71,6 +71,7 @@ requireGuideTerms("welcome-tour", [
 ]);
 requireGuideTerms("planner-previews", [/before/, /after/, /apply/, /cancel/, /undo/, /restore/, /workspace/, /goal/, /money/]);
 requireGuideTerms("people-shared-approvals", [/shared/, /permission/, /proposal/, /before/, /after/, /owner/, /accept/, /decline/, /requester/, /master/, /sender/]);
+requireGuideTerms("people-getting-started", [/username/, /invite/, /share/, /permission/, /proposal/, /group/, /settings/]);
 requireGuideTerms("sharing-links-groups", [/invite/, /group/, /sender/, /requester/, /master/, /accept/]);
 requireGuideTerms("recurrence-scope", [/only this day/, /all occurrences/, /series/, /group/, /conflict/, /cancel/]);
 requireGuideTerms("workspace-goals-money", [/workspace/, /goal/, /money/, /before/, /after/, /apply/, /cancel/]);
@@ -104,13 +105,14 @@ try {
     bottomTabs: ["home", "calendar", "courses", "money", "people", "assistant"],
   });
   const listedIds = new Set(LISTED_FLOWS().map((flow) => flow.id));
-  for (const id of ["planner-previews", "people-shared-approvals", "recurrence-scope", "workspace-goals-money", "sharing-links-groups"]) {
+  for (const id of ["planner-previews", "people-getting-started", "people-shared-approvals", "recurrence-scope", "workspace-goals-money", "sharing-links-groups"]) {
     assert.ok(listedIds.has(id), `${id} must appear in the Settings guide catalog when available`);
   }
 
   useStore.setState({ sharingConfig: { ...enabledSharing, sharing: { ...enabledSharing.sharing, enabled: false } } });
   const sharingDisabledIds = new Set(LISTED_FLOWS().map((flow) => flow.id));
   assert.ok(!sharingDisabledIds.has("people-shared-approvals"), "unavailable sharing guide must not render as a dead capsule");
+  assert.ok(!sharingDisabledIds.has("people-getting-started"), "unavailable People setup guide must not render as a dead capsule");
   assert.ok(!sharingDisabledIds.has("sharing-links-groups"), "unavailable links/groups guide must not render as a dead capsule");
 } finally {
   useStore.setState({ sharingConfig: originalSharingConfig, bottomTabs: originalBottomTabs });

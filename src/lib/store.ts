@@ -56,6 +56,7 @@ import { normalizeHexColor } from "./calendarColors";
 import { wantsPlannerAppMutation } from "./plannerAppRepair";
 import { clearImportReminderOverride, detachReminderImportGroup, pruneImportReminderOverrides, sanitizeReminderImportEvents } from "./reminderGroups";
 import type { PeopleHubData } from "./peopleHub";
+import { normalizeContactNickname } from "./userFacingText";
 
 const MAX_IMPORT_JOBS = 12;
 const IMPORT_STALE_MS = 10 * 60 * 1000;
@@ -104,6 +105,10 @@ function roundMoney(n: number) {
 function nextUpdatedAt(previous?: number) {
   const prior = typeof previous === "number" && Number.isFinite(previous) ? previous : 0;
   return Math.max(Date.now(), prior + 1);
+}
+
+function nextAccountPrefsUpdatedAt(state: Pick<State, "accountPrefsUpdatedAt">): number {
+  return nextUpdatedAt(state.accountPrefsUpdatedAt);
 }
 
 function clampPercent(n: number | null | undefined) {
@@ -201,6 +206,8 @@ interface State {
   events: SchedEvent[];
   sharedEvents: Record<string, SharedSchedEvent>;
   shareView: ShareViewState;
+  /** Private aliases keyed by the other person's stable account uid. */
+  contactNicknames: Record<string, string>;
   expenses: Expense[];
   debts: Debt[];
   userGoals: Goal[];
@@ -221,6 +228,9 @@ interface State {
   accent: Accent;
   mapsProvider: MapsProvider;
   soundEffectsEnabled: boolean;
+  /** Monotonic revision for account-scoped preferences. It lets cloud restore pick
+   * the newest settings without treating native permissions as portable. */
+  accountPrefsUpdatedAt: number;
   usage: Usage;
   comments: Comment[];
   links: EventLink[];
@@ -254,6 +264,7 @@ interface State {
   // actions
   setPeopleActivityCount: (n: number) => void;
   setPeopleHubData: (data: PeopleHubData) => void;
+  setContactNickname: (uid: string, nickname: string) => void;
   completeOnboarding: (areas: Category[], goals: Partial<Goals>, persona?: Persona, profile?: UserProfile) => void;
   setUserProfile: (profile: Partial<UserProfile>) => void;
   setGoals: (g: Partial<Goals>) => void;
@@ -307,6 +318,10 @@ interface State {
   deleteUserGoal: (id: string) => void;
   contributeToGoal: (id: string, amount: number) => void;
   setTier: (t: Tier) => void;
+  /** Apply a tier verified by the signed-in account API (custom claims, webhook
+   * cache, or another trusted server-side grant). Store purchases remain valid
+   * when they outrank this account grant. */
+  applyAccountEntitlement: (tier: Tier) => void;
   /** Review/promo access grant — unlocks all features for a window, reverting on expiry.
    *  `kind` distinguishes the review code (which also confers admin powers) from referral/beta
    *  rewards (Pro features only, NEVER admin). Absent kind = review, preserving old behavior. */
@@ -608,6 +623,17 @@ function normalizeShareView(value: unknown): ShareViewState {
     hiddenShareIds: asArray<string>(raw.hiddenShareIds).filter((id) => typeof id === "string").slice(0, 500),
     hiddenEventIds: asArray<string>(raw.hiddenEventIds).filter((id) => typeof id === "string").slice(0, 1000),
   };
+}
+
+function normalizeContactNicknames(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [rawUid, rawNickname] of Object.entries(value as Record<string, unknown>).slice(0, 500)) {
+    const uid = rawUid.trim().slice(0, 160);
+    const nickname = normalizeContactNickname(rawNickname);
+    if (uid && nickname) out[uid] = nickname;
+  }
+  return out;
 }
 
 function normalizeSharedEvents(value: unknown): Record<string, SharedSchedEvent> {
@@ -1660,7 +1686,7 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
     for (const key of Object.keys(patch) as (keyof State)[]) (beforeValue as any)[key] = (s as any)[key];
     before.push({ domain: "settings", value: beforeValue });
     summaries.push("Updated app settings");
-    return { ...s, ...patch };
+    return { ...s, ...patch, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) };
   }
   return s;
 }
@@ -1939,6 +1965,7 @@ export const useStore = create<State>()(
       events: [],
       sharedEvents: {},
       shareView: DEFAULT_SHARE_VIEW,
+      contactNicknames: {},
       expenses: [],
       debts: [],
       userGoals: [],
@@ -1959,6 +1986,7 @@ export const useStore = create<State>()(
       accent: "default",
       mapsProvider: "auto",
       soundEffectsEnabled: true,
+      accountPrefsUpdatedAt: 0,
       usage: { month: monthKey(), uploads: 0, aiAsks: 0 },
       comments: [],
       links: [],
@@ -1989,8 +2017,28 @@ export const useStore = create<State>()(
       retentionLaunchActionId: null,
       peopleActivityCount: 0,
       peopleHubData: null,
-      setPeopleActivityCount: (n) => set({ peopleActivityCount: Math.max(0, n) }),
-      setPeopleHubData: (data) => set({ peopleHubData: data }),
+      setPeopleActivityCount: (n) => set((state) => {
+        const peopleActivityCount = Math.max(0, n);
+        return state.peopleActivityCount === peopleActivityCount ? state : { peopleActivityCount };
+      }),
+      setPeopleHubData: (data) => set((state) => {
+        if (state.peopleHubData === data) return state;
+        try {
+          return JSON.stringify(state.peopleHubData) === JSON.stringify(data) ? state : { peopleHubData: data };
+        } catch {
+          return { peopleHubData: data };
+        }
+      }),
+      setContactNickname: (rawUid, rawNickname) => set((state) => {
+        const uid = String(rawUid || "").trim().slice(0, 160);
+        if (!uid) return state;
+        const nickname = normalizeContactNickname(rawNickname);
+        const next = { ...state.contactNicknames };
+        if (nickname) next[uid] = nickname;
+        else delete next[uid];
+        if (JSON.stringify(next) === JSON.stringify(state.contactNicknames)) return state;
+        return { contactNicknames: next, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(state) };
+      }),
 
       completeOnboarding: (areas, goals, persona, profile) =>
         set((s) => ({
@@ -2001,6 +2049,7 @@ export const useStore = create<State>()(
           ...(persona ? { persona } : {}),
           userProfile: normalizeUserProfile({ ...s.userProfile, ...(profile || {}) }),
           ...(s.languageAuto ? { language: detectLang(profile?.region || s.userProfile.region) } : {}),
+          accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
         })),
       setUserProfile: (profile) =>
         set((s) => {
@@ -2008,6 +2057,7 @@ export const useStore = create<State>()(
           return {
             userProfile,
             ...(s.languageAuto ? { language: detectLang(userProfile.region) } : {}),
+            accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
           };
         }),
       setGoals: (g) => set((s) => ({ goals: normalizeGoals({ ...s.goals, ...g }) })),
@@ -2541,6 +2591,44 @@ export const useStore = create<State>()(
             ...tierStatePatch(t, s),
           };
         }),
+      applyAccountEntitlement: (tier) =>
+        set((s) => {
+          const now = Date.now();
+          const promoActive = !!s.promo && now < s.promo.until;
+          const storeSubscription = s.subscription?.source === "store" &&
+            (s.subscription.status === "active" || s.subscription.status === "cancelled")
+            ? s.subscription
+            : null;
+
+          if (tier === "free") {
+            if (promoActive) return { tier: "pro", ...tierStatePatch("pro", s) };
+            if (storeSubscription) {
+              return { tier: storeSubscription.tier, subscription: storeSubscription, ...tierStatePatch(storeSubscription.tier, s) };
+            }
+            return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
+          }
+
+          if (storeSubscription && PLAN_RANK[storeSubscription.tier] > PLAN_RANK[tier]) {
+            return { tier: storeSubscription.tier, subscription: storeSubscription, ...tierStatePatch(storeSubscription.tier, s) };
+          }
+
+          const existingAccount = s.subscription?.source === "account" ? s.subscription : null;
+          const effectiveTier = promoActive ? "pro" : tier;
+          return {
+            tier: effectiveTier,
+            subscription: {
+              tier,
+              interval: existingAccount?.interval || storeSubscription?.interval || "monthly",
+              startedAt: existingAccount?.tier === tier ? existingAccount.startedAt : now,
+              // Account grants are revalidated at launch and resume. Keep a bounded
+              // offline window so a temporary outage cannot revoke paid access.
+              renewsAt: now + 32 * 86_400_000,
+              status: "active",
+              source: "account",
+            },
+            ...tierStatePatch(effectiveTier, s),
+          };
+        }),
       applyPromoGrant: (days, kind = "review") =>
         set((s) => {
           const until = Date.now() + Math.max(1, days) * 86_400_000;
@@ -2565,6 +2653,9 @@ export const useStore = create<State>()(
           const now = Date.now();
           const promoActive = !!s.promo && now < s.promo.until;
           const existingStoreSub = s.subscription?.source === "store" ? s.subscription : null;
+          const existingAccountSub = s.subscription?.source === "account" && s.subscription.status === "active" && s.subscription.renewsAt > now
+            ? s.subscription
+            : null;
           // Deliberate sign-out / account switch: drop the prior account's paid access
           // immediately, bypassing the transient/false-downgrade guards below. A paid
           // identityReset (the now-anonymous customer actually owns a purchase made on
@@ -2611,6 +2702,12 @@ export const useStore = create<State>()(
           const product = entitlement.productIdentifier?.toLowerCase() || "";
           const interval: BillingInterval =
             product.includes("year") || product.includes("annual") ? "yearly" : existingStoreSub?.interval || s.subscription?.interval || "monthly";
+          // A customer-info listener may arrive independently of the account API.
+          // Until that API is successfully rechecked, a lower store tier must not
+          // erase a stronger signed-in account grant.
+          if (existingAccountSub && PLAN_RANK[existingAccountSub.tier] > PLAN_RANK[entitlement.tier]) {
+            return { tier: existingAccountSub.tier, subscription: existingAccountSub, ...tierStatePatch(existingAccountSub.tier, s) };
+          }
           if (
             hasActivePendingStoreUpgrade(existingStoreSub, now) &&
             PLAN_RANK[entitlement.tier] < PLAN_RANK[existingStoreSub.tier]
@@ -2747,8 +2844,17 @@ export const useStore = create<State>()(
             s.courses,
             s.cancelledImportJobIds,
           ),
+          accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
         })),
-      setCalendarSync: (p) => set((s) => ({ calendarSync: { ...s.calendarSync, ...p } })),
+      setCalendarSync: (p) =>
+        set((s) => ({
+          calendarSync: { ...s.calendarSync, ...p },
+          // `auto` is an account preference; native authorization, ids, and sync
+          // timestamps are device-local implementation state.
+          ...(typeof p.auto === "boolean" && p.auto !== s.calendarSync.auto
+            ? { accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) }
+            : {}),
+        })),
       setInvestmentProfile: (p) =>
         set((s) => ({ investmentProfile: normalizeInvestmentProfile({ ...s.investmentProfile, ...p, updatedAt: Date.now() }) })),
       dismissFeaturePrompt: (key) =>
@@ -2794,17 +2900,18 @@ export const useStore = create<State>()(
           };
         }),
       setRetentionLaunchAction: (id) => set({ retentionLaunchActionId: id }),
-      setWidgetOrder: (ids) => set({ widgetOrder: ids }),
-      setTodayCards: (ids) => set({ todayCards: sanitizeTodayCards(ids) }),
-      setTourSeen: (v) => set({ tourSeen: !!v }),
-      markFlowSeen: (id) => set((s) => ({ seenFlows: { ...s.seenFlows, [id]: true } })),
-      setPendingImportDemo: (v) => set({ pendingImportDemo: !!v }),
-      setBottomTabs: (ids) => set({ bottomTabs: sanitizeBottomTabs(ids) }),
+      setWidgetOrder: (ids) => set((s) => ({ widgetOrder: ids, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      setTodayCards: (ids) => set((s) => ({ todayCards: sanitizeTodayCards(ids), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      setTourSeen: (v) => set((s) => ({ tourSeen: !!v, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      markFlowSeen: (id) => set((s) => ({ seenFlows: { ...s.seenFlows, [id]: true }, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      setPendingImportDemo: (v) => set((s) => ({ pendingImportDemo: !!v, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      setBottomTabs: (ids) => set((s) => ({ bottomTabs: sanitizeBottomTabs(ids), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       toggleSettingsSection: (id) =>
         set((s) => ({
           collapsedSettingsSections: s.collapsedSettingsSections.includes(id)
             ? s.collapsedSettingsSections.filter((x) => x !== id)
             : [...s.collapsedSettingsSections, id],
+          accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
         })),
       toggleChatMute: (chatId) =>
         set((s) => ({
@@ -2814,15 +2921,15 @@ export const useStore = create<State>()(
         })),
       setSharingConfig: (config, fetchedAt = Date.now()) =>
         set({ sharingConfig: normalizeSharingConfigForStore(config), sharingConfigFetchedAt: config ? fetchedAt : null }),
-      setLanguage: (l) => set({ language: l, languageAuto: false }),
+      setLanguage: (l) => set((s) => ({ language: l, languageAuto: false, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       setLanguageAuto: (enabled) =>
-        set((s) => ({ languageAuto: !!enabled, ...(enabled ? { language: detectLang(s.userProfile.region) } : {}) })),
+        set((s) => ({ languageAuto: !!enabled, ...(enabled ? { language: detectLang(s.userProfile.region) } : {}), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       syncLanguageFromDevice: (region) =>
         set((s) => (s.languageAuto ? { language: detectLang(region ?? s.userProfile.region) } : s)),
-      setThemeMode: (m) => set({ themeMode: m }),
-      setAccent: (a) => set({ accent: a }),
-      setMapsProvider: (m) => set({ mapsProvider: m }),
-      setSoundEffectsEnabled: (enabled) => set({ soundEffectsEnabled: !!enabled }),
+      setThemeMode: (m) => set((s) => ({ themeMode: m, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      setAccent: (a) => set((s) => ({ accent: a, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      setMapsProvider: (m) => set((s) => ({ mapsProvider: m, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      setSoundEffectsEnabled: (enabled) => set((s) => ({ soundEffectsEnabled: !!enabled, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       bumpUploads: (n = 1) => set((s) => { const u = rolled(s.usage); return { usage: { ...u, uploads: u.uploads + Math.max(1, n) } }; }),
       bumpAiAsks: () => set((s) => { const u = rolled(s.usage); return { usage: { ...u, aiAsks: u.aiAsks + 1 } }; }),
       freshUsage: () => rolled(get().usage),
@@ -3034,6 +3141,7 @@ export const useStore = create<State>()(
             ...next,
             events,
             notifPrefs: pruneImportReminderOverrides(next.notifPrefs, events, next.importJobs, next.courses, next.cancelledImportJobIds),
+            accountPrefsUpdatedAt: next.accountPrefsUpdatedAt,
             appHistory: [created, ...next.appHistory].slice(0, APP_HISTORY_LIMIT),
           };
         });
@@ -3077,6 +3185,7 @@ export const useStore = create<State>()(
           events: [],
           sharedEvents: {},
           shareView: DEFAULT_SHARE_VIEW,
+          contactNicknames: {},
           expenses: [],
           debts: [],
           userGoals: [],
@@ -3094,6 +3203,7 @@ export const useStore = create<State>()(
           themeMode: "dark",
           mapsProvider: "auto",
           soundEffectsEnabled: true,
+          accountPrefsUpdatedAt: 0,
           usage: { month: monthKey(), uploads: 0, aiAsks: 0 },
           comments: [],
           links: [],
@@ -3190,6 +3300,16 @@ export const useStore = create<State>()(
           p.bottomTabs as BottomDockTab[] | undefined,
           p.peopleDockDefaultApplied === true,
         );
+        // Pre-account-preferences installs did not persist a revision. Seed one
+        // only for an already-onboarded local profile so its existing settings
+        // are published once after this update. A fresh install stays at zero
+        // until the user makes an intentional preference change, preventing its
+        // defaults from overwriting a legacy account on first sign-in.
+        const persistedAccountPrefsUpdatedAt = typeof p.accountPrefsUpdatedAt === "number" && Number.isFinite(p.accountPrefsUpdatedAt)
+          ? Math.max(0, Math.floor(p.accountPrefsUpdatedAt))
+          : p.onboarded
+            ? Math.max(1, typeof p.onboardedAt === "number" && Number.isFinite(p.onboardedAt) ? Math.floor(p.onboardedAt) : 1)
+            : current.accountPrefsUpdatedAt;
         return {
           ...current,
           ...p,
@@ -3211,6 +3331,7 @@ export const useStore = create<State>()(
           events,
           sharedEvents: normalizeSharedEvents(p.sharedEvents ?? current.sharedEvents),
           shareView: normalizeShareView(p.shareView ?? current.shareView),
+          contactNicknames: normalizeContactNicknames(p.contactNicknames ?? current.contactNicknames),
           // resolved-duplicate decisions persist; pendingCalMatches stays transient (re-derived each sync)
           dismissedMatchKeys: asArray<string>(p.dismissedMatchKeys ?? current.dismissedMatchKeys).slice(-200),
           pendingCalMatches: [],
@@ -3234,6 +3355,7 @@ export const useStore = create<State>()(
           featurePrompts: normalizeFeaturePrompts(p.featurePrompts ?? current.featurePrompts),
           investmentProfile: normalizeInvestmentProfile({ ...DEFAULT_INVESTMENT_PROFILE, ...current.investmentProfile, ...(p.investmentProfile || {}) }),
           soundEffectsEnabled: typeof p.soundEffectsEnabled === "boolean" ? p.soundEffectsEnabled : current.soundEffectsEnabled,
+          accountPrefsUpdatedAt: persistedAccountPrefsUpdatedAt,
           widgetOrder,
           todayCards: sanitizeTodayCards(p.todayCards),
           tourSeen: !!p.tourSeen,

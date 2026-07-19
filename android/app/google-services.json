@@ -22,6 +22,14 @@
           }
         },
         {
+          "client_id": "896231089376-qd7cbddbk6n28qbol2467k0349vaphbp.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.getfasti.app",
+            "certificate_hash": "7f68b60b43e38d08aa35edc549e25b55f4795c65"
+          }
+        },
+        {
           "client_id": "896231089376-tm6l231dko4fldi1d79i0g6o8ogupts5.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {

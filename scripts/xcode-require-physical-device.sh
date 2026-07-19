@@ -5,6 +5,11 @@ if [ "${CONFIGURATION:-}" != "Debug" ]; then
   exit 0
 fi
 
+if [ "${FASTI_ALLOW_SIMULATOR_BUILD:-}" = "1" ]; then
+  # Explicit local/CI opt-in only. Normal Xcode runs still require a real device.
+  exit 0
+fi
+
 if [ "${EFFECTIVE_PLATFORM_NAME}" = "-iphonesimulator" ]; then
   echo "error: [Fasti] Run destination is a Simulator. Select your iPhone (e.g. Baldski0) in the toolbar, then press Run (⌘R)."
   exit 1

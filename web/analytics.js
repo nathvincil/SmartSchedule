@@ -273,7 +273,7 @@
     check();
   }
 
-  function start() {
+  function sendInitialSignals() {
     initGa();
     const started = storageGet(sessionStorage, SESSION_STARTED_KEY);
     if (!started) {
@@ -281,8 +281,13 @@
       track("site_visit", { meta: { landingPage: pathWithQuery() } });
     }
     track("site_page_view");
+  }
+
+  function start() {
     bindClicks();
     bindScrollDepth();
+    if (document.readyState === "complete") sendInitialSignals();
+    else window.addEventListener("load", sendInitialSignals, { once: true });
   }
 
   window.fastiTrack = track;

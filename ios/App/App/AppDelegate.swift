@@ -1,14 +1,59 @@
 import UIKit
 import Capacitor
+import FirebaseCore
+import FirebaseMessaging
 
 @UIApplicationMain
-class AppDelegate: UIResponder, UIApplicationDelegate {
+class AppDelegate: UIResponder, UIApplicationDelegate, MessagingDelegate {
 
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        // Firebase Authentication may configure Firebase later when its plugin
+        // loads. Messaging needs the app configured at launch so it can turn an
+        // APNs token into the FCM registration token our API sends to.
+        if FirebaseApp.app() == nil {
+            FirebaseApp.configure()
+        }
+        Messaging.messaging().delegate = self
         BackgroundUploadCoordinator.shared.prepare()
         return true
+    }
+
+    // Map Apple's device token into FCM. Publishing the APNs token directly
+    // would register a token FCM cannot target, so only emit the FCM token
+    // from the delegate below once the mapping is complete.
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        Messaging.messaging().apnsToken = deviceToken
+        publishCurrentFcmToken()
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        NotificationCenter.default.post(name: .capacitorDidFailToRegisterForRemoteNotifications, object: error)
+    }
+
+    func messaging(_ messaging: Messaging, didReceiveRegistrationToken fcmToken: String?) {
+        publishFcmToken(fcmToken)
+    }
+
+    private func publishCurrentFcmToken() {
+        Messaging.messaging().token { [weak self] token, _ in
+            self?.publishFcmToken(token)
+        }
+    }
+
+    private func publishFcmToken(_ token: String?) {
+        guard let token, !token.isEmpty else { return }
+        // Re-publish on every registration callback. Firebase can resolve a
+        // token before the Capacitor JavaScript listener has attached; the
+        // subsequent APNs callback is the safe opportunity to deliver the
+        // same value to JavaScript. The API de-duplicates token upserts.
+        // The Capacitor plugin accepts a String token as well as Data. This is
+        // what lets the existing JavaScript registration flow remain the one
+        // source of truth for both iOS and Android.
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .capacitorDidRegisterForRemoteNotifications, object: token)
+        }
     }
 
     func applicationWillResignActive(_ application: UIApplication) {

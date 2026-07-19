@@ -52,6 +52,10 @@ assert.equal(chat.messages.get(sent.body.message.id)?.deletedAt != null, true, "
 
 assert.equal(applyChatReadInMemory(social, chat, { uid: "b", tier: "plus" }, { chatId: "a_b" }).status, 200);
 assert.equal(social.inbox.get("b")?.unreadByChat?.a_b, undefined, "read clears unread counter");
+const readThreadUpdatedAt = chat.threads.get("a_b")?.updatedAt;
+const repeatedRead = applyChatReadInMemory(social, chat, { uid: "b", tier: "plus" }, { chatId: "a_b" }, "2026-07-18T12:00:00.000Z");
+assert.equal(repeatedRead.body.idempotent, true, "a repeated read acknowledgement is explicitly idempotent");
+assert.equal(chat.threads.get("a_b")?.updatedAt, readThreadUpdatedAt, "a repeated read does not rewrite the thread or retrigger listeners");
 assert.equal(listChatThreadsInMemory(social, chat, "a").threads.length, 1, "thread list includes dm");
 
 const blockedShape = applyChatSendInMemory(social, chat, groups, { uid: "a", tier: "plus" }, { toUid: "blocked", text: "probe" });

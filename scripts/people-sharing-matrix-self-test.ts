@@ -10,6 +10,7 @@ import {
   socialProfileInviteUrl,
 } from "../src/lib/socialProfileInvite.ts";
 import { hashSocialContact, normalizeSocialContactEmail } from "../src/lib/social.ts";
+import { socialProfileHandleForDisplay, socialProfileNameForDisplay } from "../src/lib/userFacingText.ts";
 import type { SharingConfig } from "../src/lib/types.ts";
 
 process.env.PORT = "0";
@@ -61,6 +62,24 @@ function checkFalsy(label: string, value: unknown) {
 const social = createSocialMemoryState();
 const shares = createShareMemoryState();
 const links = createShareLinkMemoryState();
+
+// Internal Firebase ids are valid routing keys but must never become labels.
+const androidRequester = {
+  uid: "ZPujVLWQOiUGiZK9tvSBGnFNvxW2",
+  displayName: "getfasti.support",
+};
+check("android requester keeps its display name", socialProfileNameForDisplay(androidRequester), "getfasti.support");
+check("missing username does not fall back to Firebase uid", socialProfileHandleForDisplay(androidRequester), "");
+check(
+  "opaque display name falls back to a neutral label",
+  socialProfileNameForDisplay({ ...androidRequester, displayName: androidRequester.uid }),
+  "Fasti user",
+);
+check(
+  "explicit username is the only secondary identity",
+  socialProfileHandleForDisplay({ ...androidRequester, handle: "getfasti_tester" }),
+  "@getfasti_tester",
+);
 
 // ── 1. Profile setup & validation gates ─────────────────────────────────────
 check("reserved handle admin rejected", upsertSocialProfileInMemory(social, "bad1", { handle: "admin" }).ok, false);

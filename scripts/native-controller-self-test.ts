@@ -646,6 +646,7 @@ async function testSharingMuteSuppression(): Promise<void> {
       export const sendSharingNotification = (...args) => harness().sent.push(args);
     `,
     "../lib/shareOfferDedupe": "export const dedupePendingShareOffers = (offers) => offers;",
+    "../lib/peopleActivity": "export const PEOPLE_ACTIVITY_REFRESH_EVENT = 'fasti:people-activity-refresh';",
     "../lib/useT": `${harnessAccessor} export const useT = () => harness().translate;`,
   });
   const env = installEnvironment();
@@ -670,6 +671,11 @@ async function testSharingMuteSuppression(): Promise<void> {
     hooks.render(SharingNotifyController, { sharingEnabled: true });
     await flushPromises(20);
     assert.equal(sent.length, 0, "the initial watermark seed never emits a banner");
+    assert.deepEqual(activityCounts, [0, 1], "the unread chat creates one People badge update after an anonymous state is cleared");
+
+    env.document.emit("visibilitychange");
+    await flushPromises(20);
+    assert.deepEqual(activityCounts, [0, 1], "an unchanged inbox snapshot does not churn the People badge");
 
     harness.threads = [{ ...harness.threads[0], lastMessageAt: "2026-07-13T16:01:00.000Z" }];
     env.document.emit("visibilitychange");
@@ -682,6 +688,11 @@ async function testSharingMuteSuppression(): Promise<void> {
     env.document.emit("visibilitychange");
     await flushPromises(20);
     assert.deepEqual(sent, [["chat", "Study Crew", "New message", "chat-muted:2026-07-13T16:02:00.000Z"]]);
+
+    harness.threads = [{ ...harness.threads[0], unread: 0 }];
+    env.window.emit("fasti:people-activity-refresh");
+    await flushPromises(20);
+    assert.equal(activityCounts.at(-1), 0, "reading the chat clears the People badge immediately");
 
     hooks.unmount();
     assert.equal(env.document.listenerCount("visibilitychange"), 0);

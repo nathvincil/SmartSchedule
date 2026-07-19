@@ -1,37 +1,45 @@
 import { useEffect, useMemo, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import type { User } from "firebase/auth";
-import { motion } from "motion/react";
-import { Ban, Calendar, Check, ChevronDown, ChevronRight, Contact, LogIn, MessageCircle, RefreshCw, Search, Send, UserPlus, UsersRound, X } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { AtSign, Ban, Calendar, Check, ChevronDown, ChevronRight, Contact, LogIn, MessageCircle, RefreshCw, Search, Send, ShieldCheck, Sparkles, UserPlus, UsersRound, X, type LucideIcon } from "lucide-react";
 import ChatScreen from "../components/ChatScreen";
 import GroupsSection from "../components/GroupsSection";
 import type { Group as ShareGroup } from "../lib/groups";
 import PersonSheet from "../components/PersonSheet";
 import { MotionStack, PrimaryButton, Spinner, Tap, spring } from "../components/ui";
 import { getDeviceContacts, type DeviceContact } from "../lib/contactMatch";
+import { CONTACT_DIRECTORY_INITIAL_LIMIT, contactMatchesSearch, nextContactLimit } from "../lib/contactDirectory";
 import { inviteContact } from "../lib/contactInvite";
 import { haptics } from "../lib/haptics";
 import {
   cachedPeopleHubData,
   connectSocialProfile,
+  fetchShareOfferPreview,
   fetchPeopleHubData,
-  fetchMySocialProfile,
+  bootstrapSocialProfile,
   isPeopleHubAuthError,
   lookupSocialProfile,
   matchSocialContacts,
   respondShare,
   respondSocialConnection,
+  saveSocialProfile,
+  socialHandleErrorMessage,
   type PeopleHubData,
 } from "../lib/peopleHub";
 import { authErrorMessage, signInWithApple, signInWithGoogle, watchCloudUser } from "../lib/cloudSync";
+import { hydrateSignedInAccount } from "../lib/accountHydration";
 import { fetchSharingConfig } from "../lib/sharingConfig";
 import { hashSocialContact } from "../lib/social";
 import { socialProfileInviteUrl } from "../lib/socialProfileInvite";
 import { shareOwnerAccent } from "../lib/shareScope";
 import { dedupePendingShareOffers } from "../lib/shareOfferDedupe";
+import { socialProfileHandleForDisplay, socialProfileNameForDisplay, socialProfileNameForViewer } from "../lib/userFacingText";
 import { useStore } from "../lib/store";
-import type { ShareGrantSummary, SocialConnection, SocialProfile } from "../lib/types";
+import type { ShareGrantSummary, ShareOfferPreview, SocialConnection, SocialProfile } from "../lib/types";
 import { useT } from "../lib/useT";
+import { useTour } from "../lib/tour/controller";
+import AppleSignInButton from "../components/AppleSignInButton";
 
 type BusyKey = string | null;
 type BlockedPerson = { pairId: string; profile: SocialProfile };
@@ -39,25 +47,54 @@ type ContactMatch = { contact: DeviceContact; profile: SocialProfile };
 
 const EMPTY_HUB: PeopleHubData = { connections: [], shares: { ok: true, owned: [], received: [] } };
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const HANDLE_RE = /^[a-z0-9_]{3,20}$/;
+const CONNECTION_INITIAL_LIMIT = 8;
+const CONNECTION_PAGE_SIZE = 12;
 
 function normalizeSearchQuery(value: string): string {
   return value.trim().replace(/^@/, "");
+}
+
+function profileMatchesSearch(profile: SocialProfile, query: string): boolean {
+  const needle = query
+    .normalize("NFKD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLocaleLowerCase()
+    .trim();
+  if (!needle) return true;
+  return [profile.displayName, profile.handle]
+    .some((value) => String(value || "")
+      .normalize("NFKD")
+      .replace(/\p{Diacritic}/gu, "")
+      .toLocaleLowerCase()
+      .includes(needle));
 }
 
 export default function PeopleScreen() {
   const t = useT();
   const sharingConfig = useStore((s) => s.sharingConfig);
   const storeHub = useStore((s) => s.peopleHubData);
+  const onboardingName = useStore((s) => s.userProfile.name);
+  const peopleIntroSeen = useStore((s) => s.seenFlows["people-profile-setup"] === true);
+  const markFlowSeen = useStore((s) => s.markFlowSeen);
+  const contactNicknames = useStore((s) => s.contactNicknames);
   const hub = storeHub || EMPTY_HUB;
   const [loading, setLoading] = useState(!cachedPeopleHubData());
   const [busy, setBusy] = useState<BusyKey>(null);
   const [query, setQuery] = useState("");
+  const [connectionQuery, setConnectionQuery] = useState("");
+  const [visibleConnections, setVisibleConnections] = useState(CONNECTION_INITIAL_LIMIT);
   const [found, setFound] = useState<SocialProfile | null>(null);
   const [message, setMessage] = useState("");
   const [selected, setSelected] = useState<SocialConnection | null>(null);
   const [contactMatches, setContactMatches] = useState<ContactMatch[]>([]);
   const [contactsToInvite, setContactsToInvite] = useState<DeviceContact[]>([]);
   const [contactsMessage, setContactsMessage] = useState("");
+  const [contactsLoaded, setContactsLoaded] = useState(false);
+  const [contactsOpen, setContactsOpen] = useState(false);
+  const [contactQuery, setContactQuery] = useState("");
+  const [visibleContactMatches, setVisibleContactMatches] = useState(CONTACT_DIRECTORY_INITIAL_LIMIT);
+  const [visibleContactInvites, setVisibleContactInvites] = useState(CONTACT_DIRECTORY_INITIAL_LIMIT);
   const [blockedOpen, setBlockedOpen] = useState(false);
   const [blocked, setBlocked] = useState<BlockedPerson[]>([]);
   const [chatWith, setChatWith] = useState<SocialProfile | null>(null);
@@ -67,10 +104,23 @@ export default function PeopleScreen() {
   const [authBusy, setAuthBusy] = useState<"apple" | "google" | null>(null);
   const [authMessage, setAuthMessage] = useState("");
   const [myProfile, setMyProfile] = useState<SocialProfile | null>(null);
+  const [introHandle, setIntroHandle] = useState("");
+  const [introSaving, setIntroSaving] = useState(false);
+  const [introMessage, setIntroMessage] = useState("");
+  const [shareOfferPreview, setShareOfferPreview] = useState<{ grant: ShareGrantSummary; preview: ShareOfferPreview } | null>(null);
 
   const sharingEnabled = sharingConfig?.sharing.enabled === true;
   const myUid = cloudUser?.uid || "";
   const myEmail = cloudUser?.email?.trim().toLowerCase() || "";
+  const filteredContactMatches = useMemo(() => contactMatches.filter(({ contact, profile }) => contactMatchesSearch(contact, contactQuery, [
+    profile.displayName,
+    profile.handle,
+  ])), [contactMatches, contactQuery]);
+  const filteredContactsToInvite = useMemo(() => contactsToInvite.filter((contact) => contactMatchesSearch(contact, contactQuery)), [contactsToInvite, contactQuery]);
+  const contactResultCount = filteredContactMatches.length + filteredContactsToInvite.length;
+  const contactTotalCount = contactMatches.length + contactsToInvite.length;
+  const contactMatchPage = filteredContactMatches.slice(0, visibleContactMatches);
+  const contactInvitePage = filteredContactsToInvite.slice(0, visibleContactInvites);
 
   const handlePeopleError = (error: unknown, fallbackKey: string): boolean => {
     if (isPeopleHubAuthError(error)) {
@@ -125,7 +175,7 @@ export default function PeopleScreen() {
       return;
     }
     let alive = true;
-    void fetchMySocialProfile()
+    void bootstrapSocialProfile(onboardingName)
       .then((profile) => { if (alive) setMyProfile(profile); })
       .catch((error) => {
         if (!alive) return;
@@ -133,11 +183,22 @@ export default function PeopleScreen() {
         handlePeopleError(error, "people.profile.loadFailed");
       });
     return () => { alive = false; };
-  }, [sharingEnabled, myUid]);
+  }, [sharingEnabled, myUid, onboardingName]);
+
+  useEffect(() => {
+    if (!myProfile || peopleIntroSeen) return;
+    setIntroHandle(myProfile.handle || "");
+    setIntroMessage("");
+  }, [myProfile?.uid, myProfile?.handle, peopleIntroSeen]);
 
   const pendingIn = hub.connections.filter((connection) => connection.status === "pending_in");
   const pendingOut = hub.connections.filter((connection) => connection.status === "pending_out");
   const accepted = hub.connections.filter((connection) => connection.status === "accepted");
+  const filteredAccepted = useMemo(
+    () => accepted.filter((connection) => profileMatchesSearch(connection.profile, connectionQuery)),
+    [accepted, connectionQuery],
+  );
+  const visibleAccepted = filteredAccepted.slice(0, visibleConnections);
   const pendingShareOffers = useMemo(() => dedupePendingShareOffers(hub.shares.received), [hub.shares.received]);
 
   const selectedProfile = selected?.profile || null;
@@ -191,9 +252,7 @@ export default function PeopleScreen() {
   };
 
   const foundSubtitle = useMemo(() => {
-    if (!found) return "";
-    if (found.handle) return `@${found.handle}`;
-    return found.uid;
+    return socialProfileHandleForDisplay(found);
   }, [found]);
 
   const connect = async (profile: SocialProfile) => {
@@ -232,6 +291,7 @@ export default function PeopleScreen() {
     try {
       await respondShare(grant.shareId, action);
       await refresh(false);
+      setShareOfferPreview(null);
       haptics.success();
       if (action === "accept") void import("../lib/review").then((m) => m.maybeRequestReviewAfterPositiveOutcome("share_accepted"));
     } catch {
@@ -241,9 +301,28 @@ export default function PeopleScreen() {
     }
   };
 
+  const openShareOfferPreview = async (grant: ShareGrantSummary) => {
+    setBusy(`preview:share:${grant.shareId}`);
+    setMessage("");
+    try {
+      const preview = await fetchShareOfferPreview(grant.shareId);
+      setShareOfferPreview({ grant, preview });
+      haptics.selection();
+    } catch (error) {
+      handlePeopleError(error, "people.shareOffer.loadFailed");
+      haptics.error();
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const findContacts = async () => {
     setBusy("contacts");
+    setContactsOpen(true);
     setContactsMessage("");
+    setContactQuery("");
+    setVisibleContactMatches(CONTACT_DIRECTORY_INITIAL_LIMIT);
+    setVisibleContactInvites(CONTACT_DIRECTORY_INITIAL_LIMIT);
     try {
       const result = await getDeviceContacts();
       if (result.status === "unavailable") {
@@ -295,8 +374,23 @@ export default function PeopleScreen() {
       setContactsMessage(t("people.contacts.none"));
       haptics.error();
     } finally {
+      setContactsLoaded(true);
       setBusy(null);
     }
+  };
+
+  const toggleContacts = () => {
+    if (!contactsLoaded) {
+      void findContacts();
+      return;
+    }
+    setContactsOpen((open) => !open);
+  };
+
+  const updateContactQuery = (value: string) => {
+    setContactQuery(value);
+    setVisibleContactMatches(CONTACT_DIRECTORY_INITIAL_LIMIT);
+    setVisibleContactInvites(CONTACT_DIRECTORY_INITIAL_LIMIT);
   };
 
   const invite = async (contact: DeviceContact) => {
@@ -340,14 +434,44 @@ export default function PeopleScreen() {
     setAuthMessage("");
     try {
       const user = provider === "apple" ? await signInWithApple() : await signInWithGoogle();
+      const hydration = await hydrateSignedInAccount(user);
+      if (hydration.cloudError) throw hydration.cloudError;
       setCloudUser(user);
       setAuthMessage(t("sync.signedIn"));
       haptics.success();
     } catch (error) {
-      setAuthMessage(authErrorMessage(error));
+      setAuthMessage(authErrorMessage(error, provider));
       haptics.error();
     } finally {
       setAuthBusy(null);
+    }
+  };
+
+  const finishPeopleIntro = async () => {
+    if (!myProfile || introSaving) return;
+    const handle = normalizeSearchQuery(introHandle).toLowerCase();
+    if (!HANDLE_RE.test(handle)) {
+      setIntroMessage(t("people.profile.handleInvalid"));
+      haptics.error();
+      return;
+    }
+    setIntroSaving(true);
+    setIntroMessage("");
+    try {
+      const next = await saveSocialProfile({
+        displayName: onboardingName?.trim() || myProfile.displayName,
+        handle,
+        discoverableByHandle: true,
+      });
+      setMyProfile(next);
+      markFlowSeen("people-profile-setup");
+      haptics.success();
+      window.setTimeout(() => useTour.getState().start("people-getting-started"), 160);
+    } catch (error) {
+      setIntroMessage(socialHandleErrorMessage(error, t));
+      haptics.error();
+    } finally {
+      setIntroSaving(false);
     }
   };
 
@@ -376,11 +500,14 @@ export default function PeopleScreen() {
             <div className="text-[16px] font-semibold">{t("sync.signedOut")}</div>
             <div className="text-[12.5px] mt-1" style={{ color: "var(--text-dim)" }}>{t("people.subtitle")}</div>
           </div>
-          <div className="space-y-2">
+          <div className="mx-auto w-full max-w-[375px] space-y-2">
             {Capacitor.getPlatform() === "ios" && (
-              <PrimaryButton disabled={!!authBusy} loading={authBusy === "apple"} onClick={() => void signIn("apple")}>
-                <span className="inline-flex items-center gap-2"><LogIn size={16} /> {t("sync.signInApple")}</span>
-              </PrimaryButton>
+              <AppleSignInButton
+                label={t("sync.signInApple")}
+                disabled={!!authBusy}
+                loading={authBusy === "apple"}
+                onClick={() => void signIn("apple")}
+              />
             )}
             <Tap
               haptic="medium"
@@ -399,6 +526,7 @@ export default function PeopleScreen() {
   }
 
   return (
+    <>
     <div className="app-page app-page-wide">
       <div className="mb-6 flex items-end justify-between gap-3">
         <div className="min-w-0">
@@ -446,7 +574,6 @@ export default function PeopleScreen() {
               <ProfileRow
                 key={connection.pairId}
                 profile={connection.profile}
-                subtitle={connection.profile.handle ? `@${connection.profile.handle}` : connection.profile.uid}
                 right={
                   <div className="flex gap-2">
                     <IconButton icon={Check} busy={busy === `accept:${connection.pairId}`} onClick={() => void respond(connection, "accept")} />
@@ -471,77 +598,188 @@ export default function PeopleScreen() {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: "#ffb454" }} />
-                      <div className="text-[15px] font-medium truncate" style={{ letterSpacing: "-0.01em" }}>{profile.displayName}</div>
+                      <div className="text-[15px] font-medium truncate" style={{ letterSpacing: "-0.01em" }}>{socialProfileNameForViewer(profile, contactNicknames, t("people.profile.shareNameFallback"))}</div>
                     </div>
                     <div className="text-[12.5px] truncate mt-0.5" style={{ color: "var(--text-dim)" }}>{t("people.shareOffer.subtitle", { n: grant.eventCount })}</div>
                   </div>
-                  <div className="flex gap-2 shrink-0">
-                    <IconButton icon={Check} busy={busy === `accept:share:${grant.shareId}`} onClick={() => void respondOffer(grant, "accept")} />
-                    <IconButton icon={X} busy={busy === `decline:share:${grant.shareId}`} onClick={() => void respondOffer(grant, "decline")} danger />
-                  </div>
+                  <SmallButton
+                    label={t("people.shareOffer.review")}
+                    icon={Calendar}
+                    busy={busy === `preview:share:${grant.shareId}`}
+                    onClick={() => void openShareOfferPreview(grant)}
+                  />
                 </div>
               );
             })}
           </Section>
         )}
 
-        <Section title={t("people.connections")}>
-          {accepted.length ? accepted.map((connection) => (
-            <Tap key={connection.pairId} haptic="selection" onClick={() => setSelected(connection)} className="w-full text-left block">
-              <ProfileRow
-                profile={connection.profile}
-                subtitle={connection.profile.handle ? `@${connection.profile.handle}` : connection.profile.uid}
-                badges={shareBadges(connection.profile, hub.shares.owned, hub.shares.received, t)}
-                right={<ChevronRight size={18} color="var(--text-dim)" />}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between gap-3 px-1">
+            <h2 className="text-[10.5px] uppercase tracking-[0.14em] font-semibold" style={{ color: "var(--text-dim)" }}>{t("people.connections")}</h2>
+            {accepted.length > 0 && <span className="text-[11px] tabular-nums" style={{ color: "var(--text-dim)" }}>{filteredAccepted.length}</span>}
+          </div>
+          {accepted.length > 0 && (
+            <div className="relative h-11">
+              <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" color="var(--text-dim)" />
+              <input
+                type="search"
+                value={connectionQuery}
+                onChange={(event) => {
+                  setConnectionQuery(event.target.value);
+                  setVisibleConnections(CONNECTION_INITIAL_LIMIT);
+                }}
+                placeholder={t("people.connections.search")}
+                aria-label={t("people.connections.search")}
+                autoCorrect="off"
+                spellCheck={false}
+                className="w-full h-11 rounded-[13px] pl-9 pr-10 text-[14px] outline-none"
+                style={{ background: "var(--bg-soft)", border: "1px solid var(--card-border)", color: "var(--text)" }}
               />
-            </Tap>
-          )) : <EmptyState title={t("people.empty.title")} body={t("people.empty.body")} />}
-          {pendingOut.map((connection) => (
-            <ProfileRow
-              key={connection.pairId}
-              profile={connection.profile}
-              subtitle={connection.profile.handle ? `@${connection.profile.handle}` : connection.profile.uid}
-              badges={[t("people.badge.requestSent")]}
-            />
-          ))}
-        </Section>
+              {connectionQuery && (
+                <Tap onClick={() => { setConnectionQuery(""); setVisibleConnections(CONNECTION_INITIAL_LIMIT); }} aria-label={t("people.connections.clearSearch")} className="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center">
+                  <X size={15} color="var(--text-dim)" />
+                </Tap>
+              )}
+            </div>
+          )}
+          {accepted.length ? (
+            <>
+              {visibleAccepted.length > 0 ? (
+                <Group>
+                  {visibleAccepted.map((connection) => (
+                    <Tap key={connection.pairId} haptic="selection" onClick={() => setSelected(connection)} className="w-full text-left block">
+                      <ProfileRow
+                        profile={connection.profile}
+                        badges={shareBadges(connection.profile, hub.shares.owned, hub.shares.received, t)}
+                        right={<ChevronRight size={18} color="var(--text-dim)" />}
+                      />
+                    </Tap>
+                  ))}
+                </Group>
+              ) : (
+                <EmptyState title={t("people.connections.noSearchResults")} body={t("people.connections.noSearchResultsSub")} />
+              )}
+              <ConnectionListControls
+                total={filteredAccepted.length}
+                visible={visibleConnections}
+                onMore={() => setVisibleConnections((count) => Math.min(filteredAccepted.length, Math.max(CONNECTION_INITIAL_LIMIT, count) + CONNECTION_PAGE_SIZE))}
+                onLess={() => setVisibleConnections(CONNECTION_INITIAL_LIMIT)}
+              />
+            </>
+          ) : <EmptyState title={t("people.empty.title")} body={t("people.empty.body")} />}
+          {pendingOut.length > 0 && (
+            <Group>
+              {pendingOut.map((connection) => (
+                <ProfileRow
+                  key={connection.pairId}
+                  profile={connection.profile}
+                  badges={[t("people.badge.requestSent")]}
+                />
+              ))}
+            </Group>
+          )}
+        </section>
 
-        <section className="space-y-3">
-          <Tap onClick={() => void findContacts()} disabled={busy === "contacts"} className="w-full rounded-[16px] px-3.5 py-3 flex items-center gap-3 text-left" style={{ border: "1px solid var(--card-border)", background: "var(--bg-soft)" }}>
+        <section className="space-y-2">
+          <Tap onClick={toggleContacts} disabled={busy === "contacts"} aria-expanded={contactsOpen} className="w-full rounded-[16px] px-3.5 py-3 flex items-center gap-3 text-left" style={{ border: "1px solid var(--card-border)", background: "var(--bg-soft)" }}>
             <div className="w-10 h-10 rounded-full flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 11%, transparent)" }}>
               {busy === "contacts" ? <Spinner size={17} /> : <Contact size={18} color="var(--accent-soft)" />}
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-[14px] font-medium">{t("people.contacts.title")}</div>
-              <div className="text-[12.5px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>{t("people.contacts.sub")}</div>
+              <div className="text-[12.5px] mt-0.5 leading-snug truncate" style={{ color: "var(--text-dim)" }}>
+                {contactsLoaded ? t("people.contacts.loaded", { n: contactTotalCount }) : t("people.contacts.sub")}
+              </div>
             </div>
+            {contactsLoaded && contactTotalCount > 0 && (
+              <span className="min-w-7 h-7 px-2 rounded-full inline-flex items-center justify-center text-[11px] font-semibold shrink-0" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>{contactTotalCount}</span>
+            )}
+            <ChevronDown size={18} color="var(--text-dim)" className="shrink-0" style={{ transform: contactsOpen ? "rotate(180deg)" : "none", transition: "transform 0.18s ease" }} />
           </Tap>
-          {contactsMessage && <div className="text-[12.5px] font-medium px-1" style={{ color: contactMatches.length || contactsToInvite.length ? "var(--accent-soft)" : "var(--text-dim)" }}>{contactsMessage}</div>}
-          {contactMatches.length > 0 && (
-            <Group>
-              {contactMatches.map(({ contact, profile }) => (
-                <ProfileRow
-                  key={profile.uid}
-                  profile={profile}
-                  subtitle={t("people.contacts.savedAs", { name: contact.displayName })}
-                  right={<SmallButton label={t("common.add")} busy={busy === `connect:${profile.uid}`} onClick={() => void connect(profile)} />}
-                />
-              ))}
-            </Group>
-          )}
-          {contactsToInvite.length > 0 && (
-            <section>
-              <h2 className="text-[10.5px] uppercase tracking-[0.14em] font-semibold mb-2 px-1" style={{ color: "var(--text-dim)" }}>{t("people.contacts.inviteTitle")}</h2>
-              <Group>
-                {contactsToInvite.map((contact) => (
-                  <ContactRow
-                    key={contact.id}
-                    contact={contact}
-                    right={<SmallButton icon={contact.phones[0] ? MessageCircle : Send} label={t("people.contacts.invite")} busy={busy === `invite:${contact.id}`} onClick={() => void invite(contact)} />}
+          {contactsOpen && contactsLoaded && (
+            <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="space-y-3 pt-1">
+              {contactTotalCount > 0 && (
+                <div className="flex gap-2">
+                  <div className="relative min-w-0 flex-1 h-11">
+                    <Search size={16} color="var(--text-dim)" className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={contactQuery}
+                      onChange={(event) => updateContactQuery(event.target.value)}
+                      placeholder={t("people.contacts.search")}
+                      aria-label={t("people.contacts.search")}
+                      autoCorrect="off"
+                      spellCheck={false}
+                      className="w-full h-11 rounded-[13px] pl-9 pr-10 text-[14px] outline-none"
+                      style={{ background: "var(--bg-soft)", border: "1px solid var(--card-border)", color: "var(--text)" }}
+                    />
+                    {contactQuery && (
+                      <Tap onClick={() => updateContactQuery("")} aria-label={t("people.contacts.clearSearch")} className="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center">
+                        <X size={15} color="var(--text-dim)" />
+                      </Tap>
+                    )}
+                  </div>
+                  <Tap onClick={() => void findContacts()} disabled={busy === "contacts"} aria-label={t("people.contacts.refresh")} title={t("people.contacts.refresh")} className="w-11 h-11 rounded-[13px] flex items-center justify-center shrink-0" style={{ background: "var(--bg-soft)", border: "1px solid var(--card-border)" }}>
+                    {busy === "contacts" ? <Spinner size={15} /> : <RefreshCw size={16} color="var(--text-dim)" />}
+                  </Tap>
+                </div>
+              )}
+
+              {contactsMessage && <div className="text-[12.5px] font-medium px-1" style={{ color: contactTotalCount ? "var(--accent-soft)" : "var(--text-dim)" }}>{contactsMessage}</div>}
+
+              {contactQuery && contactResultCount === 0 && (
+                <div className="rounded-[14px] px-4 py-5 text-center text-[13px]" style={{ background: "var(--bg-soft)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
+                  {t("people.contacts.noSearchResults")}
+                </div>
+              )}
+
+              {contactMatchPage.length > 0 && (
+                <section>
+                  <h2 className="text-[10.5px] uppercase tracking-[0.14em] font-semibold mb-2 px-1" style={{ color: "var(--text-dim)" }}>{t("people.contacts.onFastiTitle")}</h2>
+                  <Group>
+                    {contactMatchPage.map(({ contact, profile }) => (
+                      <ProfileRow
+                        key={profile.uid}
+                        profile={profile}
+                        subtitle={t("people.contacts.savedAs", { name: contact.displayName })}
+                        right={<SmallButton label={t("common.add")} busy={busy === `connect:${profile.uid}`} onClick={() => void connect(profile)} />}
+                      />
+                    ))}
+                  </Group>
+                  <ContactListControls
+                    total={filteredContactMatches.length}
+                    visible={visibleContactMatches}
+                    onMore={() => setVisibleContactMatches((count) => nextContactLimit(count, filteredContactMatches.length))}
+                    onLess={() => setVisibleContactMatches(CONTACT_DIRECTORY_INITIAL_LIMIT)}
                   />
-                ))}
-              </Group>
-            </section>
+                </section>
+              )}
+
+              {contactInvitePage.length > 0 && (
+                <section>
+                  <div className="flex items-center justify-between gap-3 mb-2 px-1">
+                    <h2 className="text-[10.5px] uppercase tracking-[0.14em] font-semibold" style={{ color: "var(--text-dim)" }}>{t("people.contacts.inviteTitle")}</h2>
+                    <span className="text-[11px] tabular-nums" style={{ color: "var(--text-dim)" }}>{filteredContactsToInvite.length}</span>
+                  </div>
+                  <Group>
+                    {contactInvitePage.map((contact) => (
+                      <ContactRow
+                        key={contact.id}
+                        contact={contact}
+                        right={<SmallButton icon={contact.phones[0] ? MessageCircle : Send} label={t("people.contacts.invite")} busy={busy === `invite:${contact.id}`} onClick={() => void invite(contact)} />}
+                      />
+                    ))}
+                  </Group>
+                  <ContactListControls
+                    total={filteredContactsToInvite.length}
+                    visible={visibleContactInvites}
+                    onMore={() => setVisibleContactInvites((count) => nextContactLimit(count, filteredContactsToInvite.length))}
+                    onLess={() => setVisibleContactInvites(CONTACT_DIRECTORY_INITIAL_LIMIT)}
+                  />
+                </section>
+              )}
+            </motion.div>
           )}
         </section>
 
@@ -564,7 +802,6 @@ export default function PeopleScreen() {
                     <ProfileRow
                       key={entry.pairId}
                       profile={entry.profile}
-                      subtitle={entry.profile.handle ? `@${entry.profile.handle}` : entry.profile.uid}
                       right={<SmallButton label={t("people.blocked.unblock")} busy={busy === `unblock:${entry.pairId}`} onClick={() => void unblock(entry)} />}
                     />
                   ))}
@@ -594,10 +831,243 @@ export default function PeopleScreen() {
           setChatGroup(null);
           setChatWith(profile);
         }}
+        onReviewOffer={(grant) => {
+          setSelected(null);
+          void openShareOfferPreview(grant);
+        }}
       />
 
       {chatWith && <ChatScreen profile={chatWith} onClose={() => setChatWith(null)} />}
       {chatGroup && <ChatScreen group={chatGroup} onClose={() => setChatGroup(null)} />}
+    </div>
+    <AnimatePresence>
+      {myProfile && !peopleIntroSeen && (
+        <PeopleWelcomeDialog
+          name={onboardingName?.trim() || myProfile.displayName}
+          handle={introHandle}
+          saving={introSaving}
+          message={introMessage}
+          onHandleChange={setIntroHandle}
+          onContinue={() => void finishPeopleIntro()}
+          t={t}
+        />
+      )}
+      {shareOfferPreview && (
+        <ShareOfferPreviewDialog
+          grant={shareOfferPreview.grant}
+          preview={shareOfferPreview.preview}
+          busy={busy}
+          onClose={() => setShareOfferPreview(null)}
+          onRespond={(action) => void respondOffer(shareOfferPreview.grant, action)}
+          t={t}
+        />
+      )}
+    </AnimatePresence>
+    </>
+  );
+}
+
+function ShareOfferPreviewDialog({
+  grant,
+  preview,
+  busy,
+  onClose,
+  onRespond,
+  t,
+}: {
+  grant: ShareGrantSummary;
+  preview: ShareOfferPreview;
+  busy: BusyKey;
+  onClose: () => void;
+  onRespond: (action: "accept" | "decline") => void;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+}) {
+  const contactNicknames = useStore((s) => s.contactNicknames);
+  const owner = socialProfileNameForViewer(grant.ownerProfile, contactNicknames, t("people.profile.shareNameFallback"));
+  const accepting = busy === `accept:share:${grant.shareId}`;
+  const declining = busy === `decline:share:${grant.shareId}`;
+  const responding = accepting || declining;
+  const grouped = preview.events.reduce<Record<string, ShareOfferPreview["events"]>>((groups, event) => {
+    (groups[event.date] ||= []).push(event);
+    return groups;
+  }, {});
+  return (
+    <motion.div
+      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3 sm:p-5"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      aria-modal="true"
+      role="dialog"
+      aria-labelledby="share-offer-preview-title"
+    >
+      <button aria-label={t("common.cancel")} onClick={onClose} disabled={responding} className="absolute inset-0 bg-black/60 backdrop-blur-[2px]" />
+      <motion.section
+        className="relative w-full max-w-[520px] max-h-[calc(100dvh-24px)] overflow-y-auto rounded-[22px] p-5 sm:p-6"
+        initial={{ opacity: 0, y: 20, scale: 0.985 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, y: 20, scale: 0.985 }}
+        transition={spring}
+        style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 24px 64px rgba(0,0,0,.32)" }}
+      >
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 id="share-offer-preview-title" className="text-[21px] font-semibold tracking-[-0.02em]">{t("people.shareOffer.reviewTitle")}</h2>
+            <p className="text-[13px] leading-relaxed mt-1" style={{ color: "var(--text-dim)" }}>{t("people.shareOffer.reviewSub", { name: owner })}</p>
+          </div>
+          <Tap ariaLabel={t("common.cancel")} onClick={onClose} disabled={responding} className="w-9 h-9 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
+            <X size={18} />
+          </Tap>
+        </div>
+
+        <div className="flex flex-wrap gap-2 mt-4">
+          <OfferPill icon={Calendar} label={t("people.shareOffer.eventCount", { n: preview.eventCount })} />
+          <OfferPill icon={RefreshCw} label={preview.autoSync ? t("people.shareOffer.autoSync") : t("people.shareOffer.snapshot")} />
+          <OfferPill icon={preview.permissions.edit ? Check : ShieldCheck} label={preview.permissions.edit ? t("people.shareOffer.canEdit") : t("people.shareOffer.viewOnly")} />
+        </div>
+
+        <div className="mt-5 space-y-4">
+          {Object.entries(grouped).map(([date, events]) => (
+            <div key={date}>
+              <div className="text-[11px] uppercase tracking-[0.12em] font-semibold mb-2" style={{ color: "var(--text-dim)" }}>{formatShareOfferDate(date)}</div>
+              <div className="space-y-2">
+                {events.map((event) => (
+                  <div key={event.id} className="flex items-center gap-3 rounded-[13px] px-3 py-2.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                    <span className="w-1.5 self-stretch min-h-9 rounded-full shrink-0" style={{ background: event.color || "var(--accent)" }} />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[14px] font-semibold truncate">{event.title}</div>
+                      <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>
+                        {event.reminder ? t("people.shareOffer.reminder") : event.allDay ? t("people.shareOffer.allDay") : `${event.start} - ${event.end}`}
+                        {event.cancelled ? ` · ${t("people.shareOffer.cancelled")}` : ""}
+                      </div>
+                    </div>
+                    {event.category && <span className="text-[11px] truncate max-w-24" style={{ color: "var(--text-dim)" }}>{event.category}</span>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+          {!preview.events.length && <p className="text-[13px] py-5 text-center" style={{ color: "var(--text-dim)" }}>{t("people.shareOffer.empty")}</p>}
+          {preview.truncated && <p className="text-[12px]" style={{ color: "var(--text-dim)" }}>{t("people.shareOffer.truncated", { n: preview.events.length })}</p>}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 mt-6">
+          <Tap onClick={() => onRespond("decline")} disabled={responding} className="h-12 rounded-[13px] flex items-center justify-center gap-2 text-[14px] font-semibold" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }}>
+            {declining ? <Spinner size={17} /> : <X size={17} />}
+            {t("people.shareOffer.decline")}
+          </Tap>
+          <Tap onClick={() => onRespond("accept")} disabled={responding} className="h-12 rounded-[13px] flex items-center justify-center gap-2 text-[14px] font-semibold text-white" style={{ background: "var(--grad)" }}>
+            {accepting ? <Spinner size={17} /> : <Check size={17} />}
+            {t("people.shareOffer.accept")}
+          </Tap>
+        </div>
+      </motion.section>
+    </motion.div>
+  );
+}
+
+function OfferPill({ icon: Icon, label }: { icon: LucideIcon; label: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full text-[11.5px] font-medium" style={{ background: "var(--fill)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+      <Icon size={14} />
+      {label}
+    </span>
+  );
+}
+
+function formatShareOfferDate(value: string): string {
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T12:00:00`) : null;
+  return date && !Number.isNaN(date.getTime())
+    ? new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" }).format(date)
+    : value || "";
+}
+
+function PeopleWelcomeDialog({
+  name,
+  handle,
+  saving,
+  message,
+  onHandleChange,
+  onContinue,
+  t,
+}: {
+  name: string;
+  handle: string;
+  saving: boolean;
+  message: string;
+  onHandleChange: (value: string) => void;
+  onContinue: () => void;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+}) {
+  return (
+    <motion.div
+      className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center p-3 sm:p-5"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      aria-modal="true"
+      role="dialog"
+      aria-labelledby="people-welcome-title"
+    >
+      <div className="absolute inset-0 bg-black/55 backdrop-blur-[2px]" />
+      <motion.section
+        className="relative w-full max-w-[460px] max-h-[calc(100dvh-24px)] overflow-y-auto rounded-[22px] p-5 sm:p-6"
+        initial={{ opacity: 0, y: 20, scale: 0.985 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, y: 20, scale: 0.985 }}
+        transition={spring}
+        style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 24px 64px rgba(0,0,0,.32)" }}
+      >
+        <div className="w-11 h-11 rounded-[15px] flex items-center justify-center mb-4" style={{ background: "var(--grad)" }}>
+          <UsersRound size={22} color="#fff" />
+        </div>
+        <h2 id="people-welcome-title" className="text-[22px] font-semibold tracking-[-0.02em]">{t("people.intro.title")}</h2>
+        <p className="text-[13px] leading-relaxed mt-2" style={{ color: "var(--text-dim)" }}>{t("people.intro.sub")}</p>
+
+        <label className="block mt-5">
+          <span className="text-[12px] font-semibold">{t("people.profile.username")}</span>
+          <span className="block text-[11.5px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>{t("people.intro.usernameHint", { name: name || t("people.profile.shareNameFallback") })}</span>
+          <div className="relative mt-2">
+            <AtSign size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2" color="var(--text-dim)" />
+            <input
+              value={handle}
+              onChange={(event) => onHandleChange(normalizeSearchQuery(event.target.value).toLowerCase())}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              maxLength={20}
+              aria-label={t("people.profile.username")}
+              className="w-full h-12 rounded-[13px] pl-10 pr-3 text-[15px] outline-none"
+              style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }}
+            />
+          </div>
+        </label>
+
+        <div className="grid gap-2 mt-5">
+          <PeopleIntroFeature icon={Calendar} title={t("people.intro.shareTitle")} body={t("people.intro.shareBody")} />
+          <PeopleIntroFeature icon={Sparkles} title={t("people.intro.coordinateTitle")} body={t("people.intro.coordinateBody")} />
+          <PeopleIntroFeature icon={ShieldCheck} title={t("people.intro.privateTitle")} body={t("people.intro.privateBody")} />
+        </div>
+
+        {message && <p role="alert" className="text-[12px] font-medium mt-3" style={{ color: "#ff8f9b" }}>{message}</p>}
+        <PrimaryButton onClick={onContinue} loading={saving} className="w-full mt-5 h-12 text-[14px]">
+          {t("people.intro.continue")}
+        </PrimaryButton>
+      </motion.section>
+    </motion.div>
+  );
+}
+
+function PeopleIntroFeature({ icon: Icon, title, body }: { icon: typeof Calendar; title: string; body: string }) {
+  return (
+    <div className="flex gap-3 p-3 rounded-[14px]" style={{ background: "var(--bg-soft)", border: "1px solid var(--card-border)" }}>
+      <div className="w-8 h-8 rounded-[10px] shrink-0 flex items-center justify-center" style={{ background: "color-mix(in srgb, var(--accent) 14%, transparent)" }}>
+        <Icon size={16} color="var(--accent-soft)" />
+      </div>
+      <div className="min-w-0">
+        <div className="text-[12.5px] font-semibold">{title}</div>
+        <div className="text-[11.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{body}</div>
+      </div>
     </div>
   );
 }
@@ -634,13 +1104,59 @@ function Group({ children }: { children: React.ReactNode }) {
   );
 }
 
+function ConnectionListControls({ total, visible, onMore, onLess }: { total: number; visible: number; onMore: () => void; onLess: () => void }) {
+  const t = useT();
+  const remaining = Math.max(0, total - visible);
+  const nextCount = Math.min(remaining, CONNECTION_PAGE_SIZE);
+  if (total <= CONNECTION_INITIAL_LIMIT) return null;
+  return (
+    <div className="flex items-center justify-center gap-2 mt-2">
+      {remaining > 0 && (
+        <Tap onClick={onMore} className="min-h-9 px-3 rounded-[11px] text-[12px] font-semibold" style={{ background: "var(--fill)", color: "var(--text)" }}>
+          {t("people.connections.showMore", { n: nextCount })}
+        </Tap>
+      )}
+      {visible > CONNECTION_INITIAL_LIMIT && (
+        <Tap onClick={onLess} className="min-h-9 px-3 rounded-[11px] text-[12px] font-semibold" style={{ color: "var(--text-dim)" }}>
+          {t("people.connections.showLess")}
+        </Tap>
+      )}
+    </div>
+  );
+}
+
+function ContactListControls({ total, visible, onMore, onLess }: { total: number; visible: number; onMore: () => void; onLess: () => void }) {
+  const t = useT();
+  const remaining = Math.max(0, total - visible);
+  const nextCount = Math.min(remaining, Math.max(0, nextContactLimit(visible, total) - visible));
+  if (total <= CONTACT_DIRECTORY_INITIAL_LIMIT) return null;
+  return (
+    <div className="flex items-center justify-center gap-2 mt-2">
+      {remaining > 0 && (
+        <Tap onClick={onMore} className="min-h-9 px-3 rounded-[11px] text-[12px] font-semibold" style={{ background: "var(--fill)", color: "var(--text)" }}>
+          {t("people.contacts.showMore", { n: nextCount })}
+        </Tap>
+      )}
+      {visible > CONTACT_DIRECTORY_INITIAL_LIMIT && (
+        <Tap onClick={onLess} className="min-h-9 px-3 rounded-[11px] text-[12px] font-semibold" style={{ color: "var(--text-dim)" }}>
+          {t("people.contacts.showLess")}
+        </Tap>
+      )}
+    </div>
+  );
+}
+
 function ProfileRow({ profile, subtitle, badges = [], right }: { profile: SocialProfile; subtitle?: string; badges?: string[]; right?: React.ReactNode }) {
+  const t = useT();
+  const contactNicknames = useStore((s) => s.contactNicknames);
+  const displayName = socialProfileNameForViewer(profile, contactNicknames, t("people.profile.shareNameFallback"));
+  const visibleSubtitle = subtitle?.trim() || socialProfileHandleForDisplay(profile);
   return (
     <div className="flex items-center gap-3 px-3.5 py-3 min-w-0">
       <Avatar profile={profile} />
       <div className="min-w-0 flex-1">
-        <div className="text-[15px] font-medium truncate" style={{ letterSpacing: "-0.01em" }}>{profile.displayName}</div>
-        <div className="text-[12.5px] truncate mt-0.5" style={{ color: "var(--text-dim)" }}>{subtitle || profile.uid}</div>
+        <div className="text-[15px] font-medium truncate" style={{ letterSpacing: "-0.01em" }}>{displayName}</div>
+        {visibleSubtitle && <div className="text-[12.5px] truncate mt-0.5" style={{ color: "var(--text-dim)" }}>{visibleSubtitle}</div>}
         {badges.length > 0 && (
           <div className="flex flex-wrap gap-1.5 mt-1.5">
             {badges.map((badge) => <Badge key={badge}>{badge}</Badge>)}
@@ -670,7 +1186,8 @@ function ContactRow({ contact, right }: { contact: DeviceContact; right?: React.
 }
 
 function Avatar({ profile }: { profile: SocialProfile }) {
-  const initial = (profile.displayName || profile.handle || "F").trim().charAt(0).toUpperCase() || "F";
+  const contactNicknames = useStore((s) => s.contactNicknames);
+  const initial = socialProfileNameForViewer(profile, contactNicknames, "F").trim().charAt(0).toUpperCase() || "F";
   return (
     <div
       className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-[14px] font-semibold overflow-hidden"

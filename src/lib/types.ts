@@ -553,7 +553,7 @@ export interface Subscription {
   startedAt: number; // epoch ms
   renewsAt: number; // epoch ms — next charge / period end
   status: "active" | "cancelled"; // cancelled = active until renewsAt, then downgrades
-  source?: "store" | "simulated" | "debug" | "promo";
+  source?: "store" | "account" | "simulated" | "debug" | "promo";
   pendingStoreUpgrade?: {
     fromTier: "free" | "plus" | "pro";
     targetTier: "plus" | "pro";
@@ -628,7 +628,37 @@ export interface ShareGrantSummary {
   revokedAt?: string;
   ownerProfile?: SocialProfile;
   recipientProfiles?: SocialProfile[];
+  /** Human-readable audience label for group shares. */
+  groupName?: string;
   offerStatus?: "pending" | "accepted" | "declined";
+}
+
+/** Safe, read-only fields shown before a recipient accepts a calendar share.
+ * Private event details such as notes, tasks, attachments, and locations never
+ * cross this boundary. */
+export interface ShareOfferPreviewEvent {
+  id: string;
+  title: string;
+  category?: string;
+  color?: string;
+  date: string;
+  start: string;
+  end: string;
+  allDay: boolean;
+  reminder: boolean;
+  cancelled?: boolean;
+}
+
+export interface ShareOfferPreview {
+  shareId: string;
+  ownerUid: string;
+  eventCount: number;
+  createdAt: string;
+  updatedAt: string;
+  autoSync: boolean;
+  permissions: SharePermissions;
+  events: ShareOfferPreviewEvent[];
+  truncated: boolean;
 }
 
 export interface SharedSchedEvent extends SchedEvent {
@@ -636,6 +666,8 @@ export interface SharedSchedEvent extends SchedEvent {
   shareOwnerUid: string;
   shareOwnerName: string;
   shareOwnerHandle?: string;
+  /** Present for a group audience so calendars can identify the shared source. */
+  shareGroupName?: string;
   shareRev?: number;
   sharePermissions?: SharePermissions;
   /** Privacy metadata derived from the owner's share scope. */

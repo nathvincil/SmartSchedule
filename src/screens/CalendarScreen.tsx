@@ -27,6 +27,7 @@ import { canDeleteShared, canEditShared, isSharedEvent, mutateSharedEvent } from
 import { shareOwnerAccent } from "../lib/shareScope";
 import ShareScheduleFlow from "../components/ShareScheduleFlow";
 import { proposeSharedEventEdit } from "../lib/proposals";
+import { sharedSourceNameForViewer } from "../lib/userFacingText";
 
 const isRecurring = (e?: SchedEvent | null) => !!e && !!e.recurrence && e.recurrence !== "none";
 const overlaps = (aS: string, aE: string, bS: string, bE: string) => toMin(aS) < toMin(bE) && toMin(bS) < toMin(aE);
@@ -34,9 +35,9 @@ function eventAccentColor(event: SchedEvent): string {
   if (isSharedEvent(event)) return shareOwnerAccent(event.shareOwnerUid).border;
   return event.color || (CATEGORY_META[event.category] || CATEGORY_META.other).color;
 }
-function sharedOwnerInitials(event: SchedEvent): string {
+function sharedOwnerLabel(event: SchedEvent, nicknames: Readonly<Record<string, string>>): string {
   if (!isSharedEvent(event)) return "";
-  return (event.shareOwnerName || event.shareOwnerHandle || "S").trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "S";
+  return sharedSourceNameForViewer(event, nicknames, "Shared");
 }
 type CalendarView = "day" | "week" | "month";
 type PendingSwap = { draggedId: string; targetId: string; groupIds?: string[] };
@@ -852,6 +853,7 @@ function CalendarEventCard({
 }) {
   const t = useT();
   const updateEvent = useStore((s) => s.updateEvent);
+  const contactNicknames = useStore((s) => s.contactNicknames);
   const series = useStore((s) => s.events.find((x) => x.id === event.id));
   const m = CATEGORY_META[event.category];
   const shared = isSharedEvent(event);
@@ -1182,7 +1184,7 @@ function CalendarEventCard({
           <span className="font-semibold truncate" style={{ textDecoration: event.cancelled || event.done ? "line-through" : "none", opacity: event.cancelled ? 0.6 : 1 }}>{event.title}</span>
           {shared && (
             <span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-black text-white" style={{ background: eventColor }}>
-              {sharedOwnerInitials(event)}
+              {sharedOwnerLabel(event, contactNicknames)}
             </span>
           )}
           {isRecurring(event) && <Repeat size={12} color="var(--text-dim)" className="shrink-0" />}
@@ -1342,6 +1344,7 @@ function WeekOverview({
   onOpenDay: (iso: string) => void;
 }) {
   const t = useT();
+  const contactNicknames = useStore((s) => s.contactNicknames);
   return (
     <div className="space-y-3">
       {days.map((d) => {
@@ -1368,7 +1371,7 @@ function WeekOverview({
                     <div className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: eventAccentColor(e) }} />
                     <span className="font-semibold tabular-nums">{fmtTime(e.start)}</span>
                     <span className="truncate" style={{ color: "var(--text-dim)", textDecoration: e.done ? "line-through" : "none" }}>{e.title}</span>
-                    {isSharedEvent(e) && <span className="shrink-0 px-1.5 py-0.5 rounded-md text-[9px] font-black text-white" style={{ background: eventAccentColor(e) }}>{sharedOwnerInitials(e)}</span>}
+                    {isSharedEvent(e) && <span className="shrink-0 max-w-[9rem] truncate px-1.5 py-0.5 rounded-md text-[9px] font-black text-white" style={{ background: eventAccentColor(e) }}>{sharedOwnerLabel(e, contactNicknames)}</span>}
                     {e.importLabel && <span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold" style={{ background: "var(--fill)", color: "var(--accent-soft)" }}><Tag size={9} />{e.importLabel}</span>}
                   </div>
                 );
@@ -1613,6 +1616,7 @@ function MonthDayCell({
 
 function MonthEventPill({ event, onOpen }: { event: SchedEvent; onOpen: (event: SchedEvent) => void }) {
   const t = useT();
+  const contactNicknames = useStore((s) => s.contactNicknames);
   const eventColor = eventAccentColor(event);
   const fullTimeLabel = event.allDay ? t("overlap.allDay") : fmtTime(event.start);
   const timeLabel = event.allDay ? fullTimeLabel : fullTimeLabel.replace(":00", "").replace(" AM", "a").replace(" PM", "p");
@@ -1644,7 +1648,7 @@ function MonthEventPill({ event, onOpen }: { event: SchedEvent; onOpen: (event: 
       <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: eventColor, boxShadow: `0 0 10px ${eventColor}` }} />
       <span className="shrink-0 text-[9.5px] font-black tabular-nums leading-none" style={{ color: eventColor }}>{timeLabel}</span>
       <span className="min-w-0 flex-1 truncate text-[10.5px] font-semibold leading-none" style={{ textDecoration: event.cancelled || event.done ? "line-through" : "none" }}>{event.title}</span>
-      {isSharedEvent(event) && <span className="shrink-0 px-1 py-0.5 rounded text-[8px] font-black text-white" style={{ background: eventColor }}>{sharedOwnerInitials(event)}</span>}
+      {isSharedEvent(event) && <span className="shrink-0 max-w-[6rem] truncate px-1 py-0.5 rounded text-[8px] font-black text-white" style={{ background: eventColor }}>{sharedOwnerLabel(event, contactNicknames)}</span>}
       {isRecurring(event) && <Repeat size={9} color="var(--text-dim)" className="shrink-0" />}
     </motion.button>
   );

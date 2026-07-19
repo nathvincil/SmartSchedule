@@ -470,6 +470,56 @@ for (const kind of ["reschedule", "delete"] as const) {
   }
 }
 
+// Accepted group-plan copies do not live under a regular share grant. Their
+// later edits must still be confirm-gated and use the immutable shared plan id
+// so every accepter's local copy changes together (regression for duration-only
+// follow-ups that previously became a successful-looking no-op).
+{
+  const { social, shares, proposals, chat, groups, memberUids } = seedGroupProposal();
+  const created = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, {
+    kind: "create",
+    groupId: "group-proposals",
+    shareId: "group:group-proposals",
+    event: { title: "Gym Session", category: "fitness", date: "2026-07-12", start: "18:00", end: "19:00" },
+  }, { groupMemberUids: memberUids });
+  assert.equal(created.status, 200);
+  const createPid = created.body.proposal.id;
+  assert.equal(applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "acceptor", tier: "plus" }, { pid: createPid, action: "accept" }, config, { groupState: groups }).status, 200);
+  assert.equal(applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "decliner", tier: "plus" }, { pid: createPid, action: "decline" }, config, { groupState: groups }).status, 200);
+  assert.equal(applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, { pid: createPid, action: "finalize" }, config, { groupState: groups }).status, 200);
+  const masterEvent = shares.ownerEvents.get("master")!.find((event) => event.sourceProposalId === createPid)!;
+  assert.ok(masterEvent.sharedPlanId, "accepted group event has a shared-plan identity");
+
+  const edited = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, {
+    kind: "edit",
+    groupId: "group-proposals",
+    shareId: "group:group-proposals",
+    eventId: masterEvent.id,
+    patch: { end: "19:15" },
+  }, { groupMemberUids: memberUids });
+  assert.equal(edited.status, 200, "an accepted group event can be edited without a calendar grant");
+  const editPid = edited.body.proposal.id;
+  assert.equal(edited.body.proposal.patch.end, "19:15", "duration edit retains the exact requested end");
+  assert.equal(edited.body.proposal.base.end, "19:00", "preview has the before duration");
+  assert.equal(edited.body.proposal.targetSharedPlanId, masterEvent.sharedPlanId, "finalization uses shared identity, not a device-local id");
+  assert.equal(applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "acceptor", tier: "plus" }, { pid: editPid, action: "accept" }, config, { groupState: groups }).status, 200);
+  assert.equal(applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, { pid: editPid, action: "finalize" }, config, { groupState: groups }).status, 200);
+  assert.equal(shares.ownerEvents.get("master")!.find((event) => event.sharedPlanId === masterEvent.sharedPlanId)?.end, "19:15");
+  assert.equal(shares.ownerEvents.get("acceptor")!.find((event) => event.sharedPlanId === masterEvent.sharedPlanId)?.end, "19:15");
+  assert.equal(shares.ownerEvents.get("decliner")!.find((event) => event.sharedPlanId === masterEvent.sharedPlanId), undefined, "a declined original invitation never gains later edits");
+
+  shares.ownerEvents.get("master")!.push({
+    ...masterEvent,
+    id: "forged-group-event",
+    sharedPlanId: "plan_forged",
+    sourceProposalId: "missing-proposal",
+  });
+  const forged = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, {
+    kind: "edit", groupId: "group-proposals", shareId: "group:group-proposals", eventId: "forged-group-event", patch: { end: "19:30" },
+  }, { groupMemberUids: memberUids });
+  assert.equal(forged.status, 409, "a fabricated group marker cannot become a group-wide edit");
+}
+
 // A stale accepted calendar aborts the whole staged finalization; no other
 // accepted participant is partially updated.
 {

@@ -20,4 +20,24 @@
     allow_ad_personalization_signals: false,
     anonymize_ip: true,
   });
+
+  function loadGoogleTag() {
+    const expectedSrc = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(GA_MEASUREMENT_ID)}`;
+    if (Array.from(document.scripts).some((script) => script.src === expectedSrc)) return;
+    const script = document.createElement("script");
+    script.async = true;
+    script.src = expectedSrc;
+    document.head.appendChild(script);
+  }
+
+  function scheduleGoogleTag() {
+    if ("requestIdleCallback" in window) {
+      window.requestIdleCallback(loadGoogleTag, { timeout: 2500 });
+      return;
+    }
+    window.setTimeout(loadGoogleTag, 1200);
+  }
+
+  if (document.readyState === "complete") scheduleGoogleTag();
+  else window.addEventListener("load", scheduleGoogleTag, { once: true });
 })();

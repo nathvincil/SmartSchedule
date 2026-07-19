@@ -7,6 +7,7 @@ import { authenticatedFirestoreSubscription, db } from "../lib/firebase";
 import { fetchPeopleHubData } from "../lib/peopleHub";
 import { buildChatActivityNotification, sendSharingNotification } from "../lib/notify";
 import { dedupePendingShareOffers } from "../lib/shareOfferDedupe";
+import { PEOPLE_ACTIVITY_REFRESH_EVENT } from "../lib/peopleActivity";
 import { useT } from "../lib/useT";
 
 const POLL_MS = 45_000;
@@ -14,6 +15,24 @@ const WATERMARK_KEY = "fasti.sharingNotify.v1";
 const MAX_WATERMARKS = 300;
 
 type Watermarks = Record<string, string>; // chatId -> last lastMessageAt we've accounted for
+type InboxActivity = {
+  pendingShareOffers: number;
+  pendingProposals: number;
+  shareUpdates: number;
+};
+
+function inboxActivity(value: unknown): InboxActivity {
+  const raw = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const count = (field: string) => {
+    const parsed = Number(raw[field]);
+    return Number.isFinite(parsed) ? Math.max(0, Math.min(9_999, Math.trunc(parsed))) : 0;
+  };
+  return {
+    pendingShareOffers: count("pendingShareOffers"),
+    pendingProposals: count("pendingProposals"),
+    shareUpdates: count("shareUpdates"),
+  };
+}
 
 function loadWatermarks(): Watermarks {
   try {
@@ -47,11 +66,20 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
   const seededRef = useRef(false);
   const runningRef = useRef(false);
   const currentUidRef = useRef("");
+  const lastActivityCountRef = useRef<number | null>(null);
+  const inboxActivityRef = useRef<InboxActivity>({ pendingShareOffers: 0, pendingProposals: 0, shareUpdates: 0 });
+  const inboxSeededRef = useRef(false);
 
   useEffect(() => {
-    if (!sharingEnabled) return;
+    if (!sharingEnabled) {
+      lastActivityCountRef.current = 0;
+      setPeopleActivityCount(0);
+      return;
+    }
     let disposed = false;
     seededRef.current = false;
+    inboxSeededRef.current = false;
+    inboxActivityRef.current = { pendingShareOffers: 0, pendingProposals: 0, shareUpdates: 0 };
 
     const tick = async () => {
       if (disposed || runningRef.current) return;
@@ -67,10 +95,20 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
         // wants to see that something's waiting, just without a banner popping up.
         const unreadChats = threads.reduce((sum, thread) => sum + (thread.unread || 0), 0);
         const pendingIn = hub?.connections.filter((c) => c.status === "pending_in").length || 0;
-        const pendingShareOffers = hub ? dedupePendingShareOffers(hub.shares.received).length : 0;
-        setPeopleActivityCount(unreadChats + pendingIn + pendingShareOffers);
+        const pendingShareOffers = hub
+          ? dedupePendingShareOffers(hub.shares.received).length
+          : inboxActivityRef.current.pendingShareOffers;
+        // Pending proposals need an explicit response, so they should make the
+        // People tab visibly active. Share outcomes deliberately do not: those
+        // are delivered as a notification and would otherwise leave a dot that
+        // never clears simply because the sender has seen the result.
+        const nextActivityCount = unreadChats + pendingIn + pendingShareOffers + inboxActivityRef.current.pendingProposals;
+        if (lastActivityCountRef.current !== nextActivityCount) {
+          lastActivityCountRef.current = nextActivityCount;
+          setPeopleActivityCount(nextActivityCount);
+        }
 
-        if (!notifEnabled || useStore.getState().notifPrefs.chatNotifications === false) return;
+        const canNotifyChat = notifEnabled && useStore.getState().notifPrefs.chatNotifications !== false;
         const mutedChatIds = useStore.getState().mutedChatIds;
         const marks = loadWatermarks();
         const activeId = getActiveChatId();
@@ -83,12 +121,12 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
           marks[thread.chatId] = ts > prev ? ts : prev;
           // Never notify on the seed pass, for the open thread, a muted thread, or when
           // there's nothing unread (the user has already caught up on that thread).
-          if (firstPass || !isNew || thread.chatId === activeId || mutedChatIds.includes(thread.chatId) || (thread.unread || 0) <= 0) continue;
+          if (!canNotifyChat || firstPass || !isNew || thread.chatId === activeId || mutedChatIds.includes(thread.chatId) || (thread.unread || 0) <= 0) continue;
           const latestMessage = await fetchChatMessages(thread.chatId, { limit: 1 })
             .then((result) => result.messages[0] || null)
             .catch(() => null);
           if (disposed) return;
-          const copy = buildChatActivityNotification(thread, latestMessage, currentUidRef.current, t);
+          const copy = buildChatActivityNotification(thread, latestMessage, currentUidRef.current, t, useStore.getState().contactNicknames);
           if (!copy) continue;
           const { title, body } = copy;
           void sendSharingNotification("chat", title, body, `${thread.chatId}:${ts}`);
@@ -107,19 +145,56 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
     // messages/threads land instantly instead of waiting up to POLL_MS.
     const interval = window.setInterval(() => void tick(), POLL_MS);
     const onVisible = () => { if (document.visibilityState === "visible") void tick(); };
+    const onActivityRefresh = () => void tick();
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener(PEOPLE_ACTIVITY_REFRESH_EVENT, onActivityRefresh);
     let unsubThreads: (() => void) | null = null;
     const unsubUser = watchCloudUser((user) => {
       currentUidRef.current = user?.uid || "";
       unsubThreads?.();
       unsubThreads = null;
       const firestore = db;
-      if (!firestore || !user?.uid) return;
+      if (!firestore || !user?.uid) {
+        if (lastActivityCountRef.current !== 0) {
+          lastActivityCountRef.current = 0;
+          setPeopleActivityCount(0);
+        }
+        return;
+      }
       unsubThreads = authenticatedFirestoreSubscription(user.uid, () => {
         // Message delivery bumps this owner-only inbox document. Listening here
         // preserves instant notifications while chat-thread rules can continue to
         // revoke access immediately on leave, kick, block, or disband.
-        return onSnapshot(doc(firestore, "social_inbox", user.uid), () => void tick(), (err) => {
+        return onSnapshot(doc(firestore, "social_inbox", user.uid), (snapshot) => {
+          const next = inboxActivity(snapshot.data());
+          const previous = inboxActivityRef.current;
+          const firstInboxSnapshot = !inboxSeededRef.current;
+          inboxActivityRef.current = next;
+          inboxSeededRef.current = true;
+
+          // Remote delivery covers a backgrounded or killed device. This local
+          // notification fills the active-app/resume gap without surfacing an
+          // old invitation on first load.
+          if (!firstInboxSnapshot && notifEnabled && sharingEnabled) {
+            if (next.pendingShareOffers > previous.pendingShareOffers) {
+              void sendSharingNotification(
+                "share",
+                t("people.shareOffers"),
+                t("people.shareOffer.subtitle", { n: next.pendingShareOffers }),
+                `share-offer:${user.uid}:${next.pendingShareOffers}`,
+              );
+            }
+            if (next.shareUpdates > previous.shareUpdates) {
+              void sendSharingNotification(
+                "share-update",
+                t("people.notify.newActivity"),
+                t("people.shareOffers"),
+                `share-update:${user.uid}:${next.shareUpdates}`,
+              );
+            }
+          }
+          void tick();
+        }, (err) => {
           console.warn("[sharingNotify] social_inbox listener error", err);
         });
       });
@@ -128,6 +203,7 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
       disposed = true;
       window.clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener(PEOPLE_ACTIVITY_REFRESH_EVENT, onActivityRefresh);
       unsubUser();
       unsubThreads?.();
     };

@@ -164,6 +164,20 @@ export const FLOWS: TourFlow[] = [
     ],
   },
   {
+    id: "people-getting-started",
+    title: "How to get started with People",
+    blurb: "Choose a username, connect safely, and coordinate together.",
+    mandatory: true,
+    steps: [
+      { tab: "people", anchor: "none", precondition: sharingEnabled, title: "Your People profile", body: "Your username is how friends find you. It starts from your onboarding name, and you can change it any time in Settings." },
+      { tab: "people", anchor: "none", precondition: sharingEnabled, body: "Search a username, use a profile link, or invite someone from your contacts. A connection request always needs their approval." },
+      { tab: "people", anchor: "none", precondition: sharingEnabled, body: "Share only the events and details you choose. You can set dates, categories, permissions, and automatic updates for every share." },
+      { tab: "people", anchor: "none", precondition: proposalsEnabled, body: "A shared-calendar edit becomes a proposal with a preview before it applies. Each affected person accepts or declines for their own calendar." },
+      { tab: "people", anchor: "none", precondition: groupsEnabled, body: "Groups bring connected people into one private conversation, with invite links and owner-controlled membership." },
+      { tab: "settings", anchor: "tour-settings-guide", precondition: sharingEnabled, body: "This guide stays in Settings with the rest of your mini walkthroughs, ready whenever you want a refresher." },
+    ],
+  },
+  {
     id: "people-shared-approvals",
     title: "How to share schedules safely",
     blurb: "Shared events, permissions, previews, and approvals.",

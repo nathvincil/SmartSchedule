@@ -1,0 +1,1 @@
+import{c as o}from"/app/assets/chunk-TYPQ5ASM.js";import{e as r}from"/app/assets/chunk-OQJA7AYB.js";r();function n(){let t=o?.getPlatform?.();return t==="ios"?"App Store settings":t==="android"?"Google Play settings":"your subscription settings"}export{n as a};

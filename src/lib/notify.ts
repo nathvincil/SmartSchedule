@@ -11,7 +11,7 @@ import { forgettability, PREDAY_REMINDER_THRESHOLD, startOfDayMinutes } from "./
 import { storeSettingsLabel } from "./platformStore";
 import { requestNotifications } from "./permissions";
 import { isDeviceCalendarReminderGroup } from "./reminderGroups";
-import { safePersonNameForDisplay, sanitizePlannerChatDisplayText } from "./userFacingText";
+import { normalizeContactNickname, safePersonNameForDisplay, sanitizePlannerChatDisplayText, socialProfileHandleForDisplay } from "./userFacingText";
 
 const native = Capacitor?.isNativePlatform?.() ?? false;
 const SYNC_NOTIFICATION_IDS_KEY = "fasti:syncNotificationIds:v1";
@@ -55,11 +55,20 @@ type ChatIdentityProfile = Pick<SocialProfile, "uid"> & Partial<Pick<SocialProfi
 type ChatNotificationMessage = Pick<SocialChatMessage, "senderUid" | "type" | "text" | "deletedAt">;
 
 /** Human-facing social identity. Deliberately never falls back to profile.uid. */
-export function notificationPersonLabel(profile: ChatIdentityProfile | null | undefined, fallback: string): string {
+export function notificationPersonLabel(
+  profile: ChatIdentityProfile | null | undefined,
+  fallback: string,
+  nicknames?: Readonly<Record<string, string>>,
+): string {
+  const uid = String(profile?.uid || "").trim();
+  const nickname = uid ? normalizeContactNickname(nicknames?.[uid]) : "";
+  if (nickname) return nickname;
   const displayName = safePersonNameForDisplay(profile?.displayName, "").replace(/\s+/g, " ").trim();
-  if (displayName) return displayName;
-  const handle = safePersonNameForDisplay(profile?.handle, "").replace(/^@+/, "").replace(/\s+/g, " ").trim();
-  return handle ? `@${handle}` : fallback;
+  if (displayName && displayName !== uid) return displayName;
+  // Unlike a profile row, a compact notification benefits from making a
+  // handle unambiguously a handle. It is also the last safe identity fallback
+  // before the generic label; a routing UID is never displayed.
+  return socialProfileHandleForDisplay(profile) || fallback;
 }
 
 /** Group messages need attribution; a DM already identifies the other person in its header. */
@@ -68,9 +77,10 @@ export function chatMessageSenderLabel(
   senderUid: string,
   profiles: readonly ChatIdentityProfile[],
   fallback: string,
+  nicknames?: Readonly<Record<string, string>>,
 ): string | undefined {
   if (kind !== "group") return undefined;
-  return notificationPersonLabel(profiles.find((profile) => profile.uid === senderUid), fallback);
+  return notificationPersonLabel(profiles.find((profile) => profile.uid === senderUid), fallback, nicknames);
 }
 
 /** Privacy-safe chat copy for notification delivery paths. */
@@ -79,6 +89,7 @@ export function buildChatActivityNotification(
   message: ChatNotificationMessage | null | undefined,
   viewerUid: string,
   t: NotificationT,
+  nicknames?: Readonly<Record<string, string>>,
 ): { title: string; body: string } | null {
   if (message?.senderUid && message.senderUid === viewerUid) return null;
 
@@ -89,7 +100,7 @@ export function buildChatActivityNotification(
   const preview = notificationMessagePreview(message);
 
   if (thread.kind === "group") {
-    const senderName = notificationPersonLabel(senderProfile, fallbackPerson);
+    const senderName = notificationPersonLabel(senderProfile, fallbackPerson, nicknames);
     const title = safeNotificationLabel(thread.groupName) || t("people.notify.groupTitle");
     const body = preview
       ? (preview.toLocaleLowerCase().startsWith(senderName.toLocaleLowerCase()) ? preview : `${senderName}: ${preview}`)
@@ -97,7 +108,7 @@ export function buildChatActivityNotification(
     return { title, body };
   }
 
-  const senderName = notificationPersonLabel(senderProfile || thread.profiles[0], fallbackPerson);
+  const senderName = notificationPersonLabel(senderProfile || thread.profiles[0], fallbackPerson, nicknames);
   return {
     title: t("people.notify.messageTitle", { name: senderName }),
     body: preview || t("people.notify.newActivity"),

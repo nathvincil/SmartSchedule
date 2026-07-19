@@ -7,9 +7,10 @@ import { shareOwnerAccent } from "../lib/shareScope";
 import { haptics } from "../lib/haptics";
 import { useT } from "../lib/useT";
 import type { SocialProfile } from "../lib/types";
+import { socialProfileHandleForDisplay, socialProfileNameForDisplay } from "../lib/userFacingText";
 
 function initials(profile: SocialProfile): string {
-  const source = profile.displayName || profile.handle || "F";
+  const source = socialProfileNameForDisplay(profile, "F");
   return source.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "F";
 }
 
@@ -103,10 +104,10 @@ export default function PeopleProfileInviteScreen({
             >
               {initials(profile)}
             </div>
-            <div className="text-[19px] font-bold">{t("people.invite.title", { name: profile.displayName })}</div>
-            <div className="text-[13px] mt-1.5" style={{ color: "var(--text-dim)" }}>
-              {profile.handle ? `@${profile.handle}` : profile.uid}
-            </div>
+            <div className="text-[19px] font-bold">{t("people.invite.title", { name: socialProfileNameForDisplay(profile, t("people.profile.shareNameFallback")) })}</div>
+            {socialProfileHandleForDisplay(profile) && <div className="text-[13px] mt-1.5" style={{ color: "var(--text-dim)" }}>
+              {socialProfileHandleForDisplay(profile)}
+            </div>}
           </div>
 
           <div className="mt-5 rounded-[22px] p-4 text-[13px] leading-snug" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>

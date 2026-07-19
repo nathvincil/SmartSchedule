@@ -15,6 +15,7 @@ const {
   applySocialConnectionActionInMemory,
   createShareMemoryState,
   createSocialMemoryState,
+  getShareOfferPreviewInMemory,
   listSharedEventsForRecipientInMemory,
   shareInboxPendingOffersInMemory,
   socialPairId,
@@ -129,16 +130,46 @@ function createConnectedFixture() {
   const createdWithEvents = applyShareCreateInMemory(shares, social, { uid: "owner", tier: "plus" }, {
     audience: { uids: ["peer"] },
     filter: { categories: ["work"] },
-    events: [{ id: "ev_create", title: "Standup", category: "work", date: "2026-07-15", start: "09:00", end: "09:30" }],
+    events: [{
+      id: "ev_create",
+      title: "Standup",
+      category: "work",
+      date: "2026-07-15",
+      start: "09:00",
+      end: "09:30",
+      notes: "private agenda",
+      tasks: [{ id: "private-task", text: "Do not disclose", done: false }],
+      location: "Private office",
+      attachments: [{ id: "private-file", url: "https://example.test/private" }],
+    }],
   }, config, { shareId: "share_create_project" });
   assert.equal(createdWithEvents.status, 200, "create with events succeeds");
   assert.equal(createdWithEvents.body.eventCount, 1, "create returns projected count");
   assert.equal(shares.grants.get("share_create_project")?.eventCount, 1, "grant stores projected count");
   assert.equal(shares.events.size, 1, "share_events materialized on create");
 
+  const pendingPreview = getShareOfferPreviewInMemory(shares, social, { uid: "peer" }, "share_create_project");
+  assert.equal(pendingPreview.status, 200, "recipient can inspect an invitation before accepting it");
+  const preview = pendingPreview.body.preview;
+  assert.equal(preview.eventCount, 1, "preview reports the invitation's event count");
+  assert.equal(preview.events.length, 1, "preview includes the event being offered");
+  assert.deepEqual(preview.events[0], {
+    id: "ev_create",
+    title: "Standup",
+    category: "work",
+    date: "2026-07-15",
+    start: "09:00",
+    end: "09:30",
+    allDay: false,
+    reminder: false,
+  }, "preview exposes only schedule metadata, never private event content");
+  const outsidePreview = getShareOfferPreviewInMemory(shares, social, { uid: "stranger" }, "share_create_project");
+  assert.equal(outsidePreview.status, 404, "an outsider cannot probe a share invitation");
+
   const accepted = applyShareRespondInMemory(shares, social, { uid: "friend" }, { shareId: "share_state", action: "accept" });
   assert.equal(accepted.status, 200, "recipient can accept");
   assert.equal(shareInboxPendingOffersInMemory(social, "friend"), 0, "accept clears pending offer");
+  assert.equal(social.inbox.get("owner")?.shareUpdates, 1, "accept records an owner-facing share outcome notification");
 
   const forbiddenUpdate = applyShareUpdateInMemory(shares, { uid: "friend", tier: "plus" }, {
     shareId: "share_state",

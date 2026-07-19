@@ -7,7 +7,7 @@ import "dayjs/locale/de";
 import "dayjs/locale/es";
 import "dayjs/locale/fr";
 import "dayjs/locale/pt";
-import { Apple, CalendarPlus, CheckCircle2, House, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, LogIn, LogOut, Lock, RefreshCw, ShieldCheck, ExternalLink, UsersRound, type LucideIcon } from "lucide-react";
+import { CalendarPlus, CheckCircle2, House, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, LogIn, LogOut, Lock, RefreshCw, ShieldCheck, ExternalLink, UsersRound, type LucideIcon } from "lucide-react";
 import { useStore, visibleBottomTabsForSharing } from "./lib/store";
 import { useT } from "./lib/useT";
 import { haptics } from "./lib/haptics";
@@ -45,6 +45,7 @@ import { launchGreeting, launchSubtext } from "./lib/launchGreeting";
 import { rememberPartnerReferralFromUrl } from "./lib/referral";
 import { authErrorMessage, completeRedirectSignIn, signInWithApple, signInWithGoogle, signOutCloud, watchCloudUser } from "./lib/cloudSync";
 import { fetchWebBillingStatus, type WebBillingStatus } from "./lib/webAccess";
+import { hydrateSignedInAccount } from "./lib/accountHydration";
 import { syncAccountBillingIdentity } from "./lib/accountBilling";
 import { initAnalyticsTracking, setAnalyticsScreen, trackAnalyticsEvent } from "./lib/analytics";
 import { fetchSharingConfig } from "./lib/sharingConfig";
@@ -56,6 +57,7 @@ import GroupInviteClaimScreen from "./components/GroupInviteClaimScreen";
 import PeopleProfileInviteScreen from "./components/PeopleProfileInviteScreen";
 import SharingNotifyController from "./components/SharingNotifyController";
 import ShareSyncController from "./components/ShareSyncController";
+import AppleSignInButton from "./components/AppleSignInButton";
 
 export type Tab = "home" | "calendar" | "assistant" | "import" | "settings" | "courses" | "money" | "people";
 type ImportRunInput = ({ source: "file"; file: File } | { source: "text"; text: string } | { source: "server"; serverJobId: string }) & Omit<BackgroundImportInput, "source">;
@@ -224,6 +226,8 @@ function WebAccessGate({ onVerified }: { onVerified: (uid: string | null) => voi
     setChecking(true);
     setMessage("");
     try {
+      const hydration = await hydrateSignedInAccount(nextUser);
+      if (hydration.cloudError) throw hydration.cloudError;
       const status = await fetchWebBillingStatus(nextUser, { forceRefresh: true });
       if (webStatusAllowsAccess(status)) {
         applyVerifiedWebAccess(status.tier);
@@ -284,7 +288,7 @@ function WebAccessGate({ onVerified }: { onVerified: (uid: string | null) => voi
       if (err instanceof Error && /redirecting/i.test(err.message)) {
         setMessage(err.message);
       } else {
-        setMessage(authErrorMessage(err));
+        setMessage(authErrorMessage(err, provider));
         haptics.error();
       }
     } finally {
@@ -348,10 +352,13 @@ function WebAccessGate({ onVerified }: { onVerified: (uid: string | null) => voi
           </div>
 
           {!user && (
-            <div className="space-y-2">
-              <PrimaryButton loading={busy === "apple"} disabled={!!busy} onClick={() => void signIn("apple")}>
-                <span className="inline-flex items-center gap-2"><Apple size={16} /> {t("sync.signInApple")}</span>
-              </PrimaryButton>
+            <div className="mx-auto w-full max-w-[375px] space-y-2">
+              <AppleSignInButton
+                label={t("sync.signInApple")}
+                disabled={!!busy}
+                loading={busy === "apple"}
+                onClick={() => void signIn("apple")}
+              />
               <Tap haptic="medium" disabled={!!busy} onClick={() => void signIn("google")}
                 className="w-full py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-2"
                 style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)", opacity: busy ? 0.55 : 1 }}>
@@ -641,13 +648,16 @@ export default function App() {
           import("./lib/firebase"),
         ]);
         const refreshStoreEntitlement = async (force = false) => {
-          const ent = await useStore.getState().syncStoreEntitlement({ force });
+          const currentUser = auth?.currentUser;
+          const ent = currentUser?.uid
+            ? (await syncAccountBillingIdentity(currentUser)).tier
+            : await useStore.getState().syncStoreEntitlement({ force });
           if (disposed) return;
-          // Force-refresh on launch/resume so the tier used by upload and planner gates
-          // is the store's latest state, not a stale Android customerInfo cache.
+          // Signed-in users recheck both the account API and RevenueCat on resume,
+          // keeping iOS, Android, and web on one authoritative entitlement decision.
           return ent;
         };
-        if (auth?.currentUser?.uid) await syncAccountBillingIdentity(auth.currentUser);
+        if (auth?.currentUser?.uid) void hydrateSignedInAccount(auth.currentUser);
         if (auth?.currentUser?.uid) import("./lib/beta").then((m) => m.syncAndroidBetaReward()).catch(() => {});
         if (!auth?.currentUser?.uid) await refreshStoreEntitlement(true);
         stopBillingListener = await listenForCustomerInfoUpdates((next) => {
@@ -655,14 +665,19 @@ export default function App() {
         });
         stopAuthListener = auth?.onAuthStateChanged((user) => {
           if (user?.uid) {
-            // Connecting an account re-aliases the RevenueCat identity to this user,
-            // whose paid entitlement may differ from the anonymous/device one we read
-            // at launch. Re-read the entitlement AFTER the identity sync so the tier
-            // actually follows the account (mirrors the launch path above). Without
-            // this, a Pro user who signs in after launch stays stuck on free.
-            syncAccountBillingIdentity(user)
-              .catch(() => {});
+            // Every authenticated session follows the exact same restore path as
+            // every explicit sign-in button. It coalesces with direct/redirect
+            // callers, so auth-state delivery cannot race their cloud merge.
+            void hydrateSignedInAccount(user);
             import("./lib/beta").then((m) => m.syncAndroidBetaReward()).catch(() => {});
+            // Native push can obtain a device token before Firebase finishes
+            // restoring this account. Retry it now under the authenticated user.
+            import("./lib/pushNotify").then((m) => m.retryCachedPushRegistration()).catch(() => {});
+          } else {
+            // A push token belongs to the signed-in account, never the device
+            // forever. Remove it on sign-out so another person's alerts cannot
+            // arrive on this device while it is between accounts.
+            import("./lib/pushNotify").then((m) => m.unregisterPushNotifications()).catch(() => {});
           }
         }) || null;
         try {

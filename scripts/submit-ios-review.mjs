@@ -30,8 +30,8 @@ const keyId = process.env.APP_STORE_CONNECT_API_KEY || "L6DVJ52H7T";
 const issuerId = process.env.APP_STORE_CONNECT_ISSUER_ID || "";
 const p8Path = process.env.APP_STORE_CONNECT_P8_PATH || path.join(root, ".secrets", "app-store-connect", `AuthKey_${keyId}.p8`);
 const bundleId = args.get("bundle-id") || process.env.IOS_BUNDLE_ID || "com.getfasti.app";
-const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.6.4";
-const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "44";
+const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.6.5";
+const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "48";
 const whatsNew = args.get("whats-new")
   || process.env.IOS_WHATS_NEW
   || "Improved onboarding and in-app guides, clearer group sender names, reliable shared-event proposals with participant decisions and requester finalization, richer planner previews, recurring-event controls, sync deduplication, and safety and account-deletion improvements.";
@@ -120,6 +120,40 @@ async function findVersion(appId) {
   return result.data?.[0] || null;
 }
 
+function compareVersionStrings(left, right) {
+  const a = String(left || "").split(".").map((part) => Number(part) || 0);
+  const b = String(right || "").split(".").map((part) => Number(part) || 0);
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    if ((a[index] || 0) !== (b[index] || 0)) return (a[index] || 0) - (b[index] || 0);
+  }
+  return 0;
+}
+
+async function adoptOnlyRejectedBlockingVersion(appId) {
+  const result = await asc(`/v1/apps/${appId}/appStoreVersions?limit=50`);
+  const rejected = (result.data || []).filter((version) =>
+    version.attributes?.platform === "IOS"
+    && version.attributes?.appStoreState === "REJECTED",
+  );
+  if (!rejected.length) return false;
+  if (rejected.length !== 1 || compareVersionStrings(rejected[0].attributes?.versionString, versionString) >= 0) {
+    throw new Error("A non-adoptable App Store version is blocking this submission. Resolve it in App Store Connect before retrying.");
+  }
+  const blocked = rejected[0];
+  console.log(`[submit:ios] updating rejected version ${blocked.attributes?.versionString} to ${versionString} so its review metadata is preserved`);
+  const updated = await asc(`/v1/appStoreVersions/${blocked.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      data: {
+        type: "appStoreVersions",
+        id: blocked.id,
+        attributes: { versionString },
+      },
+    }),
+  });
+  return updated.data || null;
+}
+
 async function createVersion(appId) {
   return asc("/v1/appStoreVersions", {
     method: "POST",
@@ -150,6 +184,10 @@ async function ensureVersion(appId) {
   } catch (error) {
     const retry = await findVersion(appId);
     if (retry) return retry;
+    if (error.status === 409) {
+      const adopted = await adoptOnlyRejectedBlockingVersion(appId);
+      if (adopted?.id) return adopted;
+    }
     throw error;
   }
 }
@@ -230,6 +268,39 @@ async function currentSubmission(versionId) {
   return result?.data || null;
 }
 
+async function onlyUnresolvedReviewSubmission(appId) {
+  const result = await asc(`/v1/apps/${appId}/reviewSubmissions?filter[state]=UNRESOLVED_ISSUES&include=items&limit=50`);
+  if (!result.data?.length) return null;
+  if (result.data.length !== 1) {
+    throw new Error("More than one unresolved App Review submission exists. Resolve them in App Store Connect before retrying.");
+  }
+  const included = new Map((result.included || [])
+    .filter((item) => item.type === "reviewSubmissionItems")
+    .map((item) => [item.id, item]));
+  const submission = result.data[0];
+  const items = (submission.relationships?.items?.data || [])
+    .map((reference) => included.get(reference.id))
+    .filter(Boolean);
+  const rejected = items.filter((item) => item.attributes?.state === "REJECTED");
+  if (rejected.length !== 1 || items.length !== 1) {
+    throw new Error("The unresolved App Review submission contains unexpected items. Resolve it in App Store Connect before retrying.");
+  }
+  return { submission, item: rejected[0] };
+}
+
+async function resolveRejectedReviewItem(itemId) {
+  return asc(`/v1/reviewSubmissionItems/${itemId}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      data: {
+        type: "reviewSubmissionItems",
+        id: itemId,
+        attributes: { resolved: true },
+      },
+    }),
+  });
+}
+
 async function setBuild(versionId, buildId) {
   return asc(`/v1/appStoreVersions/${versionId}/relationships/build`, {
     method: "PATCH",
@@ -239,6 +310,28 @@ async function setBuild(versionId, buildId) {
 
 async function deleteSubmission(submissionId) {
   return asc(`/v1/appStoreVersionSubmissions/${submissionId}`, { method: "DELETE" });
+}
+
+async function waitForSubmissionClear(versionId) {
+  const deadline = Date.now() + 5 * 60_000;
+  while (Date.now() < deadline) {
+    const submission = await currentSubmission(versionId);
+    if (!submission) return;
+    console.log(`[submit:ios] waiting for app version submission ${submission.id} to finish cancelling`);
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+  }
+  throw new Error("Timed out waiting for the previous App Store review submission to finish cancelling.");
+}
+
+async function cancelSubmissionAndWait(submissionId, versionId) {
+  try {
+    await deleteSubmission(submissionId);
+  } catch (error) {
+    const codes = error?.body?.errors?.map((item) => item.code) || [];
+    if (!codes.includes("STATE_ERROR.ENTITY_STATE_INVALID")) throw error;
+    console.log(`[submit:ios] submission ${submissionId} is already cancelling`);
+  }
+  await waitForSubmissionClear(versionId);
 }
 
 async function createReviewSubmission(appId) {
@@ -297,9 +390,34 @@ async function main() {
   const app = await findApp();
   const version = await ensureVersion(app.id);
   console.log(`[submit:ios] appStoreState=${version.attributes?.appStoreState || "unknown"}`);
+  // Never withdraw a review submission until the replacement build is valid.
+  const build = await waitForValidBuild(app.id);
+  const alreadySubmittedStates = new Set([
+    "WAITING_FOR_REVIEW",
+    "IN_REVIEW",
+    "PENDING_DEVELOPER_RELEASE",
+    "PENDING_APPLE_RELEASE",
+    "PROCESSING_FOR_DISTRIBUTION",
+    "READY_FOR_DISTRIBUTION",
+  ]);
+  if (alreadySubmittedStates.has(version.attributes?.appStoreState)) {
+    const attached = await currentBuild(version.id);
+    if (attached?.id === build.id) {
+      console.log(`[submit:ios] version ${versionString} already has build ${buildNumber} in ${version.attributes.appStoreState}`);
+      return;
+    }
+    if (version.attributes?.appStoreState !== "WAITING_FOR_REVIEW") {
+      throw new Error(`Version ${versionString} is ${version.attributes.appStoreState}; App Store Connect cannot safely replace its build automatically.`);
+    }
+    const submission = await currentSubmission(version.id);
+    if (!submission?.id) {
+      throw new Error(`Version ${versionString} is waiting for review but has no removable review submission.`);
+    }
+    console.log(`[submit:ios] withdrawing pending submission ${submission.id} to replace its build with ${buildNumber}`);
+    await cancelSubmissionAndWait(submission.id, version.id);
+  }
   await ensureReleaseNotes(version.id);
 
-  const build = await waitForValidBuild(app.id);
   const attached = await currentBuild(version.id);
   if (attached?.id === build.id) {
     console.log(`[submit:ios] build ${buildNumber} is already attached to version ${versionString}`);
@@ -307,7 +425,7 @@ async function main() {
     const submission = await currentSubmission(version.id);
     if (submission) {
       console.log(`[submit:ios] removing existing app version submission ${submission.id} before switching builds`);
-      await deleteSubmission(submission.id);
+      await cancelSubmissionAndWait(submission.id, version.id);
     }
     console.log(`[submit:ios] attaching build ${buildNumber} to version ${versionString}`);
     await setBuild(version.id, build.id);
@@ -316,6 +434,15 @@ async function main() {
   const submission = await currentSubmission(version.id);
   if (submission) {
     console.log(`[submit:ios] version ${versionString} already has submission ${submission.id}`);
+    return;
+  }
+
+  const unresolved = await onlyUnresolvedReviewSubmission(app.id);
+  if (unresolved) {
+    console.log(`[submit:ios] resolving rejected review item in submission ${unresolved.submission.id}`);
+    await resolveRejectedReviewItem(unresolved.item.id);
+    const resubmitted = await submitReviewSubmission(unresolved.submission.id);
+    console.log(`[submit:ios] resubmitted: ${resubmitted.data?.id || "ok"} state=${resubmitted.data?.attributes?.state || "unknown"}`);
     return;
   }
 

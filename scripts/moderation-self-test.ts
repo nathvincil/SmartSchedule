@@ -68,6 +68,6 @@ assert.throws(
   "empty report targets cannot reach the API",
 );
 assert.equal(new Set(REPORT_REASON_OPTIONS.map((option) => option.value)).size, REPORT_REASON_OPTIONS.length, "report reasons are unique");
-assert.equal(moderationContactHref().startsWith("mailto:support@getfasti.com?"), true, "the safety contact is published and actionable");
+assert.equal(moderationContactHref().startsWith("mailto:getfasti.support@gmail.com?"), true, "the safety contact is published and actionable");
 
 console.log("moderation self-test passed");

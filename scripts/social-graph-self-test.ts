@@ -13,6 +13,7 @@ const {
   previewSocialProfileInviteInMemory,
   resolveSocialProfileInMemory,
   socialContactEmailHash,
+  socialHandleBaseFromName,
   socialInboxPendingRequestsInMemory,
   socialPairId,
   upsertSocialProfileInMemory,
@@ -23,6 +24,51 @@ function hexHash(n: number): string {
 }
 
 const state = createSocialMemoryState();
+
+assert.equal(socialHandleBaseFromName("Anais D'Avila"), "anais_d_avila", "onboarding names become readable ASCII handle bases");
+const alexOne = upsertSocialProfileInMemory(state, "alex_one", {
+  onboardingName: "Alex Johnson",
+  ensureDefaultHandle: true,
+});
+assert.equal(alexOne.ok, true, "first onboarding profile bootstraps");
+assert.equal(alexOne.profile.displayName, "Alex Johnson", "onboarding name becomes the default public name");
+assert.equal(alexOne.profile.handle, "alex_johnson", "onboarding name becomes the default username");
+const alexTwo = upsertSocialProfileInMemory(state, "alex_two", {
+  onboardingName: "Alex Johnson",
+  ensureDefaultHandle: true,
+});
+assert.equal(alexTwo.ok, true, "colliding onboarding profile bootstraps");
+assert.equal(alexTwo.profile.handle, "alex_johnson_2", "same onboarding name receives a readable numeric suffix");
+
+const legacyAuto = upsertSocialProfileInMemory(state, "legacy_auto", { displayName: "legacy", handle: "legacy" }, { email: "legacy@example.com" });
+assert.equal(legacyAuto.ok, true, "legacy automatic profile fixture creates");
+const repairedLegacy = upsertSocialProfileInMemory(state, "legacy_auto", {
+  onboardingName: "Taylor Jordan",
+  ensureDefaultHandle: true,
+}, { email: "legacy@example.com" });
+assert.equal(repairedLegacy.ok, true, "legacy profile repairs with onboarding identity");
+assert.equal(repairedLegacy.profile.displayName, "Taylor Jordan", "legacy automatic display name is repaired retroactively");
+assert.equal(repairedLegacy.profile.handle, "taylor_jordan", "legacy profile receives an onboarding-derived username");
+assert.equal(resolveSocialProfileInMemory(state, "legacy"), null, "an automatic legacy username is released after migration");
+
+const migratedCollisionFixture = upsertSocialProfileInMemory(state, "migrated_collision", { displayName: "migrated", handle: "migrated" }, { email: "migrated@example.com" });
+assert.equal(migratedCollisionFixture.ok, true, "automatic profile collision fixture creates");
+const migratedCollision = upsertSocialProfileInMemory(state, "migrated_collision", {
+  onboardingName: "Alex Johnson",
+  ensureDefaultHandle: true,
+}, { email: "migrated@example.com" });
+assert.equal(migratedCollision.ok, true, "automatic profile migrates through an occupied name safely");
+assert.equal(migratedCollision.profile.handle, "alex_johnson_3", "retroactive migration receives the next readable suffix");
+
+const manualProfile = upsertSocialProfileInMemory(state, "manual_profile", { displayName: "Ren", handle: "ren_custom" }, { email: "ren@example.com" });
+assert.equal(manualProfile.ok, true, "manual profile fixture creates");
+const preservedManual = upsertSocialProfileInMemory(state, "manual_profile", {
+  onboardingName: "Renee Harper",
+  ensureDefaultHandle: true,
+}, { email: "ren@example.com" });
+assert.equal(preservedManual.ok, true, "existing manual profile can bootstrap safely");
+assert.equal(preservedManual.profile.displayName, "Ren", "bootstrap never replaces a deliberately chosen display name");
+assert.equal(preservedManual.profile.handle, "ren_custom", "bootstrap never replaces a deliberately chosen username");
 
 assert.equal(socialPairId("bob", "alice"), "alice_bob", "pairId is sorted and deterministic");
 assert.equal(socialPairId("alice", "bob"), "alice_bob", "pairId is stable regardless of caller order");

@@ -20,7 +20,7 @@ few **[PLACEHOLDERS]** before submitting. App display name: **Fasti**. Bundle ID
 | Marketing URL | https://getfasti.com |
 | Privacy Policy URL | https://getfasti.com/privacy |
 | Copyright | © 2026 Nathanael Essousse |
-| Contact email | support@getfasti.com |
+| Contact email | getfasti.support@gmail.com |
 
 **Subscriptions (product IDs must match the app code exactly — see `BILLING_SETUP.md`):**
 `fasti_plus_monthly` CA$6.99 · `fasti_plus_yearly` CA$59.99 · `fasti_pro_monthly` CA$13.99 · `fasti_pro_yearly` CA$119.99
@@ -129,6 +129,7 @@ Permissions:
 Account:
 - No login is required to use the core app.
 - Google Sign-In and Sign in with Apple are optional and are only used for account/cloud sync features.
+- Every Sign in with Apple surface uses Apple-provided button artwork, including the required Apple logo and localized title.
 - Account deletion is available in-app under Settings -> Account sync -> Delete account.
 
 Social / UGC safety (requires the two review accounts below):
@@ -137,10 +138,11 @@ Social / UGC safety (requires the two review accounts below):
 - People -> Groups -> expand a group shows Report group.
 - Before an account first sends a message/reaction or creates/renames a group under the current rules, Fasti requires explicit acceptance of the Terms and Community Rules.
 - Social posts are checked before submission. Report payloads contain only the target ID, reason, and optional reporter notes; the server captures review evidence. Reported users are not notified.
-- Blocking stops direct contact. Existing content in a shared group may remain visible. Published safety contact: support@getfasti.com.
+- Blocking stops direct contact. Existing content in a shared group may remain visible. Published safety contact: getfasti.support@gmail.com.
 
 Billing:
 - Subscriptions are handled with StoreKit through RevenueCat.
+- Yearly plans display the full billed annual amount as the primary price. The calculated monthly equivalent is smaller supporting text.
 - Test with Apple sandbox / TestFlight billing as needed.
 ```
 ### Demo accounts
@@ -338,7 +340,7 @@ The uploader replaces only the English phone screenshots, feature graphic, and i
 
 **Both**
 - [ ] Host `privacy.html`, `terms.html`, `delete-account.html`, and `support.html` at getfasti.com (clean URLs: `/privacy`, `/terms`, `/delete-account`, `/support`)
-- [ ] Set up a working `support@getfasti.com` (or swap the email in the legal pages)
+- [ ] Confirm `getfasti.support@gmail.com` remains monitored.
 - [ ] Run the UGC backend release gate below; do not submit with client-only moderation
 
 ---
