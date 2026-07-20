@@ -34,7 +34,7 @@ export default function AppleSignInButton({ label, onClick, disabled = false, lo
         void haptics.selection();
         onClick();
       }}
-      className="relative flex aspect-[15/2] min-h-[44px] w-full items-center justify-center overflow-hidden rounded-xl disabled:cursor-not-allowed"
+      className="relative block w-full rounded-xl bg-transparent p-0 text-left disabled:cursor-not-allowed"
       style={{ opacity: disabled ? 0.5 : 1 }}
     >
       <img
@@ -42,7 +42,7 @@ export default function AppleSignInButton({ label, onClick, disabled = false, lo
         alt=""
         aria-hidden="true"
         draggable={false}
-        className="absolute inset-0 h-full w-full select-none object-fill"
+        className="block h-auto w-full select-none rounded-xl"
       />
       {loading && (
         <span className="absolute inset-0 flex items-center justify-center rounded-xl bg-white/80" aria-hidden="true">
