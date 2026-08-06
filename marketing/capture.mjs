@@ -27,8 +27,8 @@ const SCENES = [
     openImport: true,
     after: [{ click: "Review" }],
     eyebrow: "Snap it, then confirm",
-    title: "Snap your schedule. Sorted in seconds.",
-    subtitle: "Screenshots, PDFs, syllabi, and rosters become real events.",
+    title: "Snap your class schedule. Sorted in seconds.",
+    subtitle: "Timetables, syllabi, PDFs, and rosters become real events.",
     accent: "#18e0c8",
     importReady: true,
   },
@@ -37,34 +37,35 @@ const SCENES = [
     tab: "Today",
     eyebrow: "Day command center",
     title: "Your whole week, already handled",
-    subtitle: "Classes, shifts, commutes, reminders, and goals stay in one calm view.",
+    subtitle: "Classes, shifts, study blocks, and reminders stay in one calm view.",
     accent: "#7c5cff",
   },
   {
-    id: "money",
-    tab: "Money",
-    eyebrow: "Pay forecasting",
-    title: "Know what your shifts pay",
-    subtitle: "Track shifts, take-home pay, expenses, goals, and paydays from your schedule.",
-    accent: "#4ade80",
-  },
-  {
-    id: "planner-update",
-    tab: "Planner",
-    eyebrow: "AI planner",
-    title: "Ask Fasti to change your week",
-    subtitle: "Planner adds, moves, and rewinds calendar updates with context.",
-    accent: "#ff6b9d",
-    plannerUpdate: true,
-  },
-  {
-    id: "courses",
+    id: "grades",
     tab: ["Workspace", "Courses", "tour-global-bottom-tab-courses"],
-    after: [{ click: "MATH 240" }],
-    eyebrow: "Course workspace",
-    title: "Turn syllabi into deadlines",
-    subtitle: "Track meetings, sources, deadlines, and study plans in one workspace.",
+    after: [{ click: "MATH 240" }, { click: "Grades & GPA" }],
+    eyebrow: "AI grade tracking",
+    title: "Know your grade before the final",
+    subtitle: "Weighted assignments, live GPA, and what you need on what's left.",
     accent: "#c084fc",
+  },
+  {
+    id: "leaderboard",
+    tab: ["Workspace", "Courses", "tour-global-bottom-tab-courses"],
+    after: [{ click: "Leaderboard" }],
+    eyebrow: "Study, ranked",
+    title: "Turn studying into a competition",
+    subtitle: "Earn XP for real work and climb the leaderboard against friends.",
+    accent: "#fbbf24",
+  },
+  {
+    id: "flashcards",
+    tab: ["Workspace", "Courses", "tour-global-bottom-tab-courses"],
+    after: [{ click: "MATH 240" }, { click: "Flashcards" }, { click: "Generate 15 cards" }, { click: "Reveal answer" }],
+    eyebrow: "AI study deck",
+    title: "Flashcards made from your own syllabus",
+    subtitle: "No searching decks online — Fasti builds them from your course content.",
+    accent: "#ff6b9d",
   },
   {
     id: "calendar",
@@ -76,21 +77,21 @@ const SCENES = [
     accent: "#38bdf8",
   },
   {
-    id: "planner",
-    tab: "Planner",
-    eyebrow: "AI planner",
-    title: "Plan study around your shifts",
-    subtitle: "Ask for focused study blocks that protect work, class, and recovery time.",
-    accent: "#ff6b9d",
+    id: "people",
+    tab: "People",
+    eyebrow: "Study with your circle",
+    title: "Plan with people you choose",
+    subtitle: "Share only what matters, keep plans in sync, and stay in control.",
+    accent: "#38bdf8",
+    people: true,
   },
   {
-    id: "commute",
-    tab: "Today",
-    eyebrow: "Leave-by timing",
-    title: "Know when to leave",
-    subtitle: "Commute checks add live timing around classes, shifts, and weather.",
-    accent: "#f59e0b",
-    commuteFocus: true,
+    id: "money",
+    tab: "Money",
+    eyebrow: "Pay forecasting",
+    title: "Know what your shifts pay",
+    subtitle: "Track shifts, take-home pay, expenses, goals, and paydays from your schedule.",
+    accent: "#4ade80",
   },
 ];
 
@@ -115,12 +116,12 @@ const CAPTURE_PLATFORMS = (process.env.MARKETING_CAPTURE_PLATFORMS || Object.key
 const APPLE_UPLOAD_NAMES = [
   "01-import-schedule.png",
   "02-today-dashboard.png",
-  "03-money-forecast.png",
-  "04-ai-planner-update.png",
-  "05-courses-syllabi.png",
+  "03-grades-gpa.png",
+  "04-leaderboard.png",
+  "05-flashcards.png",
   "06-week-calendar.png",
-  "07-planner-chat.png",
-  "08-commute-leave-by.png",
+  "07-people-sharing.png",
+  "08-money-forecast.png",
 ];
 
 const PLAY_UPLOAD_NAMES = APPLE_UPLOAD_NAMES;
@@ -324,6 +325,9 @@ function demoCourses() {
       instructor: "Dr. Nguyen",
       location: "Hall Building B-142",
       autoCreated: true,
+      category: { subject: "Math", level: "Intermediate" },
+      categorySource: "ai",
+      gradeTarget: "90%",
       createdAt: ts(-8),
       updatedAt: ts(-1),
     },
@@ -338,6 +342,8 @@ function demoCourses() {
       instructor: "Prof. Alvarez",
       location: "Science Lab 2",
       autoCreated: true,
+      category: { subject: "Chemistry", level: "Intro" },
+      categorySource: "ai",
       createdAt: ts(-8),
       updatedAt: ts(-1),
     },
@@ -359,7 +365,15 @@ function demoCourses() {
 
 function demoCourseSources() {
   return [
-    { id: "src-math-syllabus", courseId: "course-math", type: "syllabus", title: "MATH 240 syllabus", fileName: "math240-syllabus.pdf", createdAt: ts(-5) },
+    {
+      id: "src-math-syllabus",
+      courseId: "course-math",
+      type: "syllabus",
+      title: "MATH 240 syllabus",
+      fileName: "math240-syllabus.pdf",
+      rawText: "MATH 240 - Linear Algebra. Topics: vector spaces, linear independence, matrix transformations, eigenvalues and eigenvectors, diagonalization, orthogonality, and inner product spaces. Weekly problem sets, a midterm on eigenvalues, and a final project on vector space applications.",
+      createdAt: ts(-5),
+    },
     { id: "src-chem-syllabus", courseId: "course-chem", type: "syllabus", title: "CHEM 101 syllabus", fileName: "chem101-outline.pdf", createdAt: ts(-5) },
     { id: "src-psych-reading", courseId: "course-psych", type: "readingList", title: "Reading list", fileName: "psyc210-readings.txt", createdAt: ts(-4) },
   ];
@@ -368,13 +382,39 @@ function demoCourseSources() {
 function demoCourseItems() {
   return [
     { id: "item-chem-midterm", courseId: "course-chem", sourceId: "src-chem-syllabus", type: "exam", title: "Midterm 1", date: iso(7), start: "10:00", end: "12:00", confidence: 0.94, status: "approved", createdEventIds: ["evt-exam"], createdAt: ts(-4) },
-    { id: "item-math-project", courseId: "course-math", sourceId: "src-math-syllabus", type: "deadline", title: "Vector spaces project", date: iso(10), start: "17:00", end: "17:00", confidence: 0.89, status: "approved", createdEventIds: ["evt-paper"], createdAt: ts(-4) },
+    { id: "item-math-project", courseId: "course-math", sourceId: "src-math-syllabus", type: "deadline", title: "Vector spaces project", date: iso(10), start: "17:00", end: "17:00", confidence: 0.89, status: "approved", createdEventIds: ["evt-paper"], weight: "50%", createdAt: ts(-4) },
     { id: "item-psych-reading", courseId: "course-psych", sourceId: "src-psych-reading", type: "reading", title: "Chapter 6 reading", date: iso(4), start: "15:00", end: "16:30", confidence: 0.82, status: "approved", createdEventIds: ["evt-reading"], createdAt: ts(-3) },
-    { id: "item-math-quiz", courseId: "course-math", sourceId: "src-math-syllabus", type: "quiz", title: "Eigenvalues quiz", date: iso(14), start: "09:00", end: "09:30", confidence: 0.78, status: "needsReview", createdAt: ts(-3) },
+    { id: "item-math-quiz", courseId: "course-math", sourceId: "src-math-syllabus", type: "quiz", title: "Eigenvalues quiz", date: iso(14), start: "09:00", end: "09:30", confidence: 0.78, status: "needsReview", weight: "20%", score: "78%", createdAt: ts(-3) },
     { id: "item-chem-lab-report", courseId: "course-chem", sourceId: "src-chem-syllabus", type: "deadline", title: "Lab report 2", date: iso(12), start: "23:00", end: "23:00", confidence: 0.91, status: "approved", createdAt: ts(-3) },
-    { id: "item-math-problem-set", courseId: "course-math", sourceId: "src-math-syllabus", type: "deadline", title: "Problem set 3", date: iso(5), start: "18:00", end: "18:00", confidence: 0.93, status: "approved", createdEventIds: ["evt-mon-study"], createdAt: ts(-2) },
+    { id: "item-math-ps1", courseId: "course-math", sourceId: "src-math-syllabus", type: "deadline", title: "Problem set 1", date: iso(-14), start: "18:00", end: "18:00", confidence: 0.95, status: "approved", weight: "15%", score: "95%", createdAt: ts(-6) },
+    { id: "item-math-problem-set", courseId: "course-math", sourceId: "src-math-syllabus", type: "deadline", title: "Problem set 3", date: iso(5), start: "18:00", end: "18:00", confidence: 0.93, status: "approved", createdEventIds: ["evt-mon-study"], weight: "15%", score: "88%", createdAt: ts(-2) },
     { id: "item-chem-quiz", courseId: "course-chem", sourceId: "src-chem-syllabus", type: "quiz", title: "Stoichiometry quiz", date: iso(6), start: "09:30", end: "10:00", confidence: 0.86, status: "approved", createdEventIds: ["evt-tue-review"], createdAt: ts(-2) },
     { id: "item-psych-paper", courseId: "course-psych", sourceId: "src-psych-reading", type: "deadline", title: "Reflection paper", date: iso(15), start: "18:00", end: "18:00", confidence: 0.74, status: "needsReview", createdAt: ts(-1) },
+  ];
+}
+
+/** uid "" matches the unauthenticated marketing harness's myUid, so this row renders
+ *  highlighted as "you" without needing a real signed-in Firebase user. */
+function demoLeaderboardEntries() {
+  return [
+    { uid: "lb-1", displayName: "Priya Kapoor", handle: "priya.k", totalXp: 2140 },
+    { uid: "lb-2", displayName: "Marcus Webb", handle: "marcusw", totalXp: 1985 },
+    { uid: "lb-3", displayName: "Lena Fischer", handle: "lena.f", totalXp: 1820 },
+    { uid: "", displayName: "Alex Chen", handle: "alexplans", totalXp: 1705 },
+    { uid: "lb-5", displayName: "Diego Ramos", handle: "diegor", totalXp: 1640 },
+    { uid: "lb-6", displayName: "Noor Haddad", handle: "noorh", totalXp: 1512 },
+    { uid: "lb-7", displayName: "Jayden Cole", handle: "jaydenc", totalXp: 1390 },
+    { uid: "lb-8", displayName: "Mei Ling", handle: "mei.ling", totalXp: 1265 },
+  ];
+}
+
+function demoFlashcards() {
+  return [
+    { id: "fc-1", type: "flashcard", prompt: "What defines a vector space?", answer: "A set closed under vector addition and scalar multiplication that satisfies the eight vector space axioms.", topic: "Vector spaces", timesCorrect: 0, timesSeen: 0, createdAt: ts(0) },
+    { id: "fc-2", type: "multipleChoice", prompt: "Which of these is a linear transformation?", answer: "T(x, y) = (2x, 3y)", choices: ["T(x, y) = (2x, 3y)", "T(x, y) = (x^2, y)", "T(x, y) = (x + 1, y)", "T(x, y) = (xy, x)"], topic: "Linear transformations", timesCorrect: 0, timesSeen: 0, createdAt: ts(0) },
+    { id: "fc-3", type: "flashcard", prompt: "An eigenvector v of matrix A satisfies which equation?", answer: "Av = λv, for some scalar eigenvalue λ.", topic: "Eigenvalues", timesCorrect: 0, timesSeen: 0, createdAt: ts(0) },
+    { id: "fc-4", type: "shortAnswer", prompt: "What does it mean for a matrix to be diagonalizable?", answer: "It can be written as A = PDP⁻¹, where D is diagonal and P's columns are eigenvectors of A.", topic: "Diagonalization", timesCorrect: 0, timesSeen: 0, createdAt: ts(0) },
+    { id: "fc-5", type: "flashcard", prompt: "Two vectors are orthogonal when...", answer: "Their dot product equals zero.", topic: "Orthogonality", timesCorrect: 0, timesSeen: 0, createdAt: ts(0) },
   ];
 }
 
@@ -471,22 +511,94 @@ function plannerUpdateChangeSet() {
   const afterByDate = {
     [tue]: [
       ...beforeByDate[tue],
-      fixedEvent("tu-gym", "Gym session", "fitness", tue, "13:00", "14:00", { notes: "Added by Planner" }),
+      fixedEvent("tu-study", "ENGR 213 study", "school", tue, "12:00", "13:30", { notes: "Added by Planner" }),
     ],
     [thu]: [
       ...beforeByDate[thu],
-      fixedEvent("th-gym", "Gym session", "fitness", thu, "13:00", "14:00", { notes: "Added by Planner" }),
+      fixedEvent("th-study", "ENGR 213 study", "school", thu, "12:00", "13:30", { notes: "Added by Planner" }),
     ],
   };
   return {
-    id: "cs-planner-gym",
+    id: "cs-planner-study",
     ts: ts(0),
     label: "Calendar update",
     affectedDates: [tue, thu],
     beforeByDate,
     afterByDate,
     before: [],
-    addedIds: ["tu-gym", "th-gym"],
+    addedIds: ["tu-study", "th-study"],
+  };
+}
+
+function peopleHubDemoProfile() {
+  return { uid: "marketing-alex", displayName: "Alex Chen", handle: "alexplans", discoverableByHandle: true };
+}
+
+const SAMIRA_PROFILE = { uid: "marketing-sam", displayName: "Samira Patel", handle: "samira.p", discoverableByHandle: true };
+const SAMIRA_CHAT_ID = "marketing-alex_marketing-sam";
+
+/** A real, believable DM thread — the payoff of the classmate-sharing concept
+ *  isn't the share sheet, it's Samira actually knowing when you're both free. */
+function samiraChatThread() {
+  return {
+    chatId: SAMIRA_CHAT_ID,
+    kind: "dm",
+    memberUids: ["marketing-alex", SAMIRA_PROFILE.uid],
+    lastMessageAt: new Date(ts(0)).toISOString(),
+    lastMessagePreview: "yes let's do right after lab",
+    profiles: [SAMIRA_PROFILE],
+    unread: 0,
+  };
+}
+
+function samiraChatMessages() {
+  const at = (minutesAgo) => new Date(ts(0) - minutesAgo * 60_000).toISOString();
+  return [
+    { id: "sam-msg-4", chatId: SAMIRA_CHAT_ID, senderUid: "marketing-alex", type: "text", text: "yes let's do right after lab", ts: at(1) },
+    { id: "sam-msg-3", chatId: SAMIRA_CHAT_ID, senderUid: SAMIRA_PROFILE.uid, type: "text", text: "want to go over it together after Tuesday's lab?", ts: at(3) },
+    { id: "sam-msg-2", chatId: SAMIRA_CHAT_ID, senderUid: SAMIRA_PROFILE.uid, type: "text", text: "oh perfect, I can see we're both free right after", ts: at(5) },
+    { id: "sam-msg-1", chatId: SAMIRA_CHAT_ID, senderUid: "marketing-alex", type: "text", text: "just shared my Chem 101 plan with you for the project", ts: at(7) },
+  ];
+}
+
+function peopleHubDemoData() {
+  const sam = { uid: "marketing-sam", displayName: "Samira Patel", handle: "samira.p", discoverableByHandle: true };
+  const noah = { uid: "marketing-noah", displayName: "Noah Williams", handle: "noahw", discoverableByHandle: true };
+  const maya = { uid: "marketing-maya", displayName: "Maya Laurent", handle: "mayal", discoverableByHandle: true };
+  const createdAt = new Date(ts(-6)).toISOString();
+  const updatedAt = new Date(ts(-1)).toISOString();
+  return {
+    connections: [
+      { pairId: "pair-sam", otherUid: sam.uid, status: "accepted", profile: sam },
+      { pairId: "pair-noah", otherUid: noah.uid, status: "accepted", profile: noah },
+      { pairId: "pair-maya", otherUid: maya.uid, status: "accepted", profile: maya },
+    ],
+    shares: {
+      ok: true,
+      owned: [
+        {
+          // Samira's existing share is deliberately narrow (social only, not school/work):
+          // the classmate-sharing recording taps "Share event" on a real school event and
+          // picks Samira, and that only reads as a genuine new share if her existing grant
+          // doesn't already cover it. If this ever needs to cover school again, re-check the
+          // classmate-sharing flow in record-app.mjs for the "Shared with Samira Patel" text
+          // collision that motivated the split (every school event's card would match the
+          // "Samira Patel" tap target, not just the one actually selected).
+          shareId: "share-sam", ownerUid: "marketing-alex", audience: { type: "user", uids: [sam.uid] }, filter: { categories: ["social"] },
+          permissions: { edit: true, del: false }, autoSync: true, status: "active", rev: 3, eventCount: 5, createdAt, updatedAt, recipientProfiles: [sam],
+        },
+        {
+          shareId: "share-noah", ownerUid: "marketing-alex", audience: { type: "user", uids: [noah.uid] }, filter: { categories: ["school", "work"] },
+          permissions: { edit: false, del: false }, autoSync: true, status: "active", rev: 2, eventCount: 12, createdAt, updatedAt, recipientProfiles: [noah],
+        },
+      ],
+      received: [
+        {
+          shareId: "share-maya", ownerUid: maya.uid, audience: { type: "user", uids: ["marketing-alex"] }, filter: { categories: ["school"] },
+          permissions: { edit: false, del: false }, autoSync: true, status: "active", rev: 1, eventCount: 8, createdAt, updatedAt, ownerProfile: maya, offerStatus: "accepted",
+        },
+      ],
+    },
   };
 }
 
@@ -502,7 +614,7 @@ function baseState(scene) {
     tourSeen: true,
     areas: ["school", "work", "fitness", "personal"],
     persona: "studentJob",
-    userProfile: { region: "CA" },
+    userProfile: { name: "Alex Chen", region: "CA" },
     goals: { sleepTarget: 7.5, maxWorkHours: 24, studyTarget: 18, wage: 18.5, commuteBuffer: 25, commuteMethod: "transit" },
     events: demoEvents(),
     expenses: demoExpenses(),
@@ -531,6 +643,11 @@ function baseState(scene) {
     courseSources: demoCourseSources(),
     courseItems: demoCourseItems(),
     courseImports: [],
+    earnedBadges: [
+      { id: "course:course-math:75", kind: "course_75", courseId: "course-math", earnedAt: ts(-3) },
+      { id: "course:course-chem:50", kind: "course_50", courseId: "course-chem", earnedAt: ts(-2) },
+      { id: "streak:7", kind: "streak_7", earnedAt: ts(-1) },
+    ],
     pendingCalMatches: [],
     dismissedMatchKeys: [],
     tier: "pro",
@@ -554,11 +671,11 @@ function baseState(scene) {
     ],
     chatMessages: scene.plannerUpdate
       ? [
-          { id: "chat-planner-user", role: "user", text: "If there’s a one-hour free time between work and school, add a gym session there." },
+          { id: "chat-planner-user", role: "user", text: "If there’s a one-hour free time between work and school, add a study session there." },
           {
             id: "chat-planner-assistant",
             role: "assistant",
-            text: "I’ve added two one-hour gym sessions for you: Tuesday and Thursday from 1 PM to 2 PM. Your schedule is already packed, so keep an eye on your overall load.",
+            text: "I’ve added two one-hour study sessions for you: Tuesday and Thursday from 12 PM to 1:30 PM. Your schedule is already packed, so keep an eye on your overall load.",
             changeSetId: plannerUpdate.id,
           },
         ]
@@ -600,7 +717,19 @@ function baseState(scene) {
     lastOpenedAt: ts(0),
     widgetOrder: ["health", "today", "next", "ring", "study", "pay", "ask"],
     todayCards,
-    bottomTabs: ["home", "calendar", "courses", "money", "assistant"],
+    // People/sharing is always seeded, not just for the "people" scene: any flow may need
+    // to navigate there (e.g. classmate-sharing goes Calendar -> event -> Share -> People ->
+    // chat), and a flow silently missing the People tab in its bottom bar is a hard-to-spot
+    // failure (tap "People" just reports MISS with no obvious cause).
+    bottomTabs: ["home", "calendar", "courses", "people", "assistant"],
+    sharingConfig: {
+      ok: true,
+      sharing: { enabled: true, chat: true, groups: true, proposals: true, plannerChat: true, icsFeed: true },
+      limits: { maxRecipientsPerShare: 12, maxEventsPerShare: 250, maxActiveSharesFree: 1 },
+    },
+    sharingConfigFetchedAt: ts(0),
+    seenFlows: { "people-profile-setup": true },
+    peopleHubData: peopleHubDemoData(),
     mapsSheetLocation: null,
     retentionLaunchActionId: null,
   };
@@ -695,6 +824,15 @@ async function captureScreen(browser, scene, platform) {
         display: none !important;
       }
       ` : ""}
+      ${scene.id === "flashcards" ? `
+      /* FlashcardReview's dialog header uses env(safe-area-inset-top) directly instead of
+         the app's --safe-top variable. Headless Chrome has no real notch, so env() resolves
+         to 0 here and the header collides with the device frame's simulated notch overlay —
+         this override only affects this capture harness, not the real native app. */
+      [role="dialog"] > div {
+        padding-top: ${device.safeTop}px !important;
+      }
+      ` : ""}
     `,
   });
   await page.evaluate(() => document.fonts?.ready);
@@ -708,6 +846,10 @@ async function captureScreen(browser, scene, platform) {
     document.querySelector(".app-main-scroll")?.scrollTo({ top: scrollTop, left: 0, behavior: "instant" });
   }, scene.commuteFocus ? 210 : 0);
   await sleep(600);
+  // The flashcard reveal is a JS-driven (motion/react) 3D flip, not a CSS transition, so the
+  // global reduced-motion/transition-duration override above doesn't shorten it — give it a
+  // beat to finish or the capture lands mid-flip.
+  if (scene.id === "flashcards") await sleep(500);
 
   const file = path.join(RAW, `${platform}-${String(SCENES.indexOf(scene) + 1).padStart(2, "0")}-${scene.id}.png`);
   await page.screenshot({ path: file, fullPage: false, omitBackground: false });
@@ -742,6 +884,19 @@ async function installRequestStubs(page) {
 
 function apiStub(url) {
   const pathName = url.pathname;
+  if (pathName === "/api/config") {
+    return {
+      ok: true,
+      sharing: { enabled: true, chat: true, groups: true, proposals: true, plannerChat: true, icsFeed: true },
+      limits: { maxRecipientsPerShare: 12, maxEventsPerShare: 250, maxActiveSharesFree: 1 },
+    };
+  }
+  if (pathName === "/api/social/connections") return { ok: true, connections: peopleHubDemoData().connections };
+  if (pathName === "/api/share/mine") return peopleHubDemoData().shares;
+  if (pathName === "/api/social/profile" || pathName === "/api/social/me") return { ok: true, profile: peopleHubDemoProfile() };
+  if (pathName === "/api/chat/threads") return { ok: true, threads: [samiraChatThread()] };
+  if (pathName === "/api/chat/messages") return { ok: true, messages: samiraChatMessages(), hasMore: false, thread: samiraChatThread() };
+  if (pathName === "/api/chat/typing") return { ok: true, typing: [] };
   if (pathName === "/api/geocode") {
     return { result: { lat: 45.5017, lon: -73.5673, label: url.searchParams.get("q") || "Montreal" } };
   }
@@ -773,6 +928,8 @@ function apiStub(url) {
   }
   if (pathName === "/api/links") return { links: [] };
   if (pathName === "/api/health") return { ok: true };
+  if (pathName.startsWith("/api/xp/leaderboard/")) return { ok: true, entries: demoLeaderboardEntries() };
+  if (pathName === "/api/course/flashcards") return { flashcards: demoFlashcards() };
   return {};
 }
 
@@ -1045,6 +1202,8 @@ async function composeFramed(scene, screenPath, output, index) {
       { input: device, top: layout.phoneY, left: layout.phoneX },
       { input: logo, top: logoTop, left: logoLeft },
     ])
+    .flatten({ background: "#ffffff" })
+    .removeAlpha()
     .png()
     .toFile(file);
   const meta = await sharp(file).metadata();
@@ -1122,36 +1281,36 @@ async function composeRedditGrid(iphoneScreens) {
       screenIndex: 1,
     },
     {
-      label: "Money",
-      title: "See money clearly.",
-      titleLines: ["See money", "clearly."],
-      subtitle: "Paydays, expenses, net cash, and bills update from your schedule.",
-      accent: "#4ade80",
+      label: "Grades",
+      title: "Know your grade early.",
+      titleLines: ["Know your", "grade early."],
+      subtitle: "Weighted assignments, live GPA, and what's left to earn.",
+      accent: "#c084fc",
       screenIndex: 2,
     },
     {
-      label: "Planner",
-      title: "Ask for changes.",
-      titleLines: ["Ask for", "changes."],
-      subtitle: "Move events, add study blocks, or rewind Planner updates.",
-      accent: "#ff6b9d",
+      label: "Leaderboard",
+      title: "Studying, but ranked.",
+      titleLines: ["Studying,", "but ranked."],
+      subtitle: "Earn XP for real work and climb the leaderboard against friends.",
+      accent: "#fbbf24",
       screenIndex: 3,
     },
     {
-      label: "Courses",
-      title: "Turn syllabi into plans.",
-      titleLines: ["Turn syllabi", "into plans."],
-      subtitle: "Deadlines, exams, sources, and course work stay linked.",
-      accent: "#c084fc",
+      label: "Flashcards",
+      title: "AI cards from your syllabus.",
+      titleLines: ["AI cards from", "your syllabus."],
+      subtitle: "No searching decks online — Fasti builds them from your course.",
+      accent: "#ff6b9d",
       screenIndex: 4,
     },
     {
-      label: "Commute",
-      title: "Leave on time.",
-      titleLines: ["Leave", "on time."],
-      subtitle: "Live commute checks help you protect tight transitions.",
-      accent: "#f59e0b",
-      screenIndex: 7,
+      label: "People",
+      title: "Study with your circle.",
+      titleLines: ["Study with", "your circle."],
+      subtitle: "Share only what matters and keep plans in sync.",
+      accent: "#38bdf8",
+      screenIndex: 6,
     },
   ];
 
@@ -1225,10 +1384,13 @@ async function copyAppleUploadSets() {
   await fs.mkdir(IOS_UPLOAD, { recursive: true });
   await fs.mkdir(IOS_65_UPLOAD, { recursive: true });
   await fs.mkdir(IPAD_UPLOAD, { recursive: true });
+  const copyOpaquePng = async (source, destination) => {
+    await sharp(source).flatten({ background: "#ffffff" }).removeAlpha().png().toFile(destination);
+  };
   for (const [i, name] of APPLE_UPLOAD_NAMES.entries()) {
-    await fs.copyFile(path.join(OUT, `appstore-69-${i + 1}.png`), path.join(IOS_UPLOAD, name));
-    await fs.copyFile(path.join(OUT, `appstore-65-${i + 1}.png`), path.join(IOS_65_UPLOAD, name));
-    await fs.copyFile(path.join(OUT, `appstore-ipad-13-${i + 1}.png`), path.join(IPAD_UPLOAD, name));
+    await copyOpaquePng(path.join(OUT, `appstore-69-${i + 1}.png`), path.join(IOS_UPLOAD, name));
+    await copyOpaquePng(path.join(OUT, `appstore-65-${i + 1}.png`), path.join(IOS_65_UPLOAD, name));
+    await copyOpaquePng(path.join(OUT, `appstore-ipad-13-${i + 1}.png`), path.join(IPAD_UPLOAD, name));
   }
   console.log(`Copied Apple upload sets to ${path.relative(ROOT, IOS_UPLOAD)}, ${path.relative(ROOT, IOS_65_UPLOAD)}, and ${path.relative(ROOT, IPAD_UPLOAD)}`);
 }
@@ -1282,7 +1444,21 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
+
+export {
+  APP_DEVICES,
+  APP_URL,
+  SCENES,
+  baseState,
+  clickAnyControl,
+  installRequestStubs,
+  launchBrowser,
+  sleep,
+  startVite,
+};

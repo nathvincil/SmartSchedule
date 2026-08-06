@@ -1,7 +1,7 @@
 import dayjs from "dayjs";
 import type { SchedEvent, Goals, Category, InvestmentProfile } from "./types";
 import { isBufferEvent } from "./eventMeta";
-import { durationH, expandEvents, minutes, toMin, weekRange } from "./date";
+import { durationH, expandEvents, minutes, toMin, weekRange, type EventExpansionOptions } from "./date";
 import { compareEventTimes } from "./eventSanitize";
 import { CATEGORY_META } from "./theme";
 import { commissionForEvent, grossPayForEvent, hourlyPayForEvent, isPayEvent, safeNonNegative } from "./finance";
@@ -36,12 +36,13 @@ export function computeWeek(
   events: SchedEvent[],
   goals: Goals,
   profileOrAnchor?: InvestmentProfile | dayjs.Dayjs,
-  anchorArg?: dayjs.Dayjs
+  anchorArg?: dayjs.Dayjs,
+  options: EventExpansionOptions = {},
 ): WeekMetrics {
   const profile = dayjs.isDayjs(profileOrAnchor) ? undefined : profileOrAnchor;
   const anchor = dayjs.isDayjs(profileOrAnchor) ? profileOrAnchor : anchorArg || dayjs();
   const { start, end, days } = weekRange(anchor);
-  const wk = expandEvents(events, start, end).filter((e) => !e.cancelled);
+  const wk = expandEvents(events, start, end, options).filter((e) => !e.cancelled);
 
   let classHours = 0;
   let workHours = 0;
@@ -210,10 +211,10 @@ function insertInterval(occupied: Array<[number, number]>, next: [number, number
  * How the week's 168 hours are dispatched: sleep, each active category,
  * required study, and whatever's left as free time.
  */
-export function timeBudget(events: SchedEvent[], goals: Goals, anchor = dayjs()): TimeBudget {
-  const m = computeWeek(events, goals, anchor);
+export function timeBudget(events: SchedEvent[], goals: Goals, anchor = dayjs(), options: EventExpansionOptions = {}): TimeBudget {
+  const m = computeWeek(events, goals, anchor, undefined, options);
   const { start, end } = weekRange(anchor);
-  const wk = expandEvents(events, start, end).filter((e) => !e.cancelled);
+  const wk = expandEvents(events, start, end, options).filter((e) => !e.cancelled);
 
   const byCat = categoryHoursWithoutDoubleCounting(wk);
 
@@ -253,9 +254,9 @@ export function timeBudget(events: SchedEvent[], goals: Goals, anchor = dayjs())
  * How a SINGLE day's 24 hours are dispatched: sleep, each category on that day,
  * and free time. Powers the per-day ring shown when swiping to another day.
  */
-export function dayBudget(events: SchedEvent[], goals: Goals, dateISO: string): TimeBudget {
+export function dayBudget(events: SchedEvent[], goals: Goals, dateISO: string, options: EventExpansionOptions = {}): TimeBudget {
   const day = dayjs(dateISO);
-  const dayEvents = expandEvents(events, day.startOf("day"), day.endOf("day")).filter((e) => e.date === dateISO && !e.cancelled);
+  const dayEvents = expandEvents(events, day.startOf("day"), day.endOf("day"), options).filter((e) => e.date === dateISO && !e.cancelled);
 
   const byCat = categoryHoursWithoutDoubleCounting(dayEvents);
 
@@ -284,11 +285,11 @@ export function dayBudget(events: SchedEvent[], goals: Goals, dateISO: string): 
 }
 
 /** Month-level version of the ring using the same separated sleep/category/study/free slices. */
-export function monthBudget(events: SchedEvent[], goals: Goals, anchor = dayjs()): TimeBudget {
+export function monthBudget(events: SchedEvent[], goals: Goals, anchor = dayjs(), options: EventExpansionOptions = {}): TimeBudget {
   const start = anchor.startOf("month");
   const end = anchor.endOf("month");
   const days = end.date();
-  const monthEvents = expandEvents(events, start, end).filter((e) => !e.cancelled);
+  const monthEvents = expandEvents(events, start, end, options).filter((e) => !e.cancelled);
 
   const byCat = categoryHoursWithoutDoubleCounting(monthEvents);
 

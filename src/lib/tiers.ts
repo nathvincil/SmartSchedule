@@ -4,19 +4,18 @@ export interface TierLimits {
   uploadsPerMonth: number; // -1 = unlimited
   activeEvents: number; // -1 = unlimited
   aiAsksPerMonth: number; // -1 = unlimited
-  recurring: boolean; // rotating / A-B / custom recurrence
+  performanceInsightsPerMonth: number; // -1 = unlimited
   payForecast: boolean; // money intelligence: pay schedule, paydays, debts, projections
   travelWarnings: boolean;
   liveTraffic: boolean; // real-time traffic / transit delays & live ETA (Pro)
-  accents: boolean; // can change accent theme
   aiEdits: boolean; // Planner can create/edit calendar from chat & check-ins (Plus+)
   plannerAppEdits: boolean; // Planner can edit non-calendar app domains such as money, workspace, and settings (Pro)
   gamePlan: boolean; // Study planner / game plan (Pro)
   calendarSync: boolean; // two-way device-calendar sync (Plus+)
   cloudSync: boolean; // account backup & cross-device sync (Plus+)
   syllabusAi: boolean; // AI syllabus extraction in the Course Hub (Plus+)
-  eventWeather: boolean; // event-location and event-time weather
-  weatherAlerts: boolean; // proactive weather-aware notifications
+  grades: boolean; // per-course grade tracking + grade-weighted planning (Plus+); GPA/what-if calculators stay free
+  studyTools: boolean; // AI-generated study tools such as course flashcards (Plus+)
 }
 
 export interface TierInfo {
@@ -37,24 +36,23 @@ export const TIERS: Record<Tier, TierInfo> = {
     priceYearly: "$0",
     tagline: "tier.free.tagline",
     limits: {
-      uploadsPerMonth: 2,
+      uploadsPerMonth: 10,
       activeEvents: 30,
       aiAsksPerMonth: 5,
-      recurring: true,
+      performanceInsightsPerMonth: 0,
       payForecast: false,
       travelWarnings: false,
       liveTraffic: false,
-      accents: false,
       aiEdits: false,
       plannerAppEdits: false,
       gamePlan: false,
       calendarSync: false,
       cloudSync: false,
       syllabusAi: false,
-      eventWeather: true,
-      weatherAlerts: true,
+      grades: false,
+      studyTools: false,
     },
-    perks: ["perk.calendar", "perk.manual", "perk.basicReminders", "perk.overlap", "perk.checkin", "perk.courseManual", "perk.eventWeather", "perk.weatherAlerts"],
+    perks: ["perk.calendar", "perk.manual", "perk.basicReminders", "perk.overlap", "perk.checkin", "perk.courseManual", "perk.gpaCalc", "perk.eventWeather", "perk.weatherAlerts"],
   },
   plus: {
     key: "plus",
@@ -63,24 +61,23 @@ export const TIERS: Record<Tier, TierInfo> = {
     priceYearly: "CA$59.99",
     tagline: "tier.plus.tagline",
     limits: {
-      uploadsPerMonth: 10,
+      uploadsPerMonth: 60,
       activeEvents: -1,
       aiAsksPerMonth: 100,
-      recurring: true,
+      performanceInsightsPerMonth: 5,
       payForecast: true,
       travelWarnings: true,
       liveTraffic: true,
-      accents: true,
       aiEdits: true,
       plannerAppEdits: false,
       gamePlan: false,
       calendarSync: true,
       cloudSync: true,
       syllabusAi: true,
-      eventWeather: true,
-      weatherAlerts: true,
+      grades: true,
+      studyTools: true,
     },
-    perks: ["perk.unlimitedEvents", "perk.imports10", "perk.aiEdits", "perk.moneyIntel", "perk.syllabusAi", "perk.calendarSync", "perk.cloudSync", "perk.travelWarnings", "perk.ai100"],
+    perks: ["perk.unlimitedEvents", "perk.imports60", "perk.aiEdits", "perk.moneyIntel", "perk.syllabusAi", "perk.gradeTracking", "perk.studyTools", "perk.calendarSync", "perk.cloudSync", "perk.travelWarnings", "perk.ai100"],
   },
   pro: {
     key: "pro",
@@ -89,26 +86,30 @@ export const TIERS: Record<Tier, TierInfo> = {
     priceYearly: "CA$119.99",
     tagline: "tier.pro.tagline",
     limits: {
-      uploadsPerMonth: 30,
+      uploadsPerMonth: 200,
       activeEvents: -1,
       aiAsksPerMonth: 300,
-      recurring: true,
+      performanceInsightsPerMonth: 30,
       payForecast: true,
       travelWarnings: true,
       liveTraffic: true,
-      accents: true,
       aiEdits: true,
       plannerAppEdits: true,
       gamePlan: true,
       calendarSync: true,
       cloudSync: true,
       syllabusAi: true,
-      eventWeather: true,
-      weatherAlerts: true,
+      grades: true,
+      studyTools: true,
     },
-    perks: ["perk.everythingPlus", "perk.gamePlan", "perk.ai300", "perk.imports30", "perk.liveTraffic", "perk.allThemes", "perk.examMode"],
+    perks: ["perk.everythingPlus", "perk.gamePlan", "perk.performanceInsights30", "perk.ai300", "perk.imports200", "perk.studyTools", "perk.liveTraffic", "perk.allThemes", "perk.examMode"],
   },
 };
+
+/** Shared client-side policy for every entry point that can request syllabus-mode extraction. */
+export function tierAllowsImportKind(tier: Tier, kind: "schedule" | "syllabus"): boolean {
+  return kind === "schedule" || TIERS[tier].limits.syllabusAi;
+}
 
 // ── Price helpers (annual-first framing: show the lower per-month-equivalent) ──
 /** Numeric value of a price string ("CA$59.99" → 59.99). */

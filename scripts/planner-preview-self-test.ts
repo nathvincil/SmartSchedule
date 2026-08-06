@@ -447,4 +447,41 @@ assert.deepEqual(
   "pending and applied money previews expose identical field changes",
 );
 
+// Multi-day span preview: creating a trip must show a date RANGE in the "Date"
+// field row (not just its start day, which would misrepresent a 5-day trip as a
+// single-day event), and extending/shortening an existing span (endDate-only
+// change) must surface as that same "Date" row rather than a raw generic field.
+{
+  const tripCreate: EventChange[] = [{
+    type: "add",
+    event: {
+      title: "Trip to Miami", category: "personal", date: "2026-07-10", start: "00:00", end: "23:59",
+      allDay: true, endDate: "2026-07-14",
+    } as Omit<SchedEvent, "id">,
+  }];
+  const createSet = buildEventChangesPreviewChangeSet({ events: [], changes: tripCreate, label: "Add trip", idSeed: "trip-create" });
+  assert.ok(createSet, "multi-day create produces a change set");
+  const createPair = eventPreviewPairs(createSet!)[0];
+  assert.ok(createPair, "multi-day create produces a preview pair");
+  assert.equal(createPair.after?.endDate, "2026-07-14", "the created event carries its span's endDate");
+  const createDateChange = createPair.changes.find((c) => c.key === "date");
+  assert.ok(createDateChange, "a brand-new span still gets a Date row (before is empty, after is the full span)");
+  assert.deepEqual(createDateChange!.after, { date: "2026-07-10", endDate: "2026-07-14" }, "the Date row's after-value carries the full span, not just the start day");
+
+  const existingTrip: SchedEvent = {
+    id: "trip-1", title: "Trip to Miami", category: "personal", date: "2026-07-10", start: "00:00", end: "23:59",
+    allDay: true, endDate: "2026-07-14",
+  };
+  const extendChange: EventChange[] = [{ type: "edit", id: "trip-1", patch: { endDate: "2026-07-20" } }];
+  const extendSet = buildEventChangesPreviewChangeSet({ events: [existingTrip], changes: extendChange, label: "Extend trip", idSeed: "trip-extend" });
+  assert.ok(extendSet, "an endDate-only edit produces a change set");
+  const extendPair = eventPreviewPairs(extendSet!)[0];
+  assert.ok(extendPair, "extending a span produces a preview pair even though only endDate changed");
+  const extendDateChange = extendPair.changes.find((c) => c.key === "date");
+  assert.ok(extendDateChange, "an endDate-only extension surfaces as a Date row, not a generic/unlabeled field");
+  assert.deepEqual(extendDateChange!.before, { date: "2026-07-10", endDate: "2026-07-14" });
+  assert.deepEqual(extendDateChange!.after, { date: "2026-07-10", endDate: "2026-07-20" }, "the Date row shows the new, longer span");
+  assert.equal(extendPair.changes.some((c) => c.key === "extra:endDate"), false, "endDate never also shows up as a raw generic field once handled explicitly");
+}
+
 console.log("planner preview self-test passed");

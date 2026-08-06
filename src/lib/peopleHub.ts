@@ -8,10 +8,12 @@ import type { SchedEvent, ShareGrantSummary, ShareOfferPreview, SocialConnection
 import type { ShareFilter } from "./shareProjection";
 
 export type PeopleHubShares = { ok: true; owned: ShareGrantSummary[]; received: ShareGrantSummary[] };
-export type PeopleHubData = { connections: SocialConnection[]; shares: PeopleHubShares };
+export type BlockedSocialUser = { pairId: string; profile: SocialProfile };
+export type PeopleHubData = { connections: SocialConnection[]; shares: PeopleHubShares; blocked?: BlockedSocialUser[] };
 export type SocialAction = "accept" | "decline" | "block" | "unblock" | "remove";
 
 type ConnectionsResponse = { ok: true; connections: SocialConnection[] };
+type BlockedResponse = { ok: true; blocked: BlockedSocialUser[] };
 type ProfileResponse = { ok: true; profile: SocialProfile };
 type ContactMatchesResponse = { ok: true; registered: number; matches: Array<{ hash: string; uid: string; profile: SocialProfile }> };
 
@@ -68,9 +70,10 @@ export function cachedPeopleHubData(): PeopleHubData | null {
 }
 
 export async function fetchPeopleHubData(): Promise<PeopleHubData> {
-  const [connections, shares] = await Promise.all([
+  const [connections, shares, blocked] = await Promise.all([
     peopleHubApi<ConnectionsResponse>("/api/social/connections"),
     peopleHubApi<PeopleHubShares>("/api/share/mine"),
+    peopleHubApi<BlockedResponse>("/api/social/blocked").catch(() => ({ ok: true as const, blocked: [] })),
   ]);
   const data = {
     connections: connections.connections || [],
@@ -79,6 +82,7 @@ export async function fetchPeopleHubData(): Promise<PeopleHubData> {
       owned: shares.owned || [],
       received: shares.received || [],
     },
+    blocked: blocked.blocked || [],
   };
   hubCache = { at: Date.now(), data };
   useStore.getState().setPeopleHubData(data);
@@ -149,6 +153,26 @@ export async function connectSocialProfile(profile: SocialProfile): Promise<void
 
 export async function respondSocialConnection(pairId: string, action: SocialAction): Promise<void> {
   await peopleHubApi("/api/social/respond", { method: "POST", body: JSON.stringify({ pairId, action }) });
+}
+
+/** Marks People activity as seen without accepting, declining, hiding, or
+ * otherwise mutating the request itself. */
+export async function acknowledgePeopleActivity(): Promise<void> {
+  await peopleHubApi("/api/social/activity/read", { method: "POST" });
+}
+
+export async function acknowledgeShareActivity(
+  shares: Array<Pick<ShareGrantSummary, "shareId" | "rev">>,
+): Promise<void> {
+  const normalized = shares
+    .filter((share) => share.shareId && Number.isFinite(share.rev))
+    .map((share) => ({ shareId: share.shareId, rev: Math.max(0, Math.trunc(share.rev)) }));
+  if (!normalized.length) return;
+  await peopleHubApi("/api/share/activity/read", {
+    method: "POST",
+    body: JSON.stringify({ shares: normalized }),
+  });
+  invalidatePeopleHubCache();
 }
 
 export async function matchSocialContacts(queryHashes: string[]): Promise<ContactMatchesResponse["matches"]> {

@@ -46,15 +46,15 @@ Entitlements: `Plus`, `Pro`. Single Current offering `default` with all 4 packag
 
 ### App name (30 max)
 ```
-Fasti: Schedule Planner
+Fasti: Class Schedule Planner
 ```
-> ASO: the name is the single most-weighted ranking field — leads with the two highest-volume terms ("schedule", "planner"). Brand-only names waste this; "Money" moves to the keyword pool below.
+> Current live listing. Keep the product category explicit: this app is a class schedule planner, not a generic grade tracker.
 
 ### Subtitle (30 max)
 ```
-Class timetable, study & pay
+Import Your Class Timetable
 ```
-> ASO: the subtitle is weighted nearly as much as the name. Packs four more high-intent terms (class, timetable, study, pay).
+> Current live listing. It reinforces the highest-intent workflow without misrepresenting the app.
 
 ### Promotional text (170 max, editable anytime)
 ```
@@ -64,9 +64,12 @@ Snap a photo of your class schedule and your whole week fills itself in — stud
 
 ### Keywords (100 max, no spaces after commas)
 ```
-student,college,uni,homework,syllabus,exam,deadline,calendar,agenda,shift,commute,semester,reminder
+student,college,university,syllabus,semester,lecture,labs,tutorial,course,weekly,academic,school
 ```
-> ASO rules applied: 99/100 chars used; NO word repeated from the name/subtitle (Apple pools name+subtitle+keywords, so repeats are wasted); singular only (Apple auto-matches plurals); no spaces, no "app", no competitor names, no category words Apple adds for you.
+> Current US/Canada keyword field. It targets class-schedule intent while keeping the listing aligned with the actual product.
+
+### Review prompt behavior
+The app never asks for a review on launch or during onboarding. A native review request can become eligible only after a user has had the app for at least 7 days, opened it in at least 5 sessions, and reached at least 2 genuine value moments such as successfully adding an imported schedule, creating a schedule event, completing a check-in, or accepting a shared schedule. Requests are spaced by at least 120 days and capped at 3 per year. This protects the user experience while giving satisfied, active users a natural opportunity to rate Fasti.
 ### Description (4000 max)
 ```
 Your schedule, finally sorted.

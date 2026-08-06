@@ -1,0 +1,83 @@
+{
+  "_note": "Screen-first, hook-only format. No voice, no narration, no on-camera presenter. A single meme-style hook ('POV: ...') is pinned over a real retina capture of the app for the whole clip, then swaps to the CTA for the last beat. The hook must describe behaviour the app actually has \u2014 see README 'Concept safeguards'.",
+  "cta": "Get Fasti free on the App Store.",
+  "concepts": {
+    "syllabus-to-calendar": {
+      "hook": "POV: you screenshot your timetable and it's already scheduled"
+    },
+    "syllabus-to-calendar-b": {
+      "sourceId": "syllabus-to-calendar",
+      "hook": "POV: your timetable screenshot turns into your whole week"
+    },
+    "syllabus-to-calendar-c": {
+      "sourceId": "syllabus-to-calendar",
+      "hook": "nobody: / me, screenshotting my timetable into this app"
+    },
+    "college-planner": {
+      "hook": "POV: you finally deleted the other 3 planner apps"
+    },
+    "college-planner-b": {
+      "sourceId": "college-planner",
+      "hook": "POV: you stop juggling four apps just to survive the semester"
+    },
+    "college-planner-c": {
+      "sourceId": "college-planner",
+      "hook": "me, explaining why I don't need 4 apps anymore"
+    },
+    "study-planner": {
+      "hook": "POV: you actually have a study plan for once"
+    },
+    "study-planner-b": {
+      "sourceId": "study-planner",
+      "hook": "POV: you stop guessing when you're supposed to study"
+    },
+    "study-planner-c": {
+      "sourceId": "study-planner",
+      "hook": "the app finding study time I didn't know I had"
+    },
+    "assignment-tracker": {
+      "hook": "POV: you see exactly when you have time for this"
+    },
+    "assignment-tracker-b": {
+      "sourceId": "assignment-tracker",
+      "hook": "POV: due dates finally make sense"
+    },
+    "assignment-tracker-c": {
+      "sourceId": "assignment-tracker",
+      "hook": "me finding out I actually have time for this"
+    },
+    "classmate-sharing": {
+      "hook": "POV: your classmate finally knows when you're both free"
+    },
+    "classmate-sharing-b": {
+      "sourceId": "classmate-sharing",
+      "hook": "POV: group project planning without the back-and-forth texts"
+    },
+    "classmate-sharing-c": {
+      "sourceId": "classmate-sharing",
+      "hook": "me, coordinating with my classmate in two taps"
+    },
+    "shift-money": {
+      "hook": "POV: your shifts already calculated your paycheck"
+    },
+    "shift-money-b": {
+      "sourceId": "shift-money",
+      "hook": "POV: you stop guessing what you'll actually make"
+    },
+    "shift-money-c": {
+      "sourceId": "shift-money",
+      "hook": "me watching my paycheck calculate itself"
+    },
+    "semester-reset": {
+      "hook": "POV: your whole semester is just... handled"
+    },
+    "semester-reset-b": {
+      "sourceId": "semester-reset",
+      "hook": "POV: the whole semester setup took 5 minutes"
+    },
+    "semester-reset-c": {
+      "sourceId": "semester-reset",
+      "hook": "me, having already planned my whole semester"
+    }
+  }
+}

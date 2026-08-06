@@ -3,6 +3,7 @@ import type { Diagnosis, DiagnosisInsight, Goals, SchedEvent } from "./types";
 import type { WeekMetrics } from "./diagnostics";
 import { durationH, expandEvents, isTimedEvent, overlapMinutes, toMin } from "./date";
 import { compareEventTimes } from "./eventSanitize";
+import { overlapInvolvesShared } from "./shareSync";
 
 type ReviewTone = "open" | "light" | "balanced" | "focused" | "heavy";
 
@@ -212,6 +213,10 @@ function countConflicts(events: SchedEvent[]): number {
     for (let i = 0; i < sorted.length; i++) {
       for (let j = i + 1; j < sorted.length; j++) {
         if (toMin(sorted[j].start) >= toMin(sorted[i].end)) break;
+        // A shared event overlapping the user's own isn't something they can fix
+        // themselves — only two of the user's own events colliding is a real
+        // scheduling problem worth escalating in the weekly review.
+        if (overlapInvolvesShared(sorted[i], sorted[j])) continue;
         if (overlapMinutes(sorted[i].start, sorted[i].end, sorted[j].start, sorted[j].end) > 0) count++;
       }
     }

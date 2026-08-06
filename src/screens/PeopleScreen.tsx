@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import type { User } from "firebase/auth";
 import { AnimatePresence, motion } from "motion/react";
@@ -11,8 +11,20 @@ import { MotionStack, PrimaryButton, Spinner, Tap, spring } from "../components/
 import { getDeviceContacts, type DeviceContact } from "../lib/contactMatch";
 import { CONTACT_DIRECTORY_INITIAL_LIMIT, contactMatchesSearch, nextContactLimit } from "../lib/contactDirectory";
 import { inviteContact } from "../lib/contactInvite";
+import { fetchChatMessages, fetchChatThreads } from "../lib/chat";
+import {
+  PEOPLE_ACTIVITY_REFRESH_EVENT,
+  buildPeopleChatActivityMaps,
+  groupUnseenShareUpdatesByOwner,
+  legacyReceivedSharesNeedingBaseline,
+  requestPeopleActivityRefresh,
+  type PeopleChatActivity,
+  type PeopleShareActivity,
+} from "../lib/peopleActivity";
 import { haptics } from "../lib/haptics";
 import {
+  acknowledgePeopleActivity,
+  acknowledgeShareActivity,
   cachedPeopleHubData,
   connectSocialProfile,
   fetchShareOfferPreview,
@@ -40,12 +52,13 @@ import type { ShareGrantSummary, ShareOfferPreview, SocialConnection, SocialProf
 import { useT } from "../lib/useT";
 import { useTour } from "../lib/tour/controller";
 import AppleSignInButton from "../components/AppleSignInButton";
+import { isMarketingDemo } from "../lib/marketingDemo";
 
 type BusyKey = string | null;
 type BlockedPerson = { pairId: string; profile: SocialProfile };
 type ContactMatch = { contact: DeviceContact; profile: SocialProfile };
 
-const EMPTY_HUB: PeopleHubData = { connections: [], shares: { ok: true, owned: [], received: [] } };
+const EMPTY_HUB: PeopleHubData = { connections: [], shares: { ok: true, owned: [], received: [] }, blocked: [] };
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const HANDLE_RE = /^[a-z0-9_]{3,20}$/;
 const CONNECTION_INITIAL_LIMIT = 8;
@@ -72,6 +85,7 @@ function profileMatchesSearch(profile: SocialProfile, query: string): boolean {
 
 export default function PeopleScreen() {
   const t = useT();
+  const marketingPeopleDemo = isMarketingDemo();
   const sharingConfig = useStore((s) => s.sharingConfig);
   const storeHub = useStore((s) => s.peopleHubData);
   const onboardingName = useStore((s) => s.userProfile.name);
@@ -96,7 +110,7 @@ export default function PeopleScreen() {
   const [visibleContactMatches, setVisibleContactMatches] = useState(CONTACT_DIRECTORY_INITIAL_LIMIT);
   const [visibleContactInvites, setVisibleContactInvites] = useState(CONTACT_DIRECTORY_INITIAL_LIMIT);
   const [blockedOpen, setBlockedOpen] = useState(false);
-  const [blocked, setBlocked] = useState<BlockedPerson[]>([]);
+  const blocked = hub.blocked || [];
   const [chatWith, setChatWith] = useState<SocialProfile | null>(null);
   const [chatGroup, setChatGroup] = useState<ShareGroup | null>(null);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
@@ -108,6 +122,11 @@ export default function PeopleScreen() {
   const [introSaving, setIntroSaving] = useState(false);
   const [introMessage, setIntroMessage] = useState("");
   const [shareOfferPreview, setShareOfferPreview] = useState<{ grant: ShareGrantSummary; preview: ShareOfferPreview } | null>(null);
+  const [chatActivityByUid, setChatActivityByUid] = useState<Map<string, PeopleChatActivity>>(new Map());
+  const [chatActivityByGroupId, setChatActivityByGroupId] = useState<Map<string, PeopleChatActivity>>(new Map());
+  const [selectedActivityShareIds, setSelectedActivityShareIds] = useState<string[]>([]);
+  const acknowledgedActivityUidRef = useRef("");
+  const baselineShareKeysRef = useRef<Set<string>>(new Set());
 
   const sharingEnabled = sharingConfig?.sharing.enabled === true;
   const myUid = cloudUser?.uid || "";
@@ -153,10 +172,17 @@ export default function PeopleScreen() {
     else setLoading(false);
   }, []);
 
-  useEffect(() => watchCloudUser((user) => {
-    setCloudUser(user);
-    setAuthReady(true);
-  }), []);
+  useEffect(() => {
+    if (marketingPeopleDemo) {
+      setCloudUser({ uid: "marketing-alex", email: "alex@example.test" } as User);
+      setAuthReady(true);
+      return;
+    }
+    return watchCloudUser((user) => {
+      setCloudUser(user);
+      setAuthReady(true);
+    });
+  }, [marketingPeopleDemo]);
 
   useEffect(() => {
     if (!sharingEnabled || !myUid) {
@@ -167,6 +193,78 @@ export default function PeopleScreen() {
       handlePeopleError(error, "people.error.action");
       setLoading(false);
     });
+  }, [sharingEnabled, myUid]);
+
+  // Viewing People acknowledges the badge, but never resolves, hides, or
+  // otherwise mutates the requests themselves.
+  useEffect(() => {
+    if (!sharingEnabled || !myUid || acknowledgedActivityUidRef.current === myUid) return;
+    let cancelled = false;
+    acknowledgedActivityUidRef.current = myUid;
+    void acknowledgePeopleActivity()
+      .then(() => {
+        if (!cancelled) requestPeopleActivityRefresh();
+      })
+      .catch(() => {
+        // Auth can still be settling on a cold start; permit a later visit to retry.
+        if (!cancelled && acknowledgedActivityUidRef.current === myUid) acknowledgedActivityUidRef.current = "";
+      });
+    return () => { cancelled = true; };
+  }, [sharingEnabled, myUid]);
+
+  // Resolve every unread thread to the person or group that owns it and retain
+  // the latest message type so the row can say what is new rather than showing
+  // an unexplained red dot.
+  useEffect(() => {
+    if (!sharingEnabled || !myUid) {
+      setChatActivityByUid(new Map());
+      setChatActivityByGroupId(new Map());
+      return;
+    }
+    let disposed = false;
+    const load = async () => {
+      try {
+        const threads = await fetchChatThreads();
+        const unreadThreads = threads.filter((thread) => (thread.unread || 0) > 0);
+        const latestByChatId = new Map(await Promise.all(unreadThreads.map(async (thread) => {
+          const latest = await fetchChatMessages(thread.chatId, { limit: 1 })
+            .then((result) => result.messages[0] || null)
+            .catch(() => null);
+          return [thread.chatId, latest] as const;
+        })));
+        if (disposed) return;
+        const activity = buildPeopleChatActivityMaps(threads, latestByChatId, myUid);
+        setChatActivityByUid(activity.byUid);
+        setChatActivityByGroupId(activity.byGroupId);
+      } catch {
+        /* best-effort — the badge is a nice-to-have, never blocks the list */
+      }
+    };
+    void load();
+    const onActivityRefresh = (event: Event) => {
+      const detail = event instanceof CustomEvent
+        ? event.detail as { chatRead?: { chatId?: string }; chatReadFailed?: string } | undefined
+        : undefined;
+      const chatId = detail?.chatRead?.chatId;
+      if (chatId) {
+        // Opening a conversation is enough to consider its current delivery seen.
+        // Keep the row clear while the read request is in flight; ChatScreen emits a
+        // plain refresh after success or chatReadFailed if the server rejects it.
+        setChatActivityByUid((current) => new Map(
+          [...current].filter(([, activity]) => activity.chatId !== chatId),
+        ));
+        setChatActivityByGroupId((current) => new Map(
+          [...current].filter(([, activity]) => activity.chatId !== chatId),
+        ));
+        return;
+      }
+      void load();
+    };
+    window.addEventListener(PEOPLE_ACTIVITY_REFRESH_EVENT, onActivityRefresh);
+    return () => {
+      disposed = true;
+      window.removeEventListener(PEOPLE_ACTIVITY_REFRESH_EVENT, onActivityRefresh);
+    };
   }, [sharingEnabled, myUid]);
 
   useEffect(() => {
@@ -200,8 +298,73 @@ export default function PeopleScreen() {
   );
   const visibleAccepted = filteredAccepted.slice(0, visibleConnections);
   const pendingShareOffers = useMemo(() => dedupePendingShareOffers(hub.shares.received), [hub.shares.received]);
+  const shareActivityByUid = useMemo(
+    () => groupUnseenShareUpdatesByOwner(hub.shares.received),
+    [hub.shares.received],
+  );
 
   const selectedProfile = selected?.profile || null;
+
+  // Legacy shares predate recipient-specific cursors. Anchor them once at the
+  // current revision so an old share cannot masquerade as a brand-new update.
+  useEffect(() => {
+    if (!sharingEnabled || !myUid) {
+      baselineShareKeysRef.current.clear();
+      return;
+    }
+    const legacy = legacyReceivedSharesNeedingBaseline(hub.shares.received)
+      .filter((grant) => !baselineShareKeysRef.current.has(`${grant.shareId}:${grant.rev}`));
+    if (!legacy.length) return;
+    const keys = legacy.map((grant) => `${grant.shareId}:${grant.rev}`);
+    keys.forEach((key) => baselineShareKeysRef.current.add(key));
+    void acknowledgeShareActivity(legacy)
+      .then(() => fetchPeopleHubData())
+      .then(() => requestPeopleActivityRefresh())
+      .catch(() => keys.forEach((key) => baselineShareKeysRef.current.delete(key)));
+  }, [sharingEnabled, myUid, hub.shares.received]);
+
+  const acknowledgeShareUpdates = async (activity: PeopleShareActivity) => {
+    const targets = hub.shares.received.filter((grant) => activity.shareIds.includes(grant.shareId));
+    if (!targets.length) return;
+    const ids = new Set(targets.map((grant) => grant.shareId));
+    const currentHub = useStore.getState().peopleHubData;
+    if (currentHub) {
+      useStore.getState().setPeopleHubData({
+        ...currentHub,
+        shares: {
+          ...currentHub.shares,
+          received: currentHub.shares.received.map((grant) =>
+            ids.has(grant.shareId) ? { ...grant, seenRev: grant.rev } : grant,
+          ),
+        },
+      });
+    }
+    requestPeopleActivityRefresh();
+    try {
+      await acknowledgeShareActivity(targets);
+    } catch {
+      await fetchPeopleHubData().catch(() => null);
+      requestPeopleActivityRefresh();
+    }
+  };
+
+  // Match normal messaging behavior: an unread-message row opens the message that
+  // caused the indicator. Schedule updates remain discoverable in the share sheet.
+  const openConnection = (connection: SocialConnection) => {
+    const uid = connection.profile.uid;
+    const chatActivity = chatActivityByUid.get(uid);
+    if (chatActivity) {
+      setSelected(null);
+      setSelectedActivityShareIds([]);
+      setChatGroup(null);
+      setChatWith(connection.profile);
+      return;
+    }
+    const shareActivity = shareActivityByUid.get(uid);
+    setSelectedActivityShareIds(shareActivity?.shareIds || []);
+    setSelected(connection);
+    if (shareActivity) void acknowledgeShareUpdates(shareActivity);
+  };
 
   const lookup = async () => {
     const clean = normalizeSearchQuery(query);
@@ -293,7 +456,7 @@ export default function PeopleScreen() {
       await refresh(false);
       setShareOfferPreview(null);
       haptics.success();
-      if (action === "accept") void import("../lib/review").then((m) => m.maybeRequestReviewAfterPositiveOutcome("share_accepted"));
+      if (action === "accept") void import("../lib/referralPrompt").then((m) => m.maybeShowReferralPrompt("share_accepted"));
     } catch {
       haptics.error();
     } finally {
@@ -418,7 +581,6 @@ export default function PeopleScreen() {
     setBusy(`unblock:${entry.pairId}`);
     try {
       await respondSocialConnection(entry.pairId, "unblock");
-      setBlocked((items) => items.filter((item) => item.pairId !== entry.pairId));
       await refresh(false);
       haptics.success();
     } catch {
@@ -647,15 +809,23 @@ export default function PeopleScreen() {
             <>
               {visibleAccepted.length > 0 ? (
                 <Group>
-                  {visibleAccepted.map((connection) => (
-                    <Tap key={connection.pairId} haptic="selection" onClick={() => setSelected(connection)} className="w-full text-left block">
-                      <ProfileRow
-                        profile={connection.profile}
-                        badges={shareBadges(connection.profile, hub.shares.owned, hub.shares.received, t)}
-                        right={<ChevronRight size={18} color="var(--text-dim)" />}
-                      />
-                    </Tap>
-                  ))}
+                  {visibleAccepted.map((connection) => {
+                    const chatActivity = chatActivityByUid.get(connection.profile.uid);
+                    const shareActivity = shareActivityByUid.get(connection.profile.uid);
+                    return (
+                      <Tap key={connection.pairId} haptic="selection" onClick={() => openConnection(connection)} className="w-full text-left block">
+                        <ProfileRow
+                          profile={connection.profile}
+                          badges={[
+                            ...peopleActivityBadges(chatActivity, shareActivity, t),
+                            ...shareBadges(connection.profile, hub.shares.owned, hub.shares.received, t),
+                          ]}
+                          unread={(chatActivity?.unread || 0) + (shareActivity?.count || 0)}
+                          right={<ChevronRight size={18} color="var(--text-dim)" />}
+                        />
+                      </Tap>
+                    );
+                  })}
                 </Group>
               ) : (
                 <EmptyState title={t("people.connections.noSearchResults")} body={t("people.connections.noSearchResultsSub")} />
@@ -783,7 +953,16 @@ export default function PeopleScreen() {
           )}
         </section>
 
-        {sharingConfig?.sharing.groups && <GroupsSection onMessage={(group) => { setChatWith(null); setChatGroup(group); }} />}
+        {sharingConfig?.sharing.groups && (
+          <GroupsSection
+            activityByGroupId={chatActivityByGroupId}
+            onMessage={(group) => {
+              setSelectedActivityShareIds([]);
+              setChatWith(null);
+              setChatGroup(group);
+            }}
+          />
+        )}
 
         <section>
           <Tap onClick={() => setBlockedOpen((open) => !open)} className="w-full rounded-[14px] px-3.5 py-2.5 flex items-center justify-between text-left" style={{ border: "1px solid var(--card-border)" }}>
@@ -818,21 +997,31 @@ export default function PeopleScreen() {
         connection={selected}
         shares={hub.shares}
         sharingConfig={sharingConfig}
-        onClose={() => setSelected(null)}
-        onChanged={async () => {
-          await refresh(false);
+        attentionShareIds={selectedActivityShareIds}
+        onClose={() => {
           setSelected(null);
+          setSelectedActivityShareIds([]);
+        }}
+        onChanged={async ({ dismiss = true } = {}) => {
+          await refresh(false);
+          if (dismiss) {
+            setSelected(null);
+            setSelectedActivityShareIds([]);
+          }
         }}
         onBlocked={(profile, pairId) => {
-          setBlocked((items) => items.some((item) => item.pairId === pairId) ? items : [{ pairId, profile }, ...items]);
+          void profile;
+          void pairId;
         }}
         onMessage={(profile) => {
           setSelected(null);
+          setSelectedActivityShareIds([]);
           setChatGroup(null);
           setChatWith(profile);
         }}
         onReviewOffer={(grant) => {
           setSelected(null);
+          setSelectedActivityShareIds([]);
           void openShareOfferPreview(grant);
         }}
       />
@@ -1081,6 +1270,19 @@ function shareBadges(profile: SocialProfile, owned: ShareGrantSummary[], receive
   return badges;
 }
 
+function peopleActivityBadges(
+  chat: PeopleChatActivity | undefined,
+  share: PeopleShareActivity | undefined,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string[] {
+  const badges: string[] = [];
+  if (chat?.kind === "proposal") badges.push(t("people.activity.proposal"));
+  else if (chat?.kind === "planner") badges.push(t("people.activity.planner"));
+  else if (chat) badges.push(chat.unread === 1 ? t("people.activity.message") : t("people.activity.messages", { n: chat.unread }));
+  if (share) badges.push(share.count === 1 ? t("people.activity.share") : t("people.activity.shares", { n: share.count }));
+  return badges;
+}
+
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section>
@@ -1146,14 +1348,14 @@ function ContactListControls({ total, visible, onMore, onLess }: { total: number
   );
 }
 
-function ProfileRow({ profile, subtitle, badges = [], right }: { profile: SocialProfile; subtitle?: string; badges?: string[]; right?: React.ReactNode }) {
+function ProfileRow({ profile, subtitle, badges = [], right, unread = 0 }: { profile: SocialProfile; subtitle?: string; badges?: string[]; right?: React.ReactNode; unread?: number }) {
   const t = useT();
   const contactNicknames = useStore((s) => s.contactNicknames);
   const displayName = socialProfileNameForViewer(profile, contactNicknames, t("people.profile.shareNameFallback"));
   const visibleSubtitle = subtitle?.trim() || socialProfileHandleForDisplay(profile);
   return (
     <div className="flex items-center gap-3 px-3.5 py-3 min-w-0">
-      <Avatar profile={profile} />
+      <Avatar profile={profile} unread={unread} />
       <div className="min-w-0 flex-1">
         <div className="text-[15px] font-medium truncate" style={{ letterSpacing: "-0.01em" }}>{displayName}</div>
         {visibleSubtitle && <div className="text-[12.5px] truncate mt-0.5" style={{ color: "var(--text-dim)" }}>{visibleSubtitle}</div>}
@@ -1185,15 +1387,24 @@ function ContactRow({ contact, right }: { contact: DeviceContact; right?: React.
   );
 }
 
-function Avatar({ profile }: { profile: SocialProfile }) {
+function Avatar({ profile, unread = 0 }: { profile: SocialProfile; unread?: number }) {
   const contactNicknames = useStore((s) => s.contactNicknames);
   const initial = socialProfileNameForViewer(profile, contactNicknames, "F").trim().charAt(0).toUpperCase() || "F";
   return (
-    <div
-      className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-[14px] font-semibold overflow-hidden"
-      style={{ background: "color-mix(in srgb, var(--accent) 11%, transparent)", color: "var(--accent-soft)" }}
-    >
-      {profile.photoRef ? <img src={profile.photoRef} alt="" className="w-full h-full object-cover" /> : initial}
+    <div className="relative shrink-0">
+      <div
+        className="w-10 h-10 rounded-full flex items-center justify-center text-[14px] font-semibold overflow-hidden"
+        style={{ background: "color-mix(in srgb, var(--accent) 11%, transparent)", color: "var(--accent-soft)" }}
+      >
+        {profile.photoRef ? <img src={profile.photoRef} alt="" className="w-full h-full object-cover" /> : initial}
+      </div>
+      {unread > 0 && (
+        <span
+          className="absolute top-0 right-0 w-2.5 h-2.5 rounded-full"
+          style={{ background: "#ff5c5c", border: "1.5px solid var(--bg-soft)" }}
+          aria-hidden="true"
+        />
+      )}
     </div>
   );
 }

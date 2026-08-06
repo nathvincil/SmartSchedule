@@ -10,6 +10,9 @@ const PROMPT_GAP_MS = 120 * DAY_MS;
 const HISTORY_WINDOW_MS = 365 * DAY_MS;
 const MAX_PROMPTS_PER_YEAR = 3;
 
+export type AutomaticGrowthPrompt = "review" | "referral";
+let automaticGrowthPromptThisSession: AutomaticGrowthPrompt | null = null;
+
 type ReviewState = {
   installAt?: number;
   sessions?: number;
@@ -73,9 +76,41 @@ function eligible(state: ReviewState, now: number): boolean {
     && (!last || now - last >= PROMPT_GAP_MS);
 }
 
-async function requestIfEligible(state: ReviewState, target = "automatic"): Promise<void> {
+export function currentAutomaticGrowthPrompt(): AutomaticGrowthPrompt | null {
+  return automaticGrowthPromptThisSession;
+}
+
+export function claimAutomaticGrowthPrompt(kind: AutomaticGrowthPrompt): boolean {
+  if (automaticGrowthPromptThisSession) return false;
+  automaticGrowthPromptThisSession = kind;
+  return true;
+}
+
+export function resetAutomaticGrowthPromptForTest(): void {
+  automaticGrowthPromptThisSession = null;
+}
+
+export type ReviewPromptSnapshot = { eligible: boolean; lastPromptAt: number; promptsThisYear: number };
+
+export function reviewPromptSnapshot(now = Date.now()): ReviewPromptSnapshot {
+  const state = ensureInstall(read());
+  const history = (state.promptHistory || []).filter((at) => now - at < HISTORY_WINDOW_MS);
+  return {
+    eligible: eligible({ ...state, promptHistory: history }, now),
+    lastPromptAt: history[history.length - 1] || 0,
+    promptsThisYear: history.length,
+  };
+}
+
+export function noteReviewPositiveOutcome(): void {
+  const state = ensureInstall(read());
+  state.positiveOutcomes = (state.positiveOutcomes || 0) + 1;
+  write(state);
+}
+
+async function requestIfEligible(state: ReviewState, target = "automatic"): Promise<boolean> {
   const now = Date.now();
-  if (!eligible(state, now)) return;
+  if (!eligible(state, now) || !claimAutomaticGrowthPrompt("review")) return false;
   state.promptHistory = [...(state.promptHistory || []), now];
   write(state);
   await requestNativeReview("automatic", {
@@ -85,6 +120,11 @@ async function requestIfEligible(state: ReviewState, target = "automatic"): Prom
     promptsThisYear: state.promptHistory.length,
     trigger: target,
   });
+  return true;
+}
+
+export async function requestReviewAfterRecordedPositiveOutcome(target: string): Promise<boolean> {
+  return requestIfEligible(ensureInstall(read()), target);
 }
 
 /** Manual Settings action. It does not alter automatic eligibility beyond spacing. */
@@ -117,10 +157,8 @@ export function noteOnboardingCompleteForReview(): void {
  *  schedule, finishing an import) — never a launch-time interruption. `target` is
  *  purely for the analytics trail so we can see which moments actually lead to prompts. */
 export async function maybeRequestReviewAfterPositiveOutcome(target: string): Promise<void> {
-  const state = ensureInstall(read());
-  state.positiveOutcomes = (state.positiveOutcomes || 0) + 1;
-  write(state);
-  await requestIfEligible(state, target);
+  noteReviewPositiveOutcome();
+  await requestReviewAfterRecordedPositiveOutcome(target);
 }
 
 /** A successful tune-in is a genuine value moment, not a launch-time interruption. */

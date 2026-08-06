@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { Capacitor } from "@capacitor/core";
 import dayjs from "dayjs";
 import type { User } from "firebase/auth";
-import { Activity, AlertCircle, Bell, BellRing, Briefcase, CalendarDays, Check, CheckCircle2, Clipboard, Clock, Cloud, CloudSun, ExternalLink, FileCheck2, FileText, GraduationCap, ListChecks, MapPinned, Navigation, Route, ScanLine, ShieldCheck, Upload, WalletCards } from "lucide-react";
+import { Activity, AlertCircle, Bell, BellRing, Briefcase, CalendarDays, Check, CheckCircle2, ChevronDown, Clipboard, Clock, Cloud, CloudSun, EyeOff, ExternalLink, FileCheck2, FileText, GraduationCap, GripVertical, ListChecks, MapPinned, Navigation, Plus, Route, ScanLine, ShieldCheck, SlidersHorizontal, Upload, WalletCards } from "lucide-react";
 import { useStore } from "../lib/store";
 import { LIFE_AREAS } from "../lib/theme";
 import type { Category, Persona, Recurrence, UserProfile } from "../lib/types";
@@ -22,6 +22,7 @@ import { checkPermission, requestPermission, type PermKey, type PermState } from
 import { detectRegionFromLocation, defaultRegionFromLocale, regionLabel, type RegionDetectionSource } from "../lib/region";
 import { trackAnalyticsEvent } from "../lib/analytics";
 import AppleSignInButton from "../components/AppleSignInButton";
+import { getTrustStats, visibleScheduleImportCount } from "../lib/trustStats";
 
 // Named step indices — a calm Apple-style arc. The import is placed EARLY (right after
 // the first two value beats) on purpose: the read runs in the background while the user
@@ -149,12 +150,21 @@ type FeatureRecommendation = {
   sub: string;
   slogan: string;
   icon: typeof CalendarDays;
-  demo: "import" | "money" | "commute" | "pulse" | "course" | "tasks";
+  demo: "import" | "money" | "commute" | "pulse" | "course" | "tasks" | "widgets";
 };
 
 function recommendedFeatures(role: Persona, challenge: Challenge, areas: Category[]): FeatureRecommendation[] {
   const has = (area: Category) => areas.includes(area);
   const pool: (FeatureRecommendation & { score: number })[] = [
+    {
+      key: "widgets",
+      title: "A Today view that fits you",
+      sub: "Launch Week and every optional Today card can be moved, hidden, or added back whenever you want.",
+      slogan: "Keep the signal. Hide the noise.",
+      icon: SlidersHorizontal,
+      demo: "widgets",
+      score: 12,
+    },
     {
       key: "import",
       title: "Background schedule import",
@@ -256,6 +266,7 @@ export default function Onboarding({
   const [firstImportId, setFirstImportId] = useState<string | null>(null);
   const [startingImport, setStartingImport] = useState(false);
   const [factIndex, setFactIndex] = useState(0);
+  const [trustImportCount, setTrustImportCount] = useState<number | null>(null);
   const [name, setName] = useState("");
   const [birthday, setBirthday] = useState("");
   // Region starts from an instant locale guess, then upgrades to a precise value
@@ -297,6 +308,14 @@ export default function Onboarding({
   const [authSuccessNotice, setAuthSuccessNotice] = useState("");
   const [authRestoreUser, setAuthRestoreUser] = useState<User | null>(null);
   const [authRestoreFailed, setAuthRestoreFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    getTrustStats().then((stats) => {
+      if (!cancelled) setTrustImportCount(visibleScheduleImportCount(stats));
+    }).catch(() => { /* trust stats never block onboarding */ });
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     if (!authSuccessNotice) return;
@@ -710,6 +729,12 @@ export default function Onboarding({
               <p className="mt-4 text-[15.5px] leading-relaxed max-w-[19rem]" style={{ color: "var(--text-dim)" }}>
                 Bring in the schedule you already have. Fasti turns it into a day that's planned before you wake up — classes, shifts, money, and the moment to leave.
               </p>
+              {trustImportCount != null && (
+                <div className="mt-4 inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[12.5px] font-semibold" style={{ background: "color-mix(in srgb, var(--accent) 11%, transparent)", color: "var(--accent-soft)", border: "1px solid color-mix(in srgb, var(--accent) 24%, transparent)" }}>
+                  <CheckCircle2 size={15} aria-hidden="true" />
+                  <span>{t("trust.importedThisMonth", { n: trustImportCount.toLocaleString() })}</span>
+                </div>
+              )}
               <PreviewDeck />
             </div>
           </Step>
@@ -1252,6 +1277,7 @@ function FeatureCard({ feature, delay }: { feature: FeatureRecommendation; delay
 }
 
 function FeatureDemo({ kind }: { kind: FeatureRecommendation["demo"] }) {
+  if (kind === "widgets") return <WidgetFeatureDemo />;
   const rows = {
     import: [["Photo", "reading"], ["PDF", "queued"], ["Voice", "ready"]],
     money: [["Cafe shift", "+$92"], ["Studio desk", "+$126"], ["Transit", "-$28"]],
@@ -1267,6 +1293,37 @@ function FeatureDemo({ kind }: { kind: FeatureRecommendation["demo"] }) {
           <div className="text-[10.5px] font-bold truncate">{label}</div>
           <div className="text-[10px] mt-1 truncate" style={{ color: "var(--text-dim)" }}>{value}</div>
         </div>
+      ))}
+    </div>
+  );
+}
+
+function WidgetFeatureDemo() {
+  const rows = [
+    { label: "Launch Week", icon: GripVertical, action: ChevronDown },
+    { label: "Up Next", icon: GripVertical, action: EyeOff },
+    { label: "Hidden cards", icon: EyeOff, action: Plus },
+  ];
+  return (
+    <div className="mt-3 grid gap-1.5" aria-label="Example customizable Today widgets">
+      {rows.map(({ label, icon: Icon, action: Action }, i) => (
+        <motion.div
+          key={label}
+          initial={{ opacity: 0, x: 10 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ ...spring, delay: 0.08 + i * 0.06 }}
+          className="min-h-10 rounded-2xl px-3 flex items-center gap-2"
+          style={{
+            background: i === 0 ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "var(--fill)",
+            border: i === 2 ? "1px dashed var(--card-border)" : "1px solid var(--card-border)",
+          }}
+        >
+          <Icon size={14} color="var(--text-dim)" className="shrink-0" />
+          <span className="flex-1 min-w-0 text-[11.5px] font-bold truncate">{label}</span>
+          <span className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0" style={{ background: "var(--card)" }}>
+            <Action size={14} color={i === 1 ? "#ff8b8b" : "var(--accent-soft)"} />
+          </span>
+        </motion.div>
       ))}
     </div>
   );

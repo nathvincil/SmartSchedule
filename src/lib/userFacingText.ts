@@ -84,6 +84,10 @@ export function sharedSourceNameForViewer(
 /** Returns an explicit, user-chosen @handle or an empty string. Never returns uid. */
 export function socialProfileHandleForDisplay(profile: SocialIdentity | null | undefined): string {
   const handle = String(profile?.handle || "").trim().replace(/^@+/, "").toLowerCase();
+  // Firebase/identity providers sometimes populate a handle-shaped field with
+  // an internal identifier. It must never become a notification or calendar
+  // label just because it happens to match the public-handle character set.
+  if (/^(?:opaque|firebase|user|uid)(?:[_:-]|$)/i.test(handle) || /\d{8,}/.test(handle)) return "";
   return /^[a-z0-9_]{3,20}$/.test(handle) ? `@${handle}` : "";
 }
 

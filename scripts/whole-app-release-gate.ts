@@ -795,12 +795,12 @@ for (let mask = 0; mask < 1 << featureNudges.DISCOVERABLE_FEATURES.length; mask 
   });
 }
 
-const OPTIONAL_TABS = ["courses", "money", "people"] as const;
+const OPTIONAL_TABS = ["courses", "people"] as const;
 settingsTourMatrix.scenario("legacy-default-dock-adds-people-once", () => {
   settingsTourMatrix.equal(
     storeLib.migrateLegacyBottomTabs(["home", "calendar", "assistant"], false),
-    ["home", "calendar", "people", "assistant"],
-    "untouched legacy docks must gain the People tab",
+    ["home", "calendar", "courses", "people", "assistant"],
+    "untouched legacy docks must gain the current default discovery tabs",
   );
   settingsTourMatrix.equal(
     storeLib.migrateLegacyBottomTabs(["home", "calendar", "assistant"], true),
@@ -811,6 +811,12 @@ settingsTourMatrix.scenario("legacy-default-dock-adds-people-once", () => {
     storeLib.migrateLegacyBottomTabs(["home", "calendar", "courses", "assistant"], false),
     ["home", "calendar", "courses", "assistant"],
     "older customized docks must keep their explicit layout",
+  );
+  settingsTourMatrix.equal(storeLib.isValidBottomDockTab("money"), false, "Money must not be a valid bottom-dock destination");
+  settingsTourMatrix.equal(
+    storeLib.migrateLegacyBottomTabs(["home", "calendar", "courses", "money", "people", "assistant"], true),
+    ["home", "calendar", "courses", "people", "assistant"],
+    "legacy persisted docks must drop Money without rejecting the remaining layout",
   );
 });
 

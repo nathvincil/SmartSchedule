@@ -9,6 +9,22 @@ import { useBackHandler } from "../lib/backButton";
 export const spring = { type: "spring" as const, stiffness: 380, damping: 30 };
 export const softSpring = { type: "spring" as const, stiffness: 200, damping: 26 };
 export const playfulSpring = { type: "spring" as const, stiffness: 420, damping: 22, mass: 0.9 };
+
+/**
+ * How far a concurrent event card may tuck under the one before it, in px.
+ *
+ * Measured from the rendered lists: the shortest event card is 56px tall and its
+ * title/time row ends 39px below the card's top edge. A tuck deeper than ~16px
+ * therefore starts slicing the title of the card underneath — which is what made a
+ * stack of overlapping events unreadable. Capping at 16px keeps every card's title and
+ * time legible while the offset (plus the opaque backing and lift shadow) still reads
+ * as "these run at the same time". The amber border and Fix pill — not the depth of
+ * the tuck — are what mark a real own-vs-own conflict.
+ *
+ * Shared by the Today list and the calendar day list so the two never drift apart.
+ */
+export const MAX_OVERLAP_TUCK = 16;
+export const pageTransition = { duration: 0.2, ease: [0.22, 1, 0.36, 1] } as const;
 export const fadeUp = {
   hidden: { opacity: 0, y: 14, scale: 0.985 },
   show: { opacity: 1, y: 0, scale: 1 },

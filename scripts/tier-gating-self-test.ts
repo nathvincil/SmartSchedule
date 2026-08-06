@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { LANGS, translate } from "../src/lib/i18n";
+import { TIERS, tierAllowsImportKind, type Tier } from "../src/lib/tiers";
+
+process.env.PORT = "0";
+process.env.ALLOW_UNAUTHENTICATED_API = "0";
+process.env.ALLOW_IN_MEMORY_QUOTA_FALLBACK = "1";
+process.env.SERVER_TIER_OVERRIDE_KEY = "wp16-tier-test-key";
+
+const {
+  AI_ROUTE_PATHS,
+  SERVER_QUOTAS,
+  plannerAssistantTierAccess,
+  quotaBucket,
+  serverQuotaGuard,
+  serverTierFeatureGuard,
+} = await import("../server.ts");
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const source = (relative: string) => readFileSync(path.join(root, relative), "utf8");
+
+// Syllabus mode is Plus+, while ordinary schedule mode remains available on Free.
+assert.equal(tierAllowsImportKind("free", "schedule"), true, "Free keeps ordinary schedule imports");
+assert.equal(tierAllowsImportKind("free", "syllabus"), false, "Free cannot start syllabus-mode extraction");
+assert.equal(tierAllowsImportKind("plus", "syllabus"), true, "Plus can start syllabus-mode extraction");
+assert.equal(tierAllowsImportKind("pro", "syllabus"), true, "Pro can start syllabus-mode extraction");
+const importScreenSource = source("src/screens/ImportScreen.tsx");
+assert.match(importScreenSource, /tierAllowsImportKind\(tier, nextKind\)/, "ImportScreen routes its locked syllabus option through the shared tier policy");
+const appSource = source("src/App.tsx");
+const appSyllabusGuard = appSource.indexOf("tierAllowsImportKind(importTier, input.kind)");
+const appExtractionCall = appSource.indexOf("startExtractJobFromFile(input.file");
+assert.ok(appSyllabusGuard >= 0 && appSyllabusGuard < appExtractionCall, "App rechecks syllabus access before setting extraction mode");
+
+// Classification consumes the same planner bucket as other explicit course AI.
+assert.ok(AI_ROUTE_PATHS.includes("/api/course/classify"), "course classification stays in the guarded AI route list");
+assert.equal(quotaBucket("/api/course/classify"), "planner", "course classification is planner-quota metered");
+for (const tier of ["free", "plus", "pro"] as Tier[]) {
+  assert.ok(SERVER_QUOTAS[tier].planner >= 3, `${tier} keeps an ordinary course-classification allowance`);
+}
+
+async function guardedRemaining(pathname: string, tier: Tier): Promise<number> {
+  const headers = new Map<string, string>();
+  let nextCalls = 0;
+  let responseStatus = 200;
+  const request = {
+    originalUrl: pathname,
+    path: pathname,
+    method: "POST",
+    body: {},
+    ip: `198.51.100.${tier === "free" ? 10 : tier === "plus" ? 11 : 12}`,
+    get: (name: string) => {
+      const key = name.toLowerCase();
+      if (key === "x-ss-entitlement-key") return "wp16-tier-test-key";
+      if (key === "x-ss-entitlement-tier") return tier;
+      return undefined;
+    },
+  } as any;
+  const response = {
+    locals: {},
+    set: (name: string, value: string) => { headers.set(name, value); return response; },
+    status: (value: number) => { responseStatus = value; return response; },
+    json: (_value: unknown) => response,
+  } as any;
+  await serverQuotaGuard(request, response, () => { nextCalls += 1; });
+  assert.equal(responseStatus, 200, `${tier} classification request passes below quota`);
+  assert.equal(nextCalls, 1, `${tier} classification request reaches its handler once`);
+  return Number(headers.get("X-SS-Quota-Remaining"));
+}
+
+for (const tier of ["free", "plus", "pro"] as Tier[]) {
+  assert.equal(
+    await guardedRemaining("/api/course/classify", tier),
+    SERVER_QUOTAS[tier].planner - 1,
+    `${tier} classification consumes one tier-specific planner unit`,
+  );
+}
+
+// A client claim never grants calendar or app mutation authority by itself.
+assert.deepEqual(
+  plannerAssistantTierAccess("free", { allowEdits: true, allowAppChanges: true }),
+  { allowEdits: false, allowAppChanges: false },
+  "Free cannot claim AI calendar or app edits",
+);
+assert.deepEqual(
+  plannerAssistantTierAccess("plus", { allowEdits: true, allowAppChanges: true }),
+  { allowEdits: true, allowAppChanges: false },
+  "Plus can claim calendar edits but not Pro app edits",
+);
+assert.deepEqual(
+  plannerAssistantTierAccess("pro", { allowEdits: true, allowAppChanges: true }),
+  { allowEdits: true, allowAppChanges: true },
+  "Pro can enable both trusted mutation modes",
+);
+
+async function featureGate(tier: Tier, feature: "aiEdits" | "gamePlan" | "studyTools") {
+  let status = 200;
+  let body: any = null;
+  const request = {
+    ssQuota: { key: `feature-${tier}-${feature}`, bucket: "planner", month: "2026-08", tier, limit: SERVER_QUOTAS[tier].planner },
+  } as any;
+  const response = {
+    status: (value: number) => { status = value; return response; },
+    json: (value: unknown) => { body = value; return response; },
+  } as any;
+  const allowed = await serverTierFeatureGuard(request, response, feature);
+  return { allowed, status, body };
+}
+
+assert.deepEqual(await featureGate("free", "aiEdits"), {
+  allowed: false, status: 403, body: { ok: false, error: "upgrade_required", tier: "plus" },
+}, "Free check-in/calendar editing is rejected server-side even when the client claims allowEdits");
+assert.equal((await featureGate("plus", "aiEdits")).allowed, true, "Plus passes the server aiEdits/check-in gate");
+assert.deepEqual(await featureGate("plus", "gamePlan"), {
+  allowed: false, status: 403, body: { ok: false, error: "upgrade_required", tier: "pro" },
+}, "Plus is rejected by the server Game Plan gate");
+assert.equal((await featureGate("pro", "gamePlan")).allowed, true, "Pro passes the server Game Plan gate");
+
+const serverSource = source("server.ts");
+assert.match(serverSource, /app\.post\("\/api\/gameplan"[\s\S]*?serverTierFeatureGuard\(req, res, "gamePlan"\)/, "the Game Plan handler uses the tested server gate");
+assert.match(serverSource, /app\.post\("\/api\/checkin"[\s\S]*?serverTierFeatureGuard\(req, res, "aiEdits"\)/, "the check-in handler uses the tested server gate");
+
+// The new studyTools boundary gates both the client generation path and direct API use.
+assert.equal(TIERS.free.limits.studyTools, false, "Free does not include AI study tools");
+assert.equal(TIERS.plus.limits.studyTools, true, "Plus includes AI study tools");
+assert.equal(TIERS.pro.limits.studyTools, true, "Pro includes AI study tools");
+assert.deepEqual(await featureGate("free", "studyTools"), {
+  allowed: false, status: 403, body: { ok: false, error: "upgrade_required", tier: "plus" },
+}, "Free flashcard generation is rejected server-side");
+const courseHubSource = source("src/screens/CourseHubScreen.tsx");
+const studyGate = courseHubSource.indexOf("if (!studyTools)");
+const flashcardCall = courseHubSource.indexOf("await generateFlashcards(");
+assert.ok(studyGate >= 0 && studyGate < flashcardCall, "Course Hub blocks Free before calling flashcard generation");
+for (const tier of ["plus", "pro"] as const) {
+  assert.ok(TIERS[tier].perks.includes("perk.studyTools"), `${tier} advertises the localized study-tools perk`);
+}
+for (const lang of LANGS) {
+  assert.notEqual(translate(lang, "perk.studyTools"), "perk.studyTools", `${lang} has a study-tools translation`);
+}
+
+// Client meters and plan copy match the already-shipped server upload limits.
+for (const tier of ["free", "plus", "pro"] as Tier[]) {
+  assert.equal(TIERS[tier].limits.uploadsPerMonth, SERVER_QUOTAS[tier].uploads, `${tier} upload quota matches client/server`);
+}
+
+assert.equal("accents" in TIERS.free.limits, false, "dead TierLimits.accents was removed");
+assert.equal("eventWeather" in TIERS.free.limits, false, "dead TierLimits.eventWeather was removed");
+
+console.log("tier-gating self-test passed");
+process.exit(0);

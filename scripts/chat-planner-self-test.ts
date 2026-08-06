@@ -265,7 +265,16 @@ function seed() {
   assert.ok(routed.body.message.ts < proposalCard.ts, "planner summary renders above the proposal it generated");
 
   // And the confirm-gate still works: maya accepting actually moves her event.
-  const accepted = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "maya", tier: "plus" }, { pid: routed.body.proposals[0].id, action: "accept" }, config);
+  const accepted = applyShareProposalRespondInMemory(
+    shares,
+    social,
+    proposals,
+    chat,
+    { uid: "maya", tier: "plus" },
+    { pid: routed.body.proposals[0].id, action: "accept" },
+    config,
+    { now: "2026-07-11T09:01:00.000Z" },
+  );
   assert.equal(accepted.status, 200);
   assert.equal(shares.ownerEvents.get("maya")?.[0].start, "12:00", "planner-generated proposal, once accepted, moves the real event");
 }

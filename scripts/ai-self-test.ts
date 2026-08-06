@@ -169,4 +169,49 @@ const multiDay = repairCalendarChangesFromMessage([
 ], "add gym on monday wednesday and friday at 6pm", "2026-07-02");
 assert.equal(multiDay.repaired, false, "multi-weekday requests should stay with the model's per-event dates");
 
+// Planner v3 multi-day span support: endDate isn't in ai.ts's own HANDLED/FORBIDDEN
+// field lists, so it must round-trip through the generic v3 unknown-field
+// pass-through (copyUnknownCalendarFields) exactly like any other new server field —
+// the real endDate>date / 60-day-cap enforcement lives downstream in
+// sanitizeEventDraft/applyEventPatch, not here.
+const tripAdd = toEventChange({
+  op: "add",
+  event: {
+    title: "Trip to Miami",
+    category: "personal",
+    date: "2026-07-10",
+    allDay: true,
+    endDate: "2026-07-14",
+  },
+});
+assert.equal((tripAdd as any)?.event?.endDate, "2026-07-14", "a multi-day create passes endDate through to the applied event");
+assert.equal((tripAdd as any)?.event?.allDay, true);
+
+const tripExtend = toEventChange({
+  op: "edit",
+  id: "trip-1",
+  patch: { endDate: "2026-07-20" },
+});
+assert.equal((tripExtend as any)?.patch?.endDate, "2026-07-20", "an edit patch can extend an existing span's endDate");
+
+const tripClear = toEventChange({
+  op: "edit",
+  id: "trip-1",
+  patch: { endDate: null },
+});
+assert.equal((tripClear as any)?.patch?.endDate, null, "an edit patch can explicitly clear endDate back to a single day");
+
+const tripSummary = plannerEventSummary({
+  id: "trip-2",
+  title: "Trip to Miami",
+  category: "personal",
+  date: "2026-07-10",
+  endDate: "2026-07-14",
+  start: "00:00",
+  end: "23:59",
+  allDay: true,
+  recurrence: "none",
+} as any);
+assert.equal(tripSummary.endDate, "2026-07-14", "plannerEventSummary surfaces endDate so the model can see an existing span, not just a single all-day day");
+
 console.log("AI self-test passed");

@@ -577,6 +577,61 @@ function usersTable(users = []) {
   </table>`;
 }
 
+function scheduleUploadsCard(summary = {}) {
+  const uploaders = summary.uploaders || [];
+  const identified = uploaders.filter((row) => row.signedIn);
+  const anonymous = uploaders.filter((row) => !row.signedIn);
+  const uploaderLabel = (row) => {
+    if (row.email) return esc(row.email);
+    if (row.signedIn) return "Signed-in account";
+    const shortId = String(row.id || "").split(":").at(-1)?.slice(-10) || "unknown";
+    return `Anonymous · ${esc(shortId)}`;
+  };
+  return `<div class="card" style="margin-bottom:14px">
+    <div class="row" style="justify-content:space-between;align-items:flex-start">
+      <div>
+        <h2 style="margin:0">Schedule uploads</h2>
+        <div class="muted" style="font-size:12.5px;margin-top:4px">Server-verified at upload receipt. Retries of the same durable job count once.</div>
+      </div>
+      <span class="nbadge good">${num(summary.uniqueUploaders || 0)} distinct uploader${summary.uniqueUploaders === 1 ? "" : "s"}</span>
+    </div>
+    <div class="grid cols" style="margin:12px 0">
+      ${verdictTile(num(summary.uploads || 0), "Uploads received", `${num(summary.completed || 0)} completed · ${num(summary.failed || 0)} failed`)}
+      ${verdictTile(num(summary.identifiedUploaders || 0), "Signed-in uploaders", "verified accounts")}
+      ${verdictTile(num(summary.anonymousUploaders || 0), "Anonymous uploaders", "kept separate")}
+      ${verdictTile(num(summary.processing || 0), "Still processing", "current server state")}
+    </div>
+    <div class="split" style="grid-template-columns:minmax(0,1.25fr) minmax(220px,.75fr)">
+      <div style="overflow:auto">
+        <table>
+          <thead><tr><th>Uploader</th><th>Uploads</th><th>Completed</th><th>Last upload</th><th>Mode</th><th>Platform</th></tr></thead>
+          <tbody>${identified.map((row) => `<tr>
+            <td><strong>${uploaderLabel(row)}</strong>${!row.email ? `<div class="muted" style="font-size:11.5px">${esc(String(row.id || "").slice(-14))}</div>` : ""}</td>
+            <td>${num(row.uploads)}</td>
+            <td>${num(row.completed)}${row.failed ? ` <span class="nbadge amber">${num(row.failed)} failed</span>` : ""}</td>
+            <td>${row.lastUpload ? esc(new Date(row.lastUpload).toLocaleString()) : "—"}</td>
+            <td>${esc((row.modes || []).join(", ") || "schedule")}</td>
+            <td>${esc(row.platform || "unknown")}</td>
+          </tr>`).join("") || `<tr><td colspan="6" class="empty">No signed-in schedule uploads in this range.</td></tr>`}</tbody>
+        </table>
+      </div>
+      <div>
+        <div class="mini-block">
+          <div class="mini-title">Upload type</div>
+          ${bars(summary.byMode || [])}
+        </div>
+        <div class="mini-block">
+          <div class="mini-title">Source</div>
+          ${bars(summary.bySource || [])}
+        </div>
+        ${anonymous.length ? `<details style="margin-top:8px"><summary class="muted">Anonymous uploaders (${num(anonymous.length)})</summary>
+          <div class="muted" style="font-size:11.5px;margin-top:6px">These are install/IP identities, not claimed individual people.</div>
+        </details>` : ""}
+      </div>
+    </div>
+  </div>`;
+}
+
 function weeklyRetentionCell(point) {
   if (!point?.mature) return `<span class="ret-cell ret-pending">·</span>`;
   if (point.rate == null) return `<span class="ret-cell ret-pending" title="Cohort under 5 users — counts only">${num(point.users)} back</span>`;
@@ -842,6 +897,7 @@ async function loadAnalytics(opts = {}) {
       ${alertsHtml(dashboard.alerts)}
       ${moneyBand(revenue)}
       ${activationCard(dashboard.activation, verdict)}
+      ${scheduleUploadsCard(dashboard.scheduleUploads)}
       ${paywallCard(dashboard.paywallFunnel, revenue, dashboard.funnels?.paywall?.latestErrors || [])}
       ${atRiskCard(dashboard.atRisk || [], dashboard.users || [])}
       ${engagementCard(dashboard)}

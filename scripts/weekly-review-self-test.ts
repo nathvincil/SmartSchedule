@@ -3,7 +3,9 @@ import dayjs from "dayjs";
 import { computeWeek } from "../src/lib/diagnostics";
 import { buildFirstWeekLoop, computeWeekHealth } from "../src/lib/retention";
 import { buildWeeklyReviewDiagnosis, semanticScheduleSignature } from "../src/lib/weeklyReview";
-import type { Goals, SchedEvent } from "../src/lib/types";
+import { overlapInvolvesShared } from "../src/lib/shareSync";
+import { overlapRatio } from "../src/lib/date";
+import type { Goals, SchedEvent, SharedSchedEvent } from "../src/lib/types";
 
 const goals: Goals = {
   sleepTarget: 8,
@@ -105,5 +107,44 @@ const overlapHealth = computeWeekHealth(
   { completedActionIds: [], dismissedActionIds: [], streakDates: [] },
 );
 assert.equal(overlapHealth.score, 68, "a single overlap remains visible without overwhelming the week-health score");
+
+// A shared event overlapping the user's own isn't a "fix it yourself" conflict —
+// the weekly review must not escalate it, unlike two of the user's own events.
+const sharedOverlapEvent: SharedSchedEvent = {
+  ...event({ id: "shared-shift", title: "Friend's shift", date: "2026-06-29", start: "10:00", end: "20:00" }),
+  shareId: "share-1",
+  shareOwnerUid: "friend-uid",
+  shareOwnerName: "Friend",
+};
+const sharedOverlapEvents: SchedEvent[] = [
+  event({ id: "long-block", title: "Lab", date: "2026-06-29", start: "09:00", end: "15:22" }),
+  sharedOverlapEvent,
+];
+const sharedOverlapReview = buildWeeklyReviewDiagnosis({
+  events: sharedOverlapEvents,
+  goals,
+  metrics: computeWeek(sharedOverlapEvents, goals, dayjs("2026-06-29")),
+  anchor: dayjs("2026-06-29"),
+  now: dayjs("2026-06-29T10:00:00"),
+});
+assert.ok(
+  !sharedOverlapReview.insights.some((insight) => /overlap/i.test(insight.text)),
+  "a shared-vs-own overlap must not be escalated as a scheduling problem to fix",
+);
+assert.ok(
+  overlapInvolvesShared(sharedOverlapEvents[0], sharedOverlapEvent),
+  "overlapInvolvesShared must detect a shared event on either side of the pair",
+);
+assert.ok(
+  !overlapInvolvesShared(overlapEvents[0], overlapEvents[1]),
+  "two of the user's own events must not be flagged as a shared overlap",
+);
+
+// overlapRatio scales with how much of the SHORTER event's own duration is
+// consumed — the basis for the graceful, proportional blend in the calendar.
+assert.equal(overlapRatio("09:00", "10:00", "09:55", "10:55"), 1 / 12, "a 5-minute overlap on a 1-hour event is a small ratio");
+assert.equal(overlapRatio("09:00", "10:00", "09:15", "10:15"), 0.75, "a 45-minute overlap on a 1-hour event is a large ratio");
+assert.equal(overlapRatio("09:00", "10:00", "11:00", "12:00"), 0, "non-overlapping events have a zero ratio");
+assert.equal(overlapRatio("09:00", "11:00", "09:00", "11:00"), 1, "fully identical ranges are a complete overlap");
 
 console.log("Weekly review self-test passed");

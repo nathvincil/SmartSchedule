@@ -67,6 +67,21 @@ assert.equal(
   "read-only money strategy questions with the word change should still reach Planner",
 );
 assert.equal(wantsPlannerAppMutation("change rent to 1200"), true, "explicit app edit commands should still be treated as mutations");
+assert.equal(
+  wantsPlannerAppMutation("Read this timetable and list every course code. Do not add anything."),
+  false,
+  "read-only vision questions must not be mistaken for course mutations because they negate add",
+);
+assert.equal(
+  wantsPlannerAppMutation("Show me my courses without modifying the workspace."),
+  false,
+  "read-only workspace questions with an explicit no-edit instruction must reach Planner",
+);
+assert.equal(
+  wantsPlannerAppMutation("Read this syllabus, summarize it, and then add CHEM 201 to my workspace."),
+  true,
+  "a real positive mutation remains gated even when the same message also asks a read-only question",
+);
 assert.equal(parsedPayments.length, 11, "the pasted subscription/payment prompt should produce one expense per line");
 assert.deepEqual(
   parsedPayments.map((change) => change.data?.title),
@@ -134,5 +149,71 @@ const failed = useStore.getState().applyAppChanges([
 ], "Planner test");
 assert.equal(failed.set, null, "invalid money changes should not create history");
 assert.ok(failed.failures.some((msg) => msg.includes("no amount")), "missing amounts should be reported to the user");
+
+reset();
+setPro();
+const fallCourseId = useStore.getState().addCourse({ code: "COMP 301", name: "Algorithms", term: "Fall 2026", color: "#5b8cff", priority: "normal", weeklyStudyHours: 3 });
+const winterCourseId = useStore.getState().addCourse({ code: "COMP 301", name: "Algorithms", term: "Winter 2027", color: "#34d399", priority: "normal", weeklyStudyHours: 3 });
+assert.notEqual(fallCourseId, winterCourseId, "the same course code in different terms must create separate enrollments");
+assert.equal(useStore.getState().courses.length, 2, "term-separated enrollments must both remain");
+
+const syllabusSourceId = useStore.getState().addCourseSource({ courseId: fallCourseId, type: "syllabus", title: "Syllabus" });
+const readingSourceId = useStore.getState().addCourseSource({ courseId: fallCourseId, type: "readingList", title: "Readings" });
+useStore.getState().updateCourse(fallCourseId, {
+  gradingContract: {
+    components: [
+      { key: "project", label: "Project", weight: 15 },
+      { key: "quizzes", label: "Quizzes", weight: 10 },
+      { key: "final", label: "Final", weight: 80 },
+    ],
+    caps: [{ keys: ["project", "quizzes"], cap: 20 }],
+  },
+});
+assert.ok(useStore.getState().courses.find((course) => course.id === fallCourseId)?.gradingContract, "test grading contract should be stored before source deletion");
+useStore.getState().deleteCourseSource(readingSourceId);
+assert.ok(useStore.getState().courses.find((course) => course.id === fallCourseId)?.gradingContract, "deleting an unrelated source must preserve the syllabus grading contract");
+
+const [courseItemId] = useStore.getState().addCourseItems([{
+  courseId: fallCourseId,
+  sourceId: syllabusSourceId,
+  type: "exam",
+  title: "Final",
+  date: "2026-12-10",
+  confidence: 1,
+  status: "approved",
+}]);
+const eventId = useStore.getState().addEvent({
+  title: "COMP 301 Final",
+  category: "school",
+  date: "2026-12-10",
+  start: "09:00",
+  end: "12:00",
+  recurrence: "none",
+  courseId: fallCourseId,
+  courseItemId,
+  sourceId: syllabusSourceId,
+});
+useStore.getState().linkCourseItemEvents(courseItemId, [eventId]);
+const sourceDelete = useStore.getState().applyAppChanges([
+  { domain: "courseSource", op: "delete", id: syllabusSourceId },
+], "Delete syllabus");
+assert.ok(sourceDelete.set, "planner syllabus deletion should be undoable");
+assert.equal(useStore.getState().events.find((event) => event.id === eventId)?.courseItemId, undefined, "planner source deletion clears item-only event links");
+assert.equal(useStore.getState().courses.find((course) => course.id === fallCourseId)?.gradingContract, undefined, "deleting the last syllabus clears its grading contract");
+useStore.getState().undoAppChangeSet(sourceDelete.set!.id);
+assert.equal(useStore.getState().events.find((event) => event.id === eventId)?.courseItemId, courseItemId, "undo restores the event-to-item relationship");
+assert.equal(useStore.getState().events.find((event) => event.id === eventId)?.sourceId, syllabusSourceId, "undo restores the event-to-source relationship");
+assert.ok(useStore.getState().courses.find((course) => course.id === fallCourseId)?.gradingContract, "undo restores the syllabus grading contract");
+
+const rename = useStore.getState().applyAppChanges([
+  { domain: "course", op: "edit", id: fallCourseId, data: { name: "Planner name" } },
+], "Rename course");
+assert.ok(rename.set, "planner rename should create history");
+useStore.getState().updateCourse(fallCourseId, { name: "Manual name after planner" });
+useStore.getState().undoAppChangeSet(rename.set!.id);
+assert.equal(useStore.getState().courses.find((course) => course.id === fallCourseId)?.name, "Manual name after planner", "undo must not overwrite a newer manual edit");
+
+useStore.getState().deleteEvent(eventId);
+assert.deepEqual(useStore.getState().courseItems.find((item) => item.id === courseItemId)?.createdEventIds || [], [], "event deletion prunes CourseItem.createdEventIds");
 
 console.log("planner app-change self-test passed");

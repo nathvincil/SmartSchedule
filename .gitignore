@@ -31,6 +31,13 @@ ios/App/App/config 2.xml
 # Generated marketing images (reproduce with marketing/capture.sh)
 marketing/out/
 
+# Generated creator videos and licensed third-party footage stay local.
+marketing/creator/out/
+marketing/creator/assets/reactions/*
+!marketing/creator/assets/reactions/README.md
+marketing/creator/assets/app-reels/
+marketing/creator/assets/presenters/
+
 # Local/debug screenshots
 payment current state/
 ChatGPT Image *.png

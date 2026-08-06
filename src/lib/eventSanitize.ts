@@ -1,7 +1,8 @@
 import dayjs from "dayjs";
 import { fromMin, todayISO, toMin } from "./date";
 import { isDuplicateLikeEvent, mergeDuplicateEventPair } from "./eventIdentity";
-import type { SchedEvent } from "./types";
+import type { EventTask, SchedEvent, TaskType } from "./types";
+import { normalizeEventAppearance } from "./eventAppearance";
 
 const TIME_RE = /^(\d{1,2}):(\d{2})$/;
 
@@ -36,9 +37,29 @@ export function looksLikeAllDayRange(start?: string | null, end?: string | null)
   return startMin === 0 && endMin >= 23 * 60 + 45;
 }
 
+// A "trip" spanning a whole season isn't a real use case and would make every
+// rendering loop that walks a span's dates (day tinting, sync export) do
+// needless work — cap generously above any legitimate vacation/project length.
+export const MULTI_DAY_MAX_SPAN_DAYS = 60;
+
+/** A multi-day span only makes sense for an all-day item; drop a stray endDate
+ *  otherwise, or if it doesn't actually extend past the start date, or is absurdly long. */
+export function sanitizeEventEndDate(raw: unknown, date: string, allDay: boolean): string | undefined {
+  if (!allDay || typeof raw !== "string" || !raw.trim() || !dayjs(raw).isValid()) return undefined;
+  const endDate = dayjs(raw).format("YYYY-MM-DD");
+  const span = dayjs(endDate).diff(dayjs(date), "day");
+  return span > 0 && span <= MULTI_DAY_MAX_SPAN_DAYS ? endDate : undefined;
+}
+
 /** Ensure imported / AI-extracted drafts have valid date + time fields before entering the store. */
 export function sanitizeEventTasks(tasks?: SchedEvent["tasks"]): SchedEvent["tasks"] | undefined {
   if (!Array.isArray(tasks)) return undefined;
+  return sanitizeTaskLevel(tasks, true);
+}
+
+const TASK_TYPES = new Set<TaskType>(["todo", "reading", "essay", "project", "revision"]);
+
+function sanitizeTaskLevel(tasks: EventTask[], allowSubtasks: boolean): EventTask[] | undefined {
   const seen = new Set<string>();
   const out: NonNullable<SchedEvent["tasks"]> = [];
   for (const task of tasks) {
@@ -50,7 +71,21 @@ export function sanitizeEventTasks(tasks?: SchedEvent["tasks"]): SchedEvent["tas
     let suffix = 2;
     while (seen.has(id)) id = `${baseId}-${suffix++}`;
     seen.add(id);
-    out.push({ id, text, done: !!task.done });
+    const type = typeof task.type === "string" && TASK_TYPES.has(task.type as TaskType) ? task.type as TaskType : undefined;
+    const progress = typeof task.progress === "number" && Number.isFinite(task.progress)
+      ? Math.max(0, Math.min(100, Math.round(task.progress)))
+      : undefined;
+    const subtasks = allowSubtasks && Array.isArray(task.subtasks)
+      ? sanitizeTaskLevel(task.subtasks, false)
+      : undefined;
+    out.push({
+      id,
+      text,
+      done: !!task.done,
+      ...(type ? { type } : {}),
+      ...(progress !== undefined ? { progress } : {}),
+      ...(subtasks?.length ? { subtasks } : {}),
+    });
   }
   return out.length ? out : undefined;
 }
@@ -62,9 +97,11 @@ export function sanitizeEventDraft<T extends Partial<SchedEvent>>(e: T): Omit<Sc
   const start = allDay ? "00:00" : normalizeTimeValue(e.start) || (reminder ? "00:00" : "09:00");
   let end = allDay ? "23:59" : normalizeTimeValue(e.end);
   if (reminder) end = end || start;
-  else if (!end || toMin(end) <= toMin(start)) end = fromMin(toMin(start) + 60);
+  else if (!end) end = fromMin(toMin(start) + 60);
+  else if (toMin(end) <= toMin(start)) end = fromMin(toMin(start) + 60);
   const title = (e.title || "").trim() || "Untitled";
   const tasks = sanitizeEventTasks(e.tasks);
+  const endDate = sanitizeEventEndDate(e.endDate, date, allDay);
   return {
     ...e,
     title,
@@ -74,7 +111,13 @@ export function sanitizeEventDraft<T extends Partial<SchedEvent>>(e: T): Omit<Sc
     allDay,
     reminder,
     category: e.category || "other",
+    appearance: normalizeEventAppearance(e.appearance),
     tasks,
+    endDate,
+    // Unknown legacy creation time stays unknown: inventing Date.now() during
+    // hydration breaks cross-device convergence and could make old work XP-eligible.
+    createdAt: Number.isFinite(e.createdAt) ? Math.max(0, Math.round(e.createdAt!)) : undefined,
+    completedAt: Number.isFinite(e.completedAt) ? Math.max(0, Math.round(e.completedAt!)) : undefined,
   } as Omit<SchedEvent, "id">;
 }
 
@@ -238,6 +281,7 @@ function sanitizedChanged(before: SchedEvent, after: SchedEvent): boolean {
     before.date !== after.date ||
     before.start !== after.start ||
     before.end !== after.end ||
+    before.endDate !== after.endDate ||
     !!before.allDay !== !!after.allDay ||
     !!before.reminder !== !!after.reminder ||
     before.category !== after.category;

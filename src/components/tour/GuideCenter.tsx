@@ -6,11 +6,13 @@ import { LISTED_FLOWS, flowById } from "../../lib/tour/flows";
 import { useTour } from "../../lib/tour/controller";
 import { askAssistant, isQuotaError } from "../../lib/ai";
 import { haptics } from "../../lib/haptics";
+import { translate, type Lang } from "../../lib/i18n";
+import { useT } from "../../lib/useT";
 
-function keywordMatch(q: string, flowId: string): boolean {
+function keywordMatch(q: string, flowId: string, language: Lang): boolean {
   const f = flowById(flowId);
   if (!f) return false;
-  const hay = `${f.title} ${f.blurb} ${f.steps.map((s) => `${s.title || ""} ${s.body}`).join(" ")}`.toLowerCase();
+  const hay = `${translate(language, f.title)} ${translate(language, f.blurb)} ${f.steps.map((s) => `${s.title ? translate(language, s.title) : ""} ${translate(language, s.body)}`).join(" ")}`.toLowerCase();
   return q
     .toLowerCase()
     .split(/\s+/)
@@ -19,6 +21,7 @@ function keywordMatch(q: string, flowId: string): boolean {
 }
 
 export default function GuideCenter() {
+  const t = useT();
   const tier = useStore((s) => s.tier);
   const language = useStore((s) => s.language);
   const seenFlows = useStore((s) => s.seenFlows);
@@ -32,8 +35,8 @@ export default function GuideCenter() {
 
   const keywordResults = useMemo(() => {
     if (!query.trim()) return LISTED_FLOWS().map((f) => f.id);
-    return LISTED_FLOWS().filter((f) => keywordMatch(query, f.id)).map((f) => f.id);
-  }, [query]);
+    return LISTED_FLOWS().filter((f) => keywordMatch(query, f.id, language)).map((f) => f.id);
+  }, [language, query]);
 
   const visibleIds = aiOrder ?? keywordResults;
 
@@ -44,7 +47,12 @@ export default function GuideCenter() {
     setAiNote("");
     haptics.impact("light");
     try {
-      const catalog = LISTED_FLOWS().map((f) => ({ id: f.id, title: f.title, about: f.blurb, covers: f.steps.map((s) => s.body) }));
+      const catalog = LISTED_FLOWS().map((f) => ({
+        id: f.id,
+        title: translate(language, f.title),
+        about: translate(language, f.blurb),
+        covers: f.steps.map((s) => translate(language, s.body)),
+      }));
       const res = await askAssistant(
         `The user is searching in-app help for: "${q}". From this catalog of walkthrough guides, reply with ONLY the most relevant guide ids, best match first, comma-separated. If none fit, reply "none". Catalog: ${JSON.stringify(catalog)}`,
         { guideCatalog: catalog },
@@ -58,7 +66,7 @@ export default function GuideCenter() {
         .sort((a, b) => reply.indexOf(a) - reply.indexOf(b));
       if (order.length) {
         setAiOrder(order);
-        setAiNote(`Top match: ${flowById(order[0])?.title}`);
+        setAiNote(`Top match: ${flowById(order[0]) ? translate(language, flowById(order[0])!.title) : ""}`);
       } else {
         setAiOrder(keywordResults);
         setAiNote("No exact match — showing the closest guides.");
@@ -129,8 +137,8 @@ export default function GuideCenter() {
                 {done ? <Check size={16} color="#34d399" strokeWidth={3} /> : <Play size={15} color="var(--accent-soft)" />}
               </span>
               <span className="flex-1 min-w-0">
-                <span className="block text-[14px] font-semibold leading-tight">{f.title}</span>
-                <span className="block text-[12px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{f.blurb}</span>
+                <span className="block text-[14px] font-semibold leading-tight">{t(f.title)}</span>
+                <span className="block text-[12px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{t(f.blurb)}</span>
               </span>
               <ChevronRight size={17} color="var(--text-dim)" className="shrink-0" />
             </Tap>

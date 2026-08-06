@@ -12,7 +12,12 @@ const {
   referralUidIdentity,
   referralEmailIdentity,
   referralInstallIdentity,
+  referralPendingKeys,
   uniqueReferralKeys,
+  extendReferralGrantUntil,
+  referralGrantUntilMs,
+  referralRedemptionData,
+  referralTrackerSummary,
 } = __referralSecurityForTest;
 
 const uidA = referralUidIdentity("firebase-user-a");
@@ -34,6 +39,28 @@ assert.equal(referralOwnerIsAccountBacked([installOne]), false, "legacy install-
 assert.equal(referralOwnerIsAccountBacked([installOne, emailA]), true, "email-backed owners are redeemable");
 assert.equal(referralOwnerIsAccountBacked([uidA]), true, "UID-backed owners are redeemable");
 
+const additiveRedemption = referralRedemptionData({
+  authenticated: true,
+  primary: uidA,
+  aliases: [uidA, installOne],
+  pendingKeys: [uidA, installOne],
+  installHash: "install_one_hash",
+  uid: "firebase-user-a",
+  canonicalEmail: "student@example.com",
+}, "FASTI-ABCDE", "referral");
+assert.equal(additiveRedemption.uid, "firebase-user-a", "signed-in redemptions add the stable uid");
+assert.equal(additiveRedemption.installHash, "install_one_hash", "uid migration keeps the existing install field");
+assert.deepEqual(
+  referralTrackerSummary(3),
+  { friendsJoined: 3, daysEarned: 42 },
+  "tracker summary exposes counts and earned days without redeemer identities",
+);
+assert.deepEqual(
+  referralPendingKeys([uidA, emailA, installOne], "install_one_hash"),
+  [uidA, emailA, installOne, "install_one_hash"],
+  "UID migration still reads the raw install-id pending document used by older releases",
+);
+
 assert.deepEqual(
   referralAliasesFromOwner({ owner: "legacy_install_hash" }),
   [referralInstallIdentity("legacy_install_hash")],
@@ -45,6 +72,23 @@ assert.deepEqual(
   "stored account aliases are deduped and preserved",
 );
 assert.deepEqual(uniqueReferralKeys(["a", "", "a", null, "b"]), ["a", "b"], "identity lists are stable and deduped");
+
+const grantNow = Date.UTC(2026, 6, 23);
+assert.equal(
+  extendReferralGrantUntil(0, grantNow, 14),
+  grantNow + 14 * 86_400_000,
+  "a new referral grant starts from the server clock",
+);
+assert.equal(
+  extendReferralGrantUntil(grantNow + 5 * 86_400_000, grantNow, 14),
+  grantNow + 19 * 86_400_000,
+  "a referrer reward extends an existing active grant instead of replacing it",
+);
+assert.equal(
+  referralGrantUntilMs({ expiresAt: "2026-08-06T00:00:00.000Z" }),
+  Date.UTC(2026, 7, 6),
+  "stored referral grant expiries round-trip exactly",
+);
 
 console.log("referral security self-test passed");
 process.exit(0);

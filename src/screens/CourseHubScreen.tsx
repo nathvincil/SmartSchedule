@@ -1,55 +1,152 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Children, Fragment, useEffect, useMemo, useRef, useState } from "react";
 import dayjs from "dayjs";
-import { motion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   ArrowLeft,
+  BookMarked,
   BookOpen,
   CalendarPlus,
   Check,
+  ChevronDown,
   ChevronRight,
   ClipboardCheck,
   FileText,
   GitMerge,
   GraduationCap,
+  Gauge,
   Layers,
   Link2,
+  Lock,
   Pencil,
   Plus,
   RefreshCw,
   Search,
+  Target,
+  TimerReset,
+  TrendingUp,
+  Trophy,
+  WalletCards,
+  Sparkles,
   Trash2,
   Unlink2,
   Upload,
+  UserCheck,
+  Users2,
   X,
   type LucideIcon,
 } from "lucide-react";
 import { useStore } from "../lib/store";
-import type { Course, CourseComponent, CourseItem, CourseItemStatus, CourseItemType, CoursePriority, CourseSource, CourseSourceType, Recurrence, SchedEvent } from "../lib/types";
-import { COURSE_COLORS, cleanCourseCode, courseItemToEvent, courseLabel, extractCourseItems, syllabusItemToCourseItem, buildStudyPlan, labelForItemType } from "../lib/course";
-import { extractSyllabus } from "../lib/ai";
+import type { Badge, Course, CourseComponent, CourseItem, CourseItemStatus, CourseItemType, CoursePriority, CourseSource, CourseSourceType, Flashcard, Recurrence, SchedEvent } from "../lib/types";
+import { COURSE_COLORS, cleanCourseCode, courseItemToEvent, courseLabel, extractCourseItems, reconcileSyllabusItems, syllabusItemToCourseItem, buildStudyPlan, gradingContractFromText, normalizeGradingContract } from "../lib/course";
+import { classifyCourse, extractSyllabus, generateFlashcards, isQuotaError } from "../lib/ai";
+import { applyAutomaticCourseCategory, COURSE_LEVELS, COURSE_SUBJECTS, validateCourseCategoryResponse } from "../lib/courseCategory";
 import { todayISO } from "../lib/date";
 import { notifPermission, sendImportDoneNotification } from "../lib/notify";
 import type { CourseImportJob } from "../lib/importJob";
-import { PrimaryButton, Sheet, Spinner, Tap, spring } from "../components/ui";
+import { pageTransition, playfulSpring, PrimaryButton, Sheet, Spinner, Tap, spring } from "../components/ui";
+import PersonSheet from "../components/PersonSheet";
 import Paywall from "../components/Paywall";
+import GradesSheet from "../components/GradesSheet";
+import FlashcardReview from "../components/FlashcardReview";
+import PomodoroTimer, { PomodoroRingButton } from "../components/PomodoroTimer";
+import PerformanceAnalytics from "../components/PerformanceAnalytics";
+import XpLevelSummary from "../components/XpLevelSummary";
+import { courseGrade, courseGradeWithContract, parseScorePercent, parseWeightPercent } from "../lib/grades";
 import EventEditor from "../components/EventEditor";
 import { haptics } from "../lib/haptics";
 import { TIERS } from "../lib/tiers";
 import { trackAnalyticsEvent } from "../lib/analytics";
+import { buildCourseStudyBrief, buildWorkspaceStudyQueue, type CourseStudyBrief, type StudyRecommendation } from "../lib/academicPlan";
+import { xpForCourseItemCompletion } from "../lib/xp";
+import { deriveMilestones, reconcileEarnedBadges, type MilestoneSummary } from "../lib/milestones";
+import { currentStreak } from "../lib/retention";
+import { fetchLeaderboard, reportXpEvent, semesterBoundsForItems, syncLeaderboardAcademicProfile, type LeaderboardEntry } from "../lib/leaderboard";
+import { ALL_TERMS, coursesForTerm, knownTerms, pendingTermSuggestion, resolveActiveTerm, suggestedTerms } from "../lib/terms";
+import { inferTerm } from "../lib/courseSync";
+import { courseCategoryKey } from "../lib/courseCategory";
+import type { XpWindow } from "../lib/xp";
+import { auth } from "../lib/firebase";
+import type { PaywallContext } from "../lib/paywallContext";
+import { useT } from "../lib/useT";
+import { WORKSPACE_NAV_ITEMS, type WorkspaceView } from "../lib/workspaceNavigation";
 
 const ITEM_TYPES: CourseItemType[] = ["deadline", "exam", "quiz", "lecture", "lab", "officeHours", "reading", "topic", "grading"];
 const SOURCE_TYPES: CourseSourceType[] = ["syllabus", "schedule", "rubric", "readingList", "manual"];
 const PRIORITIES: CoursePriority[] = ["low", "normal", "high"];
 
-const COMPONENT_LABEL: Record<CourseComponent, string> = {
-  lecture: "Lecture", lab: "Lab", tutorial: "Tutorial", seminar: "Seminar",
-  conference: "Conference", workshop: "Workshop", exam: "Exam", other: "Class",
+const workspacePageVariants = {
+  enter: (direction: number) => ({ opacity: 0, x: direction * 14, scale: 0.985 }),
+  center: { opacity: 1, x: 0, scale: 1 },
+  exit: (direction: number) => ({ opacity: 0, x: direction * -14, scale: 0.985 }),
 };
-const COMPONENT_ABBR: Record<CourseComponent, string> = {
-  lecture: "LEC", lab: "LAB", tutorial: "TUT", seminar: "SEM",
-  conference: "CONF", workshop: "WS", exam: "EXAM", other: "CLS",
-};
+
 const COMPONENT_ORDER: CourseComponent[] = ["lecture", "lab", "tutorial", "seminar", "conference", "workshop", "exam", "other"];
+
+type Translator = (key: string, vars?: Record<string, string | number>) => string;
+
+function componentLabel(t: Translator, component: CourseComponent): string {
+  if (component === "lecture") return t("workspace.component.lecture");
+  if (component === "lab") return t("workspace.component.lab");
+  if (component === "tutorial") return t("workspace.component.tutorial");
+  if (component === "seminar") return t("workspace.component.seminar");
+  if (component === "conference") return t("workspace.component.conference");
+  if (component === "workshop") return t("workspace.component.workshop");
+  if (component === "exam") return t("workspace.type.exam");
+  return t("workspace.component.class");
+}
+
+function componentAbbr(t: Translator, component: CourseComponent): string {
+  if (component === "lecture") return t("workspace.componentAbbr.lecture");
+  if (component === "lab") return t("workspace.componentAbbr.lab");
+  if (component === "tutorial") return t("workspace.componentAbbr.tutorial");
+  if (component === "seminar") return t("workspace.componentAbbr.seminar");
+  if (component === "conference") return t("workspace.componentAbbr.conference");
+  if (component === "workshop") return t("workspace.componentAbbr.workshop");
+  if (component === "exam") return t("workspace.componentAbbr.exam");
+  return t("workspace.componentAbbr.class");
+}
+
+function itemTypeLabel(t: Translator, type: CourseItemType): string {
+  if (type === "deadline") return t("workspace.type.deadline");
+  if (type === "exam") return t("workspace.type.exam");
+  if (type === "quiz") return t("workspace.type.quiz");
+  if (type === "lecture") return t("workspace.type.lecture");
+  if (type === "lab") return t("workspace.type.lab");
+  if (type === "officeHours") return t("workspace.type.officeHours");
+  if (type === "reading") return t("workspace.type.reading");
+  if (type === "topic") return t("workspace.type.topic");
+  return t("workspace.type.grading");
+}
+
+const courseClassificationInFlight = new Set<string>();
+
+async function classifyCourseOnce(courseId: string) {
+  if (courseClassificationInFlight.has(courseId)) return;
+  const startingState = useStore.getState();
+  const course = startingState.courses.find((candidate) => candidate.id === courseId);
+  if (!course || course.category || course.categorySource === "manual") return;
+  courseClassificationInFlight.add(courseId);
+  try {
+    const topics = startingState.courseItems
+      .filter((item) => item.courseId === courseId && item.status !== "dismissed")
+      .flatMap((item) => item.topics?.length ? item.topics : [item.title])
+      .map((topic) => topic.trim())
+      .filter(Boolean);
+    const category = validateCourseCategoryResponse(await classifyCourse({ code: course.code, name: course.name, topics }));
+    if (!category) return;
+    // Re-read after the network call: a manual correction made while AI was running wins.
+    const latest = useStore.getState().courses.find((candidate) => candidate.id === courseId);
+    if (!latest) return;
+    const classified = applyAutomaticCourseCategory(latest, category);
+    if (classified === latest) return;
+    useStore.getState().updateCourse(courseId, { category: classified.category, categorySource: "ai" });
+  } catch {
+    // Classification is enrichment. Keep the course unclassified (and out of cohorts)
+    // when offline; the next creation/import completion can safely retry.
+  } finally {
+    courseClassificationInFlight.delete(courseId);
+  }
+}
 
 /** Distinct components present in a course's linked meetings, in display order. */
 function courseComponents(events: SchedEvent[], courseId: string): CourseComponent[] {
@@ -80,9 +177,18 @@ function courseMeetings(events: SchedEvent[]): MeetingRow[] {
   );
 }
 
-const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-function formatDays(days: number[]): string {
-  return days.slice().sort((a, b) => a - b).map((d) => DOW[d]).join("/");
+function dayAbbr(t: Translator, day: number): string {
+  if (day === 0) return t("workspace.day.sun");
+  if (day === 1) return t("workspace.day.mon");
+  if (day === 2) return t("workspace.day.tue");
+  if (day === 3) return t("workspace.day.wed");
+  if (day === 4) return t("workspace.day.thu");
+  if (day === 5) return t("workspace.day.fri");
+  return t("workspace.day.sat");
+}
+
+function formatDays(t: Translator, days: number[]): string {
+  return days.slice().sort((a, b) => a - b).map((day) => dayAbbr(t, day)).join("/");
 }
 
 type MergeCandidate = { item: CourseItem; event: SchedEvent; score: number; reason: string };
@@ -148,7 +254,7 @@ function sameCourseSignal(course: Course, event: SchedEvent): number {
   return 0;
 }
 
-function findCourseMergeCandidates(course: Course, items: CourseItem[], events: SchedEvent[]): MergeCandidate[] {
+function findCourseMergeCandidates(t: Translator, course: Course, items: CourseItem[], events: SchedEvent[]): MergeCandidate[] {
   const ranked: MergeCandidate[] = [];
   for (const item of items) {
     if (!item.date || item.type === "grading") continue;
@@ -166,12 +272,12 @@ function findCourseMergeCandidates(course: Course, items: CourseItem[], events: 
       if (!event.courseId && courseSignal === 0 && titleScore < 0.45 && timeScore === 0 && !inClass) continue;
       if (score < 3) continue;
       const reason = inClass && (event.courseId === course.id || !!event.courseComponent)
-        ? "In-class item on an existing course meeting"
+        ? t("workspace.merge.reason.inClass")
         : timeScore > 0
-          ? "Same date with matching time"
+          ? t("workspace.merge.reason.matchingTime")
           : event.courseId === course.id
-            ? "Same course and same date"
-            : "Likely same course and date";
+            ? t("workspace.merge.reason.sameCourse")
+            : t("workspace.merge.reason.likelySameCourse");
       const candidate = { item, event, score, reason };
       if (!best || candidate.score > best.score) best = candidate;
     }
@@ -195,10 +301,10 @@ function mergedEventTitle(event: SchedEvent, item: CourseItem): string {
   return `${event.title} / ${item.title}`;
 }
 
-function mergedCourseNotes(event: SchedEvent, item: CourseItem): string | undefined {
+function mergedCourseNotes(t: Translator, event: SchedEvent, item: CourseItem): string | undefined {
   const parts = [
     event.notes,
-    `${labelForItemType(item.type)}: ${item.title}`,
+    t("workspace.mergedItemNote", { type: itemTypeLabel(t, item.type), title: item.title }),
     item.notes,
   ].filter(Boolean) as string[];
   return [...new Set(parts)].join("\n\n") || undefined;
@@ -216,16 +322,49 @@ async function runCourseSyllabusImport(opts: {
   sourceId: string;
   courseLabelStr: string;
   fallbackTitle: string;
+  fallbackNote: string;
   text: string;
   file?: File;
 }) {
-  const { jobId, courseId, sourceId, courseLabelStr, fallbackTitle, text, file } = opts;
+  const { jobId, courseId, sourceId, courseLabelStr, fallbackTitle, fallbackNote, text, file } = opts;
+  const stateAtStart = useStore.getState();
+  const courseAtStart = stateAtStart.courses.find((course) => course.id === courseId);
+  const courseUpdatedAtAtStart = courseAtStart?.updatedAt;
+  const manualGradingAtStart = !courseAtStart?.gradingContract
+    && stateAtStart.courseItems.some((item) => item.courseId === courseId && item.status !== "dismissed" && (!!item.weight || !!item.score));
+  const sourceStillExists = () => {
+    const state = useStore.getState();
+    return state.courses.some((course) => course.id === courseId)
+      && state.courseSources.some((source) => source.id === sourceId && source.courseId === courseId);
+  };
+  const stopIfSourceWasDeleted = () => {
+    if (sourceStillExists()) return false;
+    useStore.getState().dismissCourseImport(jobId);
+    return true;
+  };
+  const reconcileExistingSourceItems = (drafts: Array<Omit<CourseItem, "id" | "createdAt">>) => {
+    if (!drafts.length) return;
+    const keys = new Set(drafts.map((draft) => [
+      draft.courseId,
+      draft.type,
+      draft.title.trim().toLowerCase(),
+      draft.date || "",
+      draft.start || "",
+      draft.sourceId || "",
+    ].join("|")));
+    const state = useStore.getState();
+    for (const item of state.courseItems) {
+      if (item.sourceId !== sourceId) continue;
+      const key = [item.courseId, item.type, item.title.trim().toLowerCase(), item.date || "", item.start || "", item.sourceId || ""].join("|");
+      if (!keys.has(key)) state.deleteCourseItem(item.id);
+    }
+  };
   const fallbackTopic: Omit<CourseItem, "id" | "createdAt"> = {
     courseId,
     sourceId,
     type: "topic",
     title: fallbackTitle,
-    notes: "Add key dates manually.",
+    notes: fallbackNote,
     confidence: 0.35,
     status: "needsReview",
   };
@@ -238,26 +377,69 @@ async function runCourseSyllabusImport(opts: {
   };
   try {
     const { items, context } = await extractSyllabus({ file, text: text.trim() || undefined }, todayISO(), courseLabelStr);
-    const drafts = items.map((it) => syllabusItemToCourseItem(courseId, sourceId, it));
+    if (stopIfSourceWasDeleted()) return;
+    const reconciledItems = reconcileSyllabusItems(items, text);
+    const drafts = reconciledItems.map((it) => syllabusItemToCourseItem(courseId, sourceId, it));
+    reconcileExistingSourceItems(drafts);
     useStore.getState().addCourseItems(drafts.length ? drafts : [fallbackTopic]);
     trackAnalyticsEvent({ name: "workspace_source_ready", category: "feature", feature: "workspace", screen: "courses", meta: { count: drafts.length, fallback: drafts.length === 0 } });
     // enrich the course from context — only fill blanks, never clobber edits (re-read latest)
     const latest = useStore.getState().courses.find((c) => c.id === courseId);
-    if (latest) {
+    if (latest && latest.updatedAt === courseUpdatedAtAtStart) {
       const patch: Partial<Course> = {};
       if (context.instructor && !latest.instructor) patch.instructor = context.instructor;
       if (context.location && !latest.location) patch.location = context.location;
-      if (context.suggestedStudyHours && latest.weeklyStudyHours <= 3) patch.weeklyStudyHours = Math.round(context.suggestedStudyHours);
+      // Non-standard grade rules (a capped group, or a best-of/flexible scheme) → attach the
+      // validated contract so the grade tracker computes caps and best-of exactly.
+      // Explicit grading prose in the uploaded source is more trustworthy than a model
+      // contract: models sometimes return a structurally valid cap whose component keys do
+      // not match the extracted rows. Prefer deterministic source-text recovery whenever it
+      // can prove the rule, then fall back to the model for flexible/best-of schemes.
+      const gradingContract = gradingContractFromText(text, reconciledItems) || normalizeGradingContract(context.gradingContract);
+      if (gradingContract && !manualGradingAtStart) patch.gradingContract = gradingContract;
       if (Object.keys(patch).length) useStore.getState().updateCourse(courseId, patch);
     }
     useStore.getState().updateCourseImport(jobId, { status: "done", count: drafts.length });
+    void classifyCourseOnce(courseId);
     void notifyDone(true);
   } catch {
+    if (stopIfSourceWasDeleted()) return;
     // graceful offline/error fallback to the local parser
-    const drafts = text.trim() ? extractCourseItems(courseId, sourceId, text) : [];
+    const localItems = text.trim() ? extractCourseItems(courseId, sourceId, text) : [];
+    // The local parser intentionally stays conservative, but it must still pass through
+    // the same deterministic grading reconciliation as an AI result. Otherwise a timeout
+    // produces visibly similar items with silently missing/duplicated weights.
+    const reconciledItems = text.trim()
+      ? reconcileSyllabusItems(localItems.map((item) => ({
+          type: item.type,
+          title: item.title,
+          date: item.date,
+          start: item.start,
+          end: item.end,
+          recurrence: item.recurrence === "none" || item.recurrence === "daily" || item.recurrence === "weekly" || item.recurrence === "biweekly"
+            ? item.recurrence
+            : undefined,
+          weight: item.weight,
+          notes: item.notes,
+          topics: item.topics,
+          mastery: item.mastery,
+          estimatedMinutes: item.estimatedMinutes,
+          practicePrompts: item.practicePrompts,
+          milestone: item.milestone,
+          confidence: item.confidence,
+        })), text)
+      : [];
+    const drafts = reconciledItems.map((item) => syllabusItemToCourseItem(courseId, sourceId, item));
+    reconcileExistingSourceItems(drafts);
     useStore.getState().addCourseItems(drafts.length ? drafts : [fallbackTopic]);
+    const gradingContract = gradingContractFromText(text, reconciledItems);
+    const latest = useStore.getState().courses.find((course) => course.id === courseId);
+    if (gradingContract && !manualGradingAtStart && latest?.updatedAt === courseUpdatedAtAtStart) {
+      useStore.getState().updateCourse(courseId, { gradingContract });
+    }
     trackAnalyticsEvent({ name: "workspace_source_failed", category: "feature", feature: "workspace", screen: "courses", meta: { count: drafts.length, fallback: drafts.length === 0 } });
     useStore.getState().updateCourseImport(jobId, { status: drafts.length ? "done" : "error", count: drafts.length });
+    void classifyCourseOnce(courseId);
     void notifyDone(false);
   }
 }
@@ -265,6 +447,7 @@ async function runCourseSyllabusImport(opts: {
 /** Progress for background syllabus reads — shown in the Workspace so the user can
  *  see/dismiss reads that are running or just finished (they keep going off-screen). */
 function CourseImportBanner({ imports, onDismiss }: { imports: CourseImportJob[]; onDismiss: (id: string) => void }) {
+  const t = useT();
   const active = imports.filter((j) => !j.dismissed);
   if (!active.length) return null;
   return (
@@ -289,15 +472,15 @@ function CourseImportBanner({ imports, onDismiss }: { imports: CourseImportJob[]
             <span className="shrink-0 flex">{reading ? <Spinner size={14} /> : <Check size={15} />}</span>
             <span className="flex-1 min-w-0 truncate">
               {reading
-                ? `Reading ${j.courseLabel}…`
+                ? t("workspace.import.reading", { course: j.courseLabel })
                 : error
-                  ? `Couldn't read ${j.courseLabel} — saved for manual review.`
-                  : `${j.courseLabel}: added ${count} item${count === 1 ? "" : "s"} to review.`}
+                  ? t("workspace.import.error", { course: j.courseLabel })
+                  : t("workspace.import.added", { course: j.courseLabel, count })}
             </span>
             {!reading && (
               <button
                 onClick={() => onDismiss(j.id)}
-                aria-label="Dismiss"
+                aria-label={t("common.dismiss")}
                 className="shrink-0 w-6 h-6 rounded-full flex items-center justify-center"
                 style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}
               >
@@ -311,10 +494,27 @@ function CourseImportBanner({ imports, onDismiss }: { imports: CourseImportJob[]
   );
 }
 
-export default function CourseHubScreen() {
-  const courses = useStore((s) => s.courses);
+export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "money") => void }) {
+  const t = useT();
+  const allCourses = useStore((s) => s.courses);
+  const activeTerm = useStore((s) => s.activeTerm);
+  const setActiveTerm = useStore((s) => s.setActiveTerm);
+  const customTerms = useStore((s) => s.customTerms);
+  const addCustomTerm = useStore((s) => s.addCustomTerm);
+  const termOptions = useMemo(() => knownTerms(allCourses, customTerms), [allCourses, customTerms]);
+  const scopedTerm = useMemo(() => resolveActiveTerm(activeTerm, allCourses, customTerms), [activeTerm, allCourses, customTerms]);
+  // Everything below this line sees only the selected semester's courses. Past terms are
+  // never deleted — switching back restores them untouched.
+  const courses = useMemo(() => coursesForTerm(allCourses, scopedTerm, customTerms), [allCourses, scopedTerm, customTerms]);
+  const confirmedTerms = useStore((s) => s.confirmedTerms);
+  const confirmTermSuggestion = useStore((s) => s.confirmTermSuggestion);
+  const termSuggestion = useMemo(
+    () => pendingTermSuggestion(allCourses, confirmedTerms),
+    [allCourses, confirmedTerms],
+  );
   const courseSources = useStore((s) => s.courseSources);
   const courseItems = useStore((s) => s.courseItems);
+  const flashcards = useStore((s) => s.flashcards);
   const events = useStore((s) => s.events);
   const tier = useStore((s) => s.tier);
   const addEvent = useStore((s) => s.addEvent);
@@ -324,27 +524,95 @@ export default function CourseHubScreen() {
   const updateCourse = useStore((s) => s.updateCourse);
   const deleteCourse = useStore((s) => s.deleteCourse);
   const addCourseSource = useStore((s) => s.addCourseSource);
+  const deleteCourseSource = useStore((s) => s.deleteCourseSource);
   const addCourseItems = useStore((s) => s.addCourseItems);
   const addCourseImport = useStore((s) => s.addCourseImport);
   const courseImports = useStore((s) => s.courseImports);
   const dismissCourseImport = useStore((s) => s.dismissCourseImport);
   const updateCourseItem = useStore((s) => s.updateCourseItem);
   const deleteCourseItem = useStore((s) => s.deleteCourseItem);
+  const addFlashcards = useStore((s) => s.addFlashcards);
+  const reviewFlashcard = useStore((s) => s.reviewFlashcard);
+  const bumpAiAsks = useStore((s) => s.bumpAiAsks);
+  const freshUsage = useStore((s) => s.freshUsage);
   const linkCourseItemEvents = useStore((s) => s.linkCourseItemEvents);
   const syncCoursesFromSchedule = useStore((s) => s.syncCoursesFromSchedule);
+  const earnedBadges = useStore((s) => s.earnedBadges);
+  const recordEarnedBadges = useStore((s) => s.recordEarnedBadges);
+  const retention = useStore((s) => s.retention);
+  const breaks = useStore((s) => s.breaks);
 
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("list");
+  const [pomodoroOpen, setPomodoroOpen] = useState(false);
   const [courseSheetOpen, setCourseSheetOpen] = useState(false);
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
   const [sourceOpen, setSourceOpen] = useState(false);
+  const [itemSheetOpen, setItemSheetOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<CourseItem | null>(null);
   const [editingEvent, setEditingEvent] = useState<SchedEvent | null>(null);
   const [linkEventOpen, setLinkEventOpen] = useState(false);
   const [mergeCandidates, setMergeCandidates] = useState<MergeCandidate[]>([]);
   const mergeScanKeyRef = useRef("");
   const [notice, setNotice] = useState("");
+  const [xpGain, setXpGain] = useState<{ itemId: string; amount: number; nonce: number } | null>(null);
+  const [badgeQueue, setBadgeQueue] = useState<Badge[]>([]);
   const [paywallOpen, setPaywallOpen] = useState(false);
+  const [paywallContext, setPaywallContext] = useState<PaywallContext>("syllabusAi");
+  const [flashcardsOpen, setFlashcardsOpen] = useState(false);
+  const [flashcardsGenerating, setFlashcardsGenerating] = useState(false);
+  const [flashcardsError, setFlashcardsError] = useState("");
+  const [gradesOpen, setGradesOpen] = useState(false);
+  const [gradesCourseId, setGradesCourseId] = useState<string | null>(null);
+  const workspaceDirection = workspaceView === "list" ? -1 : 1;
   const syllabusAi = TIERS[tier].limits.syllabusAi;
+  const studyTools = TIERS[tier].limits.studyTools;
+  const openGrades = (courseId: string | null) => { setGradesCourseId(courseId); setGradesOpen(true); haptics.impact("light"); };
+
+  useEffect(() => {
+    const onTourWorkspaceSurface = (event: Event) => {
+      const detail = (event as CustomEvent<{ surface?: "list" | "grades" | "grades-gpa" | "flashcards" | "pomodoro" | "leaderboard" | "performance"; anchor?: string }>).detail;
+      const surface = detail?.surface;
+      if (!surface) return;
+      setGradesOpen(false);
+      setPomodoroOpen(false);
+      setFlashcardsOpen(false);
+      setPaywallOpen(false);
+
+      if (surface === "list") {
+        setSelectedCourseId(null);
+        setWorkspaceView("list");
+      } else if (surface === "grades" || surface === "grades-gpa") {
+        setSelectedCourseId(null);
+        setWorkspaceView("list");
+        setGradesCourseId(null);
+        setGradesOpen(true);
+      } else if (surface === "pomodoro") {
+        setSelectedCourseId(null);
+        setWorkspaceView("list");
+        setPomodoroOpen(true);
+      } else if (surface === "leaderboard" || surface === "performance") {
+        setSelectedCourseId(null);
+        setWorkspaceView(surface);
+      } else if (surface === "flashcards") {
+        const state = useStore.getState();
+        const wantsGeneration = detail?.anchor === "tour-flashcards-generate";
+        const course = state.courses.find((candidate) => (
+          wantsGeneration
+            ? !state.flashcards.some((card) => card.courseId === candidate.id)
+            : state.flashcards.some((card) => card.courseId === candidate.id)
+        )) || state.courses[0];
+        setWorkspaceView("list");
+        if (course) {
+          setSelectedCourseId(course.id);
+          setFlashcardsError("");
+          setFlashcardsOpen(true);
+        }
+      }
+    };
+    window.addEventListener("fasti-tour-workspace-surface", onTourWorkspaceSurface);
+    return () => window.removeEventListener("fasti-tour-workspace-surface", onTourWorkspaceSurface);
+  }, []);
 
   const selectedCourse = courses.find((c) => c.id === selectedCourseId) || null;
   const selectedItems = useMemo(
@@ -359,16 +627,59 @@ export default function CourseHubScreen() {
     () => events.filter((event) => event.courseId === selectedCourseId),
     [events, selectedCourseId]
   );
+  const selectedFlashcards = useMemo(
+    () => flashcards.filter((card) => card.courseId === selectedCourseId),
+    [flashcards, selectedCourseId],
+  );
   const pendingCount = courseItems.filter((item) => item.status === "needsReview").length;
   const approvedDated = selectedItems.filter((item) => item.status === "approved" && item.date);
   const nextItems = selectedItems
     .filter((item) => item.status !== "dismissed" && item.date && dayjs(item.date).isAfter(dayjs().subtract(1, "day")))
-    .sort((a, b) => (a.date || "").localeCompare(b.date || ""))
-    .slice(0, 4);
+    .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+  const planningToday = todayISO();
+  const selectedStudyBrief = useMemo(
+    () => selectedCourse ? buildCourseStudyBrief(selectedCourse, selectedItems, planningToday) : null,
+    [planningToday, selectedCourse, selectedItems],
+  );
+  const workspaceStudyQueue = useMemo(
+    () => buildWorkspaceStudyQueue(courses, courseItems, planningToday),
+    [courseItems, courses, planningToday],
+  );
+  const milestoneSummary = useMemo(() => deriveMilestones(courses, courseItems), [courseItems, courses]);
+  const selectedMilestoneSummary = useMemo(
+    () => selectedCourse ? deriveMilestones([selectedCourse], selectedItems) : null,
+    [selectedCourse, selectedItems],
+  );
+  const streak = useMemo(
+    () => currentStreak(retention.streakDates, dayjs(), breaks, retention.streakFreezeDates || []),
+    [breaks, retention.streakDates, retention.streakFreezeDates],
+  );
+
+  useEffect(() => {
+    const reconciled = reconcileEarnedBadges({ existing: earnedBadges, courses, items: courseItems, streak });
+    if (!reconciled.newlyEarned.length) return;
+    recordEarnedBadges(reconciled.newlyEarned);
+    setBadgeQueue((current) => [...current, ...reconciled.newlyEarned.filter((badge) => !current.some((queued) => queued.id === badge.id))]);
+  }, [courseItems, courses, earnedBadges, recordEarnedBadges, streak]);
+
+  useEffect(() => {
+    void syncLeaderboardAcademicProfile(courses, courseItems, earnedBadges).catch(() => {});
+  }, [courseItems, courses, earnedBadges]);
+
+  useEffect(() => {
+    for (const course of courses) {
+      if (!course.category && course.categorySource !== "manual") void classifyCourseOnce(course.id);
+    }
+  }, [courses]);
 
   const openNewCourse = () => {
     setEditingCourse(null);
     setCourseSheetOpen(true);
+  };
+
+  const openCourseItem = (item?: CourseItem) => {
+    setEditingItem(item || null);
+    setItemSheetOpen(true);
   };
 
   const saveCourse = (course: Omit<Course, "id" | "createdAt" | "updatedAt">) => {
@@ -376,7 +687,9 @@ export default function CourseHubScreen() {
       updateCourse(editingCourse.id, course);
       setSelectedCourseId(editingCourse.id);
     } else {
-      setSelectedCourseId(addCourse(course));
+      const id = addCourse(course);
+      setSelectedCourseId(id);
+      void classifyCourseOnce(id);
     }
     trackAnalyticsEvent({
       name: "workspace_course_saved",
@@ -403,7 +716,7 @@ export default function CourseHubScreen() {
       linkCourseItemEvents(item.id, [id]);
       created += 1;
     }
-    setNotice(created ? `Added ${created} workspace date${created === 1 ? "" : "s"} to Calendar.` : "Nothing new to add.");
+    setNotice(created ? t("workspace.notice.datesAdded", { count: created }) : t("workspace.notice.nothingNew"));
     trackAnalyticsEvent({ name: "workspace_events_published", category: "feature", feature: "workspace", screen: "courses", meta: { created } });
     haptics.success();
   };
@@ -419,13 +732,85 @@ export default function CourseHubScreen() {
       if (draft.courseItemId) linkCourseItemEvents(draft.courseItemId, [id]);
       created += 1;
     }
-    setNotice(created ? `Built ${created} study block${created === 1 ? "" : "s"}.` : "Approve upcoming exams or deadlines first.");
+    setNotice(
+      created
+        ? t("workspace.notice.studyBlocksBuilt", { count: created })
+        : selectedStudyBrief?.recommendations.length
+          ? t("workspace.notice.studyPlanCurrent")
+          : t("workspace.notice.approveStudyItem")
+    );
     trackAnalyticsEvent({ name: "workspace_study_plan_published", category: "feature", feature: "workspace", screen: "courses", meta: { created } });
     haptics.success();
   };
 
+  const generateSelectedCourseFlashcards = async () => {
+    if (!selectedCourse || flashcardsGenerating) return;
+    if (!studyTools) {
+      setPaywallContext("studyTools");
+      setPaywallOpen(true);
+      haptics.warning();
+      return;
+    }
+    const aiLimit = TIERS[tier].limits.aiAsksPerMonth;
+    if (aiLimit >= 0 && freshUsage().aiAsks >= aiLimit) {
+      setPaywallContext(tier === "free" ? "aiAsks" : "aiAsksPro");
+      setPaywallOpen(true);
+      haptics.warning();
+      return;
+    }
+    const source = selectedSources
+      .filter((candidate) => !!candidate.rawText?.trim())
+      .sort((left, right) => (right.rawText?.length || 0) - (left.rawText?.length || 0))[0];
+    const topics = [...new Set(selectedItems
+      .filter((item) => item.status !== "dismissed")
+      .flatMap((item) => item.topics || [])
+      .map((topic) => topic.trim())
+      .filter(Boolean))];
+    if (!source?.rawText?.trim() && !topics.length) {
+      setFlashcardsError(t("workspace.flashcards.needSource"));
+      haptics.warning();
+      return;
+    }
+    setFlashcardsGenerating(true);
+    setFlashcardsError("");
+    try {
+      const generated = await generateFlashcards({
+        courseId: selectedCourse.id,
+        sourceText: source?.rawText,
+        topics,
+        count: 15,
+      }, todayISO());
+      const cards: Flashcard[] = generated.map((card) => ({
+        ...card,
+        courseId: selectedCourse.id,
+        ...(source ? { sourceId: source.id } : {}),
+      }));
+      addFlashcards(cards);
+      bumpAiAsks();
+      trackAnalyticsEvent({
+        name: "workspace_flashcards_generated",
+        category: "feature",
+        feature: "workspace",
+        screen: "courses",
+        meta: { count: cards.length, grounding: source ? "sourceText" : "topics" },
+      });
+      haptics.success();
+    } catch (error) {
+      if (isQuotaError(error, "planner")) {
+        setPaywallContext(tier === "free" ? "aiAsks" : "aiAsksPro");
+        if (tier !== "pro") setPaywallOpen(true);
+        setFlashcardsError(t("workspace.flashcards.allowanceUsed"));
+      } else {
+        setFlashcardsError(error instanceof Error ? error.message : t("workspace.flashcards.generateError"));
+      }
+      haptics.error();
+    } finally {
+      setFlashcardsGenerating(false);
+    }
+  };
+
   const removeCourse = () => {
-    if (!selectedCourse || !confirm(`Delete ${courseLabel(selectedCourse)} from Workspace? Calendar events stay, but workspace links are removed.`)) return;
+    if (!selectedCourse || !confirm(t("workspace.confirm.deleteWorkspace", { course: courseLabel(selectedCourse) }))) return;
     deleteCourse(selectedCourse.id);
     setSelectedCourseId(null);
     trackAnalyticsEvent({ name: "workspace_course_deleted", category: "feature", feature: "workspace", screen: "courses" });
@@ -441,7 +826,7 @@ export default function CourseHubScreen() {
       courseId: selectedCourse.id,
       courseAutoLinkSuppressed: undefined,
     });
-    setNotice(`Linked ${event.title} to ${courseLabel(selectedCourse)}.`);
+    setNotice(t("workspace.notice.eventLinked", { event: event.title, course: courseLabel(selectedCourse) }));
     setLinkEventOpen(false);
     trackAnalyticsEvent({ name: "workspace_event_linked", category: "feature", feature: "workspace", screen: "courses" });
     haptics.success();
@@ -457,16 +842,16 @@ export default function CourseHubScreen() {
       courseSection: undefined,
       courseAutoLinkSuppressed: true,
     });
-    setNotice(`Removed ${event.title} from ${courseLabel(selectedCourse)}.`);
+    setNotice(t("workspace.notice.eventUnlinked", { event: event.title, course: courseLabel(selectedCourse) }));
     trackAnalyticsEvent({ name: "workspace_event_unlinked", category: "feature", feature: "workspace", screen: "courses" });
     haptics.warning();
   };
 
   const deleteCourseEvent = (event: SchedEvent) => {
-    if (!confirm(`Delete "${event.title}" from Calendar?`)) return;
+    if (!confirm(t("workspace.confirm.deleteCalendarEvent", { event: event.title }))) return;
     deleteEvent(event.id);
     setEditingEvent(null);
-    setNotice(`Deleted ${event.title} from Calendar.`);
+    setNotice(t("workspace.notice.eventDeleted", { event: event.title }));
     trackAnalyticsEvent({ name: "workspace_event_deleted", category: "feature", feature: "workspace", screen: "courses" });
     haptics.warning();
   };
@@ -477,10 +862,42 @@ export default function CourseHubScreen() {
     const created = drafts.map((draft, index) => ({ ...draft, id: ids[index], createdAt: now }));
     trackAnalyticsEvent({ name: "workspace_item_saved", category: "feature", feature: "workspace", screen: "courses", target: "draft_batch", meta: { count: drafts.length } });
     if (selectedCourse) {
-      const candidates = findCourseMergeCandidates(selectedCourse, created, events);
+      const candidates = findCourseMergeCandidates(t, selectedCourse, created, events);
       if (candidates.length) setMergeCandidates(candidates);
     }
     return created;
+  };
+
+  const toggleCourseItemDone = (item: CourseItem) => {
+    if (item.status === "done") {
+      updateCourseItem(item.id, { status: "approved", completedAt: undefined });
+      haptics.impact("light");
+      return;
+    }
+    if (item.status !== "approved") return;
+    const completedAt = Date.now();
+    const source = courseSources.find((candidate) => candidate.id === item.sourceId);
+    const manual = !source || source.type === "manual";
+    const amount = xpForCourseItemCompletion(item, completedAt, manual);
+    updateCourseItem(item.id, { status: "done", completedAt });
+    if (amount > 0) {
+      const course = courses.find((candidate) => candidate.id === item.courseId);
+      void reportXpEvent({
+        source: manual ? "manualItem" : "courseItem",
+        action: "completion",
+        itemId: item.id,
+        timestamp: completedAt,
+        amount,
+        ...(courseCategoryKey(course?.category) ? { categoryKey: courseCategoryKey(course?.category)! } : {}),
+        ...semesterBoundsForItems(item.courseId, courseItems),
+      }).then(({ grantedXp }) => {
+        if (grantedXp <= 0) return;
+        const nonce = Date.now();
+        setXpGain({ itemId: item.id, amount: grantedXp, nonce });
+        window.setTimeout(() => setXpGain((current) => current?.nonce === nonce ? null : current), 1700);
+      }).catch(() => {});
+    }
+    haptics.success();
   };
 
   useEffect(() => {
@@ -493,7 +910,7 @@ export default function CourseHubScreen() {
     ].join("::");
     if (mergeScanKeyRef.current === scanKey) return;
     mergeScanKeyRef.current = scanKey;
-    const candidates = findCourseMergeCandidates(selectedCourse, reviewable, events);
+    const candidates = findCourseMergeCandidates(t, selectedCourse, reviewable, events);
     if (candidates.length) setMergeCandidates(candidates);
   }, [events, mergeCandidates.length, selectedCourse, selectedEvents, selectedItems]);
 
@@ -512,12 +929,12 @@ export default function CourseHubScreen() {
       courseAutoLinkSuppressed: undefined,
       start: nextStart,
       end: nextEnd,
-      notes: mergedCourseNotes(candidate.event, candidate.item),
+      notes: mergedCourseNotes(t, candidate.event, candidate.item),
     });
     updateCourseItem(candidate.item.id, { status: "approved" });
     linkCourseItemEvents(candidate.item.id, [candidate.event.id]);
     setMergeCandidates((prev) => prev.filter((c) => c.item.id !== candidate.item.id || c.event.id !== candidate.event.id));
-    setNotice(`Merged ${candidate.item.title} into ${candidate.event.title}.`);
+    setNotice(t("workspace.notice.itemsMerged", { item: candidate.item.title, event: candidate.event.title }));
     haptics.success();
   };
 
@@ -530,7 +947,7 @@ export default function CourseHubScreen() {
     return (
       <div className="app-page app-page-wide space-y-5">
         <div className="flex items-center gap-3">
-          <Tap haptic="light" onClick={() => setSelectedCourseId(null)} className="w-10 h-10 rounded-full glass flex items-center justify-center shrink-0">
+          <Tap haptic="light" onClick={() => setSelectedCourseId(null)} aria-label={t("workspace.backToWorkspaces")} className="w-10 h-10 rounded-full glass flex items-center justify-center shrink-0">
             <ArrowLeft size={18} />
           </Tap>
           <div className="flex-1 min-w-0">
@@ -540,7 +957,7 @@ export default function CourseHubScreen() {
             </div>
             <div className="text-[12.5px] truncate" style={{ color: "var(--text-dim)" }}>{selectedCourse.name} · {selectedCourse.term}</div>
           </div>
-          <Tap haptic="light" onClick={() => { setEditingCourse(selectedCourse); setCourseSheetOpen(true); }} className="w-10 h-10 rounded-full glass flex items-center justify-center">
+          <Tap haptic="light" onClick={() => { setEditingCourse(selectedCourse); setCourseSheetOpen(true); }} aria-label={t("workspace.editWorkspace")} className="w-10 h-10 rounded-full glass flex items-center justify-center">
             <Pencil size={16} color="var(--accent-soft)" />
           </Tap>
         </div>
@@ -555,56 +972,93 @@ export default function CourseHubScreen() {
         <CourseImportBanner imports={courseImports} onDismiss={dismissCourseImport} />
 
         <div className="grid grid-cols-3 gap-2">
-          <Metric label="Review" value={selectedItems.filter((item) => item.status === "needsReview").length} />
-          <Metric label="Approved" value={approvedDated.length} />
-          <Metric label="Calendar" value={selectedEvents.length} />
+          <Metric label={t("workspace.metric.review")} value={selectedItems.filter((item) => item.status === "needsReview").length} />
+          <Metric label={t("workspace.metric.approved")} value={approvedDated.length} />
+          <Metric label={t("workspace.metric.calendar")} value={selectedEvents.length} />
         </div>
+
+        {selectedMilestoneSummary && (
+          <MilestonesPanel summary={selectedMilestoneSummary} badges={earnedBadges.filter((badge) => !badge.courseId || badge.courseId === selectedCourse.id)} courses={courses} />
+        )}
 
         <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
-          <ActionCard icon={Upload} title="Add source" sub="Syllabus, rubric, readings" onClick={() => setSourceOpen(true)} />
-          <ActionCard icon={CalendarPlus} title="Publish dates" sub="Approved deadlines and exams" onClick={publishDates} />
-          <ActionCard icon={ClipboardCheck} title="Build study plan" sub="Study blocks before due dates" onClick={publishStudyPlan} />
-          <ActionCard icon={Link2} title="Link event" sub="Merge a calendar item" onClick={() => setLinkEventOpen(true)} />
+          <ActionCard icon={Upload} title={t("workspace.action.addSource")} sub={t("workspace.action.addSourceSub")} onClick={() => setSourceOpen(true)} />
+          <ActionCard icon={Plus} title={t("workspace.action.addItem")} sub={t("workspace.action.addItemSub")} onClick={() => openCourseItem()} />
+          <ActionCard
+            icon={BookMarked}
+            title={t("workspace.action.flashcards")}
+            sub={selectedFlashcards.length ? t("workspace.action.flashcardsCount", { count: selectedFlashcards.length }) : t("workspace.action.flashcardsSub")}
+            onClick={() => { setFlashcardsError(""); setFlashcardsOpen(true); }}
+          />
+          {(() => { const g = courseGradeWithContract(selectedItems, selectedCourse.gradingContract); return (
+            <ActionCard icon={GraduationCap} title={t("grades.title")}
+              sub={g.percent == null ? t("workspace.action.trackGrade") : t("workspace.action.gradeSummary", { percent: Math.round(g.percent * 10) / 10, letter: g.letter || "" })}
+              onClick={() => openGrades(selectedCourse.id)} />
+          ); })()}
+          <ActionCard icon={CalendarPlus} title={t("workspace.action.publishDates")} sub={t("workspace.action.publishDatesSub")} onClick={publishDates} />
+          <ActionCard icon={ClipboardCheck} title={t("workspace.action.scheduleStudy")} sub={t("workspace.action.scheduleStudySub")} onClick={publishStudyPlan} />
+          <ActionCard icon={Link2} title={t("workspace.action.linkEvent")} sub={t("workspace.action.linkEventSub")} onClick={() => setLinkEventOpen(true)} />
         </div>
 
-        <Section title="Next up">
+        {selectedStudyBrief && (
+          <AcademicPlanPanel
+            brief={selectedStudyBrief}
+            color={selectedCourse.color}
+            onBuild={publishStudyPlan}
+            onOpenGrades={() => openGrades(selectedCourse.id)}
+            onOpenItem={(itemId) => {
+              const item = selectedItems.find((candidate) => candidate.id === itemId);
+              if (item) openCourseItem(item);
+            }}
+          />
+        )}
+
+        <Section title={t("workspace.section.nextUp")} count={nextItems.length}>
           {nextItems.length === 0 ? (
-            <EmptyCard text="No upcoming workspace items yet. Add a source or create one manually." />
+            <EmptyCard text={t("workspace.empty.upcoming")} />
           ) : (
-            <div className="space-y-2.5">
+            <ExpandableList initialCount={3} noun={t("workspace.noun.upcomingItems")} className="space-y-2.5">
               {nextItems.map((item) => (
-                <CourseItemRow key={item.id} item={item} onClick={() => setEditingItem(item)} />
+                <CourseItemRow key={item.id} item={item} onClick={() => openCourseItem(item)} onToggleDone={() => toggleCourseItemDone(item)} xpGain={xpGain?.itemId === item.id ? xpGain.amount : undefined} />
               ))}
-            </div>
+            </ExpandableList>
           )}
         </Section>
 
-        <Section title="Review board">
-          <div className="space-y-2.5">
+        <Section
+          title={t("workspace.section.reviewBoard")}
+          count={selectedItems.length}
+          defaultOpen={selectedItems.some((item) => item.status === "needsReview")}
+        >
+          <div>
             {selectedItems.length === 0 ? (
-              <EmptyCard text="Add a source, then review what it finds before anything touches the calendar." />
+              <EmptyCard text={t("workspace.empty.reviewBoard")} />
             ) : (
-              selectedItems
-                .slice()
-                .sort(sortCourseItems)
-                .map((item) => (
+              <ExpandableList initialCount={4} noun={t("workspace.noun.reviewItems")} className="space-y-2.5">
+                {selectedItems
+                  .slice()
+                  .sort(sortCourseItems)
+                  .map((item) => (
                   <CourseItemRow
                     key={item.id}
                     item={item}
-                    onClick={() => setEditingItem(item)}
+                    onClick={() => openCourseItem(item)}
+                    onToggleDone={() => toggleCourseItemDone(item)}
+                    xpGain={xpGain?.itemId === item.id ? xpGain.amount : undefined}
                     onApprove={() => updateCourseItem(item.id, { status: "approved" })}
                     onDismiss={() => updateCourseItem(item.id, { status: "dismissed" })}
                   />
-                ))
+                  ))}
+              </ExpandableList>
             )}
           </div>
         </Section>
 
-        <Section title="Sources">
+        <Section title={t("workspace.section.sources")} count={selectedSources.length} defaultOpen={false}>
           {selectedSources.length === 0 ? (
-            <EmptyCard text="No syllabus sources yet." />
+            <EmptyCard text={t("workspace.empty.sources")} />
           ) : (
-            <div className="space-y-2">
+            <ExpandableList initialCount={3} noun={t("workspace.noun.sources")} className="space-y-2">
               {selectedSources.map((source) => (
                 <div key={source.id} className="glass rounded-2xl p-3 flex items-center gap-3">
                   <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}>
@@ -613,12 +1067,25 @@ export default function CourseHubScreen() {
                   <div className="flex-1 min-w-0">
                     <div className="text-[14px] font-semibold truncate">{source.title}</div>
                     <div className="text-[11.5px] truncate" style={{ color: "var(--text-dim)" }}>
-                      {sourceTypeLabel(source.type)}{source.fileName ? ` · ${source.fileName}` : ""} · {dayjs(source.createdAt).format("MMM D")}
+                      {sourceTypeLabel(t, source.type)}{source.fileName ? ` · ${source.fileName}` : ""} · {dayjs(source.createdAt).format("MMM D")}
                     </div>
                   </div>
+                  <Tap
+                    haptic="heavy"
+                    aria-label={t("workspace.source.deleteAria", { title: source.title })}
+                    onClick={() => {
+                      if (!window.confirm(t("workspace.confirm.deleteSource", { title: source.title }))) return;
+                      deleteCourseSource(source.id);
+                      haptics.success();
+                    }}
+                    className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                    style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}
+                  >
+                    <Trash2 size={15} />
+                  </Tap>
                 </div>
               ))}
-            </div>
+            </ExpandableList>
           )}
         </Section>
 
@@ -626,35 +1093,35 @@ export default function CourseHubScreen() {
           const meetings = courseMeetings(selectedEvents);
           if (meetings.length === 0) return null;
           return (
-            <Section title="Meetings">
-              <div className="space-y-2">
+            <Section title={t("workspace.section.meetings")} count={meetings.length} defaultOpen={false}>
+              <ExpandableList initialCount={3} noun={t("workspace.noun.meetings")} className="space-y-2">
                 {meetings.map((mtg, i) => (
                   <Tap key={i} haptic="light" onClick={() => {
                     const event = selectedEvents.find((ev) => mtg.eventIds.includes(ev.id));
                     if (event) setEditingEvent(event);
                   }} className="w-full text-left glass rounded-2xl p-3 flex items-center gap-3">
                     <div className="px-2 py-1 rounded-lg text-[10.5px] font-bold shrink-0" style={{ background: `${selectedCourse.color}22`, color: selectedCourse.color }}>
-                      {COMPONENT_ABBR[mtg.component]}{mtg.section ? ` ${mtg.section}` : ""}
+                      {componentAbbr(t, mtg.component)}{mtg.section ? ` ${mtg.section}` : ""}
                     </div>
                     <div className="flex-1 min-w-0">
-                      <div className="text-[14px] font-semibold truncate">{COMPONENT_LABEL[mtg.component]}{mtg.section ? ` · Section ${mtg.section}` : ""}</div>
+                      <div className="text-[14px] font-semibold truncate">{componentLabel(t, mtg.component)}{mtg.section ? t("workspace.meeting.section", { section: mtg.section }) : ""}</div>
                       <div className="text-[11.5px] truncate" style={{ color: "var(--text-dim)" }}>
-                        {formatDays(mtg.days)} · {mtg.start}–{mtg.end}{mtg.location ? ` · ${mtg.location}` : ""}
+                        {formatDays(t, mtg.days)} · {mtg.start}–{mtg.end}{mtg.location ? ` · ${mtg.location}` : ""}
                       </div>
                     </div>
                     <ChevronRight size={16} color="var(--text-dim)" />
                   </Tap>
                 ))}
-              </div>
+              </ExpandableList>
             </Section>
           );
         })()}
 
-        <Section title="Linked calendar events">
+        <Section title={t("workspace.section.linkedEvents")} count={selectedEvents.length} defaultOpen={false}>
           {selectedEvents.length === 0 ? (
-            <EmptyCard text="Published workspace events and study sessions will appear here." />
+            <EmptyCard text={t("workspace.empty.linkedEvents")} />
           ) : (
-            <div className="space-y-2">
+            <ExpandableList initialCount={4} noun={t("workspace.noun.calendarEvents")} className="space-y-2">
               {selectedEvents.slice().sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)).map((event) => (
                 <div key={event.id} className="glass rounded-2xl p-3">
                   <Tap haptic="light" onClick={() => setEditingEvent(event)} className="w-full text-left flex items-center gap-3">
@@ -670,37 +1137,38 @@ export default function CourseHubScreen() {
                   </Tap>
                   <div className="grid grid-cols-3 gap-2 mt-3">
                     <Tap haptic="selection" onClick={() => setEditingEvent(event)} className="py-2 rounded-xl text-[11.5px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", color: "var(--accent-soft)" }}>
-                      <Pencil size={13} /> Edit
+                      <Pencil size={13} /> {t("common.edit")}
                     </Tap>
                     <Tap haptic="selection" onClick={() => unlinkCourseEvent(event)} className="py-2 rounded-xl text-[11.5px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
-                      <Unlink2 size={13} /> Unlink
+                      <Unlink2 size={13} /> {t("workspace.unlink")}
                     </Tap>
                     <Tap haptic="heavy" onClick={() => deleteCourseEvent(event)} className="py-2 rounded-xl text-[11.5px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "rgba(255,80,80,0.11)", color: "#ff6b6b" }}>
-                      <Trash2 size={13} /> Delete
+                      <Trash2 size={13} /> {t("import.delete")}
                     </Tap>
                   </div>
                 </div>
               ))}
-            </div>
+            </ExpandableList>
           )}
         </Section>
 
         <Tap haptic="heavy" onClick={removeCourse} className="w-full py-3 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-2 mb-2"
           style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}>
-          <Trash2 size={15} /> Delete workspace
+          <Trash2 size={15} /> {t("workspace.deleteWorkspace")}
         </Tap>
 
-        <CourseFormSheet open={courseSheetOpen} onClose={() => setCourseSheetOpen(false)} initial={editingCourse} onSave={saveCourse} />
+        <CourseFormSheet open={courseSheetOpen} onClose={() => setCourseSheetOpen(false)} initial={editingCourse} onSave={saveCourse}
+          knownTermOptions={termOptions} activeTermDefault={scopedTerm || undefined} />
         <SourceSheet
           open={sourceOpen}
           onClose={() => setSourceOpen(false)}
           course={selectedCourse}
           onSave={(source, { text, file }) => {
-            if (!syllabusAi) { setSourceOpen(false); setPaywallOpen(true); haptics.warning(); return; }
+            if (!syllabusAi) { setSourceOpen(false); setPaywallContext("syllabusAi"); setPaywallOpen(true); haptics.warning(); return; }
             const sourceId = addCourseSource(source);
             const courseId = selectedCourse.id;
             const courseLabelStr = courseLabel(selectedCourse);
-            const jobId = addCourseImport({ courseId, courseLabel: courseLabelStr });
+            const jobId = addCourseImport({ courseId, sourceId, courseLabel: courseLabelStr });
             trackAnalyticsEvent({
               name: "workspace_source_added",
               category: "feature",
@@ -712,37 +1180,61 @@ export default function CourseHubScreen() {
             // Close immediately and read the syllabus in the background — the user can
             // keep using the app (or leave) while it works; results land as review drafts.
             setSourceOpen(false);
-            setNotice(`Reading ${courseLabelStr}…`);
+            setNotice("");
             haptics.success();
             void runCourseSyllabusImport({
               jobId,
               courseId,
               sourceId,
               courseLabelStr,
-              fallbackTitle: source.fileName ? `Review ${source.fileName}` : "Review workspace source",
+              fallbackTitle: source.fileName ? t("workspace.import.reviewFile", { file: source.fileName }) : t("workspace.import.reviewSource"),
+              fallbackNote: t("workspace.import.fallbackNote"),
               text,
               file,
             });
           }}
         />
-        <CourseItemSheet open={!!editingItem} onClose={() => setEditingItem(null)} item={editingItem}
+        <CourseItemSheet open={itemSheetOpen} onClose={() => { setItemSheetOpen(false); setEditingItem(null); }} item={editingItem}
+          canGrade={TIERS[tier].limits.grades}
+          hasGradingContract={!!selectedCourse.gradingContract}
+          onGradeUpgrade={() => { setItemSheetOpen(false); setEditingItem(null); openGrades(selectedCourse.id); }}
           onSave={(patch) => {
-            if (!editingItem) return;
-            updateCourseItem(editingItem.id, patch);
+            const previousWeight = editingItem ? parseWeightPercent(editingItem.weight) : null;
+            const nextWeight = parseWeightPercent(patch.weight);
+            if (selectedCourse.gradingContract && nextWeight !== previousWeight) {
+              updateCourse(selectedCourse.id, { gradingContract: undefined });
+            }
+            if (editingItem) {
+              updateCourseItem(editingItem.id, patch);
+            } else {
+              const title = patch.title?.trim();
+              if (!title) return;
+              saveCourseItemDrafts([{
+                courseId: selectedCourse.id,
+                type: patch.type || "deadline",
+                confidence: 1,
+                status: patch.status || "needsReview",
+                ...patch,
+                title,
+              }]);
+            }
+            setItemSheetOpen(false);
             setEditingItem(null);
             trackAnalyticsEvent({
               name: "workspace_item_saved",
               category: "feature",
               feature: "workspace",
               screen: "courses",
-              target: "edit",
-              meta: { type: patch.type || editingItem.type, status: patch.status || editingItem.status },
+              target: editingItem ? "edit" : "create",
+              meta: { type: patch.type || editingItem?.type || "deadline", status: patch.status || editingItem?.status || "needsReview" },
             });
             haptics.success();
           }}
           onDelete={() => {
             if (!editingItem) return;
+            if (!window.confirm(t("workspace.confirm.deleteItem", { title: editingItem.title }))) return;
             deleteCourseItem(editingItem.id);
+            setItemSheetOpen(false);
             setEditingItem(null);
             trackAnalyticsEvent({ name: "workspace_item_deleted", category: "feature", feature: "workspace", screen: "courses", target: editingItem.type });
             haptics.warning();
@@ -778,26 +1270,160 @@ export default function CourseHubScreen() {
           onMerge={mergeCourseCandidate}
           onSkip={skipCourseCandidate}
         />
-        <Paywall open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" source="courses" context="syllabusAi" />
+        <FlashcardReview
+          open={flashcardsOpen}
+          courseName={courseLabel(selectedCourse)}
+          cards={selectedFlashcards}
+          generating={flashcardsGenerating}
+          error={flashcardsError}
+          canGenerate={studyTools}
+          onClose={() => setFlashcardsOpen(false)}
+          onGenerate={generateSelectedCourseFlashcards}
+          onUnlock={() => { setPaywallContext("studyTools"); setPaywallOpen(true); haptics.warning(); }}
+          onReview={(cardId, correct, reviewedAt) => reviewFlashcard(cardId, correct, reviewedAt)}
+        />
+        <Paywall
+          open={paywallOpen}
+          onClose={() => setPaywallOpen(false)}
+          highlight={paywallContext === "aiAsksPro" || paywallContext === "performanceInsights" ? "pro" : "plus"}
+          source="courses"
+          context={paywallContext}
+        />
+        <GradesSheet open={gradesOpen} onClose={() => setGradesOpen(false)} initialCourseId={gradesCourseId} />
+        <BadgeUnlockCelebration badge={badgeQueue[0]} courses={courses} onClose={() => setBadgeQueue((current) => current.slice(1))} />
       </div>
     );
   }
 
+  if (workspaceView === "milestones") {
+    return (
+      <AnimatePresence initial={false} mode="wait" custom={workspaceDirection}>
+        <motion.div
+          key="milestones"
+          custom={workspaceDirection}
+          variants={workspacePageVariants}
+          initial="enter"
+          animate="center"
+          exit="exit"
+          transition={pageTransition}
+          className="app-page app-page-wide space-y-5"
+        >
+        <div className="flex items-center gap-3">
+          <Tap haptic="light" onClick={() => setWorkspaceView("list")} aria-label={t("workspace.backToWorkspace")} className="w-10 h-10 rounded-full glass flex items-center justify-center shrink-0">
+            <ArrowLeft size={18} />
+          </Tap>
+          <div className="flex-1 min-w-0">
+            <h1 className="text-[24px] font-bold tracking-tight">{t("workspace.milestones.title")}</h1>
+            <div className="text-[12.5px]" style={{ color: "var(--text-dim)" }}>{t("workspace.milestones.subtitle")}</div>
+          </div>
+        </div>
+        <MilestonesPanel summary={milestoneSummary} badges={earnedBadges} courses={courses} hideHeader />
+        <GradesSheet open={gradesOpen} onClose={() => setGradesOpen(false)} initialCourseId={gradesCourseId} />
+        <PomodoroTimer open={pomodoroOpen} onClose={() => setPomodoroOpen(false)} />
+        </motion.div>
+      </AnimatePresence>
+    );
+  }
+
+  if (workspaceView === "leaderboard") {
+    return (
+      <AnimatePresence initial={false} mode="wait" custom={workspaceDirection}>
+        <motion.div
+          key="leaderboard"
+          custom={workspaceDirection}
+          variants={workspacePageVariants}
+          initial="enter"
+          animate="center"
+          exit="exit"
+          transition={pageTransition}
+          className="app-page app-page-wide space-y-5"
+        >
+        <div className="flex items-center gap-3">
+          <Tap haptic="light" onClick={() => setWorkspaceView("list")} aria-label={t("workspace.backToWorkspace")} className="w-10 h-10 rounded-full glass flex items-center justify-center shrink-0">
+            <ArrowLeft size={18} />
+          </Tap>
+          <div className="flex-1 min-w-0">
+            <h1 className="text-[24px] font-bold tracking-tight">{t("workspace.leaderboard.title")}</h1>
+            <div className="text-[12.5px]" style={{ color: "var(--text-dim)" }}>{t("workspace.leaderboard.subtitle")}</div>
+          </div>
+        </div>
+        <LeaderboardPanel courses={courses} />
+        <GradesSheet open={gradesOpen} onClose={() => setGradesOpen(false)} initialCourseId={gradesCourseId} />
+        <PomodoroTimer open={pomodoroOpen} onClose={() => setPomodoroOpen(false)} />
+        </motion.div>
+      </AnimatePresence>
+    );
+  }
+
+  if (workspaceView === "performance") {
+    return (
+      <AnimatePresence initial={false} mode="wait" custom={workspaceDirection}>
+        <motion.div
+          key="performance"
+          custom={workspaceDirection}
+          variants={workspacePageVariants}
+          initial="enter"
+          animate="center"
+          exit="exit"
+          transition={pageTransition}
+          className="app-page app-page-wide space-y-5"
+        >
+        <div className="flex items-center gap-3">
+          <Tap haptic="light" onClick={() => setWorkspaceView("list")} aria-label={t("workspace.backToWorkspace")} className="w-10 h-10 rounded-full glass flex items-center justify-center shrink-0">
+            <ArrowLeft size={18} />
+          </Tap>
+          <div className="flex-1 min-w-0">
+            <h1 className="text-[24px] font-bold tracking-tight">{t("workspace.performance.title")}</h1>
+            <div className="text-[12.5px]" style={{ color: "var(--text-dim)" }}>{t("workspace.performance.subtitle")}</div>
+          </div>
+        </div>
+        <PerformanceAnalytics
+          onUnlock={() => { setPaywallContext("studyTools"); setPaywallOpen(true); haptics.warning(); }}
+          onQuotaExceeded={(currentTier, quota) => {
+            setPaywallContext(quota === "performanceInsights" ? "performanceInsights" : currentTier === "free" ? "aiAsks" : "aiAsksPro");
+            setPaywallOpen(true);
+          }}
+        />
+        <Paywall
+          open={paywallOpen}
+          onClose={() => setPaywallOpen(false)}
+          highlight={paywallContext === "aiAsksPro" || paywallContext === "performanceInsights" ? "pro" : "plus"}
+          source="courses"
+          context={paywallContext}
+        />
+        <GradesSheet open={gradesOpen} onClose={() => setGradesOpen(false)} initialCourseId={gradesCourseId} />
+        <PomodoroTimer open={pomodoroOpen} onClose={() => setPomodoroOpen(false)} />
+        </motion.div>
+      </AnimatePresence>
+    );
+  }
+
   return (
-    <div className="app-page app-page-wide space-y-5">
+    <AnimatePresence initial={false} mode="wait" custom={workspaceDirection}>
+      <motion.div
+        key="list"
+        custom={workspaceDirection}
+        variants={workspacePageVariants}
+        initial="enter"
+        animate="center"
+        exit="exit"
+        transition={pageTransition}
+        className="app-page app-page-wide space-y-5"
+      >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-[26px] font-bold tracking-tight">Workspace</h1>
+          <h1 className="text-[26px] font-bold tracking-tight">{t("nav.courses")}</h1>
           <p className="text-[13px] mt-1 max-w-[34rem]" style={{ color: "var(--text-dim)" }}>
-            Import a schedule or source material and build one organized workspace for classes, projects, deadlines, meetings, and study blocks.
+            {t("workspace.subtitle")}
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <Tap haptic="medium" onClick={() => { syncCoursesFromSchedule(); setNotice("Synced workspace entries from your schedule."); haptics.success(); }}
-            className="w-11 h-11 rounded-full glass flex items-center justify-center" aria-label="Sync from schedule">
+          <PomodoroRingButton onOpen={() => setPomodoroOpen(true)} size={44} />
+          <Tap haptic="medium" onClick={() => { syncCoursesFromSchedule(); setNotice(t("workspace.notice.synced")); haptics.success(); }}
+            className="w-11 h-11 rounded-full glass flex items-center justify-center" aria-label={t("workspace.syncAria")}>
             <RefreshCw size={18} color="var(--accent-soft)" />
           </Tap>
-          <Tap haptic="light" onClick={openNewCourse} className="w-11 h-11 rounded-full flex items-center justify-center"
+          <Tap haptic="light" onClick={openNewCourse} aria-label={t("workspace.addWorkspace")} className="w-11 h-11 rounded-full flex items-center justify-center"
             style={{ background: "var(--grad)" }}>
             <Plus size={20} color="#fff" />
           </Tap>
@@ -814,68 +1440,458 @@ export default function CourseHubScreen() {
       <CourseImportBanner imports={courseImports} onDismiss={dismissCourseImport} />
 
       <div className="grid grid-cols-3 gap-2">
-        <Metric label="Workspaces" value={courses.length} />
-        <Metric label="Review" value={pendingCount} />
-        <Metric label="Sources" value={courseSources.length} />
+        <Metric label={t("workspace.metric.workspaces")} value={courses.length} />
+        <Metric label={t("workspace.metric.review")} value={pendingCount} />
+        <Metric label={t("workspace.metric.sources")} value={courseSources.length} />
       </div>
+
+      <WorkspaceTabBar
+        active={workspaceView}
+        onSelectView={setWorkspaceView}
+        onOpenGrades={() => openGrades(null)}
+        onOpenPomodoro={() => setPomodoroOpen(true)}
+        onOpenMoney={() => onNavigate("money")}
+      />
+
+      {workspaceStudyQueue.length > 0 && (
+        <WorkspaceStudyQueue
+          recommendations={workspaceStudyQueue}
+          courses={courses}
+          onOpenCourse={setSelectedCourseId}
+        />
+      )}
+
+      {/* An import guessed a semester for these courses and nobody has confirmed it yet.
+          Asked once per term, then never again — see pendingTermSuggestion. */}
+      {/* AnimatePresence so resolving the card animates OUT instead of popping away —
+          without it the confirmation just vanishes mid-tap, which reads as a glitch. */}
+      <AnimatePresence initial={false}>
+        {termSuggestion && (
+          <TermSuggestionCard
+            key={termSuggestion.term}
+            suggestion={termSuggestion}
+            termOptions={termOptions}
+            onResolve={(chosenTerm) => {
+              confirmTermSuggestion({
+                courseIds: termSuggestion.courseIds,
+                suggestedTerm: termSuggestion.term,
+                chosenTerm,
+              });
+              haptics.success();
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Semester scope, directly above the course list. Always rendered — it is the only
+          way to reach a past semester or start a new one, so hiding it when the user happens
+          to have a single term left them with no route to either. */}
+      <TermPicker
+        terms={termOptions}
+        activeTerm={scopedTerm}
+        onSelect={(term) => { setActiveTerm(term); haptics.selection(); }}
+        onCreate={(term) => { addCustomTerm(term); haptics.success(); }}
+      />
 
       {courses.length === 0 ? (
         <div className="glass rounded-3xl p-5 text-center">
           <div className="w-14 h-14 rounded-2xl mx-auto flex items-center justify-center mb-3" style={{ background: "var(--fill)" }}>
             <GraduationCap size={25} color="var(--accent-soft)" />
           </div>
-          <div className="text-[16px] font-bold">Build your first workspace</div>
+          <div className="text-[16px] font-bold">{t("workspace.empty.title")}</div>
           <div className="text-[12.5px] mt-1 mb-4" style={{ color: "var(--text-dim)" }}>
-            Add a class, project, or track, attach source material, review the extracted items, then publish what matters.
+            {t("workspace.empty.subtitle")}
           </div>
-          <PrimaryButton onClick={openNewCourse}>Add workspace</PrimaryButton>
+          <PrimaryButton onClick={openNewCourse}>{t("workspace.addWorkspace")}</PrimaryButton>
         </div>
       ) : (
-        <div className="space-y-3">
-          {courses.map((course) => {
-            const items = courseItems.filter((item) => item.courseId === course.id);
-            const next = items
-              .filter((item) => item.date && item.status !== "dismissed" && dayjs(item.date).isAfter(dayjs().subtract(1, "day")))
-              .sort((a, b) => (a.date || "").localeCompare(b.date || ""))[0];
-            return (
-              <Tap key={course.id} haptic="light" onClick={() => setSelectedCourseId(course.id)} className="w-full text-left glass rounded-3xl p-4 flex gap-3 items-center">
-                <div className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0" style={{ background: `${course.color}22`, color: course.color }}>
-                  <BookOpen size={21} />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div className="text-[16px] font-bold truncate">{course.code || course.name}</div>
-                    {course.autoCreated && <ImportedBadge />}
-                    <div className="text-[11px] shrink-0 ml-auto" style={{ color: "var(--text-dim)" }}>{course.term}</div>
+        <Section title={t("workspace.yourWorkspaces")} count={courses.length}>
+          <ExpandableList initialCount={4} noun={t("workspace.noun.workspaces")} className="space-y-3">
+            {courses.map((course) => {
+              const items = courseItems.filter((item) => item.courseId === course.id);
+              const next = items
+                .filter((item) => item.date && item.status !== "dismissed" && dayjs(item.date).isAfter(dayjs().subtract(1, "day")))
+                .sort((a, b) => (a.date || "").localeCompare(b.date || ""))[0];
+              return (
+                <Tap key={course.id} haptic="light" onClick={() => setSelectedCourseId(course.id)} className="w-full text-left glass rounded-3xl p-4 flex gap-3 items-center">
+                  <div className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0" style={{ background: `${course.color}22`, color: course.color }}>
+                    <BookOpen size={21} />
                   </div>
-                  <div className="text-[12.5px] truncate" style={{ color: "var(--text-dim)" }}>{course.name}</div>
-                  {(() => {
-                    const comps = courseComponents(events, course.id);
-                    if (comps.length === 0) return null;
-                    return (
-                      <div className="flex flex-wrap gap-1 mt-1.5">
-                        {comps.map((c) => (
-                          <span key={c} className="px-1.5 py-0.5 rounded-md text-[9.5px] font-bold tracking-wide" style={{ background: `${course.color}1f`, color: course.color }}>
-                            {COMPONENT_ABBR[c]}
-                          </span>
-                        ))}
-                      </div>
-                    );
-                  })()}
-                  <div className="text-[11.5px] mt-1 truncate" style={{ color: "var(--text-dim)" }}>
-                    {items.filter((item) => item.status === "needsReview").length} to review
-                    {next ? ` · Next: ${next.title} ${dayjs(next.date).format("MMM D")}` : ""}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="text-[16px] font-bold truncate">{course.code || course.name}</div>
+                      {course.autoCreated && <ImportedBadge />}
+                      <div className="text-[11px] shrink-0 ml-auto" style={{ color: "var(--text-dim)" }}>{course.term}</div>
+                    </div>
+                    <div className="text-[12.5px] truncate" style={{ color: "var(--text-dim)" }}>{course.name}</div>
+                    {(() => {
+                      const comps = courseComponents(events, course.id);
+                      if (comps.length === 0) return null;
+                      return (
+                        <div className="flex flex-wrap gap-1 mt-1.5">
+                          {comps.map((c) => (
+                            <span key={c} className="px-1.5 py-0.5 rounded-md text-[9.5px] font-bold tracking-wide" style={{ background: `${course.color}1f`, color: course.color }}>
+                              {componentAbbr(t, c)}
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                    <div className="text-[11.5px] mt-1 truncate" style={{ color: "var(--text-dim)" }}>
+                      {t("workspace.course.toReview", { count: items.filter((item) => item.status === "needsReview").length })}
+                      {next ? t("workspace.course.next", { title: next.title, date: dayjs(next.date).format("MMM D") }) : ""}
+                    </div>
                   </div>
-                </div>
-                <ChevronRight size={18} color="var(--text-dim)" />
-              </Tap>
-            );
-          })}
+                  <ChevronRight size={18} color="var(--text-dim)" />
+                </Tap>
+              );
+            })}
+          </ExpandableList>
+        </Section>
+      )}
+
+      <CourseFormSheet open={courseSheetOpen} onClose={() => setCourseSheetOpen(false)} initial={editingCourse} onSave={saveCourse}
+          knownTermOptions={termOptions} activeTermDefault={scopedTerm || undefined} />
+      <GradesSheet open={gradesOpen} onClose={() => setGradesOpen(false)} initialCourseId={gradesCourseId} />
+      <PomodoroTimer open={pomodoroOpen} onClose={() => setPomodoroOpen(false)} />
+      <BadgeUnlockCelebration badge={badgeQueue[0]} courses={courses} onClose={() => setBadgeQueue((current) => current.slice(1))} />
+      </motion.div>
+    </AnimatePresence>
+  );
+}
+
+function MilestonesPanel({ summary, badges, courses, hideHeader }: { summary: MilestoneSummary; badges: Badge[]; courses: Course[]; hideHeader?: boolean }) {
+  const t = useT();
+  const percent = summary.total ? Math.round((summary.done / summary.total) * 100) : 0;
+  const typeRows = Object.entries(summary.byType)
+    .filter((entry): entry is [CourseItemType, { done: number; total: number }] => !!entry[1]?.total)
+    .sort((a, b) => b[1].total - a[1].total);
+  return (
+    <section className="glass rounded-3xl p-4 overflow-hidden">
+      <div className="flex items-center gap-3">
+        {!hideHeader && (
+          <>
+            <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, #fbbf24 20%, var(--fill))" }}>
+              <Trophy size={20} color="#fbbf24" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="text-[15px] font-bold">{t("workspace.milestones.title")}</div>
+              <div className="text-[11.5px]" style={{ color: "var(--text-dim)" }}>{t("workspace.milestones.progress", { done: summary.done, total: summary.total })}</div>
+            </div>
+          </>
+        )}
+        {hideHeader && (
+          <div className="flex-1 min-w-0 text-[12.5px]" style={{ color: "var(--text-dim)" }}>{t("workspace.milestones.progress", { done: summary.done, total: summary.total })}</div>
+        )}
+        <div className="text-[20px] font-black tabular-nums">{percent}%</div>
+      </div>
+      <div className="h-2 rounded-full overflow-hidden mt-3" style={{ background: "var(--fill-2)" }}>
+        <motion.div initial={{ width: 0 }} animate={{ width: `${percent}%` }} transition={{ ...spring, delay: 0.08 }} className="h-full rounded-full" style={{ background: "var(--grad)" }} />
+      </div>
+
+      {typeRows.length > 0 && (
+        <div className="flex gap-1.5 flex-wrap mt-3">
+          {typeRows.map(([type, count]) => (
+            <span key={type} className="px-2 py-1 rounded-lg text-[10.5px] font-semibold" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
+              {itemTypeLabel(t, type)} {count.done}/{count.total}
+            </span>
+          ))}
         </div>
       )}
 
-      <CourseFormSheet open={courseSheetOpen} onClose={() => setCourseSheetOpen(false)} initial={editingCourse} onSave={saveCourse} />
-    </div>
+      <div className="grid gap-2 mt-3">
+        {summary.courses.filter((course) => course.total > 0).map((course) => (
+          <div key={course.courseId} className="rounded-2xl p-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+            <div className="flex items-center gap-2">
+              <div className="text-[12.5px] font-bold truncate flex-1">{course.courseLabel}</div>
+              {course.allExamsComplete && <span className="text-[9.5px] font-bold px-2 py-1 rounded-full" style={{ background: "rgba(74,222,128,0.14)", color: "#4ade80" }}>{t("workspace.milestones.allExams")}</span>}
+              <span className="text-[11px] font-bold tabular-nums" style={{ color: "var(--accent-soft)" }}>{course.done}/{course.total}</span>
+            </div>
+            {course.grades.length > 0 && (
+              <div className="flex flex-wrap gap-1 mt-2">
+                {course.grades.map((grade) => (
+                  <span key={grade.itemId} className="px-2 py-0.5 rounded-md text-[9.5px]" title={grade.title} style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>
+                    {grade.title}: <strong style={{ color: "var(--text)" }}>{grade.score}</strong>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {badges.length > 0 && (
+        <div className="mt-4 pt-3" style={{ borderTop: "1px solid var(--card-border)" }}>
+          <div className="text-[10.5px] uppercase tracking-wide font-bold mb-2" style={{ color: "var(--text-dim)" }}>{t("workspace.milestones.earnedBadges", { count: badges.length })}</div>
+          <ExpandableList initialCount={6} noun={t("workspace.noun.badges")} className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {badges.map((badge) => (
+              <div key={badge.id} className="rounded-xl p-2.5 flex items-center gap-2" style={{ background: "color-mix(in srgb, #fbbf24 9%, var(--fill))", border: "1px solid color-mix(in srgb, #fbbf24 22%, var(--card-border))" }}>
+                <Trophy size={14} color="#fbbf24" className="shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold truncate">{localizedBadgeLabel(t, badge, courses)}</div>
+                  <div className="text-[9.5px]" style={{ color: "var(--text-dim)" }}>{dayjs(badge.earnedAt).format("MMM D, YYYY")}</div>
+                </div>
+              </div>
+            ))}
+          </ExpandableList>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function LeaderboardPanel({ courses }: { courses: Course[] }) {
+  const t = useT();
+  const categories = useMemo(() => [...new Map(courses.flatMap((course) => {
+    const key = courseCategoryKey(course.category);
+    return key ? [[key, course.category!] as const] : [];
+  })).entries()], [courses]);
+  const [categoryKey, setCategoryKey] = useState("");
+  const [xpWindow, setXpWindow] = useState<XpWindow>("week");
+  const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [selected, setSelected] = useState<LeaderboardEntry | null>(null);
+  const [previousOwnRank, setPreviousOwnRank] = useState<number | null>(null);
+  const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
+  const myUid = auth?.currentUser?.uid || "";
+  // Accepted connections, so a ranked row can be marked as someone you actually know and
+  // the profile sheet opened from here knows the real relationship (it previously passed
+  // no connection at all, which made every leaderboard stranger look like a friend).
+  const peopleHubData = useStore((s) => s.peopleHubData);
+  const acceptedConnections = useMemo(
+    () => (peopleHubData?.connections || []).filter((c) => c.status === "accepted"),
+    [peopleHubData],
+  );
+  const friendUids = useMemo(() => new Set(acceptedConnections.map((c) => c.otherUid)), [acceptedConnections]);
+  const activeCategory = useMemo(
+    () => categories.find(([key]) => key === categoryKey)?.[1] || null,
+    [categories, categoryKey],
+  );
+
+
+  useEffect(() => {
+    if (!categories.some(([key]) => key === categoryKey)) setCategoryKey(categories[0]?.[0] || "");
+  }, [categories, categoryKey]);
+
+  useEffect(() => {
+    if (!categoryKey) { setEntries([]); return; }
+    let alive = true;
+    setLoading(true);
+    setError("");
+    void fetchLeaderboard(categoryKey, xpWindow)
+      .then((next) => {
+        if (!alive) return;
+        const storageKey = `fasti.leaderboard.rank:${myUid}:${categoryKey}:${xpWindow}`;
+        const stored = typeof localStorage !== "undefined" ? Number(localStorage.getItem(storageKey)) : 0;
+        setPreviousOwnRank(Number.isFinite(stored) && stored > 0 ? stored : null);
+        setEntries(next);
+        const rank = next.findIndex((entry) => entry.uid === myUid) + 1;
+        if (rank > 0 && typeof localStorage !== "undefined") window.setTimeout(() => localStorage.setItem(storageKey, String(rank)), 700);
+      })
+      .catch(() => { if (alive) setError(t("workspace.leaderboard.unavailable")); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [categoryKey, myUid, xpWindow]);
+
+  if (!categories.length) {
+    return (
+      <section className="glass rounded-3xl p-4 space-y-3" data-tour="tour-leaderboard-ranking">
+        <XpLevelSummary />
+        <div className="flex items-center gap-3">
+          <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}><Trophy size={19} color="var(--accent-soft)" /></div>
+          <div><div className="text-[14px] font-bold">{t("workspace.leaderboard.courseTitle")}</div><div className="text-[11.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("workspace.leaderboard.classifyHint")}</div></div>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="glass rounded-3xl p-4 overflow-hidden" data-tour="tour-leaderboard-ranking">
+      {loading && <div className="flex justify-end"><Spinner size={16} /></div>}
+      {/* Collapsing picker rather than a horizontal chip strip. Category labels are
+          "Subject · Level" and run long ("Computer Science · Intermediate"), so in a
+          scrolling row they were clipped mid-word and collided with each other inside
+          this section's overflow-hidden. A single row showing the active category, with
+          the full list expanding beneath it, gives every label its own line and full
+          width at any text size. */}
+      {categories.length > 1 ? (
+        <div>
+          <Tap
+            haptic="selection"
+            onClick={() => { setCategoryPickerOpen((open) => !open); haptics.selection(); }}
+            ariaExpanded={categoryPickerOpen}
+            ariaControls="leaderboard-category-list"
+            className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-left"
+            style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}
+          >
+            <span className="flex-1 min-w-0 text-[12px] font-bold truncate">
+              {activeCategory ? `${activeCategory.subject} · ${activeCategory.level}` : t("workspace.leaderboard.courseTitle")}
+            </span>
+            <motion.span
+              className="shrink-0 flex"
+              animate={{ rotate: categoryPickerOpen ? 180 : 0 }}
+              transition={spring}
+            >
+              <ChevronDown size={15} color="var(--text-dim)" />
+            </motion.span>
+          </Tap>
+          <AnimatePresence initial={false}>
+            {categoryPickerOpen && (
+              <motion.div
+                id="leaderboard-category-list"
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: "auto", opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                className="overflow-hidden"
+              >
+                <div className="grid gap-1 pt-1.5">
+                  {categories.map(([key, category], i) => {
+                    const selected = categoryKey === key;
+                    return (
+                      // Keyframes, not `initial` — suppressed by the AnimatePresence above.
+                      <motion.div
+                        key={key}
+                        animate={{ opacity: [0, 1], y: [6, 0] }}
+                        transition={{ duration: 0.24, delay: i * 0.03, ease: [0.22, 1, 0.36, 1] }}
+                      >
+                        <Tap
+                          haptic="selection"
+                          onClick={() => { setCategoryKey(key); setCategoryPickerOpen(false); }}
+                          ariaPressed={selected}
+                          className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-left text-[11.5px] font-bold"
+                          style={{
+                            background: selected ? "var(--grad)" : "var(--fill)",
+                            color: selected ? "#fff" : "var(--text-dim)",
+                          }}
+                        >
+                          <span className="flex-1 min-w-0 truncate">{category.subject} · {category.level}</span>
+                          {selected && (
+                            <motion.span className="shrink-0 flex" animate={{ scale: [0.5, 1] }} transition={playfulSpring}>
+                              <Check size={13} color="#fff" strokeWidth={3} />
+                            </motion.span>
+                          )}
+                        </Tap>
+                      </motion.div>
+                    );
+                  })}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      ) : activeCategory ? (
+        <div className="px-3 py-2.5 rounded-xl text-[12px] font-bold truncate" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+          {activeCategory.subject} · {activeCategory.level}
+        </div>
+      ) : null}
+      <XpLevelSummary className="mt-3" />
+      <div className="grid grid-cols-3 gap-1.5 mt-2">
+        {(["week", "month", "semester"] as XpWindow[]).map((option) => (
+          <Tap key={option} haptic="selection" onClick={() => setXpWindow(option)} className="py-2 rounded-xl text-[11px] font-bold capitalize" style={{ background: xpWindow === option ? "color-mix(in srgb, var(--accent) 18%, var(--fill))" : "var(--fill)", color: xpWindow === option ? "var(--accent-soft)" : "var(--text-dim)" }}>{xpWindowLabel(t, option)}</Tap>
+        ))}
+      </div>
+      {error ? <div className="text-[12px] mt-3" style={{ color: "#ff8f9b" }}>{error}</div> : entries.length === 0 && !loading ? (
+        <div className="rounded-2xl p-4 text-center text-[12px] mt-3" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>{t("workspace.leaderboard.empty")}</div>
+      ) : (
+        <motion.div layout className="grid gap-2 mt-3">
+          <AnimatePresence initial={false}>
+            {entries.map((entry, index) => {
+              const rank = index + 1;
+              const own = entry.uid === myUid;
+              // Accepted connections read differently at a glance, so you can spot the
+              // people you actually know in a long ranked list without opening each row.
+              const isFriend = !own && friendUids.has(entry.uid);
+              const oldOffset = own && previousOwnRank ? Math.max(-80, Math.min(80, (previousOwnRank - rank) * 18)) : 0;
+              return (
+                <motion.button
+                  layout
+                  key={entry.uid}
+                  initial={own && oldOffset ? { opacity: 0.55, y: oldOffset, scale: 0.97 } : { opacity: 0, y: 5 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.96 }}
+                  transition={spring}
+                  onClick={() => setSelected(entry)}
+                  className="w-full rounded-2xl p-3 flex items-center gap-3 text-left"
+                  style={{
+                    background: own
+                      ? "color-mix(in srgb, var(--accent) 12%, var(--fill))"
+                      : isFriend
+                        ? "color-mix(in srgb, #30D158 9%, var(--fill))"
+                        : "var(--fill)",
+                    border: own
+                      ? "1px solid color-mix(in srgb, var(--accent) 34%, var(--card-border))"
+                      : isFriend
+                        ? "1px solid color-mix(in srgb, #30D158 30%, var(--card-border))"
+                        : "1px solid var(--card-border)",
+                  }}
+                >
+                  <div className="w-8 h-8 rounded-xl flex items-center justify-center text-[12px] font-black shrink-0" style={{ background: rank <= 3 ? "color-mix(in srgb, #fbbf24 20%, transparent)" : "var(--fill-2)", color: rank <= 3 ? "#fbbf24" : "var(--text-dim)" }}>#{rank}</div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[13px] font-bold truncate">{entry.displayName}{own ? t("workspace.leaderboard.youSuffix") : ""}</span>
+                      {/* Colour alone must not carry the meaning — the icon keeps the
+                          friend marker legible for colour-blind users too. */}
+                      {isFriend && <UserCheck size={13} color="#30D158" className="shrink-0" aria-label={t("people.connections")} />}
+                    </div>
+                    {entry.handle && <div className="text-[10.5px] truncate" style={{ color: "var(--text-dim)" }}>@{entry.handle}</div>}
+                  </div>
+                  <div className="text-right"><div className="text-[16px] font-black tabular-nums">{entry.totalXp}</div><div className="text-[9.5px] font-bold uppercase" style={{ color: "var(--text-dim)" }}>{t("workspace.xp")}</div></div>
+                </motion.button>
+              );
+            })}
+          </AnimatePresence>
+        </motion.div>
+      )}
+      <PersonSheet
+        open={!!selected}
+        profile={selected ? { uid: selected.uid, displayName: selected.displayName, handle: selected.handle || undefined } : null}
+        shares={{ owned: [], received: [] }}
+        sharingConfig={null}
+        onClose={() => setSelected(null)}
+        onChanged={() => {}}
+        connection={selected ? acceptedConnections.find((c) => c.otherUid === selected.uid) || null : null}
+        leaderboardDetail={selected?.detail}
+      />
+    </section>
+  );
+}
+
+function BadgeUnlockCelebration({ badge, courses, onClose }: { badge?: Badge; courses: Course[]; onClose: () => void }) {
+  const t = useT();
+  return (
+    <AnimatePresence>
+      {badge && (
+        <motion.div
+          className="fixed inset-0 z-[140] flex items-center justify-center p-5"
+          initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+          style={{ background: "rgba(4,6,14,0.72)", backdropFilter: "blur(12px)" }}
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("workspace.badge.unlocked")}
+        >
+          <motion.div
+            initial={{ opacity: 0, y: 42, scale: 0.72, rotate: -3 }}
+            animate={{ opacity: 1, y: 0, scale: 1, rotate: 0 }}
+            exit={{ opacity: 0, y: -24, scale: 0.9 }}
+            transition={{ type: "spring", stiffness: 330, damping: 22 }}
+            className="w-full max-w-sm rounded-[30px] p-6 text-center relative overflow-hidden"
+            style={{ background: "var(--card)", border: "1px solid color-mix(in srgb, #fbbf24 45%, var(--card-border))", boxShadow: "0 32px 90px -28px rgba(251,191,36,0.72)" }}
+          >
+            <motion.div aria-hidden className="absolute inset-0" initial={{ opacity: 0 }} animate={{ opacity: [0, 0.55, 0.16] }} transition={{ duration: 1.1 }} style={{ background: "radial-gradient(circle at 50% 18%, rgba(251,191,36,0.4), transparent 55%)" }} />
+            <motion.div animate={{ rotate: [0, -8, 8, 0], scale: [1, 1.16, 1] }} transition={{ duration: 0.9, delay: 0.15 }} className="relative w-20 h-20 mx-auto rounded-[26px] flex items-center justify-center" style={{ background: "linear-gradient(145deg,#fbbf24,#f97316)" }}>
+              <Trophy size={38} color="#fff" />
+              <Sparkles size={20} color="#fff" className="absolute -right-2 -top-2" />
+            </motion.div>
+            <div className="relative text-[11px] uppercase tracking-[0.2em] font-black mt-5" style={{ color: "#fbbf24" }}>{t("workspace.badge.unlocked")}</div>
+            <div className="relative text-[23px] leading-tight font-black mt-2">{localizedBadgeLabel(t, badge, courses)}</div>
+            <div className="relative text-[12px] mt-2" style={{ color: "var(--text-dim)" }}>{t("workspace.badge.celebrationSub")}</div>
+            <PrimaryButton onClick={onClose}><span className="inline-flex items-center gap-2"><Sparkles size={15} /> {t("workspace.badge.celebrate")}</span></PrimaryButton>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -884,44 +1900,109 @@ function CourseFormSheet({
   onClose,
   initial,
   onSave,
+  knownTermOptions,
+  activeTermDefault,
 }: {
   open: boolean;
   onClose: () => void;
   initial?: Course | null;
   onSave: (course: Omit<Course, "id" | "createdAt" | "updatedAt">) => void;
+  knownTermOptions?: string[];
+  activeTermDefault?: string;
 }) {
+  const t = useT();
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [term, setTerm] = useState("");
   const [color, setColor] = useState(COURSE_COLORS[0]);
   const [priority, setPriority] = useState<CoursePriority>("normal");
   const [weeklyStudyHours, setWeeklyStudyHours] = useState(5);
+  const [gradeTarget, setGradeTarget] = useState("");
   const [instructor, setInstructor] = useState("");
   const [location, setLocation] = useState("");
+  const [categorySubject, setCategorySubject] = useState("");
+  const [categoryLevel, setCategoryLevel] = useState("");
+  const [termIsCustom, setTermIsCustom] = useState(false);
+  // Existing semesters + the calendar-derived previous/current/next, newest first. The
+  // course's own term is always included so editing an old course never silently retags it.
+  const termChoices = useMemo(() => {
+    const merged = new Set<string>([...(knownTermOptions || []), ...suggestedTerms(dayjs().format("YYYY-MM-DD"))]);
+    if (term.trim()) merged.add(term.trim());
+    return knownTerms([...merged].map((value) => ({ term: value }) as Course));
+  }, [knownTermOptions, term]);
 
   useEffect(() => {
     if (!open) return;
     setCode(initial?.code || "");
     setName(initial?.name || "");
-    setTerm(initial?.term || dayjs().format("YYYY"));
+    // New courses default to the CURRENT semester ("Fall 2026"), not a bare year. This is
+    // the same inference imports already used — a hand-added course was the only path that
+    // produced a year-only term, which then read as its own separate "semester".
+    setTerm(initial?.term || activeTermDefault || inferTerm(dayjs().format("YYYY-MM-DD")));
+    setTermIsCustom(false);
     setColor(initial?.color || COURSE_COLORS[0]);
     setPriority(initial?.priority || "normal");
     setWeeklyStudyHours(initial?.weeklyStudyHours || 5);
+    setGradeTarget(initial?.gradeTarget || "");
     setInstructor(initial?.instructor || "");
     setLocation(initial?.location || "");
+    setCategorySubject(initial?.category?.subject || "");
+    setCategoryLevel(initial?.category?.level || "");
   }, [open, initial]);
 
   const disabled = !name.trim() && !code.trim();
   return (
-    <Sheet open={open} onClose={onClose} title={initial ? "Edit workspace" : "New workspace"}>
+    <Sheet open={open} onClose={onClose} title={initial ? t("workspace.form.editTitle") : t("workspace.form.newTitle")}>
       <div className="space-y-4 pb-2">
         <div className="grid grid-cols-1 gap-3">
-          <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Short label, ex. COEN 244 or Client A" className="course-input" />
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Workspace name" className="course-input" />
-          <input value={term} onChange={(e) => setTerm(e.target.value)} placeholder="Season, timeframe, or year" className="course-input" />
+          <input value={code} onChange={(e) => setCode(e.target.value)} placeholder={t("workspace.form.codePlaceholder")} className="course-input" />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("workspace.form.namePlaceholder")} className="course-input" />
+          {/* Semester: pick an existing one, a calendar-derived suggestion, or type a new
+              name. This is how semesters get created and renamed — a free-text-only field
+              made it far too easy to type a near-miss ("Fall2026") and silently split one
+              semester into two. */}
+          <div className="grid gap-2">
+            <select
+              value={termIsCustom ? "__custom__" : term}
+              onChange={(event) => {
+                const value = event.target.value;
+                if (value === "__custom__") { setTermIsCustom(true); return; }
+                setTermIsCustom(false);
+                setTerm(value);
+              }}
+              className="course-input"
+              aria-label={t("workspace.form.termAria")}
+            >
+              {termChoices.map((option) => <option key={option} value={option}>{option}</option>)}
+              <option value="__custom__">{t("workspace.form.termCustom")}</option>
+            </select>
+            {termIsCustom && (
+              <input
+                value={term}
+                onChange={(e) => setTerm(e.target.value)}
+                placeholder={t("workspace.form.termPlaceholder")}
+                className="course-input"
+                aria-label={t("workspace.form.termAria")}
+              />
+            )}
+          </div>
         </div>
         <div>
-          <div className="course-label">Color</div>
+          <div className="course-label">{t("workspace.form.category")}</div>
+          <div className="grid grid-cols-2 gap-3">
+            <select value={categorySubject} onChange={(event) => setCategorySubject(event.target.value)} className="course-input" aria-label={t("workspace.form.subjectAria")}>
+              <option value="">{t("workspace.form.classifyAuto")}</option>
+              {COURSE_SUBJECTS.map((subject) => <option key={subject} value={subject}>{subject}</option>)}
+            </select>
+            <select value={categoryLevel} onChange={(event) => setCategoryLevel(event.target.value)} className="course-input" aria-label={t("workspace.form.levelAria")}>
+              <option value="">{t("workspace.form.chooseLevel")}</option>
+              {COURSE_LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
+            </select>
+          </div>
+          <div className="text-[11px] mt-1.5" style={{ color: "var(--text-dim)" }}>{t("workspace.form.categoryHint")}</div>
+        </div>
+        <div>
+          <div className="course-label">{t("workspace.form.color")}</div>
           <div className="grid grid-cols-8 gap-2">
             {COURSE_COLORS.map((c) => (
               <Tap key={c} haptic="selection" onClick={() => setColor(c)}
@@ -933,32 +2014,47 @@ function CourseFormSheet({
           </div>
         </div>
         <div>
-          <div className="course-label">Priority</div>
+          <div className="course-label">{t("editor.priority")}</div>
           <div className="grid grid-cols-3 gap-2">
             {PRIORITIES.map((p) => (
-              <Chip key={p} active={priority === p} onClick={() => setPriority(p)}>{p}</Chip>
+              <Chip key={p} active={priority === p} onClick={() => setPriority(p)}>{coursePriorityLabel(t, p)}</Chip>
             ))}
           </div>
         </div>
-        <label className="block">
-          <div className="course-label">Study hours per week</div>
-          <input type="number" min="0" step="0.5" value={weeklyStudyHours} onChange={(e) => setWeeklyStudyHours(Math.max(0, Number(e.target.value)))} className="course-input" />
-        </label>
-        <div className="grid grid-cols-1 gap-3">
-          <input value={instructor} onChange={(e) => setInstructor(e.target.value)} placeholder="Instructor (optional)" className="course-input" />
-          <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Default room or campus (optional)" className="course-input" />
+        <div className="grid grid-cols-2 gap-3">
+          <label className="block min-w-0">
+            <div className="course-label">{t("workspace.form.studyHours")}</div>
+            <input type="number" min="0" step="0.5" value={weeklyStudyHours} onChange={(e) => setWeeklyStudyHours(Math.max(0, Number(e.target.value)))} className="course-input" />
+          </label>
+          <label className="block min-w-0">
+            <div className="course-label">{t("workspace.form.targetGrade")}</div>
+            <input value={gradeTarget} onChange={(e) => setGradeTarget(e.target.value)} placeholder={t("workspace.form.targetGradePlaceholder")} className="course-input" />
+          </label>
         </div>
-        <PrimaryButton disabled={disabled} onClick={() => onSave({
-          code: cleanCourseCode(code),
-          name: name.trim() || cleanCourseCode(code),
-          term: term.trim() || dayjs().format("YYYY"),
-          color,
-          priority,
-          weeklyStudyHours,
-          instructor: instructor.trim() || undefined,
-          location: location.trim() || undefined,
-        })}>
-          {initial ? "Save workspace" : "Create workspace"}
+        <div className="grid grid-cols-1 gap-3">
+          <input value={instructor} onChange={(e) => setInstructor(e.target.value)} placeholder={t("workspace.form.instructorPlaceholder")} className="course-input" />
+          <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder={t("workspace.form.locationPlaceholder")} className="course-input" />
+        </div>
+        <PrimaryButton disabled={disabled || (!!categorySubject !== !!categoryLevel)} onClick={() => {
+          const category = validateCourseCategoryResponse({ subject: categorySubject, level: categoryLevel }) || undefined;
+          const categoryChanged = !!category && (
+            category.subject !== initial?.category?.subject || category.level !== initial?.category?.level
+          );
+          onSave({
+            code: cleanCourseCode(code),
+            name: name.trim() || cleanCourseCode(code),
+            term: term.trim() || dayjs().format("YYYY"),
+            color,
+            priority,
+            weeklyStudyHours,
+            gradeTarget: gradeTarget.trim() || undefined,
+            instructor: instructor.trim() || undefined,
+            location: location.trim() || undefined,
+            category,
+            categorySource: category ? (categoryChanged ? "manual" : initial?.categorySource) : undefined,
+          });
+        }}>
+          {initial ? t("workspace.form.save") : t("workspace.form.create")}
         </PrimaryButton>
       </div>
       <CourseStyles />
@@ -977,6 +2073,7 @@ function SourceSheet({
   course: Course;
   onSave: (source: Omit<CourseSource, "id" | "createdAt">, payload: { text: string; file?: File }) => void | Promise<void>;
 }) {
+  const t = useT();
   const [type, setType] = useState<CourseSourceType>("syllabus");
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
@@ -984,6 +2081,7 @@ function SourceSheet({
   const [fileNote, setFileNote] = useState("");
   const [fileObj, setFileObj] = useState<File | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const submitLocked = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -994,6 +2092,7 @@ function SourceSheet({
     setFileNote("");
     setFileObj(undefined);
     setBusy(false);
+    submitLocked.current = false;
   }, [open]);
 
   const pickFile = async (file?: File) => {
@@ -1002,21 +2101,22 @@ function SourceSheet({
     setTitle((prev) => prev || file.name.replace(/\.[^.]+$/, ""));
     if (file.type.startsWith("text/") || /\.(txt|csv|md|ics)$/i.test(file.name)) {
       setText(await file.text());
-      setFileNote("Readable text loaded — the planner will read it.");
+      setFileNote(t("workspace.source.textLoaded"));
       setFileObj(undefined); // we already have the text
     } else {
       setFileObj(file); // image / PDF → send to the AI directly
-      setFileNote("The planner will read this file for dates and details.");
+      setFileNote(t("workspace.source.fileReady"));
     }
   };
 
   const submit = async () => {
-    if (busy) return;
+    if (busy || submitLocked.current) return;
+    submitLocked.current = true;
     setBusy(true);
     haptics.impact("medium");
     try {
       await onSave(
-        { courseId: course.id, type, title: title.trim() || sourceTypeLabel(type), fileName: fileName || undefined, rawText: text.trim() || undefined },
+        { courseId: course.id, type, title: title.trim() || sourceTypeLabel(t, type), fileName: fileName || undefined, rawText: text.trim() || undefined },
         { text, file: fileObj }
       );
     } finally {
@@ -1026,34 +2126,34 @@ function SourceSheet({
   const canSubmit = !!fileObj || !!text.trim();
 
   return (
-    <Sheet open={open} onClose={onClose} title={`Add source to ${course.code || course.name}`}>
+    <Sheet open={open} onClose={onClose} title={t("workspace.source.addTo", { course: course.code || course.name })}>
       <div className="space-y-4 pb-2">
         <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(112px, 1fr))" }}>
-          {SOURCE_TYPES.map((s) => <Chip key={s} active={type === s} onClick={() => setType(s)}>{sourceTypeLabel(s)}</Chip>)}
+          {SOURCE_TYPES.map((s) => <Chip key={s} active={type === s} onClick={() => setType(s)}>{sourceTypeLabel(t, s)}</Chip>)}
         </div>
-        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Source title" className="course-input" />
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("workspace.source.titlePlaceholder")} className="course-input" />
         <label className="w-full rounded-2xl p-4 flex items-center gap-3 cursor-pointer" style={{ background: "var(--fill)", border: "1px dashed var(--card-border)" }}>
           <Upload size={18} color="var(--accent-soft)" />
           <div className="flex-1 min-w-0">
-            <div className="text-[13px] font-semibold truncate">{fileName || "Choose file"}</div>
-            <div className="text-[11.5px]" style={{ color: "var(--text-dim)" }}>{fileNote || "Text files load automatically. PDFs can be stored with pasted text."}</div>
+            <div className="text-[13px] font-semibold truncate">{fileName || t("import.chooseFile")}</div>
+            <div className="text-[11.5px]" style={{ color: "var(--text-dim)" }}>{fileNote || t("workspace.source.fileHint")}</div>
           </div>
           <input type="file" accept=".txt,.csv,.md,.ics,.pdf,image/*" className="hidden" onChange={(e) => pickFile(e.target.files?.[0])} />
         </label>
         <textarea
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Or paste source text — deadlines, exams, grading, office hours, readings, project notes…"
+          placeholder={t("workspace.source.textPlaceholder")}
           rows={7}
           className="course-input resize-none"
         />
         <PrimaryButton disabled={!canSubmit || busy} loading={busy} onClick={submit}>
           <span className="inline-flex items-center justify-center gap-2">
-            {busy ? <><Spinner size={15} /> Reading source…</> : <><FileText size={15} /> Read my source</>}
+            {busy ? <><Spinner size={15} /> {t("workspace.source.reading")}</> : <><FileText size={15} /> {t("workspace.source.read")}</>}
           </span>
         </PrimaryButton>
         <div className="text-[11.5px] text-center" style={{ color: "var(--text-dim)" }}>
-          The planner finds dates, deadlines and workload, then organizes them for you.
+          {t("workspace.source.explainer")}
         </div>
       </div>
       <CourseStyles />
@@ -1065,15 +2165,22 @@ function CourseItemSheet({
   open,
   onClose,
   item,
+  canGrade,
+  hasGradingContract,
+  onGradeUpgrade,
   onSave,
   onDelete,
 }: {
   open: boolean;
   onClose: () => void;
   item: CourseItem | null;
+  canGrade: boolean;
+  hasGradingContract: boolean;
+  onGradeUpgrade: () => void;
   onSave: (patch: Partial<CourseItem>) => void;
   onDelete: () => void;
 }) {
+  const t = useT();
   const [type, setType] = useState<CourseItemType>("deadline");
   const [title, setTitle] = useState("");
   const [date, setDate] = useState("");
@@ -1082,9 +2189,34 @@ function CourseItemSheet({
   const [recurrence, setRecurrence] = useState<Recurrence>("none");
   const [status, setStatus] = useState<CourseItemStatus>("needsReview");
   const [notes, setNotes] = useState("");
+  const [weight, setWeight] = useState("");
+  const [score, setScore] = useState("");
+  const [topics, setTopics] = useState("");
+  const [mastery, setMastery] = useState(55);
+  const [estimatedMinutes, setEstimatedMinutes] = useState("");
+  const [practicePrompts, setPracticePrompts] = useState("");
+  const [milestone, setMilestone] = useState("");
 
   useEffect(() => {
-    if (!open || !item) return;
+    if (!open) return;
+    if (!item) {
+      setType("deadline");
+      setTitle("");
+      setDate("");
+      setStart("");
+      setEnd("");
+      setRecurrence("none");
+      setStatus("needsReview");
+      setNotes("");
+      setWeight("");
+      setScore("");
+      setTopics("");
+      setMastery(55);
+      setEstimatedMinutes("");
+      setPracticePrompts("");
+      setMilestone("");
+      return;
+    }
     setType(item.type);
     setTitle(item.title);
     setDate(item.date || "");
@@ -1093,33 +2225,135 @@ function CourseItemSheet({
     setRecurrence(item.recurrence || "none");
     setStatus(item.status);
     setNotes(item.notes || "");
+    setWeight(item.weight ? String(parseWeightPercent(item.weight) ?? "") : "");
+    setScore(item.score || "");
+    setTopics((item.topics || []).join(", "));
+    setMastery(Number.isFinite(item.mastery) ? Math.max(0, Math.min(100, Number(item.mastery))) : 55);
+    setEstimatedMinutes(item.estimatedMinutes ? String(item.estimatedMinutes) : "");
+    setPracticePrompts((item.practicePrompts || []).join("\n"));
+    setMilestone(item.milestone || "");
   }, [open, item]);
+  // Grade metadata is meaningful only for graded work (assignments/exams/quizzes/labs).
+  const gradable = type === "deadline" || type === "exam" || type === "quiz" || type === "lab" || type === "grading";
+  const studyRelevant = type === "deadline" || type === "exam" || type === "quiz" || type === "reading" || type === "topic";
+  const parsedWeight = weight.trim() ? parseWeightPercent(weight) : null;
+  const weightInvalid = gradable && !!weight.trim() && parsedWeight == null;
+  const scoreInvalid = gradable && canGrade && !!score.trim() && parseScorePercent(score) == null;
 
   return (
-    <Sheet open={open} onClose={onClose} title="Edit workspace item">
+    <Sheet open={open} onClose={onClose} title={item ? t("workspace.item.editTitle") : t("workspace.item.addTitle")}>
       <div className="space-y-4 pb-2">
         <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(102px, 1fr))" }}>
-          {ITEM_TYPES.map((it) => <Chip key={it} active={type === it} onClick={() => setType(it)}>{labelForItemType(it)}</Chip>)}
+          {ITEM_TYPES.map((it) => <Chip key={it} active={type === it} onClick={() => setType(it)}>{itemTypeLabel(t, it)}</Chip>)}
         </div>
-        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Item title" className="course-input" />
+        <input aria-label={t("workspace.item.title")} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("workspace.item.title")} className="course-input" />
         <div className="grid grid-cols-2 gap-3">
-          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="course-input col-span-2" />
-          <input type="time" value={start} onChange={(e) => setStart(e.target.value)} className="course-input" />
-          <input type="time" value={end} onChange={(e) => setEnd(e.target.value)} className="course-input" />
+          <input aria-label={t("workspace.item.dateAria")} type="date" value={date} onChange={(e) => setDate(e.target.value)} className="course-input col-span-2" />
+          <input aria-label={t("workspace.item.startAria")} type="time" value={start} onChange={(e) => setStart(e.target.value)} className="course-input" />
+          <input aria-label={t("workspace.item.endAria")} type="time" value={end} onChange={(e) => setEnd(e.target.value)} className="course-input" />
         </div>
         <div className="grid grid-cols-3 gap-2">
-          {(["none", "weekly", "monthly"] as Recurrence[]).map((r) => <Chip key={r} active={recurrence === r} onClick={() => setRecurrence(r)}>{r}</Chip>)}
+          {(["none", "weekly", "monthly"] as Recurrence[]).map((r) => <Chip key={r} active={recurrence === r} onClick={() => setRecurrence(r)}>{recurrenceLabel(t, r)}</Chip>)}
         </div>
         <div className="grid grid-cols-3 gap-2">
-          {(["needsReview", "approved", "dismissed"] as CourseItemStatus[]).map((s) => <Chip key={s} active={status === s} onClick={() => setStatus(s)}>{statusLabel(s)}</Chip>)}
+          {(["needsReview", "approved", "dismissed"] as CourseItemStatus[]).map((s) => <Chip key={s} active={status === s} onClick={() => setStatus(s)}>{statusLabel(t, s)}</Chip>)}
         </div>
-        <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={4} placeholder="Notes" className="course-input resize-none" />
+        {gradable && (
+          <div>
+            <div className="course-label mb-1.5 flex items-center gap-1.5"><GraduationCap size={13} color="var(--accent-soft)" /> {t("workspace.item.grade")}</div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <input aria-label={t("workspace.item.weightAria")} value={weight} onChange={(e) => setWeight(e.target.value)} inputMode="decimal" placeholder={t("workspace.item.weightPlaceholder")} className="course-input" />
+              </div>
+              {canGrade ? (
+                <input aria-label={t("workspace.item.scoreAria")} value={score} onChange={(e) => setScore(e.target.value)} inputMode="text" placeholder={t("workspace.item.scorePlaceholder")} className="course-input" />
+              ) : (
+                <Tap haptic="medium" onClick={onGradeUpgrade} className="course-input flex items-center justify-center gap-1.5" style={{ color: "var(--accent-soft)" }}>
+                  <Lock size={13} /> <span className="text-[12.5px] font-semibold">{t("workspace.item.scorePlus")}</span>
+                </Tap>
+              )}
+            </div>
+            <div className="text-[10.5px] mt-1" style={{ color: "var(--text-dim)" }}>{t("workspace.item.weightHint")}</div>
+            {(weightInvalid || scoreInvalid) && (
+              <div role="alert" className="text-[10.5px] mt-1.5" style={{ color: "#ff8f8f" }}>
+                {weightInvalid ? t("workspace.item.weightError") : t("workspace.item.scoreError")}
+              </div>
+            )}
+            {hasGradingContract && (
+              <div className="text-[10.5px] mt-1.5 rounded-xl px-2.5 py-2" style={{ color: "#ffcf70", background: "rgba(255,180,84,0.10)", border: "1px solid rgba(255,180,84,0.25)" }}>
+                {t("workspace.item.gradingRule")}
+              </div>
+            )}
+          </div>
+        )}
+        {studyRelevant && (
+          <div className="space-y-3 rounded-2xl p-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+            <div className="course-label mb-0 flex items-center gap-1.5">
+              <Target size={13} color="var(--accent-soft)" /> {t("workspace.item.studyGuidance")}
+            </div>
+            <input
+              value={topics}
+              onChange={(e) => setTopics(e.target.value)}
+              placeholder={t("workspace.item.topicsPlaceholder")}
+              className="course-input"
+            />
+            <input
+              value={milestone}
+              onChange={(e) => setMilestone(e.target.value)}
+              placeholder={t("workspace.item.milestonePlaceholder")}
+              className="course-input"
+            />
+            <div className="grid grid-cols-[1fr_minmax(118px,0.55fr)] gap-3 items-end">
+              <label className="block min-w-0">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-semibold mb-2" style={{ color: "var(--text-dim)" }}>
+                  <span>{t("workspace.item.currentConfidence")}</span>
+                  <span className="tabular-nums" style={{ color: "var(--accent-soft)" }}>{mastery}%</span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value={mastery}
+                  onChange={(e) => setMastery(Number(e.target.value))}
+                  className="w-full accent-[var(--accent)]"
+                />
+              </label>
+              <label className="block min-w-0">
+                <div className="text-[11px] font-semibold mb-2" style={{ color: "var(--text-dim)" }}>{t("workspace.item.effortMinutes")}</div>
+                <input
+                  type="number"
+                  min="25"
+                  max="900"
+                  step="5"
+                  value={estimatedMinutes}
+                  onChange={(e) => setEstimatedMinutes(e.target.value)}
+                  placeholder={t("workspace.item.auto")}
+                  className="course-input"
+                />
+              </label>
+            </div>
+            <textarea
+              value={practicePrompts}
+              onChange={(e) => setPracticePrompts(e.target.value)}
+              rows={3}
+              placeholder={t("workspace.item.practicePlaceholder")}
+              className="course-input resize-none"
+            />
+            <div className="text-[10.5px]" style={{ color: "var(--text-dim)" }}>
+              {t("workspace.item.practiceHint")}
+            </div>
+          </div>
+        )}
+        <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={4} placeholder={t("editor.notes")} className="course-input resize-none" />
         <div className="flex gap-3">
-          <Tap haptic="heavy" onClick={onDelete} className="px-4 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "rgba(255,80,80,0.14)", border: "1px solid rgba(255,80,80,0.4)" }}>
-            <Trash2 size={18} color="#ff6b6b" />
-          </Tap>
+          {item && (
+            <Tap haptic="heavy" onClick={onDelete} aria-label={t("workspace.item.deleteAria", { title: item.title })} className="px-4 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "rgba(255,80,80,0.14)", border: "1px solid rgba(255,80,80,0.4)" }}>
+              <Trash2 size={18} color="#ff6b6b" />
+            </Tap>
+          )}
           <div className="flex-1">
-            <PrimaryButton disabled={!title.trim()} onClick={() => onSave({
+            <PrimaryButton disabled={!title.trim() || weightInvalid || scoreInvalid} onClick={() => onSave({
               type,
               title: title.trim(),
               date: date || undefined,
@@ -1128,8 +2362,21 @@ function CourseItemSheet({
               recurrence,
               status,
               notes: notes.trim() || undefined,
+              ...(studyRelevant ? {
+                topics: topics.split(/[,;\n]/).map((value) => value.trim()).filter(Boolean).slice(0, 12),
+                mastery: Math.max(0, Math.min(100, Math.round(mastery))),
+                estimatedMinutes: estimatedMinutes.trim()
+                  ? Math.max(25, Math.min(900, Math.round(Number(estimatedMinutes) || 0)))
+                  : undefined,
+                practicePrompts: practicePrompts.split("\n").map((value) => value.trim()).filter(Boolean).slice(0, 8),
+                milestone: milestone.trim() || undefined,
+              } : {}),
+              ...(gradable ? {
+                weight: parsedWeight != null ? `${parsedWeight}%` : undefined,
+                ...(canGrade ? { score: score.trim() || undefined } : {}),
+              } : { weight: undefined, score: undefined }),
             })}>
-              Save item
+              {item ? t("workspace.item.save") : t("workspace.action.addItem")}
             </PrimaryButton>
           </div>
         </div>
@@ -1152,6 +2399,7 @@ function LinkExistingEventSheet({
   events: SchedEvent[];
   onLink: (event: SchedEvent) => void;
 }) {
+  const t = useT();
   const [query, setQuery] = useState("");
 
   useEffect(() => {
@@ -1178,14 +2426,14 @@ function LinkExistingEventSheet({
   );
 
   return (
-    <Sheet open={open} onClose={onClose} title={`Link event to ${course.code || course.name}`}>
+    <Sheet open={open} onClose={onClose} title={t("workspace.link.title", { course: course.code || course.name })}>
       <div className="space-y-4 pb-2">
         <div className="relative">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" color="var(--text-dim)" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search calendar events" className="course-input pl-9" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("workspace.link.searchPlaceholder")} className="course-input pl-9" />
         </div>
         {candidates.length === 0 ? (
-          <EmptyCard text="No unlinked calendar events match that search." />
+          <EmptyCard text={t("workspace.link.empty")} />
         ) : (
           <div className="space-y-2 max-h-[52vh] overflow-y-auto no-scrollbar">
             {candidates.map((event) => (
@@ -1197,7 +2445,7 @@ function LinkExistingEventSheet({
                   <div className="text-[14px] font-semibold truncate">{event.title}</div>
                   <div className="text-[11.5px] truncate" style={{ color: "var(--text-dim)" }}>
                     {dayjs(event.date).format("ddd, MMM D")} · {event.start}-{event.end}
-                    {event.courseId ? " · linked elsewhere" : event.importLabel ? ` · ${event.importLabel}` : ""}
+                    {event.courseId ? t("workspace.link.elsewhereSuffix") : event.importLabel ? ` · ${event.importLabel}` : ""}
                   </div>
                 </div>
                 <ChevronRight size={16} color="var(--text-dim)" />
@@ -1226,11 +2474,12 @@ function MergeCandidatesSheet({
   onMerge: (candidate: MergeCandidate) => void;
   onSkip: (candidate: MergeCandidate) => void;
 }) {
+  const t = useT();
   return (
-    <Sheet open={open} onClose={onClose} title={`Merge with ${course.code || course.name}?`}>
+    <Sheet open={open} onClose={onClose} title={t("workspace.merge.title", { course: course.code || course.name })}>
       <div className="space-y-3 pb-2">
         <div className="rounded-2xl p-3 text-[12.5px] leading-snug" style={{ background: "var(--fill)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}>
-          These syllabus items look like dates already on your calendar. Merge when they are the same class item so the event keeps both details.
+          {t("workspace.merge.explainer")}
         </div>
         {candidates.map((candidate) => (
           <div key={`${candidate.item.id}:${candidate.event.id}`} className="glass rounded-2xl p-3">
@@ -1241,7 +2490,7 @@ function MergeCandidatesSheet({
               <div className="flex-1 min-w-0">
                 <div className="text-[13px] font-bold truncate">{candidate.item.title}</div>
                 <div className="text-[11.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>
-                  {candidate.item.date ? dayjs(candidate.item.date).format("ddd, MMM D") : "No date"}
+                  {candidate.item.date ? dayjs(candidate.item.date).format("ddd, MMM D") : t("workspace.noDate")}
                   {candidate.item.start ? ` · ${candidate.item.start}${candidate.item.end ? `-${candidate.item.end}` : ""}` : ""}
                 </div>
                 <div className="mt-2 rounded-xl p-2" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
@@ -1258,10 +2507,10 @@ function MergeCandidatesSheet({
             </div>
             <div className="grid grid-cols-2 gap-2 mt-3">
               <Tap haptic="medium" onClick={() => onMerge(candidate)} className="py-2 rounded-xl text-[12px] font-bold flex items-center justify-center gap-1.5" style={{ background: "var(--grad)", color: "#fff" }}>
-                <GitMerge size={13} /> Merge
+                <GitMerge size={13} /> {t("workspace.merge.action")}
               </Tap>
               <Tap haptic="selection" onClick={() => onSkip(candidate)} className="py-2 rounded-xl text-[12px] font-semibold" style={{ background: "var(--fill)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}>
-                Skip
+                {t("pomodoro.skip")}
               </Tap>
             </div>
           </div>
@@ -1277,13 +2526,18 @@ function CourseItemRow({
   onClick,
   onApprove,
   onDismiss,
+  onToggleDone,
+  xpGain,
 }: {
   item: CourseItem;
   onClick: () => void;
   onApprove?: () => void;
   onDismiss?: () => void;
+  onToggleDone?: () => void;
+  xpGain?: number;
 }) {
-  const tone = item.status === "approved" ? "#4ade80" : item.status === "dismissed" ? "#ff6b6b" : "var(--accent-soft)";
+  const t = useT();
+  const tone = item.status === "done" ? "#22c55e" : item.status === "approved" ? "#4ade80" : item.status === "dismissed" ? "#ff6b6b" : "var(--accent-soft)";
   return (
     <motion.div
       role="button"
@@ -1294,28 +2548,69 @@ function CourseItemRow({
         haptics.impact("light");
         onClick();
       }}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        haptics.impact("light");
+        onClick();
+      }}
       className="w-full text-left glass rounded-2xl p-3 flex gap-3 items-center"
     >
       <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)", color: tone }}>
-        {item.type === "grading" ? <Layers size={17} /> : item.status === "approved" ? <ClipboardCheck size={17} /> : <FileText size={17} />}
+        {item.type === "grading" ? <Layers size={17} /> : item.status === "approved" || item.status === "done" ? <ClipboardCheck size={17} /> : <FileText size={17} />}
       </div>
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-[13.5px] font-bold truncate">{item.title}</span>
-          <span className="text-[10px] rounded-full px-2 py-0.5 shrink-0" style={{ background: "var(--fill)", color: tone }}>{labelForItemType(item.type)}</span>
+          <span className="text-[10px] rounded-full px-2 py-0.5 shrink-0" style={{ background: "var(--fill)", color: tone }}>{itemTypeLabel(t, item.type)}</span>
+          {parseWeightPercent(item.weight) != null && (
+            <span className="text-[10px] font-bold rounded-full px-2 py-0.5 shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)", color: "var(--accent-soft)" }} title={t("workspace.item.gradeShareTitle")}>
+              {t("workspace.item.gradeShare", { weight: Math.round(parseWeightPercent(item.weight)!) })}
+            </span>
+          )}
         </div>
         <div className="text-[11.5px] truncate" style={{ color: "var(--text-dim)" }}>
-          {item.date ? dayjs(item.date).format("ddd, MMM D") : "No date yet"}
+          {item.date ? dayjs(item.date).format("ddd, MMM D") : t("workspace.noDateYet")}
           {item.start ? ` · ${item.start}${item.end ? `-${item.end}` : ""}` : ""}
           {` · ${Math.round(item.confidence * 100)}%`}
         </div>
       </div>
+      {(item.status === "approved" || item.status === "done") && onToggleDone && (
+        <div className="relative shrink-0" onClick={(event) => event.stopPropagation()}>
+          <Tap
+            haptic="medium"
+            onClick={onToggleDone}
+            aria-label={item.status === "done" ? t("workspace.item.markNotDoneAria", { title: item.title }) : t("workspace.item.markDoneAria", { title: item.title })}
+            className="w-9 h-9 rounded-full flex items-center justify-center"
+            style={{ background: item.status === "done" ? "var(--grad)" : "var(--fill-2)", border: "1px solid var(--card-border)" }}
+          >
+            <motion.span animate={item.status === "done" ? { scale: [0.7, 1.18, 1] } : { scale: 1 }} transition={spring}>
+              <Check size={16} color={item.status === "done" ? "#fff" : "var(--text-dim)"} />
+            </motion.span>
+          </Tap>
+          <AnimatePresence>
+            {xpGain != null && xpGain > 0 && (
+              <motion.span
+                key={xpGain}
+                initial={{ opacity: 0, y: 8, scale: 0.45 }}
+                animate={{ opacity: 1, y: -24, scale: 1 }}
+                exit={{ opacity: 0, y: -42, scale: 0.88 }}
+                transition={{ ...spring, opacity: { duration: 0.22 } }}
+                className="absolute left-1/2 -translate-x-1/2 top-0 whitespace-nowrap pointer-events-none px-2 py-1 rounded-full text-[11px] font-black"
+                style={{ background: "var(--grad)", color: "#fff", boxShadow: "0 8px 24px -10px var(--accent)" }}
+              >
+                +{xpGain} {t("workspace.xp")}
+              </motion.span>
+            )}
+          </AnimatePresence>
+        </div>
+      )}
       {item.status === "needsReview" && (onApprove || onDismiss) && (
         <div className="flex gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-          <Tap haptic="selection" onClick={onApprove} className="w-8 h-8 rounded-full flex items-center justify-center" style={{ background: "rgba(74,222,128,0.15)" }}>
+          <Tap haptic="selection" onClick={onApprove} aria-label={t("workspace.item.approveAria", { title: item.title })} className="w-8 h-8 rounded-full flex items-center justify-center" style={{ background: "rgba(74,222,128,0.15)" }}>
             <Check size={15} color="#4ade80" />
           </Tap>
-          <Tap haptic="selection" onClick={onDismiss} className="w-8 h-8 rounded-full flex items-center justify-center" style={{ background: "rgba(255,80,80,0.12)" }}>
+          <Tap haptic="selection" onClick={onDismiss} aria-label={t("workspace.item.dismissAria", { title: item.title })} className="w-8 h-8 rounded-full flex items-center justify-center" style={{ background: "rgba(255,80,80,0.12)" }}>
             <X size={15} color="#ff6b6b" />
           </Tap>
         </div>
@@ -1325,11 +2620,604 @@ function CourseItemRow({
 }
 
 function ImportedBadge() {
+  const t = useT();
   return (
     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9.5px] font-bold tracking-wide shrink-0"
       style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)", color: "var(--accent-soft)" }}>
-      <Layers size={9} /> IMPORTED
+      <Layers size={9} /> {t("workspace.imported")}
     </span>
+  );
+}
+
+const PRESSURE_TONE: Record<CourseStudyBrief["pressure"]["level"], string> = {
+  unknown: "var(--accent-soft)",
+  steady: "#25c6b8",
+  attention: "#f5b942",
+  high: "#ff8a4c",
+  critical: "#ff6678",
+  secured: "#4ade80",
+};
+
+function durationLabel(t: Translator, minutes: number) {
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  if (!hours) return t("workspace.duration.minutes", { minutes });
+  if (!remainder) return t("workspace.duration.hours", { hours });
+  return t("workspace.duration.hoursMinutes", { hours, minutes: remainder });
+}
+
+function dueLabel(t: Translator, recommendation: StudyRecommendation) {
+  if (recommendation.daysLeft === 0) return t("home.today");
+  if (recommendation.daysLeft === 1) return t("home.tomorrow");
+  return dayjs(recommendation.dueDate).format("MMM D");
+}
+
+function AcademicPlanPanel({
+  brief,
+  color,
+  onBuild,
+  onOpenGrades,
+  onOpenItem,
+}: {
+  brief: CourseStudyBrief;
+  color: string;
+  onBuild: () => void;
+  onOpenGrades: () => void;
+  onOpenItem: (itemId: string) => void;
+}) {
+  const t = useT();
+  const top = brief.recommendations[0];
+  const pressureTone = PRESSURE_TONE[brief.pressure.level];
+  const [expanded, setExpanded] = useState(true);
+  return (
+    <motion.section
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={spring}
+      className="glass rounded-3xl overflow-hidden"
+      style={{ borderColor: `color-mix(in srgb, ${color} 40%, var(--card-border))` }}
+    >
+      <Tap
+        haptic="selection"
+        onClick={() => setExpanded((value) => !value)}
+        className="w-full p-4 flex items-start gap-3 text-left"
+        style={{ background: `color-mix(in srgb, ${pressureTone} 9%, transparent)` }}
+        aria-expanded={expanded}
+        aria-label={expanded ? t("workspace.plan.collapseAria") : t("workspace.plan.expandAria")}
+      >
+        <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: `color-mix(in srgb, ${pressureTone} 18%, var(--fill))` }}>
+          <Gauge size={18} color={pressureTone} />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="text-[10.5px] uppercase tracking-wide font-bold" style={{ color: pressureTone }}>{t("workspace.plan.gradePressure")}</div>
+          <div className="text-[15px] font-bold mt-0.5">{brief.pressure.headline}</div>
+          {expanded && <div className="text-[11.5px] mt-1 leading-relaxed" style={{ color: "var(--text-dim)" }}>{brief.pressure.detail}</div>}
+        </div>
+        <div className="h-8 px-2.5 rounded-xl flex items-center gap-1 text-[10.5px] font-bold shrink-0" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
+          {expanded ? t("workspace.less") : t("workspace.more")}
+          <ChevronDown size={14} style={{ transform: expanded ? "rotate(180deg)" : undefined, transition: "transform 180ms ease" }} />
+        </div>
+      </Tap>
+
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div
+            key="academic-plan-details"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.2, ease: "easeOut" }}
+            style={{ overflow: "hidden" }}
+          >
+            <div className="h-px" style={{ background: "var(--card-border)" }} />
+            {top ? (
+        <div className="p-4">
+          <div className="flex items-center justify-between gap-3 mb-3">
+            <div className="flex items-center gap-2 text-[11px] uppercase tracking-wide font-bold" style={{ color }}>
+              <Target size={14} /> {t("workspace.plan.studyFirst")}
+            </div>
+            <span className="text-[10.5px] font-bold px-2 py-1 rounded-full tabular-nums" style={{ background: `color-mix(in srgb, ${color} 16%, var(--fill))`, color }}>
+              {t("workspace.plan.priorityScore", { score: top.score })}
+            </span>
+          </div>
+          <Tap haptic="light" onClick={() => onOpenItem(top.courseItemId)} className="w-full text-left">
+            <div className="flex items-start gap-3">
+              <div className="w-1 self-stretch min-h-16 rounded-full shrink-0" style={{ background: color }} />
+              <div className="flex-1 min-w-0">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[16px] font-bold truncate">{top.title}</div>
+                    <div className="text-[11.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>
+                      {t("workspace.plan.itemSummary", { due: dueLabel(t, top), duration: durationLabel(t, top.estimatedMinutes), confidence: top.masteryKnown ? t("workspace.plan.confidence", { percent: top.mastery }) : t("workspace.plan.confidenceUnset") })}
+                    </div>
+                  </div>
+                  <ChevronRight size={17} color="var(--text-dim)" className="shrink-0 mt-1" />
+                </div>
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {top.reasons.slice(0, 4).map((reason) => (
+                    <span key={reason} className="text-[10px] font-semibold px-2 py-1 rounded-full" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>{reason}</span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </Tap>
+
+          <div className="mt-4 pt-3" style={{ borderTop: "1px solid var(--card-border)" }}>
+            <div className="flex items-center gap-2 text-[11px] font-bold mb-2" style={{ color: "var(--text-dim)" }}>
+              <BookMarked size={13} color={color} /> {t("workspace.plan.guidedFocus")}
+            </div>
+            <div className="text-[12.5px] font-semibold">{top.topics.slice(0, 3).join(" · ")}</div>
+            {top.practicePrompts[0] && (
+              <div className="mt-2 text-[11.5px] leading-relaxed flex items-start gap-2" style={{ color: "var(--text-dim)" }}>
+                <span className="shrink-0 font-bold" style={{ color }}>{t("workspace.plan.practice")}</span>
+                <span>{top.practicePrompts[0]}</span>
+              </div>
+            )}
+          </div>
+
+          {brief.recommendations.length > 1 && (
+            <div className="mt-4 pt-3 space-y-1" style={{ borderTop: "1px solid var(--card-border)" }}>
+              <div className="text-[10.5px] uppercase tracking-wide font-bold mb-1.5" style={{ color: "var(--text-dim)" }}>{t("workspace.plan.then")}</div>
+              {brief.recommendations.slice(1, 4).map((recommendation) => (
+                <Tap key={recommendation.courseItemId} haptic="light" onClick={() => onOpenItem(recommendation.courseItemId)}
+                  className="w-full min-h-11 py-2 flex items-center gap-3 text-left">
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ background: color, opacity: 0.75 }} />
+                  <span className="text-[12.5px] font-semibold truncate flex-1">{recommendation.title}</span>
+                  <span className="text-[10.5px] shrink-0" style={{ color: "var(--text-dim)" }}>{dueLabel(t, recommendation)}</span>
+                  <ChevronRight size={14} color="var(--text-dim)" />
+                </Tap>
+              ))}
+            </div>
+          )}
+        </div>
+            ) : (
+        <div className="p-4 text-[12.5px] leading-relaxed" style={{ color: "var(--text-dim)" }}>
+          {t("workspace.plan.empty")}
+        </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2 p-3 pt-0">
+              <Tap haptic="light" onClick={onOpenGrades} className="h-11 rounded-2xl flex items-center justify-center gap-2 text-[12px] font-bold"
+                style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                <GraduationCap size={15} color={pressureTone} /> {t("grades.tab.grades")}
+              </Tap>
+              <Tap haptic="medium" onClick={onBuild} className="h-11 rounded-2xl flex items-center justify-center gap-2 text-[12px] font-bold"
+                style={{ background: "var(--grad)", color: "#fff", opacity: top ? 1 : 0.55 }}>
+                <CalendarPlus size={15} /> {t("workspace.plan.scheduleOpenTime")}
+              </Tap>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.section>
+  );
+}
+
+function WorkspaceStudyQueue({
+  recommendations,
+  courses,
+  onOpenCourse,
+}: {
+  recommendations: StudyRecommendation[];
+  courses: Course[];
+  onOpenCourse: (courseId: string) => void;
+}) {
+  const t = useT();
+  return (
+    <Section title={t("workspace.plan.whatFirst")} count={recommendations.length}>
+      <motion.div
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={spring}
+        className="glass rounded-3xl overflow-hidden"
+      >
+        <ExpandableList initialCount={3} noun={t("workspace.noun.studyPriorities")} buttonInset>
+          {recommendations.map((recommendation, index) => {
+            const course = courses.find((candidate) => candidate.id === recommendation.courseId);
+            const color = course?.color || "var(--accent-soft)";
+            return (
+              <Tap
+                key={`${recommendation.courseId}:${recommendation.courseItemId}`}
+                haptic="light"
+                onClick={() => onOpenCourse(recommendation.courseId)}
+                className="w-full text-left px-4 py-3.5 flex items-center gap-3"
+                style={{ borderTop: index ? "1px solid var(--card-border)" : undefined }}
+              >
+                <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-[12px] font-bold tabular-nums"
+                  style={{ background: `color-mix(in srgb, ${color} 17%, var(--fill))`, color }}>
+                  {recommendation.score}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[11px] font-bold shrink-0" style={{ color }}>{recommendation.courseLabel}</span>
+                    <span className="text-[13px] font-bold truncate">{recommendation.title}</span>
+                  </div>
+                  <div className="text-[10.5px] mt-1 truncate" style={{ color: "var(--text-dim)" }}>
+                    {dueLabel(t, recommendation)} · {recommendation.reasons.slice(1, 3).join(" · ") || t("workspace.plan.durationPlanned", { duration: durationLabel(t, recommendation.estimatedMinutes) })}
+                  </div>
+                </div>
+                {index === 0 && <span className="text-[9.5px] font-bold px-2 py-1 rounded-full shrink-0" style={{ background: `color-mix(in srgb, ${color} 14%, var(--fill))`, color }}>{t("workspace.plan.start")}</span>}
+                <ChevronRight size={16} color="var(--text-dim)" className="shrink-0" />
+              </Tap>
+            );
+          })}
+        </ExpandableList>
+      </motion.div>
+    </Section>
+  );
+}
+
+/**
+ * Post-import semester confirmation.
+ *
+ * An import assigns a term by inferring it from the earliest class date. That guess is
+ * usually right but is never universally right (summer intensives, year-long courses,
+ * schools whose "Winter" starts in November), so it gets surfaced once for confirmation
+ * rather than silently defining how the student's whole year is filed.
+ *
+ * Both buttons resolve it permanently — there is no dismiss-without-answering, because a
+ * card that can be swiped away without a decision would just come back on the next import.
+ */
+function TermSuggestionCard({
+  suggestion,
+  termOptions,
+  onResolve,
+}: {
+  suggestion: { term: string; courseIds: string[] };
+  termOptions: string[];
+  onResolve: (chosenTerm: string) => void;
+}) {
+  const t = useT();
+  const reduceMotion = useReducedMotion();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(suggestion.term);
+  const choices = useMemo(() => {
+    const merged = new Set<string>([suggestion.term, ...termOptions, ...suggestedTerms(dayjs().format("YYYY-MM-DD"))]);
+    return knownTerms([...merged].map((value) => ({ term: value }) as Course));
+  }, [suggestion.term, termOptions]);
+
+  return (
+    <motion.div
+      // Keyframes on entry: this card sits inside an AnimatePresence initial={false}, which
+      // suppresses a plain `initial` prop. `exit` is unaffected and still animates out.
+      animate={reduceMotion ? { opacity: 1, y: 0, scale: 1 } : { opacity: [0, 1], y: [-8, 0], scale: [0.98, 1] }}
+      exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -8, scale: 0.97 }}
+      transition={reduceMotion ? { duration: 0 } : { duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+      className="glass rounded-3xl p-4"
+      style={{ border: "1px solid color-mix(in srgb, var(--accent) 32%, var(--card-border))" }}
+    >
+      <div className="flex items-start gap-3">
+        <span className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)" }}>
+          <GraduationCap size={17} color="var(--accent-soft)" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="text-[14px] font-bold">{t("workspace.term.suggest.title")}</div>
+          <div className="text-[12.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>
+            {t("workspace.term.suggest.body", { term: suggestion.term, n: suggestion.courseIds.length })}
+          </div>
+        </div>
+      </div>
+
+      {editing && (
+        <motion.select
+          value={draft}
+          onChange={(event) => { setDraft(event.target.value); haptics.selection(); }}
+          className="course-input mt-3"
+          aria-label={t("workspace.form.termAria")}
+          animate={reduceMotion ? { opacity: 1, y: 0 } : { opacity: [0, 1], y: [-6, 0] }}
+          transition={reduceMotion ? { duration: 0 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+        >
+          {choices.map((option) => <option key={option} value={option}>{option}</option>)}
+        </motion.select>
+      )}
+
+      {/* The keys are load-bearing, not decoration. Without them React reconciles these two
+          branches by POSITION and reuses the same <button> DOM nodes, so flipping `editing`
+          swaps the handler on the element the pointer is already down on — pressing "Change"
+          released onto "Save" and silently resolved the suggestion. Distinct keys force a
+          remount so each button keeps the handler it was pressed with. */}
+      <div className="grid grid-cols-2 gap-2 mt-3">
+        {editing ? (
+          <Fragment key="editing">
+            <Tap key="cancel" haptic="light" onClick={() => { setDraft(suggestion.term); setEditing(false); }}
+              className="py-2.5 rounded-xl text-[12.5px] font-bold" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
+              {t("common.cancel")}
+            </Tap>
+            <Tap key="save" haptic="medium" onClick={() => onResolve(draft)}
+              className="py-2.5 rounded-xl text-[12.5px] font-bold" style={{ background: "var(--grad)", color: "#fff" }}>
+              {t("workspace.term.suggest.save")}
+            </Tap>
+          </Fragment>
+        ) : (
+          <Fragment key="idle">
+            <Tap key="change" haptic="light" onClick={() => { setEditing(true); haptics.selection(); }}
+              className="py-2.5 rounded-xl text-[12.5px] font-bold" style={{ background: "var(--fill)", color: "var(--text)" }}>
+              {t("workspace.term.suggest.change")}
+            </Tap>
+            <Tap key="confirm" haptic="medium" onClick={() => onResolve(suggestion.term)}
+              className="py-2.5 rounded-xl text-[12.5px] font-bold" style={{ background: "var(--grad)", color: "#fff" }}>
+              {t("workspace.term.suggest.confirm")}
+            </Tap>
+          </Fragment>
+        )}
+      </div>
+    </motion.div>
+  );
+}
+
+/**
+ * Semester scope for the workspace. Collapsed it is a single row naming the current term;
+ * expanded it lists every term the user has ever had, newest first, plus "All semesters".
+ *
+ * Terms are free text of unbounded length ("Fall 2026 — Exchange"), which is exactly why
+ * this is a collapsing list and not a chip row: each option gets its own full-width line
+ * instead of being clipped mid-word.
+ */
+function TermPicker({
+  terms,
+  activeTerm,
+  onSelect,
+  onCreate,
+}: {
+  terms: string[];
+  activeTerm: string;
+  onSelect: (term: string) => void;
+  onCreate: (term: string) => void;
+}) {
+  const t = useT();
+  const reduceMotion = useReducedMotion();
+  const [open, setOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [draft, setDraft] = useState("");
+  const label = activeTerm === ALL_TERMS ? t("workspace.term.all") : activeTerm;
+  const options: string[] = [ALL_TERMS, ...terms];
+  // Offer the calendar-derived semesters the user does not have yet, so adding next term is
+  // a tap rather than remembering the exact spelling of "Winter 2027".
+  const createSuggestions = useMemo(
+    () => suggestedTerms(dayjs().format("YYYY-MM-DD")).filter((option) => !terms.includes(option)),
+    [terms],
+  );
+  const submitNew = () => {
+    const clean = draft.trim();
+    if (!clean) return;
+    onCreate(clean);
+    setDraft("");
+    setCreating(false);
+    setOpen(false);
+  };
+  return (
+    <div className="glass rounded-3xl p-3">
+      <Tap
+        haptic="selection"
+        onClick={() => { setOpen((value) => !value); haptics.selection(); }}
+        ariaExpanded={open}
+        ariaControls="workspace-term-list"
+        className="w-full flex items-center gap-2.5 text-left"
+      >
+        <span className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}>
+          <GraduationCap size={17} color="var(--accent-soft)" />
+        </span>
+        <span className="flex-1 min-w-0">
+          <span className="block text-[10.5px] uppercase tracking-[0.14em] font-semibold" style={{ color: "var(--text-dim)" }}>
+            {t("workspace.term.label")}
+          </span>
+          <span className="block text-[13.5px] font-bold truncate">{label}</span>
+        </span>
+        <motion.span className="shrink-0 flex" animate={{ rotate: open ? 180 : 0 }} transition={spring}>
+          <ChevronDown size={16} color="var(--text-dim)" />
+        </motion.span>
+      </Tap>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            id="workspace-term-list"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            <div className="grid gap-1 pt-2">
+              {options.map((term, i) => {
+                const selected = term === activeTerm;
+                return (
+                  // Keyframe arrays, not initial→animate: this list lives inside the
+                  // AnimatePresence above, and that context suppresses descendants' mount
+                  // animations, so an `initial` prop here would silently never run.
+                  <motion.div
+                    key={term || "__all__"}
+                    animate={reduceMotion ? { opacity: 1, y: 0 } : { opacity: [0, 1], y: [6, 0] }}
+                    transition={reduceMotion ? { duration: 0 } : { duration: 0.24, delay: i * 0.03, ease: [0.22, 1, 0.36, 1] }}
+                  >
+                    <Tap
+                      haptic="selection"
+                      onClick={() => { onSelect(term); setOpen(false); }}
+                      ariaPressed={selected}
+                      className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-left text-[12px] font-bold"
+                      style={{
+                        background: selected ? "var(--grad)" : "var(--fill)",
+                        color: selected ? "#fff" : "var(--text-dim)",
+                      }}
+                    >
+                      <span className="flex-1 min-w-0 truncate">{term === ALL_TERMS ? t("workspace.term.all") : term}</span>
+                      {selected && (
+                        <motion.span
+                          className="shrink-0 flex"
+                          animate={reduceMotion ? { scale: 1 } : { scale: [0.5, 1] }}
+                          transition={playfulSpring}
+                        >
+                          <Check size={13} color="#fff" strokeWidth={3} />
+                        </motion.span>
+                      )}
+                    </Tap>
+                  </motion.div>
+                );
+              })}
+
+              {/* Add a semester without leaving the picker. */}
+              {creating ? (
+                <motion.div
+                  className="grid gap-1.5 pt-1"
+                  animate={reduceMotion ? { opacity: 1, y: 0 } : { opacity: [0, 1], y: [-4, 0] }}
+                  transition={reduceMotion ? { duration: 0 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                >
+                  {createSuggestions.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {createSuggestions.map((option, i) => (
+                        <motion.div
+                          key={option}
+                          animate={reduceMotion ? { opacity: 1, scale: 1 } : { opacity: [0, 1], scale: [0.9, 1] }}
+                          transition={reduceMotion ? { duration: 0 } : { ...playfulSpring, delay: 0.04 + i * 0.04 }}
+                        >
+                          <Tap haptic="selection" onClick={() => { onCreate(option); setCreating(false); setOpen(false); }}
+                            className="px-2.5 py-1.5 rounded-lg text-[11.5px] font-bold"
+                            style={{ background: "color-mix(in srgb, var(--accent) 14%, var(--fill))", color: "var(--accent-soft)" }}>
+                            {option}
+                          </Tap>
+                        </motion.div>
+                      ))}
+                    </div>
+                  )}
+                  <input
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    onKeyDown={(event) => { if (event.key === "Enter") submitNew(); }}
+                    placeholder={t("workspace.term.newPlaceholder")}
+                    aria-label={t("workspace.term.new")}
+                    className="course-input"
+                    autoFocus
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <Tap key="cancel-new" haptic="light" onClick={() => { setCreating(false); setDraft(""); }}
+                      className="py-2 rounded-xl text-[12px] font-bold" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
+                      {t("common.cancel")}
+                    </Tap>
+                    <Tap key="save-new" haptic="medium" onClick={submitNew} disabled={!draft.trim()}
+                      className="py-2 rounded-xl text-[12px] font-bold disabled:opacity-45"
+                      style={{ background: "var(--grad)", color: "#fff" }}>
+                      {t("workspace.term.suggest.save")}
+                    </Tap>
+                  </div>
+                </motion.div>
+              ) : (
+                <Tap key="open-new" haptic="light" onClick={() => { setCreating(true); haptics.selection(); }}
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-left text-[11.5px] font-bold"
+                  style={{ background: "var(--fill)", color: "var(--accent-soft)", border: "1px dashed var(--card-border)" }}>
+                  <Plus size={13} className="shrink-0" />
+                  <span className="flex-1 min-w-0 truncate">{t("workspace.term.new")}</span>
+                </Tap>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+function WorkspaceTabBar({
+  active,
+  onSelectView,
+  onOpenGrades,
+  onOpenPomodoro,
+  onOpenMoney,
+}: {
+  active: WorkspaceView;
+  onSelectView: (view: WorkspaceView) => void;
+  onOpenGrades: () => void;
+  onOpenPomodoro: () => void;
+  onOpenMoney: () => void;
+}) {
+  const t = useT();
+  const reduceMotion = useReducedMotion();
+  const icons = {
+    courses: BookOpen,
+    grades: GraduationCap,
+    milestones: Trophy,
+    leaderboard: Users2,
+    pomodoro: TimerReset,
+    performance: TrendingUp,
+    money: WalletCards,
+  } as const;
+  // Each destination carries its own identity color, like an iOS Health/App Store
+  // feature tile — the color is a constant identity signal, not a selection state.
+  const tint = {
+    courses: "#0A84FF",
+    grades: "#5E5CE6",
+    milestones: "#FF9F0A",
+    leaderboard: "#FF375F",
+    pomodoro: "#FF453A",
+    performance: "#30D158",
+    money: "#00C7BE",
+  } as const;
+  const activate = (item: (typeof WORKSPACE_NAV_ITEMS)[number]) => {
+    if (item.target.kind === "workspaceView") onSelectView(item.target.value);
+    else if (item.target.value === "grades") onOpenGrades();
+    else if (item.target.value === "pomodoro") onOpenPomodoro();
+    else onOpenMoney();
+  };
+  // No card, no border, no fill — a bold colored icon on the page itself with a
+  // label underneath, the way Health/Fitness present their category shortcuts.
+  // This bar only ever renders on the Courses page itself, so "Courses" is
+  // omitted — it would just point at the page already on screen.
+  const navItems = WORKSPACE_NAV_ITEMS.filter((item) => item.id !== "courses");
+  return (
+    <nav className="grid grid-cols-4 gap-x-1 gap-y-4" aria-label={t("nav.courses")} data-workspace-navigation>
+      {navItems.map((item, i) => {
+        const Icon = icons[item.id];
+        const color = tint[item.id];
+        const itemActive = item.target.kind === "workspaceView" && item.target.value === active;
+        return (
+          // Per-item initial/animate with a manual delay — deliberately NOT parent-variant
+          // orchestration, which silently fails to fire in iOS WKWebView and would leave the
+          // whole nav invisible (same reasoning as Stagger in components/ui.tsx).
+          <motion.div
+            key={item.id}
+            // Keyframe arrays, NOT an initial→animate pair. This nav renders inside the
+            // page-level <AnimatePresence initial={false}>, and that flag propagates through
+            // context to suppress descendants' mount animations — an `initial` prop here is
+            // silently ignored (verified: opacity/transform sat at their resting values from
+            // the first frame). Declaring the start state as a keyframe runs the entrance
+            // regardless. Do not add a static `style` for these properties either: pinning a
+            // value that is also animated cancels the animation.
+            animate={reduceMotion
+              ? { opacity: 1, y: 0, scale: 1 }
+              : { opacity: [0, 1], y: [10, 0], scale: [0.92, 1] }}
+            transition={reduceMotion
+              ? { duration: 0 }
+              : { duration: 0.34, delay: i * 0.035, ease: [0.22, 1, 0.36, 1] }}
+            className="min-w-0"
+          >
+            <Tap
+              haptic="selection"
+              onClick={() => activate(item)}
+              aria-current={itemActive ? "page" : undefined}
+              data-workspace-nav={item.id}
+              data-tour={`tour-workspace-nav-${item.id}`}
+              className="relative w-full min-w-0 flex flex-col items-center gap-1.5 text-center"
+            >
+              <motion.div
+                className="w-14 h-14 rounded-[16px] flex items-center justify-center shrink-0"
+                style={{ background: color }}
+                // Only transform/opacity/box-shadow animate here — no layout properties —
+                // so the active-state change stays on the compositor and cannot cause a
+                // reflow of the surrounding grid.
+                animate={{
+                  scale: itemActive && !reduceMotion ? 1.06 : 1,
+                  boxShadow: itemActive
+                    ? `0 0 0 2.5px var(--fill), 0 0 0 4.5px ${color}`
+                    : `0 0 0 0px var(--fill), 0 0 0 0px ${color}`,
+                }}
+                transition={playfulSpring}
+              >
+                <Icon size={25} color="#fff" strokeWidth={2} />
+              </motion.div>
+              <span className="text-[11.5px] font-semibold leading-tight" style={{ color: "var(--text)" }}>{t(item.labelKey)}</span>
+            </Tap>
+          </motion.div>
+        );
+      })}
+    </nav>
   );
 }
 
@@ -1354,11 +3242,107 @@ function Metric({ label, value }: { label: string; value: number }) {
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function ExpandableList({
+  children,
+  initialCount,
+  noun,
+  className = "",
+  buttonInset = false,
+}: {
+  children: React.ReactNode;
+  initialCount: number;
+  noun: string;
+  className?: string;
+  buttonInset?: boolean;
+}) {
+  const t = useT();
+  const [expanded, setExpanded] = useState(false);
+  const items = Children.toArray(children);
+  const visibleItems = expanded ? items : items.slice(0, initialCount);
+  const hiddenCount = Math.max(0, items.length - initialCount);
+
+  return (
+    <>
+      <div className={className}>
+        <AnimatePresence initial={false}>
+          {visibleItems.map((child, index) => (
+            <motion.div
+              key={(child as { key?: string | number | null }).key ?? index}
+              layout
+              initial={index >= initialCount ? { opacity: 0, y: -5 } : false}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -5 }}
+              transition={{ duration: 0.16, ease: "easeOut" }}
+            >
+              {child}
+            </motion.div>
+          ))}
+        </AnimatePresence>
+      </div>
+      {hiddenCount > 0 && (
+        <Tap
+          haptic="selection"
+          onClick={() => setExpanded((value) => !value)}
+          className={`h-10 rounded-xl flex items-center justify-center gap-1.5 text-[11.5px] font-bold ${buttonInset ? "mx-3 mt-2 mb-3" : "w-full mt-2"}`}
+          style={{ background: "var(--fill)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}
+          aria-expanded={expanded}
+        >
+          {expanded ? t("workspace.showLess") : t("workspace.showMore", { count: hiddenCount, noun })}
+          <ChevronDown size={14} style={{ transform: expanded ? "rotate(180deg)" : undefined, transition: "transform 180ms ease" }} />
+        </Tap>
+      )}
+    </>
+  );
+}
+
+function Section({
+  title,
+  children,
+  count,
+  defaultOpen = true,
+}: {
+  title: string;
+  children: React.ReactNode;
+  count?: number;
+  defaultOpen?: boolean;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(defaultOpen);
   return (
     <section>
-      <div className="text-[12px] uppercase tracking-wide font-semibold mb-2 px-1" style={{ color: "var(--text-dim)" }}>{title}</div>
-      {children}
+      <Tap
+        haptic="selection"
+        onClick={() => setOpen((value) => !value)}
+        className="w-full min-h-9 mb-2 px-1 flex items-center gap-2 text-left"
+        aria-expanded={open}
+        aria-label={open ? t("workspace.section.collapseAria", { title }) : t("workspace.section.expandAria", { title })}
+      >
+        <span className="text-[12px] uppercase tracking-wide font-semibold" style={{ color: "var(--text-dim)" }}>{title}</span>
+        {count != null && (
+          <span className="min-w-5 h-5 px-1.5 rounded-full inline-flex items-center justify-center text-[10px] font-bold tabular-nums"
+            style={{ background: "var(--fill)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+            {count}
+          </span>
+        )}
+        <span className="ml-auto flex items-center gap-1 text-[10.5px] font-bold" style={{ color: "var(--text-dim)" }}>
+          {open ? t("workspace.hide") : t("workspace.show")}
+          <ChevronDown size={14} style={{ transform: open ? "rotate(180deg)" : undefined, transition: "transform 180ms ease" }} />
+        </span>
+      </Tap>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            key="section-content"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.19, ease: "easeOut" }}
+            style={{ overflow: "hidden" }}
+          >
+            {children}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </section>
   );
 }
@@ -1376,20 +3360,56 @@ function Chip({ active, onClick, children }: { active: boolean; onClick: () => v
   );
 }
 
-function statusLabel(status: CourseItemStatus) {
-  if (status === "needsReview") return "Review";
-  if (status === "approved") return "Approved";
-  return "Dismissed";
+function localizedBadgeLabel(t: Translator, badge: Badge, courses: readonly Course[]): string {
+  if (badge.kind.startsWith("course_")) {
+    const tier = badge.kind.slice("course_".length);
+    const course = courses.find((candidate) => candidate.id === badge.courseId);
+    const courseName = course?.code || course?.name || t("workspace.courseFallback");
+    return tier === "100"
+      ? t("workspace.badge.syllabusCleared", { course: courseName })
+      : t("workspace.badge.courseComplete", { course: courseName, percent: tier });
+  }
+  if (badge.kind === "no_late_month") return t("workspace.badge.noLate", { month: dayjs(`${badge.month}-01`).format("MMMM YYYY") });
+  if (badge.kind.startsWith("streak_")) return t("workspace.badge.streak", { days: badge.kind.slice("streak_".length) });
+  return t("workspace.badge.fallback", { kind: badge.kind });
 }
 
-function sourceTypeLabel(type: CourseSourceType) {
-  if (type === "readingList") return "Reading list";
-  if (type === "manual") return "Manual";
-  return type;
+function xpWindowLabel(t: Translator, window: XpWindow): string {
+  if (window === "week") return t("workspace.leaderboard.week");
+  if (window === "month") return t("workspace.leaderboard.month");
+  if (window === "semester") return t("workspace.leaderboard.semester");
+  return t("workspace.leaderboard.allTime");
+}
+
+function coursePriorityLabel(t: Translator, priority: CoursePriority): string {
+  if (priority === "low") return t("workspace.priority.low");
+  if (priority === "high") return t("workspace.priority.high");
+  return t("workspace.priority.normal");
+}
+
+function recurrenceLabel(t: Translator, recurrence: Recurrence): string {
+  if (recurrence === "weekly") return t("rec.weekly");
+  if (recurrence === "monthly") return t("rec.monthly");
+  return t("rec.none");
+}
+
+function statusLabel(t: Translator, status: CourseItemStatus): string {
+  if (status === "needsReview") return t("workspace.status.review");
+  if (status === "approved") return t("workspace.status.approved");
+  if (status === "done") return t("common.done");
+  return t("workspace.status.dismissed");
+}
+
+function sourceTypeLabel(t: Translator, type: CourseSourceType): string {
+  if (type === "syllabus") return t("import.kind.syllabus");
+  if (type === "schedule") return t("import.kind.schedule");
+  if (type === "rubric") return t("workspace.source.type.rubric");
+  if (type === "readingList") return t("workspace.source.type.readingList");
+  return t("workspace.source.type.manual");
 }
 
 function sortCourseItems(a: CourseItem, b: CourseItem) {
-  const status = { needsReview: 0, approved: 1, dismissed: 2 };
+  const status: Record<CourseItemStatus, number> = { needsReview: 0, approved: 1, done: 2, dismissed: 3 };
   const byStatus = status[a.status] - status[b.status];
   if (byStatus) return byStatus;
   return (a.date || "9999").localeCompare(b.date || "9999");

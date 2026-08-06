@@ -193,8 +193,11 @@ Open http://localhost:5173
 ## Planning Service Configuration
 All in `.env` (see `.env.example`):
 - `GOOGLE_CLOUD_PROJECT` — your configured provider project
-- `GOOGLE_CLOUD_LOCATION` — provider region
-- `PLANNING_MODEL` — deployed planning model name
+- `GOOGLE_CLOUD_LOCATION` — Cloud Run / Cloud Tasks region
+- `VERTEX_LOCATION` — Gemini Enterprise endpoint (`us`, `eu`, or `global`)
+- `PLANNING_MODEL` — default planning model (`gemini-3.5-flash`)
+- `PLANNER_FAST_MODEL` / `EXTRACT_FAST_MODEL` — latency-sensitive model (`gemini-3.5-flash-lite`)
+- `PLANNER_STRONG_MODEL` / `EXTRACT_MODEL` — quality-sensitive model (`gemini-3.5-flash`)
 - Auth: Application Default Credentials (local) **or** `GOOGLE_APPLICATION_CREDENTIALS`
   (service-account JSON, recommended for Cloud Run / production).
 

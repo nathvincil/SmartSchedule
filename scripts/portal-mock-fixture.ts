@@ -115,6 +115,55 @@ for (let i = 0; i < 24; i++) {
 events.push(event({ installHash: "install_u0", name: "review_prompt_view", category: "growth", feature: "review_prompt", createdAt: iso(3) }));
 events.push(event({ installHash: "install_u0", name: "review_prompt_requested", category: "growth", feature: "review_prompt", createdAt: iso(3) }));
 
+// Server-authenticated upload receipts. Repeated uploads from the same account
+// deliberately share identity so the dashboard exercises people vs upload counts.
+events.push(event({
+  id: "fx_upload_alex_1",
+  name: "schedule_upload_received",
+  category: "growth",
+  feature: "import",
+  screen: "import",
+  target: "schedule",
+  subjectHash: "subject_upload_alex",
+  email: "alex@example.com",
+  emailHash: "email_upload_alex",
+  authSource: "firebase",
+  platform: "ios",
+  createdAt: iso(2, 10),
+  meta: { status: "done", mode: "schedule", sourceKind: "file", durable: true, identifiedAccount: true },
+}));
+events.push(event({
+  id: "fx_upload_alex_2",
+  name: "schedule_upload_received",
+  category: "growth",
+  feature: "import",
+  screen: "import",
+  target: "syllabus",
+  subjectHash: "subject_upload_alex",
+  email: "alex@example.com",
+  emailHash: "email_upload_alex",
+  authSource: "firebase",
+  platform: "web",
+  createdAt: iso(1, 14),
+  meta: { status: "done", mode: "syllabus", sourceKind: "file", durable: true, identifiedAccount: true },
+}));
+events.push(event({
+  id: "fx_upload_anonymous",
+  name: "schedule_upload_received",
+  category: "growth",
+  feature: "import",
+  screen: "import",
+  target: "schedule",
+  installHash: "install_upload_anonymous",
+  subjectHash: "subject_upload_anonymous",
+  email: "",
+  emailHash: "",
+  authSource: "install",
+  platform: "android",
+  createdAt: iso(1, 9),
+  meta: { status: "processing", mode: "schedule", sourceKind: "file", durable: true, identifiedAccount: false },
+}));
+
 // marketing site traffic
 for (let i = 0; i < 60; i++) {
   const source = i % 4 === 0 ? { utm_source: "instagram", utm_medium: "social" } : i % 5 === 0 ? { utm_source: "tiktok", utm_medium: "social" } : {};

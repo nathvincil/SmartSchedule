@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 import dayjs from "dayjs";
 import { Navigation, AlertTriangle, ArrowRight, Lock, MapPin } from "lucide-react";
 import { useStore } from "../lib/store";
-import { expandEvents, minutes, fmtMins } from "../lib/date";
+import { expandEvents, minutes, fmtMins, type EventExpansionOptions } from "../lib/date";
 import {
   estimateCommute,
   fastestWithin,
@@ -57,6 +57,8 @@ export default function CommuteCheck({ upcoming, activeIndex = 0 }: CommuteCheck
   const t = useT();
   const events = useStore((s) => s.events);
   const goals = useStore((s) => s.goals);
+  const rotationCycles = useStore((s) => s.rotationCycles);
+  const breaks = useStore((s) => s.breaks);
   const tier = useStore((s) => s.tier);
   const updateEvent = useStore((s) => s.updateEvent);
   const canWarn = TIERS[tier].limits.travelWarnings;
@@ -64,9 +66,9 @@ export default function CommuteCheck({ upcoming, activeIndex = 0 }: CommuteCheck
   const yourLocationLabel = t("commute.yourLocation");
 
   const commuteEvents = useMemo(() => {
-    const list = upcoming?.length ? upcoming : upcomingEvents(events);
+    const list = upcoming?.length ? upcoming : upcomingEvents(events, 2, { rotationCycles, breaks });
     return list.filter((e) => !e.cancelled);
-  }, [events, upcoming]);
+  }, [breaks, events, rotationCycles, upcoming]);
   const safeIndex = commuteEvents.length ? Math.min(Math.max(activeIndex, 0), commuteEvents.length - 1) : 0;
   const commuteTarget = useMemo(() => {
     if (!commuteEvents.length) return { event: null as SchedEvent | null, index: 0 };
@@ -170,7 +172,7 @@ export default function CommuteCheck({ upcoming, activeIndex = 0 }: CommuteCheck
         // "loading" forever, and a throw can't abort the whole loop mid-flight.
         try {
           const plan = await withTimeout(
-            buildPlanForEvent(event, events, currentLocation, yourLocationLabel),
+            buildPlanForEvent(event, events, currentLocation, yourLocationLabel, { rotationCycles, breaks }),
             PLAN_TIMEOUT_MS,
           );
           if (cancelled) return;
@@ -198,7 +200,7 @@ export default function CommuteCheck({ upcoming, activeIndex = 0 }: CommuteCheck
       }
     })();
     return () => { cancelled = true; };
-  }, [canWarn, currentLocation, events, locationKey, locationReady, orderedEvents, orderedSignature, yourLocationLabel]);
+  }, [breaks, canWarn, currentLocation, events, locationKey, locationReady, orderedEvents, orderedSignature, rotationCycles, yourLocationLabel]);
 
   const trans = locationReady && activeCacheKey && Object.prototype.hasOwnProperty.call(plans, activeCacheKey) ? plans[activeCacheKey] : null;
   const est = locationReady && activeCacheKey && Object.prototype.hasOwnProperty.call(estimates, activeCacheKey) ? estimates[activeCacheKey] : null;
@@ -357,10 +359,10 @@ export default function CommuteCheck({ upcoming, activeIndex = 0 }: CommuteCheck
 }
 
 /** Upcoming events from now through the next 2 days (occurrences expanded), soonest first. */
-function upcomingEvents(events: SchedEvent[], untilDays = 2): SchedEvent[] {
+function upcomingEvents(events: SchedEvent[], untilDays = 2, options: EventExpansionOptions = {}): SchedEvent[] {
   const now = dayjs();
   const until = now.add(untilDays, "day");
-  return expandEvents(events, now.subtract(1, "day"), until)
+  return expandEvents(events, now.subtract(1, "day"), until, options)
     .filter((e) => {
       const start = dayjs(`${e.date}T${e.start}`);
       return !e.cancelled && start.isAfter(now) && start.isBefore(until);
@@ -373,6 +375,7 @@ async function buildPlanForEvent(
   allEvents: SchedEvent[],
   currentLocation: { lat: number; lng: number } | null,
   yourLocationLabel: string,
+  options: EventExpansionOptions = {},
 ): Promise<Transition | null> {
   const activeLocation = active.location?.trim();
   if (!activeLocation) return null;
@@ -405,7 +408,7 @@ async function buildPlanForEvent(
       };
     }
 
-    const previous = previousLocatedBefore(active, allEvents);
+    const previous = previousLocatedBefore(active, allEvents, options);
     if (previous?.location?.trim()) {
       const previousPoint = await resolveCommutePoint(previous.location, near);
       if (previousPoint && distanceKm(currentPoint, previousPoint) <= NEAR_EVENT_KM) {
@@ -424,7 +427,7 @@ async function buildPlanForEvent(
     };
   }
 
-  const previous = previousLocatedBefore(active, allEvents);
+  const previous = previousLocatedBefore(active, allEvents, options);
   return previous ? eventToEventPlan(previous, active) : null;
 }
 
@@ -461,16 +464,16 @@ function eventToEventPlan(from: SchedEvent, to: SchedEvent): Transition | null {
   };
 }
 
-function previousLocatedBefore(target: SchedEvent, allEvents: SchedEvent[]): SchedEvent | null {
+function previousLocatedBefore(target: SchedEvent, allEvents: SchedEvent[], options: EventExpansionOptions = {}): SchedEvent | null {
   const targetStart = dayjs(`${target.date}T${target.start}`);
-  return sameDayLocatedEvents(allEvents, target.date)
+  return sameDayLocatedEvents(allEvents, target.date, options)
     .filter((e) => !sameOccurrence(e, target) && dayjs(`${e.date}T${e.start}`).isBefore(targetStart))
     .at(-1) ?? null;
 }
 
-function sameDayLocatedEvents(events: SchedEvent[], dateISO: string): SchedEvent[] {
+function sameDayLocatedEvents(events: SchedEvent[], dateISO: string, options: EventExpansionOptions = {}): SchedEvent[] {
   const day = dayjs(dateISO);
-  return expandEvents(events, day.startOf("day"), day.endOf("day"))
+  return expandEvents(events, day.startOf("day"), day.endOf("day"), options)
     .filter((e) => e.date === dateISO && !e.cancelled && !!e.location?.trim())
     .sort((a, b) => `${a.date}T${a.start}`.localeCompare(`${b.date}T${b.start}`));
 }

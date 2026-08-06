@@ -1089,3 +1089,46 @@ body.guide-page .foot-bottom {
     transform: none;
   }
 }
+
+/* FAQ disclosures inside a guide's copy column (schema.org FAQPage sections). */
+.guide-copy details {
+  margin-top: 14px;
+  border: 1px solid var(--guide-line);
+  border-radius: 14px;
+  background: var(--guide-tint);
+  overflow: hidden;
+}
+
+.guide-copy details + details {
+  margin-top: 10px;
+}
+
+.guide-copy details summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 16px 20px;
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--guide-ink);
+}
+
+.guide-copy details summary::-webkit-details-marker {
+  display: none;
+}
+
+.guide-copy details summary::after {
+  content: "+";
+  float: right;
+  font-weight: 400;
+  color: #8a8d99;
+}
+
+.guide-copy details[open] summary::after {
+  content: "\2212";
+}
+
+.guide-copy details p {
+  margin: 0;
+  padding: 0 20px 18px;
+  color: #50535d;
+}

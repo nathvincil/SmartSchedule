@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
-import { collection, limit, onSnapshot, orderBy, query, where } from "firebase/firestore";
-import { ArrowLeft, Bell, BellOff, CalendarCheck2, CalendarClock, CalendarDays, Check, Circle, Copy, Flag, Mail, Pencil, Reply, RotateCcw, SendHorizontal, ShieldCheck, Trash2, UserRound, UsersRound, X } from "lucide-react";
+import { doc, onSnapshot } from "firebase/firestore";
+import { ArrowLeft, Bell, BellOff, CalendarCheck2, CalendarClock, CalendarDays, Check, Circle, Copy, Flag, Mail, Pencil, Reply, RotateCcw, SendHorizontal, ShieldCheck, Sparkles, Swords, Trash2, UserRound, UsersRound, X } from "lucide-react";
 import { auth, authenticatedFirestoreSubscription, db } from "../lib/firebase";
 import {
   CHAT_REACTION_EMOJI,
@@ -38,6 +38,7 @@ import {
 } from "../lib/plannerEventActions";
 import SchedulePreview from "./SchedulePreview";
 import ShareScheduleFlow from "./ShareScheduleFlow";
+import { isMarketingDemo, MARKETING_DEMO_UID } from "../lib/marketingDemo";
 import Paywall from "./Paywall";
 import { haptics } from "../lib/haptics";
 import { copyTextToClipboard } from "../lib/clipboard";
@@ -46,6 +47,8 @@ import { friendlyApiError, upgradeTierFromError } from "../lib/apiErrors";
 import type { ChangeSet, SchedEvent, SocialChatMessage, SocialProfile } from "../lib/types";
 import type { ProposalCard as ProposalCardData } from "../lib/proposals";
 import { respondToProposal } from "../lib/proposals";
+import { fetchChallenge, respondToChallenge, type ChallengeProgress } from "../lib/challenges";
+import { parseCourseCategoryKey } from "../lib/courseCategory";
 import { looksLikeFastiScheduleText, safeEventTitleForDisplay, safePersonNameForDisplay, sanitizePlannerChatDisplayText, socialProfileNameForViewer } from "../lib/userFacingText";
 import { chatMessageSenderLabel } from "../lib/notify";
 import { requestPeopleActivityRefresh } from "../lib/peopleActivity";
@@ -69,6 +72,7 @@ const POLL_MS = 1500; // typing-indicator poll — Firestore has no realtime sig
 const FALLBACK_POLL_MS = 15_000; // safety net if the onSnapshot listener misses an update
 const PLANNER_PREVIEW_MAP_KEY = "fasti.chatPlanner.previewMap.v1";
 const MAX_PLANNER_PREVIEW_MAP = 200;
+const celebratedChallengeIds = new Set<string>();
 
 function loadPlannerPreviewMap(): Record<string, string> {
   try {
@@ -136,7 +140,7 @@ export default function ChatScreen(props: ChatScreenProps) {
   // the feature is enabled so a non-Pro user gets the coherent Pro paywall on tap,
   // instead of never discovering the feature exists.
   const plannerChatEnabled = sharingConfig?.sharing.plannerChat === true;
-  const myUid0 = auth?.currentUser?.uid || "";
+  const myUid0 = auth?.currentUser?.uid || (isMarketingDemo() ? MARKETING_DEMO_UID : "");
   const contactNicknames = useStore((s) => s.contactNicknames);
   const targetChatId = useMemo(() => {
     if (group) return groupChatId(group.groupId);
@@ -160,6 +164,7 @@ export default function ChatScreen(props: ChatScreenProps) {
   const [paywall, setPaywall] = useState<null | "plus" | "pro">(null);
   const [replyTo, setReplyTo] = useState<SocialChatMessage | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{ message: SocialChatMessage; scope: "me" | "everyone" } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [screeningPost, setScreeningPost] = useState(false);
@@ -181,7 +186,7 @@ export default function ChatScreen(props: ChatScreenProps) {
   const lastTypingPingRef = useRef(0);
   // The signed-in Firebase uid — resolved directly from auth, never guessed
   // from thread membership (which doesn't exist until the first message).
-  const myUidRef = useRef<string>(auth?.currentUser?.uid || "");
+  const myUidRef = useRef<string>(myUid0);
   const chatIdRef = useRef<string | null>(null);
   const readAcknowledgedMessageRef = useRef("");
   const readInFlightMessageRef = useRef("");
@@ -258,6 +263,12 @@ export default function ChatScreen(props: ChatScreenProps) {
           && newestMessageId !== readInFlightMessageRef.current
         ) {
           readInFlightMessageRef.current = newestMessageId;
+          requestPeopleActivityRefresh({
+            chatRead: {
+              chatId: res.thread.chatId,
+              lastMessageAt: String(res.thread.lastMessageAt || newestMessageId),
+            },
+          });
           void markChatRead(res.thread.chatId)
             .then(() => {
               if (readInFlightMessageRef.current !== newestMessageId) return;
@@ -266,7 +277,10 @@ export default function ChatScreen(props: ChatScreenProps) {
               requestPeopleActivityRefresh();
             })
             .catch(() => {
-              if (readInFlightMessageRef.current === newestMessageId) readInFlightMessageRef.current = "";
+              if (readInFlightMessageRef.current === newestMessageId) {
+                readInFlightMessageRef.current = "";
+                requestPeopleActivityRefresh({ chatReadFailed: res.thread.chatId });
+              }
             });
         }
       } catch (err) {
@@ -390,23 +404,18 @@ export default function ChatScreen(props: ChatScreenProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetKey]);
 
-  // The newest message is only a realtime signal; history still comes from the
-  // authenticated paginated API. Keeping this listener to one document avoids
-  // exhausting Firestore rule access calls in long-running conversations.
+  // The private inbox is the cross-platform realtime signal; history still comes
+  // from the authenticated paginated API. The server bumps this owner-only document
+  // for every incoming message, avoiding chat collection queries that can be rejected
+  // by Firestore rules while a thread is being created or membership is changing.
   useEffect(() => {
     const firestore = db;
     if (!firestore || !chatId) return;
     const uid = auth?.currentUser?.uid || myUidRef.current;
     if (!uid) return;
     return authenticatedFirestoreSubscription(uid, () => {
-      const messagesQuery = query(
-        collection(firestore, "chat_messages"),
-        where("chatId", "==", chatId),
-        orderBy("ts", "desc"),
-        limit(1),
-      );
-      return onSnapshot(messagesQuery, () => { void load(false); }, (err) => {
-        console.warn("[chat] chat_messages listener error", err);
+      return onSnapshot(doc(firestore, "social_inbox", uid), () => { void load(false); }, (err) => {
+        console.warn("[chat] inbox listener error", err);
       });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -579,7 +588,7 @@ export default function ChatScreen(props: ChatScreenProps) {
     }
   };
 
-  const respondProposal = async (message: PendingMessage, action: "accept" | "decline") => {
+  const respondProposal = async (message: PendingMessage, action: "accept" | "decline" | "cancel") => {
     const card = message.card as unknown as ProposalCardData | undefined;
     if (!card) return;
     const displayCard = card as DisplayProposalCard;
@@ -587,6 +596,7 @@ export default function ChatScreen(props: ChatScreenProps) {
     const originalCard = message.card;
     setMessages((prev) => prev.map((m) => {
       if (m.id !== message.id) return m;
+      if (action === "cancel") return { ...m, card: { ...m.card, status: "void" } };
       if (!card.masterUid) return { ...m, card: { ...m.card, status: action === "accept" ? "accepted" : "declined" } };
       if (responseAction === "finalize") return { ...m, card: { ...m.card, status: "accepted" } };
       return {
@@ -609,8 +619,32 @@ export default function ChatScreen(props: ChatScreenProps) {
         }, myUidRef.current) as PendingMessage;
       }));
       haptics.success();
+      if (action === "accept") void import("../lib/referralPrompt").then((m) => m.maybeShowReferralPrompt("proposal_accepted"));
     } catch (err) {
       setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, card: originalCard } : m)));
+      setError(friendlyApiError(err, t));
+      haptics.warning();
+    }
+  };
+
+  const respondChallengeCard = async (message: PendingMessage, action: "accept" | "decline") => {
+    const card = message.card as unknown as DisplayChallengeCard | undefined;
+    const challengeId = card?.challengeId || card?.id;
+    if (!card || !challengeId) return;
+    const originalCard = message.card;
+    setMessages((prev) => prev.map((item) => item.id === message.id
+      ? { ...item, card: { ...(item.card || {}), status: action === "accept" ? "active" : "declined" } }
+      : item));
+    haptics.impact("light");
+    try {
+      const result = await respondToChallenge(challengeId, action);
+      setMessages((prev) => prev.map((item) => item.id === message.id
+        ? { ...item, card: { ...(item.card || {}), kind: "challenge", challengeId, ...result.challenge } }
+        : item));
+      haptics.success();
+      window.setTimeout(() => void load(false), 500);
+    } catch (err) {
+      setMessages((prev) => prev.map((item) => item.id === message.id ? { ...item, card: originalCard } : item));
       setError(friendlyApiError(err, t));
       haptics.warning();
     }
@@ -799,10 +833,21 @@ export default function ChatScreen(props: ChatScreenProps) {
               );
             }
             if (item.kind === "proposal") {
+              const isChallenge = item.message.card?.kind === "challenge";
               return (
                 <div key={item.message.id}>
                   {dayHeader}
-                  <ProposalCardView message={item.message} myUid={myUidRef.current} senderLabel={senderLabelFor(item.message)} onAccept={() => void respondProposal(item.message, "accept")} onDecline={() => void respondProposal(item.message, "decline")} />
+                  {isChallenge ? (
+                    <ChallengeCardView
+                      message={item.message}
+                      myUid={myUidRef.current}
+                      senderLabel={senderLabelFor(item.message)}
+                      onAccept={() => void respondChallengeCard(item.message, "accept")}
+                      onDecline={() => void respondChallengeCard(item.message, "decline")}
+                    />
+                  ) : (
+                    <ProposalCardView message={item.message} myUid={myUidRef.current} senderLabel={senderLabelFor(item.message)} onAccept={() => void respondProposal(item.message, "accept")} onDecline={() => void respondProposal(item.message, "decline")} onCancel={() => void respondProposal(item.message, "cancel")} />
+                  )}
                   {item.message.senderUid !== myUidRef.current && <ReportMessageButton onClick={() => openMessageReport(item.message)} />}
                 </div>
               );
@@ -833,8 +878,8 @@ export default function ChatScreen(props: ChatScreenProps) {
                         void copyTextToClipboard(m.text).then(() => haptics.success()).catch(() => haptics.error());
                       }}
                       onEdit={() => { setMenuFor(null); setEditingId(m.id); setInput(m.text); }}
-                      onDeleteMe={() => deleteMessage(m, "me")}
-                      onDeleteEveryone={() => deleteMessage(m, "everyone")}
+                      onDeleteMe={() => { setMenuFor(null); setPendingDelete({ message: m, scope: "me" }); haptics.warning(); }}
+                      onDeleteEveryone={() => { setMenuFor(null); setPendingDelete({ message: m, scope: "everyone" }); haptics.warning(); }}
                       onReport={() => openMessageReport(m)}
                       onCloseMenu={() => setMenuFor(null)}
                     />
@@ -934,6 +979,23 @@ export default function ChatScreen(props: ChatScreenProps) {
         />
       )}
       <Paywall open={!!paywall} onClose={() => setPaywall(null)} highlight={paywall || "pro"} source="people_planner_chat" context="plannerChat" />
+      {pendingDelete && (
+        <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="delete-message-title">
+          <button type="button" className="absolute inset-0" aria-label="Cancel deleting message" style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => setPendingDelete(null)} />
+          <div className="relative w-full max-w-[420px] rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
+            <h2 id="delete-message-title" className="text-[17px] font-semibold">Delete message?</h2>
+            <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--text-dim)" }}>
+              {pendingDelete.scope === "everyone"
+                ? "This removes the message for everyone and redacts it from replies."
+                : "This hides the message only for you."}
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <Tap haptic="light" onClick={() => setPendingDelete(null)} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ border: "1px solid var(--card-border)" }}>{t("common.cancel")}</Tap>
+              <Tap haptic="heavy" onClick={() => { const pending = pendingDelete; setPendingDelete(null); void deleteMessage(pending.message, pending.scope); }} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ background: "rgba(255,92,92,0.14)", color: "#ff8f9b", border: "1px solid rgba(255,92,92,0.28)" }}>Delete</Tap>
+            </div>
+          </div>
+        </div>
+      )}
       {conductOpen && (
         <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="conduct-title">
           <button type="button" className="absolute inset-0" aria-label="Close" style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} />
@@ -1230,6 +1292,211 @@ function ProposalStatusDot({ status }: { status: string }) {
   );
 }
 
+type DisplayChallengeCard = ChallengeProgress & {
+  kind?: "challenge";
+  challengeId?: string;
+};
+
+function challengeCategoryLabel(categoryKey: string | undefined, fallback: string): string {
+  const category = parseCourseCategoryKey(categoryKey);
+  return category ? `${category.subject} · ${category.level}` : fallback;
+}
+
+function challengeRemainingLabel(
+  endsAt: string | undefined,
+  nowMs: number,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string {
+  const remainingMs = endsAt ? Math.max(0, Date.parse(endsAt) - nowMs) : 0;
+  if (!endsAt || remainingMs <= 0) return t("people.challenge.ended");
+  const totalMinutes = Math.max(1, Math.ceil(remainingMs / 60_000));
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+  const minutes = totalMinutes % 60;
+  const time = days > 0
+    ? t("people.challenge.remainingDays", { d: days, h: hours })
+    : hours > 0
+      ? t("people.challenge.remainingHours", { h: hours, m: minutes })
+      : t("people.challenge.remainingMinutes", { m: minutes });
+  return t("people.challenge.timeLeft", { time });
+}
+
+function ChallengeCardView({
+  message,
+  myUid,
+  senderLabel,
+  onAccept,
+  onDecline,
+}: {
+  message: PendingMessage;
+  myUid: string;
+  senderLabel?: string;
+  onAccept: () => void;
+  onDecline: () => void;
+}) {
+  const t = useT();
+  const incoming = message.card as unknown as DisplayChallengeCard | undefined;
+  const [card, setCard] = useState<DisplayChallengeCard | null>(incoming || null);
+  const [nowMs, setNowMs] = useState(Date.now());
+  const [celebrate, setCelebrate] = useState(false);
+  const challengeId = card?.challengeId || card?.id || incoming?.challengeId || incoming?.id || "";
+
+  useEffect(() => {
+    if (incoming) setCard((current) => ({ ...(current || {} as DisplayChallengeCard), ...incoming }));
+  }, [incoming]);
+
+  useEffect(() => {
+    if (!challengeId) return;
+    let cancelled = false;
+    let timer: number | null = null;
+    const refresh = async () => {
+      try {
+        const challenge = await fetchChallenge(challengeId);
+        if (cancelled) return;
+        setCard((current) => ({ ...(current || {} as DisplayChallengeCard), kind: "challenge", challengeId, ...challenge }));
+        if (!["pending", "active"].includes(challenge.status) && timer) {
+          window.clearInterval(timer);
+          timer = null;
+        }
+      } catch {
+        // The embedded server-enriched card remains usable during a transient poll miss.
+      }
+    };
+    void refresh();
+    timer = window.setInterval(() => void refresh(), 15_000);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearInterval(timer);
+    };
+  }, [challengeId]);
+
+  useEffect(() => {
+    if (card?.status !== "active" || !card.endsAt) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [card?.endsAt, card?.status]);
+
+  useEffect(() => {
+    if (!card || card.status !== "completed" || card.winnerUid !== myUid || celebratedChallengeIds.has(card.id)) return;
+    celebratedChallengeIds.add(card.id);
+    setCelebrate(true);
+    const timer = window.setTimeout(() => setCelebrate(false), 2_800);
+    return () => window.clearTimeout(timer);
+  }, [card, myUid]);
+
+  if (!card) return null;
+  const isMine = card.fromUid === myUid;
+  const actionable = card.status === "pending" && card.toUid === myUid;
+  const myDelta = isMine ? card.fromDeltaXp || 0 : card.toDeltaXp || 0;
+  const rivalDelta = isMine ? card.toDeltaXp || 0 : card.fromDeltaXp || 0;
+  const totalDelta = myDelta + rivalDelta;
+  const myPercent = totalDelta > 0 ? (myDelta / totalDelta) * 100 : 50;
+  const rivalPercent = 100 - myPercent;
+  const statusLabel: Record<string, string> = {
+    pending: t("people.challenge.pending"),
+    active: t("people.challenge.active"),
+    completed: t("people.challenge.completed"),
+    declined: t("people.challenge.declined"),
+    expired: t("people.challenge.expired"),
+    cancelled: t("people.challenge.cancelled"),
+  };
+  const resultLabel = card.status === "completed"
+    ? !card.winnerUid
+      ? t("people.challenge.tie")
+      : card.winnerUid === myUid ? t("people.challenge.winnerYou") : t("people.challenge.winnerRival")
+    : "";
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 10, scale: 0.97 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={playfulSpring}
+      className={`relative max-w-[88%] rounded-[18px] p-3.5 ${isMine ? "ml-auto" : ""}`}
+      style={{ background: "color-mix(in srgb, #8b5cf6 9%, var(--bg-soft))", border: "1px solid color-mix(in srgb, #8b5cf6 30%, var(--card-border))" }}
+    >
+      <AnimatePresence>
+        {celebrate && (
+          <motion.div
+            role="status"
+            initial={{ opacity: 0, y: 10, scale: 0.85 }}
+            animate={{ opacity: 1, y: -8, scale: 1 }}
+            exit={{ opacity: 0, y: -18, scale: 0.94 }}
+            transition={playfulSpring}
+            className="absolute left-2 right-2 -top-10 z-10 rounded-[14px] px-3 py-2 flex items-center justify-center gap-2 text-[12px] font-bold text-center"
+            style={{ background: "linear-gradient(135deg, #7c3aed, #ec4899)", color: "#fff", boxShadow: "0 12px 28px rgba(124,58,237,0.34)" }}
+          >
+            <Sparkles size={15} /> {t("people.challenge.celebration")}
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {senderLabel && <div className="text-[11px] font-semibold mb-1" style={{ color: "var(--text-dim)" }}>{senderLabel}</div>}
+      <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.1em]" style={{ color: "#a78bfa" }}>
+        <Swords size={14} />
+        {t("people.challenge.cardTitle")}
+      </div>
+      <div className="mt-1.5 flex items-center gap-2 text-[12px]">
+        <span className="font-semibold">{t("people.challenge.days", { n: card.windowDays })}</span>
+        <span style={{ color: "var(--text-dim)" }}>·</span>
+        <span className="truncate" style={{ color: "var(--text-dim)" }}>{challengeCategoryLabel(card.categoryKey, t("people.challenge.allSources"))}</span>
+      </div>
+
+      {(card.status === "active" || card.status === "completed") && (
+        <div className="mt-3">
+          <div className="flex items-end justify-between gap-3 mb-1.5">
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("people.challenge.you")}</div>
+              <motion.div key={myDelta} initial={{ scale: 1.16 }} animate={{ scale: 1 }} className="text-[18px] font-bold tabular-nums">{myDelta} XP</motion.div>
+            </div>
+            <div className="text-right">
+              <div className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("people.challenge.rival")}</div>
+              <motion.div key={rivalDelta} initial={{ scale: 1.16 }} animate={{ scale: 1 }} className="text-[18px] font-bold tabular-nums">{rivalDelta} XP</motion.div>
+            </div>
+          </div>
+          <div className="h-3 rounded-full overflow-hidden flex" style={{ background: "var(--fill-2)", border: "1px solid var(--card-border)" }}>
+            <motion.div
+              initial={{ width: "50%" }}
+              animate={{ width: `${myPercent}%` }}
+              transition={playfulSpring}
+              style={{ background: "linear-gradient(90deg, #7c3aed, #a78bfa)" }}
+            />
+            <motion.div
+              initial={{ width: "50%" }}
+              animate={{ width: `${rivalPercent}%` }}
+              transition={playfulSpring}
+              style={{ background: "linear-gradient(90deg, #f59e0b, #fb7185)" }}
+            />
+          </div>
+        </div>
+      )}
+
+      {card.status === "pending" ? (
+        <div className="mt-3 text-[12px] font-semibold" style={{ color: "var(--text-dim)" }}>{t("people.challenge.startsOnAccept")}</div>
+      ) : card.status === "active" ? (
+        <div className="mt-2 text-[11.5px] font-semibold" style={{ color: "#a78bfa" }}>{challengeRemainingLabel(card.endsAt, nowMs, t)}</div>
+      ) : resultLabel ? (
+        <div className="mt-2 text-[12px] font-bold" style={{ color: card.winnerUid === myUid ? "#a78bfa" : "var(--text-dim)" }}>{resultLabel}</div>
+      ) : null}
+
+      {actionable ? (
+        <div className="grid grid-cols-2 gap-2 mt-3">
+          <Tap haptic="light" onClick={onDecline} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
+            {t("people.challenge.decline")}
+          </Tap>
+          <Tap haptic="medium" onClick={onAccept} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "#7c3aed", color: "#fff" }}>
+            {t("people.challenge.accept")}
+          </Tap>
+        </div>
+      ) : card.status !== "active" && card.status !== "completed" ? (
+        <div className="mt-3 flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: "var(--text-dim)" }}>
+          <ProposalStatusDot status={card.status} />
+          {statusLabel[card.status] || card.status}
+        </div>
+      ) : null}
+    </motion.div>
+  );
+}
+
 function findLocalEventByProposal(card: ProposalCardData, events: SchedEvent[]): SchedEvent | undefined {
   if (card.eventId) {
     const byId = events.find((event) => event.id === card.eventId && !event.cancelled);
@@ -1351,13 +1618,18 @@ type DisplayProposalCard = ProposalCardData & {
   acceptAction?: "accept" | "finalize";
 };
 
-function ProposalCardView({ message, myUid, senderLabel, onAccept, onDecline }: { message: PendingMessage; myUid: string; senderLabel?: string; onAccept: () => void; onDecline: () => void }) {
+function ProposalCardView({ message, myUid, senderLabel, onAccept, onDecline, onCancel }: { message: PendingMessage; myUid: string; senderLabel?: string; onAccept: () => void; onDecline: () => void; onCancel: () => void }) {
   const t = useT();
   const events = useStore((s) => s.events);
   const card = message.card as unknown as DisplayProposalCard | undefined;
   if (!card) return null;
   const isMine = card.fromUid === myUid;
-  const isActionable = card.toUid === myUid && card.status === "pending";
+  const isPending = card.status === "pending";
+  // The card's own creator (a DM sender, or a group's master) can only ever withdraw
+  // their own request — "declining" it made no sense (it's not theirs to decline) and
+  // silently did nothing. Everyone else gets the normal accept/decline pair below.
+  const isOwnPending = isMine && isPending;
+  const isActionable = !isMine && card.toUid === myUid && isPending;
   const proposalPreview = buildProposalPreviewChangeSet(card, events, safeT(t, "people.plannerChat.selfUpdate", "Calendar update"));
   const proposalNote = proposalNoteForDisplay(card.note);
   const eventTitle = safeEventTitleForDisplay(card.eventTitle, "");
@@ -1416,7 +1688,18 @@ function ProposalCardView({ message, myUid, senderLabel, onAccept, onDecline }: 
           {safeT(t, "people.chat.proposal.legacyDetailsUnavailable", "Exact edit details are unavailable for this older request.")}
         </div>
       )}
-      {isActionable ? (
+      {isOwnPending ? (
+        <div className={card.canFinalize ? "grid grid-cols-2 gap-2 mt-3" : "mt-3"}>
+          <Tap haptic="light" onClick={onCancel} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
+            {safeT(t, "people.chat.proposal.cancel", "Cancel request")}
+          </Tap>
+          {card.canFinalize && (
+            <Tap haptic="medium" onClick={onAccept} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--accent)", color: "#fff" }}>
+              Finalize
+            </Tap>
+          )}
+        </div>
+      ) : isActionable ? (
         <div className="grid grid-cols-2 gap-2 mt-3">
           <Tap haptic="light" onClick={onDecline} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
             {t("people.chat.proposal.decline")}

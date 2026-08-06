@@ -1,8 +1,8 @@
 import dayjs from "dayjs";
-import type { Category, CheckIn, Goals, Persona, SchedEvent } from "./types";
+import type { Break, Category, CheckIn, Goals, Persona, RotationCycle, SchedEvent } from "./types";
 import type { ImportJob } from "./importJob";
 import type { WeekMetrics } from "./diagnostics";
-import { expandEvents, fmtMins, fmtTime, fromMin, isTimedEvent, minutes, overlapMinutes, toMin } from "./date";
+import { dateFallsInBreak, expandEvents, fmtMins, fmtTime, fromMin, isTimedEvent, minutes, overlapMinutes, toMin } from "./date";
 import { compareEventTimes } from "./eventSanitize";
 import { isDuplicateLikeEvent } from "./eventIdentity";
 import { bufferTitleFor, isBufferEvent } from "./eventMeta";
@@ -48,6 +48,8 @@ export interface RetentionProgress {
   completedActionIds: string[];
   dismissedActionIds: string[];
   streakDates: string[];
+  streakFreezeDates?: string[];
+  lastStreakTick?: { date: string; state: "started" | "continued" | "freeze" | "break" };
   lastActionAt?: number;
 }
 
@@ -57,6 +59,8 @@ function normalizeRetentionProgress(progress?: RetentionProgress | null): Retent
     completedActionIds: Array.isArray(base.completedActionIds) ? base.completedActionIds : [],
     dismissedActionIds: Array.isArray(base.dismissedActionIds) ? base.dismissedActionIds : [],
     streakDates: Array.isArray(base.streakDates) ? base.streakDates : [],
+    streakFreezeDates: Array.isArray(base.streakFreezeDates) ? base.streakFreezeDates : [],
+    ...(base.lastStreakTick && typeof base.lastStreakTick === "object" ? { lastStreakTick: base.lastStreakTick } : {}),
     ...(typeof base.lastActionAt === "number" ? { lastActionAt: base.lastActionAt } : {}),
   };
 }
@@ -72,6 +76,8 @@ export interface WeekHealth {
   payForecast: number;
   progressCount: number;
   streak: number;
+  streakState?: "started" | "continued" | "freeze" | "break";
+  streakTickDate?: string;
   color: string;
 }
 
@@ -91,6 +97,8 @@ export function buildFirstWeekLoop(args: {
   importJobs: ImportJob[];
   onboardedAt?: number | null;
   progress?: RetentionProgress;
+  rotationCycles?: RotationCycle[];
+  breaks?: Break[];
   now?: dayjs.Dayjs;
 }): FirstWeekLoop {
   const now = args.now || dayjs();
@@ -104,7 +112,7 @@ export function buildFirstWeekLoop(args: {
   const dismissed = new Set(progress.dismissedActionIds);
   const start = now.startOf("day");
   const end = now.add(7, "day").endOf("day");
-  const expanded = expandEvents(events, start, end).filter((e) => !e.cancelled);
+  const expanded = expandEvents(events, start, end, { rotationCycles: args.rotationCycles, breaks: args.breaks }).filter((e) => !e.cancelled);
   const todayISO = now.format("YYYY-MM-DD");
   const todays = expanded.filter((e) => e.date === todayISO);
   const actions: FirstWeekAction[] = [];
@@ -153,7 +161,7 @@ export function buildFirstWeekLoop(args: {
     });
   }
 
-  const overloaded = args.metrics.perDay.find((d) => !dayjs(d.date).isBefore(dayjs(todayISO), "day") && d.load >= 10);
+  const overloaded = args.metrics.perDay.find((d) => !dateFallsInBreak(d.date, args.breaks) && !dayjs(d.date).isBefore(dayjs(todayISO), "day") && d.load >= 10);
   if (overloaded) {
     add({
       id: `ret:overload:${overloaded.date}`,
@@ -170,7 +178,7 @@ export function buildFirstWeekLoop(args: {
     });
   }
 
-  const tight = args.metrics.tightTransitions.find((x) => !dayjs(x.date).isBefore(dayjs(todayISO), "day"));
+  const tight = args.metrics.tightTransitions.find((x) => !dateFallsInBreak(x.date, args.breaks) && !dayjs(x.date).isBefore(dayjs(todayISO), "day"));
   const buffer = tight ? bufferEventFor(tight, expanded, args.goals) : null;
   if (tight) {
     add({
@@ -304,29 +312,32 @@ export function buildFirstWeekLoop(args: {
   const priorityRank = { high: 0, medium: 1, low: 2 };
   return {
     day,
-    health: computeWeekHealth(args.metrics, args.goals, expanded, progress),
+    health: computeWeekHealth(args.metrics, args.goals, expanded, progress, args.breaks),
     actions: actions.sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority]).slice(0, 5),
   };
 }
 
-export function computeWeekHealth(metrics: WeekMetrics, goals: Goals, expandedEvents: SchedEvent[], progress: RetentionProgress): WeekHealth {
+export function computeWeekHealth(metrics: WeekMetrics, goals: Goals, expandedEvents: SchedEvent[], progress: RetentionProgress, breaks: readonly Break[] = []): WeekHealth {
   const safeProgress = normalizeRetentionProgress(progress);
-  const overloadedDays = metrics.perDay.filter((d) => d.load >= 10).length;
-  const conflicts = countOverlaps(expandedEvents);
+  const activePerDay = metrics.perDay.filter((d) => !dateFallsInBreak(d.date, breaks));
+  const activeTransitions = metrics.tightTransitions.filter((item) => !dateFallsInBreak(item.date, breaks));
+  const activeEvents = expandedEvents.filter((event) => !dateFallsInBreak(event.date, breaks));
+  const overloadedDays = activePerDay.filter((d) => d.load >= 10).length;
+  const conflicts = countOverlaps(activeEvents);
   const studyGap = Math.max(0, Math.round((metrics.requiredStudy - goals.studyTarget) * 10) / 10);
   const workOver = Math.max(0, metrics.workHours - goals.maxWorkHours);
   const completedThisWeek = safeProgress.completedActionIds.filter((id) => id.startsWith("ret:")).length;
-  const streak = currentStreak(safeProgress.streakDates);
+  const streak = currentStreak(safeProgress.streakDates, dayjs(), breaks, safeProgress.streakFreezeDates);
   // An overlap is an actionable warning, not a verdict on the whole week. Keep
   // it below a heavy day or repeated tight transitions in the health score.
-  const penalty = overloadedDays * 9 + metrics.tightTransitions.length * 8 + conflicts * 5 + Math.min(16, studyGap * 2) + Math.min(12, workOver * 1.4);
+  const penalty = overloadedDays * 9 + activeTransitions.length * 8 + conflicts * 5 + Math.min(16, studyGap * 2) + Math.min(12, workOver * 1.4);
   const bonus = Math.min(10, completedThisWeek * 2 + streak);
   const score = Math.max(0, Math.min(100, Math.round(88 - penalty + bonus)));
   const label = score >= 78 ? "Healthy week" : score >= 58 ? "Tight week" : "At-risk week";
   const color = score >= 78 ? "#18e0c8" : score >= 58 ? "#ffb454" : "#ff6b6b";
   const summary =
     conflicts > 0 ? `${conflicts} conflict${conflicts === 1 ? "" : "s"} need action.`
-      : metrics.tightTransitions.length > 0 ? `${metrics.tightTransitions.length} tight transition${metrics.tightTransitions.length === 1 ? "" : "s"} to protect.`
+      : activeTransitions.length > 0 ? `${activeTransitions.length} tight transition${activeTransitions.length === 1 ? "" : "s"} to protect.`
         : overloadedDays > 0 ? `${overloadedDays} overloaded day${overloadedDays === 1 ? "" : "s"} this week.`
           : studyGap > 0 ? `${studyGap}h study gap to close.`
             : "Your week has room to breathe.";
@@ -335,12 +346,13 @@ export function computeWeekHealth(metrics: WeekMetrics, goals: Goals, expandedEv
     label,
     summary,
     overloadedDays,
-    tightTransitions: metrics.tightTransitions.length,
+    tightTransitions: activeTransitions.length,
     conflicts,
     studyGap,
     payForecast: metrics.estPay,
     progressCount: completedThisWeek,
     streak,
+    ...(safeProgress.lastStreakTick ? { streakState: safeProgress.lastStreakTick.state, streakTickDate: safeProgress.lastStreakTick.date } : {}),
     color,
   };
 }
@@ -418,8 +430,8 @@ function firstFreeBlock(events: SchedEvent[], now: dayjs.Dayjs, durationMin: num
   return null;
 }
 
-function currentStreak(dates: string[]) {
-  return streakInfo(dates).count;
+export function currentStreak(dates: string[], now: dayjs.Dayjs = dayjs(), breaks: readonly Break[] = [], freezeDates: readonly string[] = []) {
+  return streakInfo(dates, now, breaks, freezeDates).count;
 }
 
 /**
@@ -430,14 +442,76 @@ function currentStreak(dates: string[]) {
  * A streak counted through yesterday is still "alive" — the user just hasn't opened
  * today yet, which is exactly when a "keep your streak" nudge should fire.
  */
-export function streakInfo(dates: string[], now: dayjs.Dayjs = dayjs()): { count: number; includesToday: boolean; alive: boolean } {
+export function streakInfo(
+  dates: string[],
+  now: dayjs.Dayjs = dayjs(),
+  breaks: readonly Break[] = [],
+  freezeDates: readonly string[] = [],
+): { count: number; includesToday: boolean; alive: boolean } {
   const set = new Set(dates);
+  const freezes = new Set(freezeDates);
   const includesToday = set.has(now.format("YYYY-MM-DD"));
   let cursor = includesToday ? now : now.subtract(1, "day");
   let count = 0;
-  while (set.has(cursor.format("YYYY-MM-DD"))) {
-    count++;
+  for (let scanned = 0; scanned < 3660; scanned++) {
+    const date = cursor.format("YYYY-MM-DD");
+    if (dateFallsInBreak(date, breaks)) {
+      cursor = cursor.subtract(1, "day");
+      continue;
+    }
+    if (!set.has(date) && !freezes.has(date)) break;
+    count += 1;
     cursor = cursor.subtract(1, "day");
   }
   return { count, includesToday, alive: count > 0 };
+}
+
+/**
+ * Adds one active day while enforcing the automatic mercy rule. A single ordinary
+ * missed day can be frozen once per rolling seven days; school breaks are skipped
+ * without consuming that freeze.
+ */
+export function advanceStreakDay(
+  progress: RetentionProgress,
+  today: string,
+  breaks: readonly Break[] = [],
+): RetentionProgress {
+  const normalized = normalizeRetentionProgress(progress);
+  const current = dayjs(today).startOf("day");
+  if (!current.isValid() || normalized.streakDates.includes(today)) return normalized;
+  const previous = normalized.streakDates
+    .map((date) => dayjs(date).startOf("day"))
+    .filter((date) => date.isValid() && date.isBefore(current))
+    .sort((a, b) => b.valueOf() - a.valueOf())[0];
+  let state: NonNullable<RetentionProgress["lastStreakTick"]>["state"] = "started";
+  let freezeDate = "";
+  if (previous) {
+    const missed: string[] = [];
+    let breakDays = 0;
+    for (let cursor = previous.add(1, "day"); cursor.isBefore(current); cursor = cursor.add(1, "day")) {
+      const date = cursor.format("YYYY-MM-DD");
+      if (dateFallsInBreak(date, breaks)) breakDays += 1;
+      else missed.push(date);
+    }
+    if (!missed.length) state = breakDays ? "break" : "continued";
+    else if (missed.length === 1) {
+      const recentFreeze = (normalized.streakFreezeDates || []).some((date) => {
+        const used = dayjs(date).startOf("day");
+        const age = current.diff(used, "day");
+        return used.isValid() && age >= 0 && age < 7;
+      });
+      if (!recentFreeze) {
+        state = "freeze";
+        freezeDate = missed[0];
+      }
+    }
+  }
+  return {
+    ...normalized,
+    streakDates: [today, ...normalized.streakDates.filter((date) => date !== today)].slice(0, 180),
+    streakFreezeDates: freezeDate
+      ? [freezeDate, ...(normalized.streakFreezeDates || []).filter((date) => date !== freezeDate)].slice(0, 52)
+      : normalized.streakFreezeDates || [],
+    lastStreakTick: { date: today, state },
+  };
 }

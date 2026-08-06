@@ -78,6 +78,11 @@ const config: SharingConfig = {
 const categories: Category[] = ["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"];
 const bucketCounts = new Map<string, number>();
 let scenarios = 0;
+const STRESS_STARTED_AT = Date.now();
+
+function stressTime(secondOffset = 0): string {
+  return new Date(STRESS_STARTED_AT + secondOffset * 1_000).toISOString();
+}
 
 function pass(bucket: string): void {
   scenarios += 1;
@@ -149,14 +154,14 @@ function pairFixture(i: number, options: {
     filter,
     permissions: { edit: options.permissions?.edit === true, del: options.permissions?.del === true },
     autoSync: true,
-  }, config, { shareId, now: "2026-07-13T10:00:00.000Z" });
+  }, config, { shareId, now: stressTime(0) });
   assert.equal(created.status, 200);
-  assert.equal(applyShareRespondInMemory(shares, social, { uid: friend }, { shareId, action: "accept" }, { now: "2026-07-13T10:00:01.000Z" }).status, 200);
+  assert.equal(applyShareRespondInMemory(shares, social, { uid: friend }, { shareId, action: "accept" }, { now: stressTime(1) }).status, 200);
   shares.ownerEvents.set(owner, [baseEvent]);
   assert.equal(applyShareReprojectInMemory(shares, { uid: owner, tier: "pro" }, { shareId, events: [baseEvent] }, config, {
     skipDebounce: true,
     nowMs: i + 1,
-    now: "2026-07-13T10:00:02.000Z",
+    now: stressTime(2),
   }).status, 200);
   return { owner, friend, shareId, social, shares, proposals, chat, groups, event: baseEvent };
 }
@@ -356,7 +361,7 @@ for (let i = 0; i < 10_000; i++) {
     eventId: seed.event.id,
     patch: { tasks: [{ id: "t1", text: "Draft", done: true }] },
     note: `Task completion ${i}`,
-  }, { now: "2026-07-13T11:00:00.000Z" });
+  }, { now: stressTime(60) });
   if (!tasksShared) {
     assert.notEqual(proposed.status, 200, "task proposal is unavailable when task sharing is off");
     assert.equal(seed.shares.ownerEvents.get(seed.owner)?.[0].tasks?.[0].done, false);
@@ -365,21 +370,21 @@ for (let i = 0; i < 10_000; i++) {
     assert.equal(seed.shares.ownerEvents.get(seed.owner)?.[0].tasks?.[0].done, false, "proposal cannot mutate before owner response");
     const proposal = proposed.body.proposal;
     if (i % 5 === 0) {
-      const declined = applyShareProposalRespondInMemory(seed.shares, seed.social, seed.proposals, seed.chat, { uid: seed.owner, tier: "pro" }, { pid: proposal.id, action: "decline" }, config);
+      const declined = applyShareProposalRespondInMemory(seed.shares, seed.social, seed.proposals, seed.chat, { uid: seed.owner, tier: "pro" }, { pid: proposal.id, action: "decline" }, config, { now: stressTime(61) });
       assert.equal(declined.status, 200);
       assert.equal(seed.shares.ownerEvents.get(seed.owner)?.[0].tasks?.[0].done, false);
     } else if (i % 5 === 1) {
       seed.shares.ownerEvents.set(seed.owner, [{ ...seed.event, tasks: [{ id: "t1", text: "Owner changed it", done: false }] }]);
-      const stale = applyShareProposalRespondInMemory(seed.shares, seed.social, seed.proposals, seed.chat, { uid: seed.owner, tier: "pro" }, { pid: proposal.id, action: "accept" }, config);
+      const stale = applyShareProposalRespondInMemory(seed.shares, seed.social, seed.proposals, seed.chat, { uid: seed.owner, tier: "pro" }, { pid: proposal.id, action: "accept" }, config, { now: stressTime(61) });
       assert.equal(stale.status, 409);
       assert.equal(stale.body.proposal?.status, "void");
       assert.equal(seed.shares.ownerEvents.get(seed.owner)?.[0].tasks?.[0].text, "Owner changed it");
     } else {
-      const accepted = applyShareProposalRespondInMemory(seed.shares, seed.social, seed.proposals, seed.chat, { uid: seed.owner, tier: "pro" }, { pid: proposal.id, action: "accept" }, config);
+      const accepted = applyShareProposalRespondInMemory(seed.shares, seed.social, seed.proposals, seed.chat, { uid: seed.owner, tier: "pro" }, { pid: proposal.id, action: "accept" }, config, { now: stressTime(61) });
       assert.equal(accepted.status, 200);
       assert.equal(seed.shares.ownerEvents.get(seed.owner)?.[0].tasks?.[0].done, true);
       const snapshot = JSON.stringify(seed.shares.ownerEvents.get(seed.owner));
-      const repeat = applyShareProposalRespondInMemory(seed.shares, seed.social, seed.proposals, seed.chat, { uid: seed.owner, tier: "pro" }, { pid: proposal.id, action: "accept" }, config);
+      const repeat = applyShareProposalRespondInMemory(seed.shares, seed.social, seed.proposals, seed.chat, { uid: seed.owner, tier: "pro" }, { pid: proposal.id, action: "accept" }, config, { now: stressTime(62) });
       assert.equal(repeat.status, 409);
       assert.equal(JSON.stringify(seed.shares.ownerEvents.get(seed.owner)), snapshot, "repeat accept cannot apply twice");
     }

@@ -34,16 +34,16 @@ Upload-ready Apple copies are also written with stable names:
 | `marketing/ipad-appstore-upload/` | 2064x2752 | iPad 13" App Store screenshots |
 | `marketing/playstore-upload/` | 1080x1920 phone images + 1024x500 feature graphic + 512x512 icon | Ready-to-upload Play Store set |
 
-The 8 scenes are:
+The 8 scenes are (student-features/moat-led as of the current lineup):
 
 1. Import review
 2. Today command center
-3. Money forecast
-4. Planner calendar update
-5. Course workspace
+3. Grades & GPA (weighted assignments, live grade, need-for-target)
+4. Leaderboard (XP ranking against friends by course category)
+5. AI flashcards (generated from the course's own syllabus)
 6. Calendar weekly planning
-7. AI study planner chat
-8. Commute leave-by timing
+7. People sharing and private schedule controls
+8. Money forecast
 
 ## Edit
 - App screenshot scenes, demo data, captions, and device containers: `capture.mjs`.

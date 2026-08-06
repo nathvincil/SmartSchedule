@@ -1,6 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import dayjs from "dayjs";
-import type { SchedEvent, Goals, NotifPrefs, CommuteMethod, UserProfile, SocialChatMessage, SocialChatThread, SocialProfile } from "./types";
+import type { SchedEvent, Goals, NotifPrefs, CommuteMethod, UserProfile, SocialChatMessage, SocialChatThread, SocialProfile, RotationCycle, Break } from "./types";
 import { expandEvents, fmtTime, fmtMins } from "./date";
 import { COMMUTE_METHODS, METHOD_ORDER, estimateCommute, type CommuteEstimate } from "./commute";
 import type { FirstWeekAction } from "./retention";
@@ -11,6 +11,7 @@ import { forgettability, PREDAY_REMINDER_THRESHOLD, startOfDayMinutes } from "./
 import { storeSettingsLabel } from "./platformStore";
 import { requestNotifications } from "./permissions";
 import { isDeviceCalendarReminderGroup } from "./reminderGroups";
+import { isExplicitMultiDaySpan } from "./multiDay";
 import { normalizeContactNickname, safePersonNameForDisplay, sanitizePlannerChatDisplayText, socialProfileHandleForDisplay } from "./userFacingText";
 
 const native = Capacitor?.isNativePlatform?.() ?? false;
@@ -48,6 +49,8 @@ export interface NotificationSyncOptions {
   trial?: { endsAt: number } | null;    // Intro-offer end → "subscription renews soon" nudge
   lastOpenedAt?: number | null;         // → lapsed win-back nudge
   weeklyRitual?: boolean;               // Sunday "plan your week" push
+  rotationCycles?: RotationCycle[];
+  breaks?: Break[];
 }
 
 type NotificationT = (key: string, vars?: Record<string, string | number>) => string;
@@ -125,21 +128,33 @@ function notificationMessagePreview(message: ChatNotificationMessage | null | un
 }
 
 /** Build the notification schedule for the next 7 days from events + prefs. */
-export function buildPlan(events: SchedEvent[], goals: Goals, prefs: NotifPrefs, lang = "en"): PlannedNotification[] {
+export function buildPlan(events: SchedEvent[], goals: Goals, prefs: NotifPrefs, lang = "en", options: NotificationSyncOptions = {}): PlannedNotification[] {
   const out: PlannedNotification[] = [];
   if (!prefs.enabled) return out;
   const now = dayjs();
   const to = now.add(7, "day");
 
   if (prefs.eventReminders) {
-    const upcoming = expandEvents(events, now, to).filter((e) => !e.cancelled && !e.deviceDeletePending);
+    const upcoming = expandEvents(events, now, to, options).filter((e) => !e.cancelled && !e.deviceDeletePending);
     for (const e of upcoming) {
       const lead = reminderLead(e, prefs);
       if (lead == null) continue;
       const start = dayjs(`${e.date}T${e.start}`);
       const at = start.subtract(lead, "minute");
       if (at.isBefore(now)) continue;
-      const parts = [`${fmtTime(e.start)}`];
+      // An all-day item's start is a normalized 00:00, not a real clock time — showing
+      // it ("12:00 AM") would misrepresent both a single all-day item and a multi-day
+      // span. Name the span length instead when there is one; otherwise just drop the
+      // fake time rather than show it.
+      const parts: string[] = [];
+      if (e.allDay) {
+        if (isExplicitMultiDaySpan(e)) {
+          const days = dayjs(e.endDate).diff(dayjs(e.date), "day") + 1;
+          parts.push(strings(lang).multiDaySpan?.(days) || strings("en").multiDaySpan(days));
+        }
+      } else {
+        parts.push(fmtTime(e.start));
+      }
       if (e.location) parts.push(`📍 ${e.location}`);
       if (e.commuteMethod) {
         const cm = COMMUTE_METHODS[e.commuteMethod];
@@ -148,7 +163,7 @@ export function buildPlan(events: SchedEvent[], goals: Goals, prefs: NotifPrefs,
       out.push({
         id: hashId(`ev:${e.id}:${e.date}`),
         title: e.title,
-        body: `${strings(lang).in(lead)} · ${parts.join(" · ")}`,
+        body: parts.length ? `${strings(lang).in(lead)} · ${parts.join(" · ")}` : strings(lang).in(lead),
         at: at.toDate(),
       });
     }
@@ -175,7 +190,7 @@ export function buildPlan(events: SchedEvent[], goals: Goals, prefs: NotifPrefs,
       const day = now.add(d, "day");
       const at = day.hour(prefs.summaryHour).minute(0).second(0);
       if (at.isBefore(now)) continue;
-      const dayEvents = expandEvents(events, day.startOf("day"), day.endOf("day")).filter((e) => !e.cancelled && !e.deviceDeletePending && e.date === day.format("YYYY-MM-DD"));
+      const dayEvents = expandEvents(events, day.startOf("day"), day.endOf("day"), options).filter((e) => !e.cancelled && !e.deviceDeletePending && e.date === day.format("YYYY-MM-DD"));
       if (dayEvents.length === 0) continue;
       out.push({ id: hashId(`summary:${day.format("YYYY-MM-DD")}`), title: strings(lang).summaryTitle, body: strings(lang).summaryBody(dayEvents.length), at: at.toDate() });
     }
@@ -189,12 +204,12 @@ export function buildPlan(events: SchedEvent[], goals: Goals, prefs: NotifPrefs,
  * One notification per day (lists the top forgettable items) so it's a useful heads-up, not
  * spam, and stays well under the platform notification cap.
  */
-export function buildPredayPlan(events: SchedEvent[], prefs: NotifPrefs, lang = "en"): PlannedNotification[] {
+export function buildPredayPlan(events: SchedEvent[], prefs: NotifPrefs, lang = "en", options: NotificationSyncOptions = {}): PlannedNotification[] {
   if (!prefs.enabled || !prefs.eventReminders || prefs.predayReminders === false) return [];
   const hour = Math.max(0, Math.min(23, prefs.predayHour ?? 20));
   const now = dayjs();
   const to = now.add(7, "day");
-  const expanded = expandEvents(events, now.startOf("day"), to).filter((e) => !e.cancelled && !e.deviceDeletePending);
+  const expanded = expandEvents(events, now.startOf("day"), to, options).filter((e) => !e.cancelled && !e.deviceDeletePending);
 
   const byDate = new Map<string, SchedEvent[]>();
   for (const e of expanded) {
@@ -332,7 +347,7 @@ export async function buildCommutePlan(
   if (!prefs.enabled || !prefs.eventReminders || !options.enableCommuteAlerts) return [];
   const now = dayjs();
   const to = now.add(7, "day");
-  const expanded = expandEvents(events, now.subtract(8, "hour"), to).filter((e) => !e.cancelled && !e.deviceDeletePending);
+  const expanded = expandEvents(events, now.subtract(8, "hour"), to, options).filter((e) => !e.cancelled && !e.deviceDeletePending);
   const upcoming = expanded
     .filter((e) => !!e.location?.trim() && dayjs(`${e.date}T${e.start}`).isAfter(now.add(5, "minute")))
     .slice(0, 18);
@@ -395,8 +410,8 @@ export async function syncNotifications(
   options: NotificationSyncOptions = {}
 ): Promise<PlannedNotification[]> {
   const plan = [
-    ...buildPlan(events, goals, prefs, lang),
-    ...buildPredayPlan(events, prefs, lang),
+    ...buildPlan(events, goals, prefs, lang, options),
+    ...buildPredayPlan(events, prefs, lang, options),
     ...buildSpecialDayPlan(prefs, options.userProfile),
     ...buildStreakPlan(prefs, lang, options.streakDates),
     ...buildTrialPlan(prefs, lang, options.trial),
@@ -498,7 +513,7 @@ export async function buildWeatherPlan(
   if (!prefs.enabled || !prefs.eventReminders || !options.enableWeatherAlerts) return [];
   const now = dayjs();
   const to = now.add(3, "day");
-  const upcoming = expandEvents(events, now, to)
+  const upcoming = expandEvents(events, now, to, options)
     .filter((e) => !e.cancelled && !e.deviceDeletePending && dayjs(`${e.date}T${e.start}`).isAfter(now.add(45, "minute")))
     .slice(0, 12);
   const out: PlannedNotification[] = [];
@@ -579,6 +594,65 @@ export async function sendTestNotification(lang = "en"): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+const POMODORO_NOTIFICATION_ID = 730_100;
+
+/** Schedule one focus-phase completion through the app's established local-notification path. */
+export async function schedulePomodoroCompletionNotification(at: number, title: string, body: string): Promise<boolean> {
+  const m = await mod();
+  if (!m || !Number.isFinite(at) || at <= Date.now()) return false;
+  try {
+    await m.LocalNotifications.cancel({ notifications: [{ id: POMODORO_NOTIFICATION_ID }] }).catch(() => {});
+    await m.LocalNotifications.schedule({
+      notifications: [{
+        id: POMODORO_NOTIFICATION_ID,
+        title,
+        body,
+        schedule: { at: new Date(at) },
+        extra: { kind: "pomodoro" },
+      }],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function cancelPomodoroCompletionNotification(): Promise<void> {
+  const m = await mod();
+  if (!m) return;
+  await m.LocalNotifications.cancel({ notifications: [{ id: POMODORO_NOTIFICATION_ID }] }).catch(() => {});
+}
+
+const POMODORO_CHECKPOINT_NOTIFICATION_ID = 730_101;
+
+/** Halfway-point ping, alongside the completion one, so a locked/backgrounded phone
+ *  still shows the session is progressing rather than only firing once at the end. */
+export async function schedulePomodoroCheckpointNotification(at: number, title: string, body: string): Promise<boolean> {
+  const m = await mod();
+  if (!m || !Number.isFinite(at) || at <= Date.now()) return false;
+  try {
+    await m.LocalNotifications.cancel({ notifications: [{ id: POMODORO_CHECKPOINT_NOTIFICATION_ID }] }).catch(() => {});
+    await m.LocalNotifications.schedule({
+      notifications: [{
+        id: POMODORO_CHECKPOINT_NOTIFICATION_ID,
+        title,
+        body,
+        schedule: { at: new Date(at) },
+        extra: { kind: "pomodoro-checkpoint" },
+      }],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function cancelPomodoroCheckpointNotification(): Promise<void> {
+  const m = await mod();
+  if (!m) return;
+  await m.LocalNotifications.cancel({ notifications: [{ id: POMODORO_CHECKPOINT_NOTIFICATION_ID }] }).catch(() => {});
 }
 
 /** Immediate local notification for a sharing/social event (new message, proposal,
@@ -775,7 +849,7 @@ function commuteNotificationCopy(
 function strings(lang: string) {
   const storeSettings = storeSettingsLabel();
   const dict: Record<string, any> = {
-    en: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "How did today go?", checkinBody: "Take 20 seconds to tune tomorrow.", summaryTitle: "Today's plan", summaryBody: (n: number) => `${n} event${n !== 1 ? "s" : ""} today. Here's your day.`, test: "Notifications are on", predayTitle: "Don't forget tomorrow", predayPrefix: "Easy to miss:", streakTitle: (n: number) => `🔥 Keep your ${n}-day streak`, streakBody: "Open Fasti today so you don't lose it.", trialTitle: "Subscription renews soon", trialBody: `Keep AI edits, calendar sync, and your weekly review. Manage your plan in ${storeSettings}.`, lapseTitle: "Your week is waiting", lapseBody: "A lot can shift in a few days. Open Fasti to see what's next.", ritualTitle: "Plan your week", ritualBody: "2 minutes now saves a scramble later — review the week ahead.", leaveTitle: (event: string) => `Leave now for ${event}`, bookTitle: (_event: string, method: string) => `Book ${method} now`, leaveBody: (_event: string, method: string, min: number) => `Go via ${method} to arrive on time. Estimated ${fmtMins(min)} with traffic buffer.`, bookBody: (_event: string, method: string, min: number) => `${method} pickup time is included. Estimated ${fmtMins(min)} to arrive on time.`, fasterBody: (method: string, time: string) => `Or take ${method} and leave at ${time}.`, weatherTitle: (event: string) => `Weather for ${event}` },
+    en: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "How did today go?", checkinBody: "Take 20 seconds to tune tomorrow.", summaryTitle: "Today's plan", summaryBody: (n: number) => `${n} event${n !== 1 ? "s" : ""} today. Here's your day.`, test: "Notifications are on", predayTitle: "Don't forget tomorrow", predayPrefix: "Easy to miss:", streakTitle: (n: number) => `🔥 Keep your ${n}-day streak`, streakBody: "Open Fasti today so you don't lose it.", trialTitle: "Subscription renews soon", trialBody: `Keep AI edits, calendar sync, and your weekly review. Manage your plan in ${storeSettings}.`, lapseTitle: "Your week is waiting", lapseBody: "A lot can shift in a few days. Open Fasti to see what's next.", ritualTitle: "Plan your week", ritualBody: "2 minutes now saves a scramble later — review the week ahead.", leaveTitle: (event: string) => `Leave now for ${event}`, bookTitle: (_event: string, method: string) => `Book ${method} now`, leaveBody: (_event: string, method: string, min: number) => `Go via ${method} to arrive on time. Estimated ${fmtMins(min)} with traffic buffer.`, bookBody: (_event: string, method: string, min: number) => `${method} pickup time is included. Estimated ${fmtMins(min)} to arrive on time.`, fasterBody: (method: string, time: string) => `Or take ${method} and leave at ${time}.`, weatherTitle: (event: string) => `Weather for ${event}`, multiDaySpan: (n: number) => `${n}-day trip` },
     es: { in: (m: number) => `en ${fmtMins(m)}`, checkinTitle: "¿Cómo fue tu día?", checkinBody: "20 segundos para afinar mañana.", summaryTitle: "Plan de hoy", summaryBody: (n: number) => `${n} evento(s) hoy.`, test: "Notificaciones activadas", predayTitle: "No olvides mañana", predayPrefix: "Fácil de olvidar:" },
     fr: { in: (m: number) => `dans ${fmtMins(m)}`, checkinTitle: "Comment s'est passée ta journée ?", checkinBody: "20 secondes pour ajuster demain.", summaryTitle: "Programme du jour", summaryBody: (n: number) => `${n} évènement(s) aujourd'hui.`, test: "Notifications activées", predayTitle: "N'oublie pas demain", predayPrefix: "Facile à oublier :" },
     de: { in: (m: number) => `in ${fmtMins(m)}`, checkinTitle: "Wie war dein Tag?", checkinBody: "20 Sekunden für ein besseres Morgen.", summaryTitle: "Heutiger Plan", summaryBody: (n: number) => `${n} Termin(e) heute.`, test: "Benachrichtigungen aktiv", predayTitle: "Nicht vergessen: morgen", predayPrefix: "Leicht zu vergessen:" },

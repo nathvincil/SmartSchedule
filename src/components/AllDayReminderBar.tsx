@@ -55,7 +55,7 @@ export default function AllDayReminderBar({ items, onOpen }: { items: SchedEvent
       >
         {list.map((e) => {
           const color = e.color || categoryMeta(e.category).color;
-          const done = !!e.done;
+          const done = !!e.done || !!e.cancelled;
           return (
             <Tap
               key={`${e.id}-${e.date}`}
@@ -67,7 +67,7 @@ export default function AllDayReminderBar({ items, onOpen }: { items: SchedEvent
               {effective === "reminders"
                 ? <span className="w-3.5 h-3.5 rounded-full flex items-center justify-center shrink-0" style={{ background: done ? "var(--grad)" : "transparent", border: done ? "none" : `1.5px solid ${color}` }}>{done && <Check size={9} color="#fff" strokeWidth={3} />}</span>
                 : <span className="w-1.5 self-stretch rounded-full shrink-0" style={{ background: color }} />}
-              <span className="text-[12.5px] font-semibold truncate" style={{ textDecoration: done ? "line-through" : "none" }}>{e.title}</span>
+              <span className="text-[12.5px] font-semibold truncate" style={{ textDecoration: done ? "line-through" : "none" }}>{e.cancelled ? `${e.title} · Cancelled` : e.title}</span>
             </Tap>
           );
         })}

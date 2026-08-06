@@ -42,7 +42,7 @@ export function forgettability(event: SchedEvent, dayEvents: SchedEvent[]): Forg
   if (HIGH_STAKES.test(event.title)) add(24, "high-stakes event");
 
   // 3) Routine, recurring blocks are muscle memory — don't nag about them.
-  const recurs = !!event.recurrence && event.recurrence !== "none";
+  const recurs = (!!event.recurrence && event.recurrence !== "none") || (!!event.rotationCycleId && Number.isInteger(event.rotationDayIndex));
   if (recurs) add(-18, "");
   if (ROUTINE.test(event.title)) add(-14, "");
 

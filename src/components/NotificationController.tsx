@@ -116,7 +116,7 @@ export default function NotificationController() {
           const pos = await getCurrentLocation();
           if (pos) currentOrigin = `${pos.lat},${pos.lng}`;
         }
-        const metrics = computeWeek(st.events, st.goals, st.investmentProfile);
+        const metrics = computeWeek(st.events, st.goals, st.investmentProfile, undefined, { rotationCycles: st.rotationCycles, breaks: st.breaks });
         const loop = buildFirstWeekLoop({
           events: st.events,
           goals: st.goals,
@@ -127,13 +127,15 @@ export default function NotificationController() {
           importJobs: st.importJobs,
           onboardedAt: st.onboardedAt,
           progress: normalizeRetention(st.retention),
+          rotationCycles: st.rotationCycles,
+          breaks: st.breaks,
         });
         const retentionPlan = buildRetentionNotificationPlan(loop.actions).filter((item) =>
           !(st.notifPrefs.dailyCheckin && item.extra?.intent === "checkIn")
         );
         await syncNotifications(st.events, st.goals, st.notifPrefs, st.language, {
           enableCommuteAlerts,
-          enableWeatherAlerts: TIERS[st.tier].limits.weatherAlerts,
+          enableWeatherAlerts: true,
           currentOrigin,
           userProfile: st.userProfile,
           extraPlan: retentionPlan,
@@ -141,6 +143,8 @@ export default function NotificationController() {
           trial: null,
           lastOpenedAt: st.lastOpenedAt,
           weeklyRitual: st.notifPrefs.enabled,
+          rotationCycles: st.rotationCycles,
+          breaks: st.breaks,
         });
       } while (syncPending.current);
     })().catch(() => {});

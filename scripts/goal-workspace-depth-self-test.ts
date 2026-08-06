@@ -407,10 +407,11 @@ for (let index = 0; index < 4_000; index++) {
     const sourceRetry = useStore.getState().applyAppChanges([{ ...sourceChange, data: { ...sourceChange.data, rawText: "Week 1 revised" } }], "source retry");
     assert.equal(useStore.getState().courseSources.length, 1, "Planner source retry is idempotent");
     const itemId = useStore.getState().courseItems[0].id;
-    useStore.getState().applyAppChanges([{ domain: "courseItem", op: "edit", id: itemId, patch: { start: "12:00", end: "11:00" } }], "invalid time edit");
+    const invalidTimeEdit = useStore.getState().applyAppChanges([{ domain: "courseItem", op: "edit", id: itemId, patch: { start: "12:00", end: "11:00" } }], "invalid time edit");
     assert.equal(useStore.getState().courseItems[0].end, undefined, "Planner edit removes backwards end time");
     assertWorkspaceIntegrity("Planner retry");
     if (index % 20 === 1) {
+      useStore.getState().undoAppChangeSet(invalidTimeEdit.set!.id);
       useStore.getState().undoAppChangeSet(sourceRetry.set!.id);
       useStore.getState().undoAppChangeSet(sourceFirst.set!.id);
       useStore.getState().undoAppChangeSet(retry.set!.id);

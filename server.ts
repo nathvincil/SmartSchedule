@@ -15,6 +15,7 @@ import type { NextFunction, Request, Response } from "express";
 import cors from "cors";
 import multer from "multer";
 import sharp from "sharp";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { GoogleGenAI as PlanningProviderClient, Type } from "@google/genai";
 import { Firestore, FieldPath, FieldValue, type DocumentReference, type Transaction } from "@google-cloud/firestore";
 import { Storage } from "@google-cloud/storage";
@@ -22,19 +23,28 @@ import { CloudTasksClient } from "@google-cloud/tasks";
 import { GoogleAuth, OAuth2Client } from "google-auth-library";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { extractMoneyAppChangesFromText, mergePlannerAppChangesFromText, wantsPlannerAppMutation } from "./src/lib/plannerAppRepair";
-import { deterministicCalendarChangesFromText, formatPlannerDate, normalizePlannerCalendarChanges, repairCalendarChangesFromMessage } from "./src/lib/plannerDateGuard";
+import { deterministicCalendarChangesFromText, deterministicCalendarFollowupEdit, formatPlannerDate, normalizePlannerCalendarChanges, repairCalendarChangesFromMessage } from "./src/lib/plannerDateGuard";
 import { assistantRequestLooksComplex, assistantRequestTimeoutMs } from "./src/lib/plannerRequestBudget";
 import { PLANNER_VISION_LIMITS, plannerVisionFileKind, validatePlannerVisionFiles } from "./src/lib/plannerVision";
+import { prepareGeminiGenerationRequest, resolveGeminiRuntimeConfig } from "./src/lib/geminiModelConfig";
 import { diffProjection, projectEventsForShare, SHARE_BASE_FIELDS, SHARE_TOGGLE_FIELDS, type ProjectedEvent, type ShareFilter } from "./src/lib/shareProjection";
 import { sharedPlanIdForPlannerMessage, sharedPlanIdForProposal } from "./src/lib/sharedEventIdentity";
 import { sanitizeStoredEvent } from "./src/lib/eventSanitize";
-import type { PlannerAppChange, SchedEvent, ShareAudience, ShareGrantSummary, ShareOfferPreview, ShareOfferPreviewEvent, SharePermissions, SharingConfig, SocialConnection, SocialProfile } from "./src/lib/types";
+import { COURSE_LEVELS, COURSE_SUBJECTS, courseClassificationPrompt, parseCourseCategoryKey, validateCourseCategoryResponse } from "./src/lib/courseCategory";
+import { grantsForCategoryDay } from "./src/lib/syntheticXp";
+import { XP_DAILY_CAP, XP_MANUAL_MULTIPLIER, XP_POMODORO, XP_POMODORO_DAILY_SESSION_CAP, XP_STREAK_DAY, type XpSource, type XpWindow } from "./src/lib/xp";
+import { publicTrustStatsResponse, type PublicTrustStats } from "./src/lib/publicStats";
+import { buildFlashcardGenerationPrompt, flashcardGenerationMaterial, normalizeFlashcard, type FlashcardGenerationInput } from "./src/lib/flashcards";
+import { normalizePerformanceInsightsPayload, type PerformanceInsightsPayload } from "./src/lib/performanceAnalytics";
+import { TIERS } from "./src/lib/tiers";
+import type { Badge, PlannerAppChange, SchedEvent, ShareAudience, ShareGrantSummary, ShareOfferPreview, ShareOfferPreviewEvent, SharePermissions, SharingConfig, SocialConnection, SocialProfile } from "./src/lib/types";
 
 const PORT = Number(process.env.PORT || 8787);
 const PROJECT = process.env.GOOGLE_CLOUD_PROJECT || "ai-studio-applet-webapp-b5618";
 const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || PROJECT;
 const LOCATION = process.env.GOOGLE_CLOUD_LOCATION || "us-central1";
-const VERTEX_LOCATION = process.env.VERTEX_LOCATION || process.env.GOOGLE_VERTEX_LOCATION || LOCATION;
+const GEMINI_RUNTIME = resolveGeminiRuntimeConfig();
+const VERTEX_LOCATION = GEMINI_RUNTIME.location;
 const EXTRACT_QUEUE = process.env.EXTRACT_QUEUE || "smartschedule-extract";
 const EXTRACT_BUCKET = process.env.EXTRACT_BUCKET || `${PROJECT}-extract-jobs`;
 const SERVICE_URL = (process.env.SERVICE_URL || "").replace(/\/$/, "");
@@ -43,10 +53,10 @@ const REVENUECAT_SECRET_API_KEY = (process.env.REVENUECAT_SECRET_API_KEY || "").
 const REVENUECAT_WEBHOOK_SECRET = (process.env.REVENUECAT_WEBHOOK_SECRET || process.env.REVENUECAT_WEBHOOK_AUTHORIZATION || "").trim();
 const PARTNER_COMMISSION_HOLD_DAYS = Math.max(0, Number(process.env.PARTNER_COMMISSION_HOLD_DAYS || 30));
 const ALLOW_IN_MEMORY_QUOTA_FALLBACK = process.env.ALLOW_IN_MEMORY_QUOTA_FALLBACK === "1";
-const MODEL = process.env.PLANNING_MODEL || process.env.VERTEX_MODEL || "gemini-2.5-flash";
-const PLANNER_FAST_MODEL = process.env.PLANNER_FAST_MODEL || MODEL;
-const PLANNER_STRONG_MODEL = process.env.PLANNER_STRONG_MODEL || process.env.EXTRACT_MODEL || "gemini-2.5-pro";
-const PLANNER_FALLBACK_MODEL = process.env.PLANNER_FALLBACK_MODEL || MODEL;
+const MODEL = GEMINI_RUNTIME.planningModel;
+const PLANNER_FAST_MODEL = GEMINI_RUNTIME.plannerFastModel;
+const PLANNER_STRONG_MODEL = GEMINI_RUNTIME.plannerStrongModel;
+const PLANNER_FALLBACK_MODEL = GEMINI_RUNTIME.plannerFallbackModel;
 // Upload extraction is the product moat — accuracy matters more than cost/latency.
 // It runs an ADAPTIVE two-tier pipeline that routes by how hard the input is:
 //   • Tier 1 (fast): a quick FAST_MODEL read — generic extract + (for images) a grid
@@ -55,21 +65,22 @@ const PLANNER_FALLBACK_MODEL = process.env.PLANNER_FALLBACK_MODEL || MODEL;
 //   • Tier 2 (quality): anything uncertain — the reads disagree, low confidence, a messy
 //     photo/grid — escalates to an EXTRACT_MODEL ("pro") audit that re-reads the source and
 //     corrects. So the strong model is spent ONLY where the fast tier wasn't sure.
-// Set EXTRACT_FAST_MODEL=gemini-2.5-pro to force the all-pro (max-quality) behavior.
-const EXTRACT_MODEL = process.env.EXTRACT_MODEL || "gemini-2.5-pro";
-const EXTRACT_GRID_MODEL = process.env.EXTRACT_GRID_MODEL || EXTRACT_MODEL;
-const EXTRACT_FALLBACK_MODEL = process.env.EXTRACT_FALLBACK_MODEL || "gemini-2.5-flash";
-const EXTRACT_FAST_MODEL = process.env.EXTRACT_FAST_MODEL || "gemini-2.5-flash";
+// Set EXTRACT_FAST_MODEL=gemini-3.5-flash to force the all-strong behavior.
+const EXTRACT_MODEL = GEMINI_RUNTIME.extractModel;
+const EXTRACT_GRID_MODEL = GEMINI_RUNTIME.extractGridModel;
+const EXTRACT_FALLBACK_MODEL = GEMINI_RUNTIME.extractFallbackModel;
+const EXTRACT_FAST_MODEL = GEMINI_RUNTIME.extractFastModel;
 const EXTRACT_PROMPT_STYLE = (process.env.EXTRACT_PROMPT_STYLE || "full").toLowerCase();
 const EXTRACT_COMPLETE_CONFIDENCE = Math.max(0, Math.min(1, Number(process.env.EXTRACT_COMPLETE_CONFIDENCE || 0.93)));
 const EXTRACT_PASS1_HEDGE_MS = Math.max(0, Number(process.env.EXTRACT_PASS1_HEDGE_MS || 0));
-const EXTRACT_PASS1_HEDGE_MODEL = process.env.EXTRACT_PASS1_HEDGE_MODEL || EXTRACT_FAST_MODEL;
+const EXTRACT_PASS1_HEDGE_MODEL = GEMINI_RUNTIME.extractPass1HedgeModel;
 const EXTRACT_TRACE = process.env.EXTRACT_TRACE === "1";
 const AI_REQUEST_TIMEOUT_MS = Math.max(10_000, Number(process.env.AI_REQUEST_TIMEOUT_MS || 60_000));
 const ASSISTANT_REQUEST_TIMEOUT_MS = Math.max(3_000, Math.min(15_000, Number(process.env.ASSISTANT_REQUEST_TIMEOUT_MS || 15_000)));
 const ASSISTANT_COMPLEX_REQUEST_TIMEOUT_MS = Math.max(ASSISTANT_REQUEST_TIMEOUT_MS, Math.min(60_000, Number(process.env.ASSISTANT_COMPLEX_REQUEST_TIMEOUT_MS || 45_000)));
 const EXTRACT_FAST_TIMEOUT_MS = Math.max(8_000, Number(process.env.EXTRACT_FAST_TIMEOUT_MS || 28_000));
 const EXTRACT_STRONG_TIMEOUT_MS = Math.max(12_000, Number(process.env.EXTRACT_STRONG_TIMEOUT_MS || 45_000));
+const SYLLABUS_AI_TIMEOUT_MS = Math.max(15_000, Math.min(90_000, Number(process.env.SYLLABUS_AI_TIMEOUT_MS || 60_000)));
 const GOOGLE_FETCH_TIMEOUT_MS = Math.max(3_000, Number(process.env.GOOGLE_FETCH_TIMEOUT_MS || 9_000));
 
 // Cap the longest image edge before it reaches the model. Gemini tiles/downscales
@@ -112,16 +123,63 @@ function decodeTextUpload(file: Express.Multer.File): string {
   return file.buffer.toString("utf8").replace(/^\uFEFF/, "").trim();
 }
 
+async function decodePdfUpload(file: Express.Multer.File): Promise<string> {
+  const task = getDocument({
+    data: new Uint8Array(file.buffer),
+    isEvalSupported: false,
+    useWorkerFetch: false,
+  });
+  const pdf = await task.promise;
+  const pages: string[] = [];
+  try {
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+      const page = await pdf.getPage(pageNumber);
+      const content = await page.getTextContent();
+      const lines: string[] = [];
+      let line = "";
+      let previousY: number | null = null;
+      for (const raw of content.items as Array<any>) {
+        const value = typeof raw?.str === "string" ? raw.str.replace(/\s+/g, " ").trim() : "";
+        if (!value) continue;
+        const y = Array.isArray(raw?.transform) ? Number(raw.transform[5]) : NaN;
+        if (line && previousY != null && Number.isFinite(y) && Math.abs(y - previousY) > 2) {
+          lines.push(line);
+          line = "";
+        }
+        line = `${line} ${value}`.trim();
+        if (raw?.hasEOL) {
+          lines.push(line);
+          line = "";
+        }
+        if (Number.isFinite(y)) previousY = y;
+      }
+      if (line) lines.push(line);
+      pages.push(lines.join("\n"));
+      page.cleanup();
+    }
+  } finally {
+    await pdf.destroy();
+  }
+  // Multer caps text fields at 80 KiB; keep the same upper bound for embedded PDF
+  // text so a PDF can never create a disproportionately large model request.
+  return pages.join("\n\n").replace(/\u0000/g, "").trim().slice(0, 80 * 1024);
+}
+
 let planningProvider: PlanningProviderClient | null = null;
 function aiClient(): PlanningProviderClient {
   if (!planningProvider) {
     planningProvider = new PlanningProviderClient({
-      vertexai: true,
+      enterprise: true,
       project: PROJECT,
       location: VERTEX_LOCATION,
+      apiVersion: "v1",
     });
   }
   return planningProvider;
+}
+
+for (const migration of GEMINI_RUNTIME.migrations) {
+  console.warn(`[ai] migrated ${migration.source} from ${migration.from} to ${migration.to}`);
 }
 
 const app = express();
@@ -148,24 +206,33 @@ const ALLOWED_ORIGINS = new Set([
   "http://127.0.0.1:5000", "http://127.0.0.1:5173", "http://127.0.0.1:4173", "http://127.0.0.1:8787",
   ...WEB_ORIGINS,
 ]);
+// Every header apiHeaders()/apiHeadersAsync() attaches MUST be listed here.
+// A missing entry fails the CORS preflight in the native WKWebView/Android shell
+// (origin capacitor://localhost), so the browser blocks the real request before it
+// is ever sent — the server sees nothing at all, which reads as "offline"/"check
+// your connection" on device while curl (no Origin, so no CORS check) and the
+// same-origin Vite dev proxy (no preflight at all) both keep working.
+// scripts/cors-headers-self-test.ts fails the build if the two lists ever drift.
+export const CORS_ALLOWED_HEADERS = [
+  "Content-Type",
+  "Authorization",
+  "X-SS-Key",
+  "X-SS-Install",
+  "X-SS-Tier",
+  "X-SS-RevenueCat-User",
+  "X-SS-Partner-Ref",
+  "X-SS-Persona",
+  "X-SS-Admin",
+  "X-SS-Version",
+  "X-SS-Entitlement-Key",
+  "X-SS-Entitlement-Tier",
+  "X-SS-Job-Key",
+  "X-SS-Platform",
+];
 app.use(
   cors({
     origin: (origin, cb) => cb(null, !origin || ALLOWED_ORIGINS.has(origin)),
-    allowedHeaders: [
-      "Content-Type",
-      "Authorization",
-      "X-SS-Key",
-      "X-SS-Install",
-      "X-SS-Tier",
-      "X-SS-RevenueCat-User",
-      "X-SS-Partner-Ref",
-      "X-SS-Persona",
-      "X-SS-Admin",
-      "X-SS-Version",
-      "X-SS-Entitlement-Key",
-      "X-SS-Entitlement-Tier",
-      "X-SS-Job-Key",
-    ],
+    allowedHeaders: CORS_ALLOWED_HEADERS,
   }),
 );
 const upload = multer({
@@ -297,10 +364,11 @@ const shareLinkLimit = rateLimit({ windowMs: 60_000, max: 80 });
 const clientErrorLimit = rateLimit({ windowMs: 60_000, max: 20 });
 const pushLimit = rateLimit({ windowMs: 60_000, max: 20 });
 
-const AI_ROUTE_PATHS = ["/api/extract", "/api/extract/jobs", "/api/syllabus", "/api/transcribe", "/api/assistant", "/api/assistant/vision", "/api/gameplan", "/api/checkin", "/api/diagnose", "/api/recommend", "/api/links"];
+export const AI_ROUTE_PATHS = ["/api/extract", "/api/extract/jobs", "/api/syllabus", "/api/course/classify", "/api/course/flashcards", "/api/course/insights", "/api/transcribe", "/api/assistant", "/api/assistant/vision", "/api/gameplan", "/api/checkin", "/api/diagnose", "/api/recommend", "/api/links"];
 export type ServerTier = "free" | "plus" | "pro";
-type QuotaBucket = "uploads" | "planner" | "auto";
-type QuotaRecord = { month: string; uploads: number; planner: number; auto: number };
+type QuotaBucket = "uploads" | "planner" | "performanceInsights" | "auto";
+export type ServerTierFeature = "aiEdits" | "gamePlan" | "studyTools";
+type QuotaRecord = { month: string; uploads: number; planner: number; performanceInsights: number; auto: number };
 type QuotaChargeMeta = { key: string; bucket: QuotaBucket; month: string; tier?: ServerTier; limit?: number };
 type TrustedRequestContext = {
   tier: ServerTier;
@@ -309,6 +377,8 @@ type TrustedRequestContext = {
   email?: string;
   debug?: boolean;
   webAccess?: boolean;
+  entitlementSource?: "referral";
+  entitlementExpiresAt?: string;
 };
 function tierHasWebAccess(tier: ServerTier): boolean {
   return tier === "pro";
@@ -709,6 +779,28 @@ type AnalyticsDashboard = {
     unattributedInstalls: number;
     pullThrough: AnalyticsGatedRate;
   };
+  scheduleUploads: {
+    uploads: number;
+    uniqueUploaders: number;
+    identifiedUploaders: number;
+    anonymousUploaders: number;
+    completed: number;
+    failed: number;
+    processing: number;
+    byMode: AnalyticsCount[];
+    bySource: AnalyticsCount[];
+    uploaders: Array<{
+      id: string;
+      email: string;
+      signedIn: boolean;
+      uploads: number;
+      completed: number;
+      failed: number;
+      lastUpload: string;
+      platform: string;
+      modes: string[];
+    }>;
+  };
   importCompletion: AnalyticsGatedRate;
   review: { prompted: number; requested: number; manualRequests: number; storeOpens: number };
   appOpenPulse: { last24h: number; prior7dMean: number };
@@ -754,11 +846,11 @@ type AnalyticsAlert = { severity: "red" | "amber" | "grey"; code: string; text: 
 // immediately and every further import returned 429 quota_exceeded, which the app
 // surfaced as an endless "uploading…". Raised for the pre-launch/testing phase so the
 // core feature is actually usable. TUNE THESE FOR MONETIZATION BEFORE LAUNCH (and keep
-// src/lib/tiers.ts uploadsPerMonth in sync with the free value shown in-app).
-const SERVER_QUOTAS: Record<ServerTier, Record<QuotaBucket, number>> = {
-  free: { uploads: 20, planner: 30, auto: 60 },
-  plus: { uploads: 60, planner: 300, auto: 240 },
-  pro: { uploads: 200, planner: 800, auto: 600 },
+// src/lib/tiers.ts uploadsPerMonth in sync with every value shown in-app).
+export const SERVER_QUOTAS: Record<ServerTier, Record<QuotaBucket, number>> = {
+  free: { uploads: 10, planner: 30, performanceInsights: 0, auto: 60 },
+  plus: { uploads: 60, planner: 300, performanceInsights: 5, auto: 240 },
+  pro: { uploads: 200, planner: 800, performanceInsights: 30, auto: 600 },
 };
 const quotaHits = new Map<string, QuotaRecord>();
 const revenueCatTierCache = new Map<string, { tier: ServerTier; expiresAt: number }>();
@@ -778,6 +870,10 @@ const analyticsTestIdentityMemory = new Set<string>();
 const FIRESTORE_DB = process.env.FIRESTORE_DATABASE || "smartschedule";
 let firestore: Firestore | null = null;
 function quotaStore(): Firestore | null {
+  // PORT=0 is the established in-process server-policy test mode. Keep those
+  // tests on the same in-memory fallbacks instead of opening external Firestore
+  // connections that make the suite network-dependent or hang in sandboxes.
+  if (PORT === 0) return null;
   // Retries the client on every call instead of permanently caching a null after one
   // failed construction attempt. A one-time init hiccup (bad cold start, transient IAM
   // blip) used to downgrade this ENTIRE process to the in-memory fallback for its whole
@@ -860,17 +956,16 @@ async function addUploadUsage(req: Request, extra: number): Promise<boolean> {
     }
   }
   if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) return false;
-  const record = quotaHits.get(meta.key) || { month: meta.month, uploads: 0, planner: 0, auto: 0 };
+  const record = quotaHits.get(meta.key) || { month: meta.month, uploads: 0, planner: 0, performanceInsights: 0, auto: 0 };
   if (record.uploads + amount > limit) return false;
   record.uploads += amount;
   quotaHits.set(meta.key, record);
   return true;
 }
 
-/** Reserve a second quota bucket for a single request. Visual planner turns use
- * planner capacity for every answer and one upload unit only when a NEW source
- * context is attached. The same signed source context can be revisited without
- * penalizing every normal follow-up. */
+/** Reserve a second quota bucket for a single request. Multi-bucket routes keep
+ * their primary middleware reservation and explicitly reserve the additive unit
+ * they need here. */
 async function reserveAdditionalQuota(req: Request, bucket: QuotaBucket): Promise<QuotaCheck> {
   const meta = (req as any).ssQuota as QuotaChargeMeta | undefined;
   if (!meta?.key || !meta?.month) return { ok: false, remaining: 0 };
@@ -895,6 +990,43 @@ async function adjustUploadUsage(req: Request, delta: number): Promise<void> {
 
 async function refundQuotaUsage(req: Request, bucket: QuotaBucket, count = 1): Promise<void> {
   await adjustQuotaUsage(req, bucket, -Math.max(0, count));
+}
+
+export function serverTierAllowsFeature(tier: ServerTier, feature: ServerTierFeature): boolean {
+  return TIERS[tier].limits[feature];
+}
+
+export function plannerAssistantTierAccess(
+  trustedTier: ServerTier,
+  claims: { allowEdits?: unknown; allowAppChanges?: unknown },
+): { allowEdits: boolean; allowAppChanges: boolean } {
+  return {
+    allowEdits: !!claims.allowEdits && serverTierAllowsFeature(trustedTier, "aiEdits"),
+    allowAppChanges: !!claims.allowAppChanges && TIERS[trustedTier].limits.plannerAppEdits,
+  };
+}
+
+function trustedAiRequestTier(req: Request): ServerTier {
+  return ((req as any).ssQuota as QuotaChargeMeta | undefined)?.tier
+    || ((req as any).ssTrustedRequest as TrustedRequestContext | undefined)?.tier
+    || "free";
+}
+
+/** Reject a premium AI feature before its handler reaches a model call. The quota
+ * middleware runs first, so refund the reserved planner unit on this early exit. */
+export async function serverTierFeatureGuard(
+  req: Request,
+  res: Response,
+  feature: ServerTierFeature,
+): Promise<boolean> {
+  const trustedTier = trustedAiRequestTier(req);
+  if (serverTierAllowsFeature(trustedTier, feature)) return true;
+  if (((req as any).ssQuota as QuotaChargeMeta | undefined)?.bucket === "planner") {
+    await refundQuotaUsage(req, "planner", 1);
+  }
+  const requiredTier: "plus" | "pro" = TIERS.plus.limits[feature] ? "plus" : "pro";
+  res.status(403).json({ ok: false, error: "upgrade_required", tier: requiredTier });
+  return false;
 }
 
 async function adjustQuotaUsage(req: Request, bucket: QuotaBucket, delta: number): Promise<void> {
@@ -927,7 +1059,7 @@ async function adjustQuotaUsage(req: Request, bucket: QuotaBucket, delta: number
 }
 
 function consumeMemoryQuota(key: string, bucket: QuotaBucket, limit: number, month: string): QuotaCheck {
-  const record = quotaHits.get(key) || { month, uploads: 0, planner: 0, auto: 0 };
+  const record = quotaHits.get(key) || { month, uploads: 0, planner: 0, performanceInsights: 0, auto: 0 };
   if (record[bucket] >= limit) return { ok: false, remaining: 0 };
   record[bucket] += 1;
   quotaHits.set(key, record);
@@ -1276,7 +1408,16 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
       // If a custom claim was granted after this device minted its bearer token,
       // read the current account record once. This makes a newly-provisioned
       // subscription immediately usable on iOS, Android, and web alike.
-      const tier = cachedEntitlement !== "free" ? cachedEntitlement : await currentFirebaseClaimsTier(verified.uid);
+      const accountTier = cachedEntitlement !== "free" ? cachedEntitlement : await currentFirebaseClaimsTier(verified.uid);
+      const referralExpiresAt = await activeReferralGrantForIdentities(uniqueReferralKeys([
+        referralUidIdentity(verified.uid),
+        verified.email ? referralEmailIdentity(verified.email) : "",
+      ]), true).catch((e: any) => {
+        console.warn("[referral] account grant lookup failed:", e?.message || e);
+        return "";
+      });
+      const referralActive = Date.parse(referralExpiresAt) > Date.now();
+      const tier = referralActive ? higherServerTier(accountTier, "pro") : accountTier;
       return {
         tier,
         subject: quotaSubjectForRequest(req, verified.uid).subject,
@@ -1284,6 +1425,9 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
         email: verified.email,
         debug: debugTier !== null,
         webAccess: tierHasWebAccess(tier),
+        ...(referralActive && accountTier !== "pro"
+          ? { entitlementSource: "referral" as const, entitlementExpiresAt: referralExpiresAt }
+          : {}),
       };
     } catch (e: any) {
       console.warn("[auth] ignoring untrusted entitlement token:", e?.message || e);
@@ -2246,6 +2390,62 @@ function feedbackDocToEntry(id: string, raw: any): FeedbackEntry {
 }
 
 type AppUser = { uid: string; email?: string; name?: string; tier: ServerTier };
+export type XpServerProfile = {
+  uid: string;
+  displayName: string;
+  handle: string;
+  optedOutOfLeaderboard: boolean;
+  revealAcademicDetail: boolean;
+  categoryKeys: string[];
+  gpa: number | null;
+  avgGrade: number | null;
+  badges: Badge[];
+  updatedAt: string;
+};
+export type XpServerGrant = {
+  uid: string;
+  guardKey: string;
+  source: XpSource;
+  action: string;
+  itemId: string;
+  occurredAt: string;
+  date: string;
+  amount: number;
+  categoryKey?: string;
+  semesterStart?: string;
+  semesterEnd?: string;
+};
+export type XpServerMemoryState = {
+  profiles: Map<string, XpServerProfile>;
+  grants: Map<string, XpServerGrant>;
+  dailyTotals: Map<string, number>;
+};
+export type ChallengeStatus = "pending" | "active" | "completed" | "declined" | "cancelled" | "expired";
+export type ChallengeRecord = {
+  id: string;
+  fromUid: string;
+  toUid: string;
+  participantUids: [string, string];
+  categoryKey?: string;
+  windowDays: 3 | 7;
+  startedAt?: string;
+  endsAt?: string;
+  status: ChallengeStatus;
+  fromStartXp?: number;
+  toStartXp?: number;
+  winnerUid?: string;
+  createdAt: string;
+  pendingExpiresAt: string;
+  resolvedAt?: string;
+};
+export type ChallengeProgress = ChallengeRecord & {
+  fromDeltaXp: number;
+  toDeltaXp: number;
+};
+export type ChallengeMemoryState = {
+  challenges: Map<string, ChallengeRecord>;
+  nextId: number;
+};
 type SocialConnectionRecordStatus = "pending" | "accepted" | "blocked_by_a" | "blocked_by_b";
 type SocialConnectionAction = "accept" | "decline" | "block" | "unblock" | "remove";
 type SocialConnectionRecord = {
@@ -2264,6 +2464,10 @@ type SocialInboxRecord = {
   pendingProposals?: number;
   shareUpdates?: number;
   unreadByChat?: Record<string, number>;
+  /** Separate durable action activity from chat unread state. Pending work stays
+   * visible after it is seen, but should no longer hold the People badge on. */
+  activityUpdatedAt?: string;
+  activitySeenAt?: string;
   updatedAt: string;
 };
 type SocialHandleRecord = { uid: string; handle: string; updatedAt: string };
@@ -2304,6 +2508,9 @@ type ShareGrantRecord = {
   createdAt: string;
   updatedAt: string;
   revokedAt?: string;
+  /** Recipient-owned read cursors. A share revision is unread for a recipient
+   * until that recipient actually opens its updated share card or preview. */
+  seenRevByUid?: Record<string, number>;
 };
 type ShareEventRecord = {
   id: string;
@@ -2379,7 +2586,7 @@ type ShareProposalDecision = "pending" | "accepted" | "declined";
 /** A calendar moment carried by a proposal.  Header items deliberately keep
  * their kind here as well as their normalized times, otherwise an all-day
  * 00:00-23:59 item can be mistaken for a 24-hour timed block downstream. */
-type ProposalTime = { date: string; start: string; end: string; allDay?: boolean; reminder?: boolean };
+type ProposalTime = { date: string; start: string; end: string; allDay?: boolean; reminder?: boolean; endDate?: string };
 type ShareProposalKind = "reschedule" | "delete" | "create" | "edit";
 type ShareProposalRecord = {
   id: string;
@@ -2558,6 +2765,8 @@ const proposalMemory = createProposalMemoryState();
 const groupMemory = createGroupMemoryState();
 const shareLinkMemory = createShareLinkMemoryState();
 const moderationMemory = createModerationMemoryState();
+const xpMemory = createXpServerMemoryState();
+const challengeMemory = createChallengeMemoryState();
 // Typing indicators are inherently ephemeral (a few seconds' TTL) — kept in-memory only,
 // even when chat threads/messages are Firestore-backed. No durability need, no cost to lose on restart.
 const TYPING_TTL_MS = 6_000;
@@ -2590,6 +2799,967 @@ export function createSocialMemoryState(): SocialMemoryState {
     connections: new Map(),
     inbox: new Map(),
   };
+}
+
+export function createXpServerMemoryState(): XpServerMemoryState {
+  return { profiles: new Map(), grants: new Map(), dailyTotals: new Map() };
+}
+
+export function createChallengeMemoryState(): ChallengeMemoryState {
+  return { challenges: new Map(), nextId: 1 };
+}
+
+function normalizeXpBadges(value: unknown): Badge[] {
+  const ids = new Set<string>();
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 1000).flatMap((raw): Badge[] => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+    const candidate = raw as Record<string, unknown>;
+    const id = cleanPortalText(candidate.id, 180);
+    const kind = cleanPortalText(candidate.kind, 80);
+    const earnedAt = Number(candidate.earnedAt);
+    if (!id || !kind || ids.has(id) || !Number.isFinite(earnedAt) || earnedAt < 0) return [];
+    const courseId = cleanPortalText(candidate.courseId, 160);
+    const month = cleanPortalText(candidate.month, 7);
+    const courseBadge = /^course_(25|50|75|100)$/.test(kind);
+    const streakBadge = /^streak_(7|30|100)$/.test(kind);
+    const monthlyBadge = kind === "no_late_month";
+    if ((!courseBadge && !streakBadge && !monthlyBadge)
+      || (courseBadge && !courseId)
+      || (monthlyBadge && !/^\d{4}-\d{2}$/.test(month))) return [];
+    ids.add(id);
+    return [{
+      id,
+      kind,
+      earnedAt: Math.round(earnedAt),
+      ...(courseBadge ? { courseId } : {}),
+      ...(monthlyBadge ? { month } : {}),
+    }];
+  });
+}
+
+function normalizeXpCategoryKeys(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.slice(0, 40).flatMap((raw) => {
+    const key = cleanPortalText(raw, 100);
+    return key && parseCourseCategoryKey(key) ? [key] : [];
+  }))];
+}
+
+function nullableAcademicNumber(value: unknown, max: number): number | null {
+  if (value == null || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 && number <= max ? Math.round(number * 100) / 100 : null;
+}
+
+export function applyXpProfileInMemory(
+  state: XpServerMemoryState,
+  uid: string,
+  input: any,
+  identity: { displayName?: string; handle?: string } = {},
+  now = isoNow(),
+): XpServerProfile {
+  const previous = state.profiles.get(uid);
+  const detail = input?.academicDetail && typeof input.academicDetail === "object" ? input.academicDetail : null;
+  const profile: XpServerProfile = {
+    uid,
+    displayName: cleanPortalText(identity.displayName, 60) || previous?.displayName || "Fasti student",
+    handle: cleanPortalText(identity.handle, 40) || previous?.handle || "",
+    optedOutOfLeaderboard: typeof input?.optedOutOfLeaderboard === "boolean" ? input.optedOutOfLeaderboard : previous?.optedOutOfLeaderboard ?? false,
+    revealAcademicDetail: typeof input?.revealAcademicDetail === "boolean" ? input.revealAcademicDetail : previous?.revealAcademicDetail ?? false,
+    categoryKeys: Object.prototype.hasOwnProperty.call(input || {}, "categoryKeys") ? normalizeXpCategoryKeys(input.categoryKeys) : previous?.categoryKeys || [],
+    gpa: detail ? nullableAcademicNumber(detail.gpa, 5.3) : previous?.gpa ?? null,
+    avgGrade: detail ? nullableAcademicNumber(detail.avgGrade, 150) : previous?.avgGrade ?? null,
+    badges: detail && Object.prototype.hasOwnProperty.call(detail, "badges") ? normalizeXpBadges(detail.badges) : previous?.badges || [],
+    updatedAt: now,
+  };
+  state.profiles.set(uid, profile);
+  return profile;
+}
+
+function xpSourceLimit(source: XpSource): number {
+  if (source === "pomodoro") return XP_POMODORO;
+  if (source === "streak") return XP_STREAK_DAY;
+  if (source === "manualItem") return XP_DAILY_CAP * XP_MANUAL_MULTIPLIER;
+  return XP_DAILY_CAP;
+}
+
+function validateXpEventInput(uid: string, input: any, now: Date): { grant?: XpServerGrant; error?: string } {
+  const source = cleanPortalText(input?.source, 30) as XpSource;
+  if (!["courseItem", "manualItem", "pomodoro", "streak"].includes(source)) return { error: "invalid_xp_source" };
+  const action = cleanPortalText(input?.action, 40);
+  const expectedAction = source === "pomodoro" ? "completed" : source === "streak" ? "continuation" : "completion";
+  if (action !== expectedAction) return { error: "invalid_xp_action" };
+  const itemId = cleanPortalText(input?.itemId ?? input?.eventId ?? input?.sessionId ?? input?.date, 180);
+  if (!itemId) return { error: "xp_item_required" };
+  const occurred = new Date(input?.timestamp);
+  if (!Number.isFinite(occurred.valueOf()) || occurred.valueOf() > now.valueOf() + 5 * 60_000) return { error: "invalid_xp_timestamp" };
+  const amount = Math.round(Number(input?.amount) * 1000) / 1000;
+  const limit = xpSourceLimit(source);
+  if (!Number.isFinite(amount) || amount <= 0 || amount > limit) return { error: "invalid_xp_amount" };
+  if ((source === "pomodoro" && amount !== XP_POMODORO) || (source === "streak" && amount !== XP_STREAK_DAY)) return { error: "invalid_xp_amount" };
+  const rawCategoryKey = cleanPortalText(input?.categoryKey, 100);
+  const categoryKey = rawCategoryKey && parseCourseCategoryKey(rawCategoryKey) ? rawCategoryKey : undefined;
+  if (rawCategoryKey && !categoryKey) return { error: "invalid_category_key" };
+  const semesterStart = cleanPortalText(input?.semesterStart, 10);
+  const semesterEnd = cleanPortalText(input?.semesterEnd, 10);
+  const validSemester = !!semesterStart && !!semesterEnd && /^\d{4}-\d{2}-\d{2}$/.test(semesterStart) && /^\d{4}-\d{2}-\d{2}$/.test(semesterEnd) && semesterStart <= semesterEnd;
+  const guardKey = `${uid}:${itemId}:${action}`;
+  return {
+    grant: {
+      uid,
+      guardKey,
+      source,
+      action,
+      itemId,
+      occurredAt: occurred.toISOString(),
+      date: occurred.toISOString().slice(0, 10),
+      amount,
+      ...(categoryKey ? { categoryKey } : {}),
+      ...(validSemester ? { semesterStart, semesterEnd } : {}),
+    },
+  };
+}
+
+export function applyXpEventInMemory(
+  state: XpServerMemoryState,
+  uid: string,
+  input: any,
+  now = new Date(),
+): { status: number; body: Record<string, unknown> } {
+  const validated = validateXpEventInput(uid, input, now);
+  if (!validated.grant) return { status: 400, body: { ok: false, error: validated.error || "invalid_xp_event" } };
+  const grant = validated.grant;
+  if (state.grants.has(grant.guardKey)) return { status: 200, body: { ok: true, grantedXp: 0, duplicate: true } };
+  const dailyKey = `${uid}|${grant.date}`;
+  const currentTotal = state.dailyTotals.get(dailyKey) || 0;
+  const pomodorosToday = [...state.grants.values()].filter((candidate) => candidate.uid === uid && candidate.date === grant.date && candidate.source === "pomodoro" && candidate.amount > 0).length;
+  const pomodoroCapped = grant.source === "pomodoro" && pomodorosToday >= XP_POMODORO_DAILY_SESSION_CAP;
+  const remaining = Math.max(0, XP_DAILY_CAP - currentTotal);
+  const grantedXp = pomodoroCapped ? 0 : Math.round(Math.min(grant.amount, remaining) * 1000) / 1000;
+  state.grants.set(grant.guardKey, { ...grant, amount: grantedXp });
+  if (grantedXp > 0) state.dailyTotals.set(dailyKey, Math.round((currentTotal + grantedXp) * 1000) / 1000);
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      grantedXp,
+      dailyTotal: state.dailyTotals.get(dailyKey) || currentTotal,
+      ...(pomodoroCapped ? { pomodoroCapped: true } : {}),
+      ...(!pomodoroCapped && grantedXp < grant.amount ? { dailyCapped: true } : {}),
+    },
+  };
+}
+
+function mondayWindowStart(anchor: Date): Date {
+  const start = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth(), anchor.getUTCDate()));
+  start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+  return start;
+}
+
+function xpGrantInWindow(grant: XpServerGrant, window: XpWindow, anchor: Date): boolean {
+  if (window === "allTime") return true;
+  const occurred = new Date(grant.occurredAt);
+  if (window === "week") {
+    const start = mondayWindowStart(anchor);
+    const end = new Date(start); end.setUTCDate(end.getUTCDate() + 7);
+    return occurred >= start && occurred < end;
+  }
+  if (window === "month") {
+    const start = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth(), 1));
+    const end = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth() + 1, 1));
+    return occurred >= start && occurred < end;
+  }
+  if (!grant.semesterStart || !grant.semesterEnd) return false;
+  const anchorDate = anchor.toISOString().slice(0, 10);
+  return anchorDate >= grant.semesterStart && anchorDate <= grant.semesterEnd && grant.date >= grant.semesterStart && grant.date <= grant.semesterEnd;
+}
+
+function activeXpSemesterBounds(grants: XpServerGrant[], anchor: Date): { start: string; end: string } | null {
+  const anchorDate = anchor.toISOString().slice(0, 10);
+  const active = grants.filter((grant) => (
+    !!grant.semesterStart
+    && !!grant.semesterEnd
+    && anchorDate >= grant.semesterStart
+    && anchorDate <= grant.semesterEnd
+  ));
+  if (!active.length) return null;
+  return {
+    start: active.map((grant) => grant.semesterStart!).sort()[0],
+    end: active.map((grant) => grant.semesterEnd!).sort().at(-1)!,
+  };
+}
+
+function totalXpForGrants(grants: XpServerGrant[], window: XpWindow, anchor: Date): number {
+  const semester = window === "semester" ? activeXpSemesterBounds(grants, anchor) : null;
+  const visibleGrants = grants.filter((grant) => window === "semester"
+    ? !!semester && grant.date >= semester.start && grant.date <= semester.end
+    : xpGrantInWindow(grant, window, anchor));
+  return Math.round(visibleGrants.reduce((sum, grant) => sum + grant.amount, 0) * 1000) / 1000;
+}
+
+export function xpTotalForUserInMemory(
+  state: XpServerMemoryState,
+  uid: string,
+  window: XpWindow = "allTime",
+  anchor = new Date(),
+): number {
+  const grants = [...state.grants.values()].filter((grant) => grant.uid === uid);
+  return totalXpForGrants(grants, window, anchor);
+}
+
+function topXpCategory(grants: XpServerGrant[]): string {
+  const totals = new Map<string, number>();
+  for (const grant of grants) if (grant.categoryKey) totals.set(grant.categoryKey, (totals.get(grant.categoryKey) || 0) + grant.amount);
+  const top = [...totals.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0];
+  const category = top ? parseCourseCategoryKey(top) : null;
+  return category ? `${category.subject} · ${category.level}` : "";
+}
+
+export function listXpLeaderboardInMemory(
+  state: XpServerMemoryState,
+  categoryKey: string,
+  window: XpWindow,
+  anchor = new Date(),
+) {
+  if (!parseCourseCategoryKey(categoryKey) || !["week", "month", "semester", "allTime"].includes(window)) return [];
+  return [...state.profiles.values()]
+    .filter((profile) => profile.categoryKeys.includes(categoryKey) && !profile.optedOutOfLeaderboard)
+    .map((profile) => {
+      const allGrants = [...state.grants.values()].filter((grant) => grant.uid === profile.uid);
+      const totalXp = totalXpForGrants(allGrants, window, anchor);
+      return {
+        uid: profile.uid,
+        displayName: profile.displayName,
+        handle: profile.handle,
+        totalXp,
+        ...(profile.revealAcademicDetail ? {
+          detail: {
+            avgGrade: profile.avgGrade,
+            gpa: profile.gpa,
+            topCategory: topXpCategory(allGrants),
+            badges: profile.badges.map((badge) => ({ ...badge })),
+          },
+        } : {}),
+      };
+    })
+    .sort((a, b) => b.totalXp - a.totalXp || a.displayName.localeCompare(b.displayName) || a.uid.localeCompare(b.uid));
+}
+
+function xpProfileFromData(uid: string, raw: any): XpServerProfile {
+  return {
+    uid,
+    displayName: cleanPortalText(raw?.displayName, 60) || "Fasti student",
+    handle: cleanPortalText(raw?.handle, 40),
+    optedOutOfLeaderboard: raw?.optedOutOfLeaderboard === true,
+    revealAcademicDetail: raw?.revealAcademicDetail === true,
+    categoryKeys: normalizeXpCategoryKeys(raw?.categoryKeys),
+    gpa: nullableAcademicNumber(raw?.gpa, 5.3),
+    avgGrade: nullableAcademicNumber(raw?.avgGrade, 150),
+    badges: normalizeXpBadges(raw?.badges),
+    updatedAt: cleanPortalText(raw?.updatedAt, 64) || isoNow(),
+  };
+}
+
+function xpGrantFromData(raw: any): XpServerGrant | null {
+  if (!raw || typeof raw !== "object") return null;
+  const uid = cleanPortalText(raw.uid, 160);
+  const guardKey = cleanPortalText(raw.guardKey, 420);
+  const source = cleanPortalText(raw.source, 30) as XpSource;
+  const amount = Number(raw.amount);
+  if (!uid || !guardKey || !["courseItem", "manualItem", "pomodoro", "streak"].includes(source) || !Number.isFinite(amount)) return null;
+  return {
+    uid,
+    guardKey,
+    source,
+    action: cleanPortalText(raw.action, 40),
+    itemId: cleanPortalText(raw.itemId, 180),
+    occurredAt: cleanPortalText(raw.occurredAt, 64),
+    date: cleanPortalText(raw.date, 10),
+    amount,
+    ...(cleanPortalText(raw.categoryKey, 100) ? { categoryKey: cleanPortalText(raw.categoryKey, 100) } : {}),
+    ...(cleanPortalText(raw.semesterStart, 10) ? { semesterStart: cleanPortalText(raw.semesterStart, 10) } : {}),
+    ...(cleanPortalText(raw.semesterEnd, 10) ? { semesterEnd: cleanPortalText(raw.semesterEnd, 10) } : {}),
+  };
+}
+
+async function saveXpServerProfile(user: AppUser, input: any): Promise<XpServerProfile> {
+  const identity = await getSocialProfileByUid(user.uid).catch(() => null);
+  const fs = quotaStore();
+  if (!fs) return applyXpProfileInMemory(xpMemory, user.uid, input, identity || { displayName: user.name || "" });
+  try {
+    const ref = fs.collection("xp_profiles").doc(user.uid);
+    const snap = await ref.get();
+    const temporary = createXpServerMemoryState();
+    if (snap.exists) temporary.profiles.set(user.uid, xpProfileFromData(user.uid, snap.data()));
+    const profile = applyXpProfileInMemory(temporary, user.uid, input, identity || { displayName: user.name || "" });
+    await ref.set(profile, { merge: false });
+    xpMemory.profiles.set(user.uid, profile);
+    return profile;
+  } catch (error: any) {
+    console.warn("[xp] profile Firestore unavailable, using memory:", error?.message || error);
+    return applyXpProfileInMemory(xpMemory, user.uid, input, identity || { displayName: user.name || "" });
+  }
+}
+
+async function getXpServerProfile(user: AppUser): Promise<XpServerProfile> {
+  const fs = quotaStore();
+  if (fs) {
+    try {
+      const snap = await fs.collection("xp_profiles").doc(user.uid).get();
+      if (snap.exists) return xpProfileFromData(user.uid, snap.data());
+    } catch (error: any) {
+      console.warn("[xp] profile read fallback:", error?.message || error);
+    }
+  }
+  const existing = xpMemory.profiles.get(user.uid);
+  if (existing) return existing;
+  const identity = await getSocialProfileByUid(user.uid).catch(() => null);
+  return applyXpProfileInMemory(xpMemory, user.uid, {}, identity || { displayName: user.name || "" });
+}
+
+function xpFirestoreDocId(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+async function grantXpServerEvent(user: AppUser, input: any): Promise<{ status: number; body: Record<string, unknown> }> {
+  const validated = validateXpEventInput(user.uid, input, new Date());
+  if (!validated.grant) return { status: 400, body: { ok: false, error: validated.error || "invalid_xp_event" } };
+  const grant = validated.grant;
+  const fs = quotaStore();
+  if (!fs) return applyXpEventInMemory(xpMemory, user.uid, input);
+  try {
+    const grantRef = fs.collection("xp_grants").doc(xpFirestoreDocId(grant.guardKey));
+    const dailyRef = fs.collection("xp_daily").doc(xpFirestoreDocId(`${user.uid}|${grant.date}`));
+    const result = await fs.runTransaction(async (tx) => {
+      // The grant document is the durable {uid}_{itemId}_{action} idempotency guard;
+      // hashing only makes the Firestore document id slash-safe.
+      const existing = await tx.get(grantRef);
+      if (existing.exists) return { ok: true, grantedXp: 0, duplicate: true };
+      const dailySnap = await tx.get(dailyRef);
+      const daily = dailySnap.exists ? dailySnap.data() || {} : {};
+      const currentTotal = Number(daily.totalXp) || 0;
+      const pomodoroCount = Number(daily.pomodoroCount) || 0;
+      const pomodoroCapped = grant.source === "pomodoro" && pomodoroCount >= XP_POMODORO_DAILY_SESSION_CAP;
+      const grantedXp = pomodoroCapped ? 0 : Math.round(Math.min(grant.amount, Math.max(0, XP_DAILY_CAP - currentTotal)) * 1000) / 1000;
+      tx.set(grantRef, { ...grant, amount: grantedXp, createdAt: isoNow() });
+      tx.set(dailyRef, {
+        uid: user.uid,
+        date: grant.date,
+        totalXp: Math.round((currentTotal + grantedXp) * 1000) / 1000,
+        pomodoroCount: pomodoroCount + Number(grant.source === "pomodoro" && grantedXp > 0),
+        updatedAt: isoNow(),
+      }, { merge: false });
+      return {
+        ok: true,
+        grantedXp,
+        dailyTotal: Math.round((currentTotal + grantedXp) * 1000) / 1000,
+        ...(pomodoroCapped ? { pomodoroCapped: true } : {}),
+        ...(!pomodoroCapped && grantedXp < grant.amount ? { dailyCapped: true } : {}),
+      };
+    });
+    return { status: 200, body: result };
+  } catch (error: any) {
+    console.warn("[xp] grant Firestore unavailable, using memory:", error?.message || error);
+    return applyXpEventInMemory(xpMemory, user.uid, input);
+  }
+}
+
+async function listXpLeaderboard(categoryKey: string, window: XpWindow, anchor = new Date()) {
+  const fs = quotaStore();
+  if (!fs) return listXpLeaderboardInMemory(xpMemory, categoryKey, window, anchor);
+  try {
+    const profilesSnap = await fs.collection("xp_profiles").where("categoryKeys", "array-contains", categoryKey).get();
+    const temporary = createXpServerMemoryState();
+    await Promise.all(profilesSnap.docs.map(async (doc) => {
+      const profile = xpProfileFromData(doc.id, doc.data());
+      temporary.profiles.set(profile.uid, profile);
+      const grantsSnap = await fs.collection("xp_grants").where("uid", "==", profile.uid).get();
+      for (const grantDoc of grantsSnap.docs) {
+        const grant = xpGrantFromData(grantDoc.data());
+        if (grant) temporary.grants.set(grant.guardKey, grant);
+      }
+    }));
+    return listXpLeaderboardInMemory(temporary, categoryKey, window, anchor);
+  } catch (error: any) {
+    console.warn("[xp] leaderboard Firestore unavailable, using memory:", error?.message || error);
+    return listXpLeaderboardInMemory(xpMemory, categoryKey, window, anchor);
+  }
+}
+
+async function getXpTotalForUser(user: AppUser, window: XpWindow, anchor = new Date()): Promise<number> {
+  const fs = quotaStore();
+  if (!fs) return xpTotalForUserInMemory(xpMemory, user.uid, window, anchor);
+  try {
+    const grantsSnap = await fs.collection("xp_grants").where("uid", "==", user.uid).get();
+    const temporary = createXpServerMemoryState();
+    for (const grantDoc of grantsSnap.docs) {
+      const grant = xpGrantFromData(grantDoc.data());
+      if (grant) temporary.grants.set(grant.guardKey, grant);
+    }
+    return xpTotalForUserInMemory(temporary, user.uid, window, anchor);
+  } catch (error: any) {
+    console.warn("[xp] total Firestore unavailable, using memory:", error?.message || error);
+    return xpTotalForUserInMemory(xpMemory, user.uid, window, anchor);
+  }
+}
+
+const CHALLENGE_ACTIVE_LIMIT = 3;
+const CHALLENGE_PENDING_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const challengeMemoryTransactions = new WeakMap<ChallengeMemoryState, Promise<void>>();
+
+function roundChallengeXp(value: number): number {
+  return Math.round(Math.max(0, value) * 1000) / 1000;
+}
+
+function challengeWindowDays(value: unknown): 3 | 7 | null {
+  return value === 3 || value === 7 || value === "3" || value === "7" ? Number(value) as 3 | 7 : null;
+}
+
+function challengeCategoryKey(value: unknown): { ok: true; categoryKey?: string } | { ok: false } {
+  const categoryKey = cleanPortalText(value, 100);
+  if (!categoryKey) return { ok: true };
+  return parseCourseCategoryKey(categoryKey) ? { ok: true, categoryKey } : { ok: false };
+}
+
+function challengeRecordFromRaw(id: string, raw: any): ChallengeRecord {
+  const fromUid = cleanUid(raw?.fromUid);
+  const toUid = cleanUid(raw?.toUid);
+  const status: ChallengeStatus = ["pending", "active", "completed", "declined", "cancelled", "expired"].includes(raw?.status)
+    ? raw.status
+    : "pending";
+  const windowDays = challengeWindowDays(raw?.windowDays) || 3;
+  const category = challengeCategoryKey(raw?.categoryKey);
+  const createdAt = raw?.createdAt ? timestampToIso(raw.createdAt) : isoNow();
+  const winnerUid = cleanUid(raw?.winnerUid);
+  return {
+    id: cleanPortalText(raw?.id || id, 180),
+    fromUid,
+    toUid,
+    participantUids: [fromUid, toUid],
+    ...(category.ok && category.categoryKey ? { categoryKey: category.categoryKey } : {}),
+    windowDays,
+    status,
+    createdAt,
+    pendingExpiresAt: raw?.pendingExpiresAt
+      ? timestampToIso(raw.pendingExpiresAt)
+      : new Date(Date.parse(createdAt) + CHALLENGE_PENDING_TTL_MS).toISOString(),
+    ...(raw?.startedAt ? { startedAt: timestampToIso(raw.startedAt) } : {}),
+    ...(raw?.endsAt ? { endsAt: timestampToIso(raw.endsAt) } : {}),
+    ...(Number.isFinite(Number(raw?.fromStartXp)) ? { fromStartXp: roundChallengeXp(Number(raw.fromStartXp)) } : {}),
+    ...(Number.isFinite(Number(raw?.toStartXp)) ? { toStartXp: roundChallengeXp(Number(raw.toStartXp)) } : {}),
+    ...(winnerUid && (winnerUid === fromUid || winnerUid === toUid) ? { winnerUid } : {}),
+    ...(raw?.resolvedAt ? { resolvedAt: timestampToIso(raw.resolvedAt) } : {}),
+  };
+}
+
+function challengeRecordData(challenge: ChallengeRecord): Record<string, unknown> {
+  return {
+    id: challenge.id,
+    fromUid: challenge.fromUid,
+    toUid: challenge.toUid,
+    participantUids: challenge.participantUids,
+    windowDays: challenge.windowDays,
+    status: challenge.status,
+    createdAt: challenge.createdAt,
+    pendingExpiresAt: challenge.pendingExpiresAt,
+    ...(challenge.categoryKey ? { categoryKey: challenge.categoryKey } : {}),
+    ...(challenge.startedAt ? { startedAt: challenge.startedAt } : {}),
+    ...(challenge.endsAt ? { endsAt: challenge.endsAt } : {}),
+    ...(challenge.fromStartXp != null ? { fromStartXp: challenge.fromStartXp } : {}),
+    ...(challenge.toStartXp != null ? { toStartXp: challenge.toStartXp } : {}),
+    ...(challenge.winnerUid ? { winnerUid: challenge.winnerUid } : {}),
+    ...(challenge.resolvedAt ? { resolvedAt: challenge.resolvedAt } : {}),
+  };
+}
+
+export function challengeXpTotalInMemory(
+  state: XpServerMemoryState,
+  uid: string,
+  categoryKey?: string,
+  through?: string,
+): number {
+  const cutoff = through ? Date.parse(through) : Number.POSITIVE_INFINITY;
+  const total = [...state.grants.values()].reduce((sum, grant) => {
+    if (grant.uid !== uid || (categoryKey && grant.categoryKey !== categoryKey)) return sum;
+    const occurredAt = Date.parse(grant.occurredAt);
+    if (Number.isFinite(cutoff) && (!Number.isFinite(occurredAt) || occurredAt > cutoff)) return sum;
+    return sum + Math.max(0, Number(grant.amount) || 0);
+  }, 0);
+  return roundChallengeXp(total);
+}
+
+function challengeWithProgress(challenge: ChallengeRecord, fromTotal: number, toTotal: number): ChallengeProgress {
+  return {
+    ...challenge,
+    fromDeltaXp: challenge.fromStartXp == null ? 0 : roundChallengeXp(fromTotal - challenge.fromStartXp),
+    toDeltaXp: challenge.toStartXp == null ? 0 : roundChallengeXp(toTotal - challenge.toStartXp),
+  };
+}
+
+function challengeCard(challenge: ChallengeProgress): Record<string, unknown> {
+  return {
+    kind: "challenge",
+    challengeId: challenge.id,
+    id: challenge.id,
+    fromUid: challenge.fromUid,
+    toUid: challenge.toUid,
+    windowDays: challenge.windowDays,
+    status: challenge.status,
+    fromDeltaXp: challenge.fromDeltaXp,
+    toDeltaXp: challenge.toDeltaXp,
+    ...(challenge.categoryKey ? { categoryKey: challenge.categoryKey } : {}),
+    ...(challenge.startedAt ? { startedAt: challenge.startedAt } : {}),
+    ...(challenge.endsAt ? { endsAt: challenge.endsAt } : {}),
+    ...(challenge.fromStartXp != null ? { fromStartXp: challenge.fromStartXp } : {}),
+    ...(challenge.toStartXp != null ? { toStartXp: challenge.toStartXp } : {}),
+    ...(challenge.winnerUid ? { winnerUid: challenge.winnerUid } : {}),
+  };
+}
+
+function activeChallengeCountInMemory(state: ChallengeMemoryState, uid: string): number {
+  return [...state.challenges.values()].filter((challenge) => (
+    challenge.status === "active" && challenge.participantUids.includes(uid)
+  )).length;
+}
+
+function updateChallengeCardInMemory(chatState: ChatMemoryState, challenge: ChallengeProgress): void {
+  for (const [id, message] of chatState.messages) {
+    if (message.type !== "proposal" || message.card?.kind !== "challenge") continue;
+    if (cleanPortalText(message.card.challengeId || message.card.id, 180) !== challenge.id) continue;
+    chatState.messages.set(id, { ...message, card: { ...(message.card || {}), ...challengeCard(challenge) } });
+  }
+}
+
+async function withChallengeMemoryTransaction<T>(state: ChallengeMemoryState, operation: () => T | Promise<T>): Promise<T> {
+  const previous = challengeMemoryTransactions.get(state) || Promise.resolve();
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const queued = previous.then(() => gate);
+  challengeMemoryTransactions.set(state, queued);
+  await previous;
+  try {
+    return await operation();
+  } finally {
+    release();
+    if (challengeMemoryTransactions.get(state) === queued) challengeMemoryTransactions.delete(state);
+  }
+}
+
+export function proposeChallengeInMemory(
+  socialState: SocialMemoryState,
+  challengeState: ChallengeMemoryState,
+  chatState: ChatMemoryState,
+  user: AppUser,
+  body: any,
+  now = isoNow(),
+): ShareOperationResult {
+  const toUid = cleanUid(body?.toUid);
+  const windowDays = challengeWindowDays(body?.windowDays);
+  const category = challengeCategoryKey(body?.categoryKey);
+  if (!toUid || toUid === user.uid) return collaborationFailure(400, "invalid_recipient");
+  if (!windowDays) return collaborationFailure(400, "invalid_challenge_window");
+  if (!category.ok) return collaborationFailure(400, "invalid_category_key");
+  if (!socialConnectionAccepted(socialState, user.uid, toUid)) {
+    return collaborationFailure(403, "recipient_not_connected");
+  }
+  if (activeChallengeCountInMemory(challengeState, user.uid) >= CHALLENGE_ACTIVE_LIMIT
+    || activeChallengeCountInMemory(challengeState, toUid) >= CHALLENGE_ACTIVE_LIMIT) {
+    return collaborationFailure(429, "active_challenge_limit");
+  }
+  const id = nextMemoryId("challenge", challengeState.nextId++);
+  const challenge: ChallengeRecord = {
+    id,
+    fromUid: user.uid,
+    toUid,
+    participantUids: [user.uid, toUid],
+    ...(category.categoryKey ? { categoryKey: category.categoryKey } : {}),
+    windowDays,
+    status: "pending",
+    createdAt: now,
+    pendingExpiresAt: new Date(Date.parse(now) + CHALLENGE_PENDING_TTL_MS).toISOString(),
+  };
+  challengeState.challenges.set(id, challenge);
+  const chatResult = applyChatSendInMemory(socialState, chatState, groupMemory, user, {
+    toUid,
+    text: `${windowDays}-day XP challenge`,
+    clientMsgId: `challenge:${id}`,
+  }, { now });
+  const message = chatResult.body?.message as ChatMessageRecord | undefined;
+  if (message) {
+    const progress = challengeWithProgress(challenge, 0, 0);
+    chatState.messages.set(message.id, { ...message, type: "proposal", card: challengeCard(progress) });
+  }
+  return { status: 200, body: { ok: true, challenge: challengeWithProgress(challenge, 0, 0) } };
+}
+
+export async function respondToChallengeInMemory(
+  socialState: SocialMemoryState,
+  challengeState: ChallengeMemoryState,
+  xpState: XpServerMemoryState,
+  chatState: ChatMemoryState,
+  user: AppUser,
+  body: any,
+  now = isoNow(),
+): Promise<ShareOperationResult> {
+  const challengeId = cleanPortalText(body?.challengeId || body?.id, 180);
+  const action = body?.action === "accept" ? "accept" : body?.action === "decline" ? "decline" : "";
+  if (!challengeId || !action) return collaborationFailure(400, "invalid_challenge_action");
+  return withChallengeMemoryTransaction(challengeState, () => {
+    const current = challengeState.challenges.get(challengeId);
+    if (!current) return collaborationFailure(404, "challenge_not_found");
+    if (current.toUid !== user.uid) return collaborationFailure(403, "challenge_forbidden");
+    if (action === "accept" && current.status === "active") {
+      const through = current.endsAt && Date.parse(now) >= Date.parse(current.endsAt) ? current.endsAt : now;
+      const fromTotal = challengeXpTotalInMemory(xpState, current.fromUid, current.categoryKey, through);
+      const toTotal = challengeXpTotalInMemory(xpState, current.toUid, current.categoryKey, through);
+      return { status: 200, body: { ok: true, idempotent: true, challenge: challengeWithProgress(current, fromTotal, toTotal) } };
+    }
+    if (current.status !== "pending") return collaborationFailure(409, "challenge_not_pending");
+    if (!socialConnectionAccepted(socialState, current.fromUid, current.toUid)) {
+      const expired: ChallengeRecord = { ...current, status: "expired", resolvedAt: now };
+      challengeState.challenges.set(challengeId, expired);
+      updateChallengeCardInMemory(chatState, challengeWithProgress(expired, 0, 0));
+      return collaborationFailure(409, "challenge_not_pending");
+    }
+    if (Date.parse(current.pendingExpiresAt) <= Date.parse(now)) {
+      const expired: ChallengeRecord = { ...current, status: "expired", resolvedAt: now };
+      challengeState.challenges.set(challengeId, expired);
+      updateChallengeCardInMemory(chatState, challengeWithProgress(expired, 0, 0));
+      return collaborationFailure(410, "challenge_expired", { challenge: challengeWithProgress(expired, 0, 0) });
+    }
+    if (action === "decline") {
+      const declined: ChallengeRecord = { ...current, status: "declined", resolvedAt: now };
+      challengeState.challenges.set(challengeId, declined);
+      const progress = challengeWithProgress(declined, 0, 0);
+      updateChallengeCardInMemory(chatState, progress);
+      return { status: 200, body: { ok: true, challenge: progress } };
+    }
+    if (activeChallengeCountInMemory(challengeState, current.fromUid) >= CHALLENGE_ACTIVE_LIMIT
+      || activeChallengeCountInMemory(challengeState, current.toUid) >= CHALLENGE_ACTIVE_LIMIT) {
+      return collaborationFailure(429, "active_challenge_limit");
+    }
+    // This is the PORT=0 equivalent of the Firestore accept transaction below:
+    // both current totals are read while the per-state transition lock is held,
+    // then persisted together with the one-way pending -> active transition.
+    const fromStartXp = challengeXpTotalInMemory(xpState, current.fromUid, current.categoryKey, now);
+    const toStartXp = challengeXpTotalInMemory(xpState, current.toUid, current.categoryKey, now);
+    const active: ChallengeRecord = {
+      ...current,
+      status: "active",
+      startedAt: now,
+      endsAt: new Date(Date.parse(now) + current.windowDays * 24 * 60 * 60 * 1000).toISOString(),
+      fromStartXp,
+      toStartXp,
+    };
+    challengeState.challenges.set(challengeId, active);
+    const progress = challengeWithProgress(active, fromStartXp, toStartXp);
+    updateChallengeCardInMemory(chatState, progress);
+    return { status: 200, body: { ok: true, challenge: progress } };
+  });
+}
+
+export async function readChallengeInMemory(
+  socialState: SocialMemoryState,
+  challengeState: ChallengeMemoryState,
+  xpState: XpServerMemoryState,
+  chatState: ChatMemoryState,
+  user: AppUser,
+  challengeIdRaw: unknown,
+  now = isoNow(),
+): Promise<ShareOperationResult> {
+  const challengeId = cleanPortalText(challengeIdRaw, 180);
+  if (!challengeId) return collaborationFailure(400, "challenge_id_required");
+  return withChallengeMemoryTransaction(challengeState, () => {
+    const current = challengeState.challenges.get(challengeId);
+    if (!current || !current.participantUids.includes(user.uid)) return collaborationFailure(404, "challenge_not_found");
+    if (isSharePairBlocked(socialState, current.fromUid, current.toUid)) return collaborationFailure(404, "challenge_not_found");
+    let challenge = current;
+    if (current.status === "pending" && Date.parse(current.pendingExpiresAt) <= Date.parse(now)) {
+      challenge = { ...current, status: "expired", resolvedAt: now };
+      challengeState.challenges.set(challengeId, challenge);
+    }
+    const through = challenge.endsAt && Date.parse(now) >= Date.parse(challenge.endsAt) ? challenge.endsAt : now;
+    const fromTotal = challengeXpTotalInMemory(xpState, challenge.fromUid, challenge.categoryKey, through);
+    const toTotal = challengeXpTotalInMemory(xpState, challenge.toUid, challenge.categoryKey, through);
+    if (challenge.status === "active" && challenge.endsAt && Date.parse(challenge.endsAt) <= Date.parse(now)) {
+      const progress = challengeWithProgress(challenge, fromTotal, toTotal);
+      const winnerUid = progress.fromDeltaXp === progress.toDeltaXp
+        ? undefined
+        : progress.fromDeltaXp > progress.toDeltaXp ? challenge.fromUid : challenge.toUid;
+      challenge = {
+        ...challenge,
+        status: "completed",
+        resolvedAt: now,
+        ...(winnerUid ? { winnerUid } : {}),
+      };
+      challengeState.challenges.set(challengeId, challenge);
+    }
+    const progress = challengeWithProgress(challenge, fromTotal, toTotal);
+    updateChallengeCardInMemory(chatState, progress);
+    return { status: 200, body: { ok: true, challenge: progress } };
+  });
+}
+
+async function challengeXpTotalInTransaction(
+  tx: Transaction,
+  fs: Firestore,
+  uid: string,
+  categoryKey: string | undefined,
+  through: string,
+): Promise<number> {
+  // Read the participant's authoritative grant set through the SAME transaction
+  // that writes the baseline/completion. Filtering in process avoids requiring a
+  // category+timestamp composite index while preserving transactional reads.
+  const snap = await tx.get(fs.collection("xp_grants").where("uid", "==", uid));
+  const cutoff = Date.parse(through);
+  const total = snap.docs.reduce((sum, doc) => {
+    const grant = xpGrantFromData(doc.data());
+    if (!grant || (categoryKey && grant.categoryKey !== categoryKey)) return sum;
+    const occurredAt = Date.parse(grant.occurredAt);
+    if (!Number.isFinite(occurredAt) || occurredAt > cutoff) return sum;
+    return sum + Math.max(0, grant.amount);
+  }, 0);
+  return roundChallengeXp(total);
+}
+
+async function updateChallengeCardFirestore(fs: Firestore, challenge: ChallengeProgress): Promise<void> {
+  const dedupeKey = `${challenge.fromUid}:challenge:${challenge.id}`;
+  const dedupeSnap = await fs.collection("chat_send_dedupe").doc(chatDedupeDocId(dedupeKey)).get();
+  const messageId = dedupeSnap.exists ? cleanPortalText(dedupeSnap.data()?.messageId, 180) : "";
+  if (!messageId) return;
+  const message = await loadChatMessageFirestore(fs, messageId);
+  if (!message || message.type !== "proposal" || message.card?.kind !== "challenge") return;
+  const updated: ChatMessageRecord = { ...message, card: { ...(message.card || {}), ...challengeCard(challenge) } };
+  await fs.collection("chat_messages").doc(messageId).set(chatMessageData(updated), { merge: false });
+  chatMemory.messages.set(messageId, updated);
+}
+
+async function proposeChallengeFirestore(fs: Firestore, user: AppUser, body: any, now = isoNow()): Promise<ShareOperationResult> {
+  const toUid = cleanUid(body?.toUid);
+  const windowDays = challengeWindowDays(body?.windowDays);
+  const category = challengeCategoryKey(body?.categoryKey);
+  if (!toUid || toUid === user.uid) return collaborationFailure(400, "invalid_recipient");
+  if (!windowDays) return collaborationFailure(400, "invalid_challenge_window");
+  if (!category.ok) return collaborationFailure(400, "invalid_category_key");
+  const ref = fs.collection("challenges").doc();
+  const pairRef = fs.collection("social_connections").doc(socialPairId(user.uid, toUid));
+  const fromActiveQuery = fs.collection("challenges").where("participantUids", "array-contains", user.uid);
+  const toActiveQuery = fs.collection("challenges").where("participantUids", "array-contains", toUid);
+  const result = await fs.runTransaction(async (tx) => {
+    const [pairSnap, fromChallenges, toChallenges] = await Promise.all([
+      tx.get(pairRef),
+      tx.get(fromActiveQuery),
+      tx.get(toActiveQuery),
+    ]);
+    const connection = pairSnap.exists ? socialConnectionFromRaw(pairSnap.id, pairSnap.data()) : null;
+    if (!connection || connection.status !== "accepted" || isBlockedConnectionRecord(connection)) {
+      return { error: "recipient_not_connected" as const };
+    }
+    const activeCount = (docs: typeof fromChallenges.docs, uid: string) => docs.reduce((count, doc) => {
+      const challenge = challengeRecordFromRaw(doc.id, doc.data());
+      return count + Number(challenge.status === "active" && challenge.participantUids.includes(uid));
+    }, 0);
+    if (activeCount(fromChallenges.docs, user.uid) >= CHALLENGE_ACTIVE_LIMIT
+      || activeCount(toChallenges.docs, toUid) >= CHALLENGE_ACTIVE_LIMIT) {
+      return { error: "active_challenge_limit" as const };
+    }
+    const challenge: ChallengeRecord = {
+      id: ref.id,
+      fromUid: user.uid,
+      toUid,
+      participantUids: [user.uid, toUid],
+      ...(category.categoryKey ? { categoryKey: category.categoryKey } : {}),
+      windowDays,
+      status: "pending",
+      createdAt: now,
+      pendingExpiresAt: new Date(Date.parse(now) + CHALLENGE_PENDING_TTL_MS).toISOString(),
+    };
+    tx.set(ref, challengeRecordData(challenge), { merge: false });
+    return { challenge };
+  });
+  if ("error" in result) {
+    const error = result.error || "recipient_not_connected";
+    return collaborationFailure(error === "active_challenge_limit" ? 429 : 403, error);
+  }
+  const progress = challengeWithProgress(result.challenge, 0, 0);
+  const chatResult = await applyChatSend(user, {
+    toUid,
+    text: `${windowDays}-day XP challenge`,
+    clientMsgId: `challenge:${result.challenge.id}`,
+  });
+  const message = chatResult.body?.message as ChatMessageRecord | undefined;
+  if (message) {
+    const updated: ChatMessageRecord = { ...message, type: "proposal", card: challengeCard(progress) };
+    await fs.collection("chat_messages").doc(message.id).set(chatMessageData(updated), { merge: false });
+    chatMemory.messages.set(message.id, updated);
+  }
+  return { status: 200, body: { ok: true, challenge: progress } };
+}
+
+async function respondToChallengeFirestore(fs: Firestore, user: AppUser, body: any, now = isoNow()): Promise<ShareOperationResult> {
+  const challengeId = cleanPortalText(body?.challengeId || body?.id, 180);
+  const action = body?.action === "accept" ? "accept" : body?.action === "decline" ? "decline" : "";
+  if (!challengeId || !action) return collaborationFailure(400, "invalid_challenge_action");
+  const ref = fs.collection("challenges").doc(challengeId);
+
+  // WP13 FAIRNESS-CRITICAL ACCEPT FLOW. Keep both XP reads and the baseline
+  // write in this single transaction; Firestore retries a racing second accept,
+  // which then observes status=active and returns the original snapshot.
+  const transitioned = await fs.runTransaction(async (tx) => {
+    const challengeSnap = await tx.get(ref);
+    if (!challengeSnap.exists) return { error: "challenge_not_found" as const };
+    const current = challengeRecordFromRaw(challengeSnap.id, challengeSnap.data());
+    if (current.toUid !== user.uid) return { error: "challenge_forbidden" as const };
+    if (action === "accept" && current.status === "active") {
+      return { challenge: current, idempotent: true };
+    }
+    if (current.status !== "pending") return { error: "challenge_not_pending" as const };
+    if (Date.parse(current.pendingExpiresAt) <= Date.parse(now)) {
+      const expired: ChallengeRecord = { ...current, status: "expired", resolvedAt: now };
+      tx.set(ref, challengeRecordData(expired), { merge: false });
+      return { challenge: expired, expired: true };
+    }
+    const pairRef = fs.collection("social_connections").doc(socialPairId(current.fromUid, current.toUid));
+    const pairSnap = await tx.get(pairRef);
+    const connection = pairSnap.exists ? socialConnectionFromRaw(pairSnap.id, pairSnap.data()) : null;
+    if (!connection || connection.status !== "accepted" || isBlockedConnectionRecord(connection)) {
+      const expired: ChallengeRecord = { ...current, status: "expired", resolvedAt: now };
+      tx.set(ref, challengeRecordData(expired), { merge: false });
+      return { challenge: expired, disconnected: true };
+    }
+    if (action === "decline") {
+      const declined: ChallengeRecord = { ...current, status: "declined", resolvedAt: now };
+      tx.set(ref, challengeRecordData(declined), { merge: false });
+      return { challenge: declined };
+    }
+    const fromActiveQuery = fs.collection("challenges").where("participantUids", "array-contains", current.fromUid);
+    const toActiveQuery = fs.collection("challenges").where("participantUids", "array-contains", current.toUid);
+    const [fromChallenges, toChallenges] = await Promise.all([
+      tx.get(fromActiveQuery),
+      tx.get(toActiveQuery),
+    ]);
+    const activeCount = (docs: typeof fromChallenges.docs, uid: string) => docs.reduce((count, doc) => {
+      const candidate = challengeRecordFromRaw(doc.id, doc.data());
+      return count + Number(candidate.id !== current.id && candidate.status === "active" && candidate.participantUids.includes(uid));
+    }, 0);
+    if (activeCount(fromChallenges.docs, current.fromUid) >= CHALLENGE_ACTIVE_LIMIT
+      || activeCount(toChallenges.docs, current.toUid) >= CHALLENGE_ACTIVE_LIMIT) {
+      return { error: "active_challenge_limit" as const };
+    }
+    const fromStartXp = await challengeXpTotalInTransaction(tx, fs, current.fromUid, current.categoryKey, now);
+    const toStartXp = await challengeXpTotalInTransaction(tx, fs, current.toUid, current.categoryKey, now);
+    const active: ChallengeRecord = {
+      ...current,
+      status: "active",
+      startedAt: now,
+      endsAt: new Date(Date.parse(now) + current.windowDays * 24 * 60 * 60 * 1000).toISOString(),
+      fromStartXp,
+      toStartXp,
+    };
+    tx.set(ref, challengeRecordData(active), { merge: false });
+    return { challenge: active };
+  });
+
+  if ("error" in transitioned) {
+    const error = transitioned.error || "challenge_not_pending";
+    const status = error === "challenge_not_found" ? 404
+      : error === "challenge_forbidden" ? 403
+        : error === "active_challenge_limit" ? 429
+        : 409;
+    return collaborationFailure(status, error);
+  }
+  const through = transitioned.challenge.endsAt && Date.parse(now) >= Date.parse(transitioned.challenge.endsAt)
+    ? transitioned.challenge.endsAt
+    : now;
+  const fromTotal = transitioned.challenge.fromStartXp == null
+    ? 0
+    : await challengeXpTotalFirestore(fs, transitioned.challenge.fromUid, transitioned.challenge.categoryKey, through);
+  const toTotal = transitioned.challenge.toStartXp == null
+    ? 0
+    : await challengeXpTotalFirestore(fs, transitioned.challenge.toUid, transitioned.challenge.categoryKey, through);
+  const progress = challengeWithProgress(transitioned.challenge, fromTotal, toTotal);
+  await updateChallengeCardFirestore(fs, progress);
+  if (transitioned.expired) return collaborationFailure(410, "challenge_expired", { challenge: progress });
+  if (transitioned.disconnected) return collaborationFailure(409, "challenge_not_pending");
+  return { status: 200, body: { ok: true, ...(transitioned.idempotent ? { idempotent: true } : {}), challenge: progress } };
+}
+
+async function challengeXpTotalFirestore(
+  fs: Firestore,
+  uid: string,
+  categoryKey: string | undefined,
+  through: string,
+): Promise<number> {
+  const snap = await fs.collection("xp_grants").where("uid", "==", uid).get();
+  const cutoff = Date.parse(through);
+  const total = snap.docs.reduce((sum, doc) => {
+    const grant = xpGrantFromData(doc.data());
+    if (!grant || (categoryKey && grant.categoryKey !== categoryKey)) return sum;
+    const occurredAt = Date.parse(grant.occurredAt);
+    if (!Number.isFinite(occurredAt) || occurredAt > cutoff) return sum;
+    return sum + Math.max(0, grant.amount);
+  }, 0);
+  return roundChallengeXp(total);
+}
+
+async function readChallengeFirestore(fs: Firestore, user: AppUser, challengeIdRaw: unknown, now = isoNow()): Promise<ShareOperationResult> {
+  const challengeId = cleanPortalText(challengeIdRaw, 180);
+  if (!challengeId) return collaborationFailure(400, "challenge_id_required");
+  const ref = fs.collection("challenges").doc(challengeId);
+  const result = await fs.runTransaction(async (tx) => {
+    const challengeSnap = await tx.get(ref);
+    if (!challengeSnap.exists) return { error: "challenge_not_found" as const };
+    let challenge = challengeRecordFromRaw(challengeSnap.id, challengeSnap.data());
+    if (!challenge.participantUids.includes(user.uid)) return { error: "challenge_not_found" as const };
+    const pairRef = fs.collection("social_connections").doc(socialPairId(challenge.fromUid, challenge.toUid));
+    const pairSnap = await tx.get(pairRef);
+    const connection = pairSnap.exists ? socialConnectionFromRaw(pairSnap.id, pairSnap.data()) : null;
+    if (!connection || isBlockedConnectionRecord(connection)) return { error: "challenge_not_found" as const };
+    if (challenge.status === "pending" && Date.parse(challenge.pendingExpiresAt) <= Date.parse(now)) {
+      challenge = { ...challenge, status: "expired", resolvedAt: now };
+      tx.set(ref, challengeRecordData(challenge), { merge: false });
+      return { challenge, fromTotal: 0, toTotal: 0, transitioned: true };
+    }
+    if (challenge.status !== "active" && challenge.status !== "completed") {
+      return { challenge, fromTotal: 0, toTotal: 0, transitioned: false };
+    }
+    const through = challenge.endsAt && Date.parse(now) >= Date.parse(challenge.endsAt) ? challenge.endsAt : now;
+    const fromTotal = await challengeXpTotalInTransaction(tx, fs, challenge.fromUid, challenge.categoryKey, through);
+    const toTotal = await challengeXpTotalInTransaction(tx, fs, challenge.toUid, challenge.categoryKey, through);
+    if (challenge.status === "active" && challenge.endsAt && Date.parse(challenge.endsAt) <= Date.parse(now)) {
+      const progress = challengeWithProgress(challenge, fromTotal, toTotal);
+      const winnerUid = progress.fromDeltaXp === progress.toDeltaXp
+        ? undefined
+        : progress.fromDeltaXp > progress.toDeltaXp ? challenge.fromUid : challenge.toUid;
+      challenge = { ...challenge, status: "completed", resolvedAt: now, ...(winnerUid ? { winnerUid } : {}) };
+      tx.set(ref, challengeRecordData(challenge), { merge: false });
+      return { challenge, fromTotal, toTotal, transitioned: true };
+    }
+    return { challenge, fromTotal, toTotal, transitioned: false };
+  });
+  if ("error" in result) return collaborationFailure(404, result.error || "challenge_not_found");
+  const progress = challengeWithProgress(result.challenge, result.fromTotal, result.toTotal);
+  if (result.transitioned) await updateChallengeCardFirestore(fs, progress);
+  return { status: 200, body: { ok: true, challenge: progress, transitioned: result.transitioned } };
+}
+
+async function createChallenge(user: AppUser, body: any): Promise<ShareOperationResult> {
+  const fs = quotaStore();
+  if (!fs) return proposeChallengeInMemory(socialMemory, challengeMemory, chatMemory, user, body);
+  return proposeChallengeFirestore(fs, user, body);
+}
+
+async function respondToChallenge(user: AppUser, body: any): Promise<ShareOperationResult> {
+  const fs = quotaStore();
+  if (!fs) return respondToChallengeInMemory(socialMemory, challengeMemory, xpMemory, chatMemory, user, body);
+  return respondToChallengeFirestore(fs, user, body);
+}
+
+async function getChallenge(user: AppUser, challengeId: unknown): Promise<ShareOperationResult> {
+  const fs = quotaStore();
+  if (!fs) return readChallengeInMemory(socialMemory, challengeMemory, xpMemory, chatMemory, user, challengeId);
+  return readChallengeFirestore(fs, user, challengeId);
 }
 
 export function createShareMemoryState(): ShareMemoryState {
@@ -2679,6 +3849,8 @@ export function resetCollaborationMemoryForTest(): void {
   moderationMemory.conductByUid.clear();
   moderationMemory.reports.clear();
   moderationMemory.nextId = 1;
+  challengeMemory.challenges.clear();
+  challengeMemory.nextId = 1;
 }
 
 export function socialPairId(uidA: string, uidB: string): string {
@@ -3172,9 +4344,28 @@ function recomputeSocialInboxInMemory(state: SocialMemoryState): void {
       pendingProposals: previous?.pendingProposals || 0,
       shareUpdates: previous?.shareUpdates || 0,
       unreadByChat: previous?.unreadByChat || {},
+      ...(previous?.activityUpdatedAt ? { activityUpdatedAt: previous.activityUpdatedAt } : {}),
+      ...(previous?.activitySeenAt ? { activitySeenAt: previous.activitySeenAt } : {}),
       updatedAt: now,
     });
   }
+}
+
+function markSocialInboxActivityInMemory(state: SocialMemoryState, uid: string, now = isoNow()): void {
+  const previous = state.inbox.get(uid) || { uid, pendingRequests: 0, unreadByChat: {}, updatedAt: now };
+  state.inbox.set(uid, { ...previous, uid, activityUpdatedAt: now, updatedAt: now });
+}
+
+export function acknowledgeSocialInboxActivityInMemory(state: SocialMemoryState, uid: string, now = isoNow()): void {
+  const previous = state.inbox.get(uid) || { uid, pendingRequests: 0, unreadByChat: {}, updatedAt: now };
+  // Legacy inbox rows predate activityUpdatedAt. Anchor both cursors on first
+  // view so an old request does not return merely because a chat was read.
+  state.inbox.set(uid, {
+    ...previous,
+    uid,
+    activityUpdatedAt: previous.activityUpdatedAt || now,
+    activitySeenAt: now,
+  });
 }
 
 export function socialInboxPendingRequestsInMemory(state: SocialMemoryState, uid: string): number {
@@ -3188,6 +4379,16 @@ export function listSocialConnectionsInMemory(state: SocialMemoryState, uid: str
     .filter((record) => socialConnectionParticipants(record).includes(cleanUid))
     .map((record) => socialConnectionToClient(record, cleanUid, socialProfileForState(state, socialOtherUid(record, cleanUid))))
     .filter((value): value is SocialConnection => !!value);
+}
+
+export function listBlockedSocialUsersInMemory(state: SocialMemoryState, uid: string): Array<{ pairId: string; profile: SocialProfile }> {
+  const cleanUid = cleanPortalText(uid, 160);
+  return [...state.connections.values()]
+    .filter((record) => socialBlockedByUid(record) === cleanUid)
+    .map((record) => ({
+      pairId: record.pairId,
+      profile: socialProfileForState(state, socialOtherUid(record, cleanUid)),
+    }));
 }
 
 export function applySocialConnectInMemory(
@@ -3225,6 +4426,10 @@ export function applySocialConnectInMemory(
     state.connections.set(pairId, record);
   }
   recomputeSocialInboxInMemory(state);
+  if (!existing) {
+    const recipient = socialPendingRecipient(record);
+    if (recipient) markSocialInboxActivityInMemory(state, recipient, now);
+  }
   return {
     httpStatus: 200,
     ok: true,
@@ -3347,6 +4552,27 @@ async function loadSharingConfig(): Promise<SharingConfig> {
 
 function socialStore(): Firestore | null {
   return quotaStore();
+}
+
+async function acknowledgeSocialInboxActivity(user: AppUser): Promise<{ status: number; body: { ok: true } }> {
+  const now = isoNow();
+  const fs = socialStore();
+  if (!fs) {
+    acknowledgeSocialInboxActivityInMemory(socialMemory, user.uid, now);
+    return { status: 200, body: { ok: true } };
+  }
+
+  const ref = fs.collection("social_inbox").doc(user.uid);
+  await fs.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const raw = snap.exists ? snap.data() || {} : {};
+    const activityUpdatedAt = cleanPortalText(raw.activityUpdatedAt, 64) || now;
+    // Deliberately leave updatedAt alone. Chat read/write traffic also changes
+    // that field, while the People badge only follows explicit social activity.
+    tx.set(ref, { uid: user.uid, activityUpdatedAt, activitySeenAt: now }, { merge: true });
+  });
+  acknowledgeSocialInboxActivityInMemory(socialMemory, user.uid, now);
+  return { status: 200, body: { ok: true } };
 }
 
 async function requireAppUser(req: Request, res: Response, next: NextFunction) {
@@ -3645,6 +4871,7 @@ async function connectSocialUsers(user: AppUser, target: SocialProfile): Promise
       if (recipient) tx.set(fs.collection("social_inbox").doc(recipient), {
         uid: recipient,
         pendingRequests: FieldValue.increment(1),
+        activityUpdatedAt: now,
         updatedAt: now,
       }, { merge: true });
     } else if (existing.status === "pending" && existing.requestedBy !== user.uid) {
@@ -4031,6 +5258,8 @@ type AccountDeletionMemoryBundle = {
   links: ShareLinkMemoryState;
   moderation: ModerationMemoryState;
   pushTokens?: Map<string, PushTokenRecord>;
+  xp?: XpServerMemoryState;
+  challenges?: ChallengeMemoryState;
 };
 
 export type AccountDeletionSummary = Record<string, number>;
@@ -4222,6 +5451,26 @@ export function applyAccountDeletionInMemory(bundle: AccountDeletionMemoryBundle
     if (report.reporterUid === uid || report.targetUid === uid || report.targetId === uid || JSON.stringify(report.evidence).includes(`"${uid}"`)) bundle.moderation.reports.delete(id);
   }
   if (bundle.pushTokens) for (const [token, record] of bundle.pushTokens) if (record.uid === uid) bundle.pushTokens.delete(token);
+  if (bundle.xp) {
+    if (bundle.xp.profiles.delete(uid)) bumpDeletionSummary(summary, "xpProfilesDeleted");
+    for (const [guardKey, grant] of bundle.xp.grants) {
+      if (grant.uid !== uid) continue;
+      bundle.xp.grants.delete(guardKey);
+      bumpDeletionSummary(summary, "xpGrantsDeleted");
+    }
+    for (const dailyKey of bundle.xp.dailyTotals.keys()) {
+      if (!dailyKey.startsWith(`${uid}|`)) continue;
+      bundle.xp.dailyTotals.delete(dailyKey);
+      bumpDeletionSummary(summary, "xpDailyTotalsDeleted");
+    }
+  }
+  if (bundle.challenges) {
+    for (const [challengeId, challenge] of bundle.challenges.challenges) {
+      if (!challenge.participantUids.includes(uid)) continue;
+      bundle.challenges.challenges.delete(challengeId);
+      bumpDeletionSummary(summary, "challengesDeleted");
+    }
+  }
   return summary;
 }
 
@@ -4277,7 +5526,7 @@ export function accountDeletionIdentityHashes(uidRaw: unknown, emailRaw: unknown
   };
 }
 
-async function deleteAccountDataFirestore(fs: Firestore, user: AppUser, now = isoNow()): Promise<AccountDeletionSummary> {
+async function deleteAccountDataFirestore(fs: Firestore, user: AppUser, installHash = "", now = isoNow()): Promise<AccountDeletionSummary> {
   const uid = user.uid;
   const summary: AccountDeletionSummary = {};
   const ownedGroupIds = new Set<string>();
@@ -4400,6 +5649,15 @@ async function deleteAccountDataFirestore(fs: Firestore, user: AppUser, now = is
   bumpDeletionSummary(summary, "contacts", await scanAndMutateFirestoreCollection(fs, "social_contact_index", (_id, raw) => cleanUid(raw.uid) === uid ? { delete: true } : null));
   await fs.collection("social_profiles").doc(uid).delete();
 
+  await fs.collection("xp_profiles").doc(uid).delete();
+  bumpDeletionSummary(summary, "xpGrants", await scanAndMutateFirestoreCollection(fs, "xp_grants", (_id, raw) => cleanUid(raw.uid) === uid ? { delete: true } : null));
+  bumpDeletionSummary(summary, "xpDaily", await scanAndMutateFirestoreCollection(fs, "xp_daily", (_id, raw) => cleanUid(raw.uid) === uid ? { delete: true } : null));
+  bumpDeletionSummary(summary, "challenges", await scanAndMutateFirestoreCollection(fs, "challenges", (_id, raw) => (
+    cleanUid(raw.fromUid) === uid
+    || cleanUid(raw.toUid) === uid
+    || uniqueCleanStrings(raw.participantUids, 2, 160).includes(uid)
+  ) ? { delete: true } : null));
+
   bumpDeletionSummary(summary, "pushTokens", await scanAndMutateFirestoreCollection(fs, "push_tokens", (_id, raw) => cleanUid(raw.uid) === uid ? { delete: true } : null));
   bumpDeletionSummary(summary, "moderationConduct", await scanAndMutateFirestoreCollection(fs, "moderation_conduct", (id, raw) => id === uid || cleanUid(raw.uid) === uid ? { delete: true } : null));
   bumpDeletionSummary(summary, "moderationReports", await scanAndMutateFirestoreCollection(fs, "moderation_reports", (_id, raw) => cleanUid(raw.reporterUid) === uid || cleanUid(raw.targetUid) === uid || cleanUid(raw.targetId) === uid || JSON.stringify(raw.evidence || {}).includes(`"${uid}"`) ? { delete: true } : null));
@@ -4411,6 +5669,42 @@ async function deleteAccountDataFirestore(fs: Firestore, user: AppUser, now = is
   bumpDeletionSummary(summary, "quota", await scanAndMutateFirestoreCollection(fs, "ai_usage", (id) => id.endsWith(`_${hashes.quotaSubjectHash}`) ? { delete: true } : null));
   await fs.collection("server_entitlements").doc(`rc_${hashes.rcUserHash}`).delete();
 
+  const normalizedAccountEmail = normalizeEmail(user.email || "");
+  bumpDeletionSummary(summary, "feedback", await scanAndMutateFirestoreCollection(fs, "feedback", (_id, raw) => (
+    (!!installHash && cleanPortalText(raw.installHash, 80) === installHash)
+    || (!!normalizedAccountEmail && normalizeEmail(raw.email) === normalizedAccountEmail)
+  ) ? { delete: true } : null));
+  bumpDeletionSummary(summary, "clientErrors", await scanAndMutateFirestoreCollection(fs, "client_errors", (_id, raw) => (
+    !!installHash && cleanPortalText(raw.installHash, 80) === installHash
+  ) ? { delete: true } : null));
+
+  const referralAliases = uniqueReferralKeys([
+    referralUidIdentity(uid),
+    normalizedAccountEmail ? referralEmailIdentity(normalizedAccountEmail) : "",
+    installHash ? referralInstallIdentity(installHash) : "",
+  ]);
+  const referralAliasSet = new Set(referralAliases);
+  const referralDocIds = new Set(referralAliases.map(referralIdentityDocId));
+  bumpDeletionSummary(summary, "referralCodes", await scanAndMutateFirestoreCollection(fs, "referral_codes", (_id, raw) => (
+    referralAliasesOverlap(referralAliasesFromOwner(raw), referralAliases)
+  ) ? { delete: true } : null));
+  bumpDeletionSummary(summary, "referralGrants", await scanAndMutateFirestoreCollection(fs, "referral_grants", (id, raw) => (
+    referralDocIds.has(id)
+    || uniqueCleanStrings(raw.identities, 20, 120).some((identity) => referralAliasSet.has(identity))
+  ) ? { delete: true } : null));
+  bumpDeletionSummary(summary, "referralPending", await scanAndMutateFirestoreCollection(fs, "referral_pending", (id) => (
+    referralAliasSet.has(id) || (!!installHash && id === installHash)
+  ) ? { delete: true } : null));
+  bumpDeletionSummary(summary, "referralRedemptions", await scanAndMutateFirestoreCollection(fs, "referral_redemptions", (id, raw) => {
+    const aliases = uniqueCleanStrings(raw.aliases, 20, 120);
+    const matches = referralDocIds.has(id)
+      || (!!installHash && id === installHash)
+      || aliases.some((identity) => referralAliasSet.has(identity))
+      || referralAliasSet.has(cleanPortalText(raw.redeemer, 120));
+    if (!matches) return null;
+    return { data: { ...raw, redeemer: DELETED_ACCOUNT_UID, aliases: [], installHash: "", emailHash: "" } };
+  }));
+
   const syncUserRef = fs.collection("apps").doc("smartschedule").collection("users").doc(uid);
   await Promise.all([
     syncUserRef.collection("sync").doc("state").delete(),
@@ -4419,13 +5713,13 @@ async function deleteAccountDataFirestore(fs: Firestore, user: AppUser, now = is
   return summary;
 }
 
-async function deleteAccountData(user: AppUser, confirmUid: unknown, now = isoNow()): Promise<ShareOperationResult> {
+async function deleteAccountData(user: AppUser, confirmUid: unknown, installHash = "", now = isoNow()): Promise<ShareOperationResult> {
   const invalid = validateAccountDeletionConfirmation(user.uid, confirmUid);
   if (invalid) return invalid;
   const fs = socialStore();
   const summary = fs
-    ? await deleteAccountDataFirestore(fs, user, now)
-    : applyAccountDeletionInMemory({ social: socialMemory, shares: shareMemory, chats: chatMemory, proposals: proposalMemory, groups: groupMemory, links: shareLinkMemory, moderation: moderationMemory, pushTokens: pushTokenMemory }, user.uid, now);
+    ? await deleteAccountDataFirestore(fs, user, installHash, now)
+    : applyAccountDeletionInMemory({ social: socialMemory, shares: shareMemory, chats: chatMemory, proposals: proposalMemory, groups: groupMemory, links: shareLinkMemory, moderation: moderationMemory, pushTokens: pushTokenMemory, xp: xpMemory, challenges: challengeMemory }, user.uid, now);
   for (const [token, record] of pushTokenMemory) if (record.uid === user.uid) pushTokenMemory.delete(token);
   for (const [id, event] of analyticsMemory) if (event.subjectHash === hashId(`uid:${user.uid}`) || event.rcUserHash === appUserHash(user.uid)) analyticsMemory.delete(id);
   moderationMemory.conductByUid.delete(user.uid);
@@ -4447,6 +5741,28 @@ async function listSocialConnections(user: AppUser): Promise<SocialConnection[]>
   return visible
     .map((record) => socialConnectionToClient(record, user.uid, profiles.get(socialOtherUid(record, user.uid)) || fallbackSocialProfile(socialOtherUid(record, user.uid))))
     .filter((value): value is SocialConnection => !!value);
+}
+
+async function listBlockedSocialUsers(user: AppUser): Promise<Array<{ pairId: string; profile: SocialProfile }>> {
+  const fs = socialStore();
+  if (!fs) return listBlockedSocialUsersInMemory(socialMemory, user.uid);
+  const col = fs.collection("social_connections");
+  const [asA, asB] = await Promise.all([
+    col.where("a", "==", user.uid).limit(500).get(),
+    col.where("b", "==", user.uid).limit(500).get(),
+  ]);
+  const records = [...asA.docs, ...asB.docs]
+    .map((doc) => socialConnectionFromRaw(doc.id, doc.data()))
+    .filter((record) => socialBlockedByUid(record) === user.uid);
+  const otherUids = records.map((record) => socialOtherUid(record, user.uid));
+  const profiles = await getSocialProfilesByUid(otherUids);
+  return records.map((record) => {
+    const otherUid = socialOtherUid(record, user.uid);
+    return {
+      pairId: record.pairId,
+      profile: profiles.get(otherUid) || fallbackSocialProfile(otherUid),
+    };
+  });
 }
 
 function shareStore(): Firestore | null {
@@ -4471,6 +5787,18 @@ function uniqueCleanStrings(values: unknown, max: number, itemMax = 160): string
     seen.add(clean);
     out.push(clean);
     if (out.length >= max) break;
+  }
+  return out;
+}
+
+function shareSeenRevMap(value: unknown): Record<string, number> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, number> = {};
+  for (const [rawUid, rawRev] of Object.entries(value as Record<string, unknown>).slice(0, 500)) {
+    const uid = cleanUid(rawUid);
+    const parsed = Number(rawRev);
+    if (!uid || !Number.isFinite(parsed)) continue;
+    out[uid] = Math.max(0, Math.floor(parsed));
   }
   return out;
 }
@@ -4696,6 +6024,9 @@ function sanitizeSharedEventPatch(raw: unknown, filter: ShareFilter):
     } else if (field === "date" || field === "recurrenceEnd") {
       if (value == null && field === "recurrenceEnd") patch.recurrenceEnd = undefined;
       else if (isIsoDateText(value)) patch[field] = value;
+    } else if (field === "endDate") {
+      if (value == null) patch.endDate = undefined;
+      else if (isIsoDateText(value)) patch.endDate = value;
     } else if (field === "start" || field === "end") {
       if (isClockTimeText(value)) patch[field] = value;
     } else if (field === "allDay" || field === "reminder" || field === "cancelled" || field === "done") {
@@ -4803,12 +6134,17 @@ function meaningfulSharedEventPatch(current: Record<string, unknown>, patch: Par
 }
 
 function proposalTimeFromEditPatch(current: ProposalTime, patch: Partial<SchedEvent>): ProposalTime | null {
+  // hasOwnProperty (not just typeof === "string") so an edit that deliberately
+  // clears endDate (patch.endDate === undefined, still an own key) is honored
+  // rather than silently falling back to the span the event already had.
+  const ownsEndDate = Object.prototype.hasOwnProperty.call(patch, "endDate");
   return proposalTime({
     date: typeof patch.date === "string" ? patch.date : current.date,
     start: typeof patch.start === "string" ? patch.start : current.start,
     end: typeof patch.end === "string" ? patch.end : current.end,
     allDay: typeof patch.allDay === "boolean" ? patch.allDay : current.allDay,
     reminder: typeof patch.reminder === "boolean" ? patch.reminder : current.reminder,
+    endDate: ownsEndDate ? patch.endDate : current.endDate,
   });
 }
 
@@ -4819,6 +6155,7 @@ function acceptedProposalPatch(proposal: ShareProposalRecord): Partial<SchedEven
     end: proposal.proposed.end,
     allDay: proposal.proposed.allDay === true,
     reminder: proposal.proposed.reminder === true,
+    endDate: proposal.proposed.endDate,
   };
   if (proposal.kind === "edit") {
     return {
@@ -4940,7 +6277,13 @@ function validateShareRecipientsInMemory(socialState: SocialMemoryState, ownerUi
 function bumpShareInboxInMemory(socialState: SocialMemoryState, uid: string, field: "pendingShareOffers" | "pendingProposals" | "shareUpdates", delta: number, now = isoNow()): void {
   const previous = socialState.inbox.get(uid) || { uid, pendingRequests: 0, pendingShareOffers: 0, pendingProposals: 0, shareUpdates: 0, unreadByChat: {}, updatedAt: now };
   const nextValue = Math.max(0, (previous[field] || 0) + delta);
-  socialState.inbox.set(uid, { ...previous, uid, [field]: nextValue, updatedAt: now });
+  socialState.inbox.set(uid, {
+    ...previous,
+    uid,
+    [field]: nextValue,
+    ...(delta > 0 ? { activityUpdatedAt: now } : {}),
+    updatedAt: now,
+  });
 }
 
 export function shareInboxPendingOffersInMemory(socialState: SocialMemoryState, uid: string): number {
@@ -5326,13 +6669,60 @@ export function applyShareRespondInMemory(
     return applyShareLeaveInMemory(shareState, socialState, user, { shareId }, { now });
   }
   setShareOfferStatusInMemory(shareState, socialState, shareId, user.uid, "accepted", now);
+  const acceptedGrant: ShareGrantRecord = {
+    ...grant,
+    seenRevByUid: {
+      ...(grant.seenRevByUid || {}),
+      [user.uid]: grant.rev,
+    },
+  };
+  shareState.grants.set(shareId, acceptedGrant);
   if (grant.ownerUid !== user.uid) bumpShareInboxInMemory(socialState, grant.ownerUid, "shareUpdates", 1, now);
   for (const record of shareEventRecordsForGrant(shareState, shareId)) {
     const recipientUids = [...new Set([...record.recipientUids, user.uid])].filter(Boolean);
     shareState.events.set(record.id, { ...record, recipientUids, updatedAt: now, rev: grant.rev + 1 });
     shareState.tombstones.delete(record.id);
   }
-  return { status: 200, body: { ok: true, grant } };
+  return { status: 200, body: { ok: true, grant: acceptedGrant } };
+}
+
+function shareActivityReadItems(body: any): Array<{ shareId: string; rev: number }> {
+  if (!Array.isArray(body?.shares)) return [];
+  const byShareId = new Map<string, number>();
+  for (const raw of body.shares.slice(0, 200)) {
+    const shareId = cleanPortalText(raw?.shareId, 120);
+    const parsed = Number(raw?.rev);
+    if (!shareId || !Number.isFinite(parsed)) continue;
+    const rev = Math.max(0, Math.floor(parsed));
+    byShareId.set(shareId, Math.max(byShareId.get(shareId) || 0, rev));
+  }
+  return [...byShareId].map(([shareId, rev]) => ({ shareId, rev }));
+}
+
+export function applyShareActivityReadInMemory(
+  shareState: ShareMemoryState,
+  user: { uid: string },
+  body: any,
+): ShareOperationResult {
+  const items = shareActivityReadItems(body);
+  if (!items.length) return shareFailure(400, "invalid_share_activity");
+  let acknowledged = 0;
+  for (const item of items) {
+    const grant = shareState.grants.get(item.shareId);
+    if (!grant || grant.status !== "active" || !grant.audience.uids.includes(user.uid)) continue;
+    const previous = grant.seenRevByUid?.[user.uid] ?? -1;
+    const nextRev = Math.min(grant.rev, Math.max(previous, item.rev));
+    if (nextRev === previous) continue;
+    shareState.grants.set(item.shareId, {
+      ...grant,
+      seenRevByUid: {
+        ...(grant.seenRevByUid || {}),
+        [user.uid]: nextRev,
+      },
+    });
+    acknowledged += 1;
+  }
+  return { status: 200, body: { ok: true, acknowledged } };
 }
 
 export function applyShareReprojectInMemory(
@@ -5454,6 +6844,7 @@ function receivedGrantSummaryInMemory(
   return {
     ...shareGrantSummaryInMemory(grant, socialState, groupState),
     offerStatus: offer?.status ?? "pending",
+    seenRev: grant.seenRevByUid?.[recipientUid] ?? null,
   };
 }
 
@@ -5776,9 +7167,27 @@ export function applyChatDeleteInMemory(
   if (!chatMessageAllowsUserInMemory(chatState, message, user.uid, groupState, socialState)) return collaborationFailure(404, "message_not_found");
   if (scope === "everyone") {
     if (message.senderUid !== user.uid) return collaborationFailure(403, "message_not_owned");
-    if (Date.now() - Date.parse(message.ts) > CHAT_EDIT_WINDOW_MS) return collaborationFailure(409, "delete_window_closed");
-    const next = { ...message, text: "", deletedAt: now };
+    const nowMs = Date.parse(now);
+    if ((Number.isFinite(nowMs) ? nowMs : Date.now()) - Date.parse(message.ts) > CHAT_EDIT_WINDOW_MS) return collaborationFailure(409, "delete_window_closed");
+    const next = { ...message, text: "", deletedAt: now, reactions: undefined, replyPreview: undefined };
     chatState.messages.set(messageId, next);
+    for (const [id, candidate] of chatState.messages) {
+      if (candidate.replyToId === messageId) {
+        chatState.messages.set(id, { ...candidate, replyPreview: { senderUid: message.senderUid, text: "Message deleted" } });
+      }
+    }
+    const thread = chatState.threads.get(message.chatId);
+    if (thread?.lastMessageAt === message.ts) {
+      const latest = [...chatState.messages.values()]
+        .filter((candidate) => candidate.chatId === message.chatId && candidate.id !== messageId && !candidate.deletedAt && !!candidate.text)
+        .sort((a, b) => b.ts.localeCompare(a.ts))[0];
+      chatState.threads.set(message.chatId, {
+        ...thread,
+        lastMessageAt: latest?.ts,
+        lastMessagePreview: latest ? cleanChatPreview(latest.text) : "",
+        updatedAt: now,
+      });
+    }
     return { status: 200, body: { ok: true, message: next } };
   }
   const deletedForUids = [...new Set([...(message.deletedForUids || []), user.uid])];
@@ -6116,12 +7525,38 @@ async function applyChatDelete(user: AppUser, body: any): Promise<ShareOperation
   const scope = body?.scope === "everyone" ? "everyone" : "me";
   const message = messageId ? await loadChatMessageFirestore(fs, messageId) : null;
   if (!message) return collaborationFailure(404, "message_not_found");
-  if (!(await resolveChatThreadForMember(message.chatId, user.uid))) return collaborationFailure(404, "message_not_found");
+  const thread = await resolveChatThreadForMember(message.chatId, user.uid);
+  if (!thread) return collaborationFailure(404, "message_not_found");
   let next: ChatMessageRecord;
   if (scope === "everyone") {
     if (message.senderUid !== user.uid) return collaborationFailure(403, "message_not_owned");
-    if (Date.now() - Date.parse(message.ts) > CHAT_EDIT_WINDOW_MS) return collaborationFailure(409, "delete_window_closed");
-    next = { ...message, text: "", deletedAt: now };
+    const nowMs = Date.parse(now);
+    if ((Number.isFinite(nowMs) ? nowMs : Date.now()) - Date.parse(message.ts) > CHAT_EDIT_WINDOW_MS) return collaborationFailure(409, "delete_window_closed");
+    next = { ...message, text: "", deletedAt: now, reactions: undefined, replyPreview: undefined };
+    const messageDocs = await fs.collection("chat_messages").where("chatId", "==", message.chatId).limit(500).get();
+    const records = messageDocs.docs.map((doc) => chatMessageFromRaw(doc.id, doc.data()));
+    const latest = records
+      .filter((candidate) => candidate.id !== messageId && !candidate.deletedAt && !!candidate.text)
+      .sort((a, b) => b.ts.localeCompare(a.ts))[0];
+    const batch = fs.batch();
+    batch.set(fs.collection("chat_messages").doc(messageId), chatMessageData(next), { merge: false });
+    for (const candidate of records) {
+      if (candidate.replyToId !== messageId) continue;
+      const redacted = { ...candidate, replyPreview: { senderUid: message.senderUid, text: "Message deleted" } };
+      batch.set(fs.collection("chat_messages").doc(candidate.id), chatMessageData(redacted), { merge: false });
+      chatMemory.messages.set(candidate.id, redacted);
+    }
+    const nextThread: ChatThreadRecord = {
+      ...thread,
+      lastMessageAt: latest?.ts,
+      lastMessagePreview: latest ? cleanChatPreview(latest.text) : "",
+      updatedAt: now,
+    };
+    batch.set(fs.collection("chat_threads").doc(message.chatId), chatThreadData(nextThread), { merge: false });
+    await batch.commit();
+    chatMemory.messages.set(messageId, next);
+    chatMemory.threads.set(message.chatId, nextThread);
+    return { status: 200, body: { ok: true, message: next } };
   } else {
     next = { ...message, deletedForUids: [...new Set([...(message.deletedForUids || []), user.uid])] };
   }
@@ -6415,7 +7850,11 @@ function proposalTime(raw: any): ProposalTime | null {
   const start = cleanPortalText(raw?.start, 8) || (requestedAllDay || requestedReminder ? "00:00" : "");
   const end = cleanPortalText(raw?.end, 8) || (requestedAllDay ? "23:59" : requestedReminder ? start : "");
   if (!isIsoDateText(date) || !isClockTimeText(start) || !isClockTimeText(end)) return null;
-  if (requestedAllDay) return { date, start: "00:00", end: "23:59", allDay: true };
+  if (requestedAllDay) {
+    const endDateRaw = cleanPortalText(raw?.endDate, 20);
+    const endDate = isIsoDateText(endDateRaw) && endDateRaw > date ? endDateRaw : undefined;
+    return { date, start: "00:00", end: "23:59", allDay: true, ...(endDate ? { endDate } : {}) };
+  }
   if (requestedReminder) return { date, start, end: start, reminder: true };
   return end > start ? { date, start, end } : null;
 }
@@ -6426,10 +7865,19 @@ function proposalTime(raw: any): ProposalTime | null {
 function proposalTimeForCurrent(raw: any, current: ProposalTime): ProposalTime | null {
   const source = raw && typeof raw === "object" ? raw : {};
   const owns = (key: string) => Object.prototype.hasOwnProperty.call(source, key);
+  // Moving the date of a multi-day span without saying anything about endDate
+  // shifts the WHOLE span by the same number of days rather than resizing it —
+  // callers can still send an explicit endDate to deliberately reshape it.
+  let impliedEndDate: string | undefined;
+  if (!owns("endDate") && current.endDate && isIsoDateText(source.date)) {
+    const spanDays = daysBetweenKeys(current.date, current.endDate);
+    if (spanDays > 0) impliedEndDate = addDaysDateOnly(source.date, spanDays);
+  }
   return proposalTime({
     ...source,
     ...(!owns("allDay") && current.allDay ? { allDay: true } : {}),
     ...(!owns("reminder") && current.reminder ? { reminder: true } : {}),
+    ...(impliedEndDate ? { endDate: impliedEndDate } : {}),
   });
 }
 
@@ -6438,19 +7886,21 @@ function sameProposalTime(a: ProposalTime, b: ProposalTime): boolean {
     && a.start === b.start
     && a.end === b.end
     && !!a.allDay === !!b.allDay
-    && !!a.reminder === !!b.reminder;
+    && !!a.reminder === !!b.reminder
+    && (a.endDate || "") === (b.endDate || "");
 }
 
 /** Proposal timestamps are canonicalized (all-day is 00:00-23:59 and a reminder
  * has one clock time). Older owner data can keep arbitrary clock values on an
  * all-day item, which must not look like a conflicting concurrent edit. */
-function proposalCurrentMatchesEvent(event: Pick<SchedEvent, "date" | "start" | "end" | "allDay" | "reminder">, expected: ProposalTime): boolean {
+function proposalCurrentMatchesEvent(event: Pick<SchedEvent, "date" | "start" | "end" | "allDay" | "reminder" | "endDate">, expected: ProposalTime): boolean {
   const actual = proposalTime({
     date: event.date,
     start: event.start,
     end: event.end,
     allDay: event.allDay,
     reminder: event.reminder,
+    endDate: event.endDate,
   });
   return !!actual && sameProposalTime(actual, expected);
 }
@@ -6461,7 +7911,7 @@ function proposalExpired(record: ShareProposalRecord, nowMs = Date.now()): boole
 
 function proposalEventCurrentFromProjection(record: ShareEventRecord): ProposalTime | null {
   const event = record.event as Record<string, unknown>;
-  return proposalTime({ date: event.date, start: event.start, end: event.end, allDay: event.allDay, reminder: event.reminder });
+  return proposalTime({ date: event.date, start: event.start, end: event.end, allDay: event.allDay, reminder: event.reminder, endDate: event.endDate });
 }
 
 function proposalRawTimeBase(event: Record<string, unknown> | undefined): Partial<SchedEvent> {
@@ -6472,6 +7922,7 @@ function proposalRawTimeBase(event: Record<string, unknown> | undefined): Partia
     ...(typeof event.end === "string" ? { end: event.end } : {}),
     ...(typeof event.allDay === "boolean" ? { allDay: event.allDay } : {}),
     ...(typeof event.reminder === "boolean" ? { reminder: event.reminder } : {}),
+    ...(typeof event.endDate === "string" ? { endDate: event.endDate } : {}),
   };
 }
 
@@ -6759,15 +8210,24 @@ export function applyShareProposalRespondInMemory(
 ): ShareOperationResult {
   const now = opts.now || isoNow();
   const pid = cleanPortalText(body?.pid || body?.proposalId, 160);
-  const action = body?.action === "accept" ? "accept" : body?.action === "decline" ? "decline" : body?.action === "finalize" ? "finalize" : "";
+  const action = body?.action === "accept" ? "accept" : body?.action === "decline" ? "decline" : body?.action === "finalize" ? "finalize" : body?.action === "cancel" ? "cancel" : "";
   if (!pid || !action) return collaborationFailure(400, "invalid_proposal_action");
   const proposal = pid ? proposalState.proposals.get(pid) : null;
   if (!proposal) return collaborationFailure(404, "proposal_not_found");
   if (isGroupProposal(proposal)) {
+    if (action === "cancel") {
+      if (proposal.masterUid !== user.uid) return collaborationFailure(403, "proposal_forbidden");
+      if (proposal.status !== "pending") return collaborationFailure(409, "proposal_not_pending");
+      const voided: ShareProposalRecord = { ...proposal, status: "void", resolvedByUid: user.uid };
+      closePendingGroupProposalInboxes(socialState, proposal, now);
+      proposalState.proposals.set(pid, voided);
+      updateProposalCardStatus(chatState, pid, "void", voided);
+      return { status: 200, body: { ok: true, proposal: voided } };
+    }
     const groupState = opts.groupState || groupMemory;
     const activeParticipants = currentGroupProposalParticipantsInMemory(shareState, socialState, groupState, proposal);
     if (!activeParticipants.includes(user.uid)) return collaborationFailure(403, "proposal_forbidden");
-    if (proposalExpired(proposal)) {
+    if (proposalExpired(proposal, Date.parse(now))) {
       const expired = { ...proposal, status: "expired" as const };
       closePendingGroupProposalInboxes(socialState, proposal, now);
       proposalState.proposals.set(pid, expired);
@@ -6835,7 +8295,16 @@ export function applyShareProposalRespondInMemory(
     updateProposalCardStatus(chatState, pid, "pending", next);
     return { status: 200, body: { ok: true, proposal: next } };
   }
-  if (proposalExpired(proposal)) {
+  if (action === "cancel") {
+    if (proposal.fromUid !== user.uid) return collaborationFailure(403, "proposal_forbidden");
+    if (proposal.status !== "pending") return collaborationFailure(409, "proposal_not_pending");
+    const voided: ShareProposalRecord = { ...proposal, status: "void", resolvedByUid: user.uid };
+    proposalState.proposals.set(pid, voided);
+    bumpShareInboxInMemory(socialState, proposal.toUid, "pendingProposals", -1, now);
+    updateProposalCardStatus(chatState, pid, "void");
+    return { status: 200, body: { ok: true, proposal: voided } };
+  }
+  if (proposalExpired(proposal, Date.parse(now))) {
     const expired = { ...proposal, status: "expired" as const };
     proposalState.proposals.set(pid, expired);
     updateProposalCardStatus(chatState, pid, "expired");
@@ -7075,6 +8544,7 @@ async function proposeRescheduleFirestore(
       end: time.end,
       allDay: time.allDay === true,
       reminder: time.reminder === true,
+      endDate: time.endDate,
     };
   } else {
     eventId = cleanPortalText(body?.eventId, 160);
@@ -7202,7 +8672,12 @@ async function proposeRescheduleFirestore(
     if (parent) await ops.set(fs.collection("share_proposals").doc(parent.id), shareProposalData({ ...parent, status: "countered", resolvedByUid: user.uid }));
     await ops.set(ref, shareProposalData(proposal));
     for (const uid of group ? allowedParticipants.filter((uid) => uid !== user.uid) : [toUid]) {
-      await ops.set(fs.collection("social_inbox").doc(uid), { uid, pendingProposals: FieldValue.increment(1), updatedAt: now }, true);
+      await ops.set(fs.collection("social_inbox").doc(uid), {
+        uid,
+        pendingProposals: FieldValue.increment(1),
+        activityUpdatedAt: now,
+        updatedAt: now,
+      }, true);
     }
   });
   const pingTarget = proposalPingTarget(groupId, toUid, opts.pingTarget);
@@ -7273,6 +8748,7 @@ export function acceptedProposalCreateEvent(
     end: proposal.current.end,
     allDay: proposal.current.allDay === true,
     reminder: proposal.current.reminder === true,
+    endDate: proposal.current.endDate,
     sharedPlanId,
     sourceProposalId: proposal.id,
   } as SchedEvent);
@@ -7608,16 +9084,72 @@ async function respondToGroupProposalFirestore(
   return { status: 200, body: { ok: true, ...(result.idempotent ? { idempotent: true } : {}), proposal: result.proposal } };
 }
 
+/** Lets the proposal's own creator withdraw it while still pending — the sender-side
+ *  counterpart to a recipient's decline. Voids the record and clears every still-pending
+ *  participant's inbox count, same bookkeeping as the existing event-changed void path. */
+async function cancelGroupProposalFirestore(fs: Firestore, ref: DocumentReference, initial: ShareProposalRecord, user: AppUser, now: string): Promise<ShareOperationResult> {
+  if (initial.masterUid !== user.uid) return collaborationFailure(403, "proposal_forbidden");
+  const result = await fs.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return { error: "proposal_not_found" as const };
+    const current = shareProposalFromRaw(snap.id, snap.data());
+    if (current.masterUid !== user.uid) return { error: "proposal_forbidden" as const };
+    if (current.status !== "pending") return { error: "proposal_not_pending" as const };
+    const pendingUids = current.participantUids.filter((uid) => uid !== current.masterUid && (current.responseByUid?.[uid] || "pending") === "pending");
+    const inboxRefs = pendingUids.map((uid) => fs.collection("social_inbox").doc(uid));
+    const inboxSnaps = await Promise.all(inboxRefs.map((inboxRef) => tx.get(inboxRef)));
+    const next: ShareProposalRecord = { ...current, status: "void", resolvedByUid: user.uid };
+    tx.set(ref, shareProposalData(next), { merge: false });
+    inboxRefs.forEach((inboxRef, index) => {
+      const pending = Math.max(0, Number(inboxSnaps[index].data()?.pendingProposals) || 0);
+      tx.set(inboxRef, { uid: pendingUids[index], pendingProposals: Math.max(0, pending - 1), updatedAt: now }, { merge: true });
+    });
+    return { proposal: next };
+  });
+  if ("error" in result) {
+    const error = result.error || "proposal_not_pending";
+    return collaborationFailure(error === "proposal_not_found" ? 404 : error === "proposal_forbidden" ? 403 : 409, error);
+  }
+  await updateProposalCardStatusFirestore(fs, result.proposal, "void");
+  return { status: 200, body: { ok: true, proposal: result.proposal } };
+}
+
 async function respondToProposalFirestore(fs: Firestore, user: AppUser, body: any, now = isoNow()): Promise<ShareOperationResult> {
   const pid = cleanPortalText(body?.pid || body?.proposalId, 160);
-  const action = body?.action === "accept" ? "accept" : body?.action === "decline" ? "decline" : body?.action === "finalize" ? "finalize" : "";
+  const action = body?.action === "accept" ? "accept" : body?.action === "decline" ? "decline" : body?.action === "finalize" ? "finalize" : body?.action === "cancel" ? "cancel" : "";
   if (!pid || !action) return collaborationFailure(400, "invalid_proposal_action");
   const ref = fs.collection("share_proposals").doc(pid);
   const snap = await ref.get();
   if (!snap.exists) return collaborationFailure(404, "proposal_not_found");
   const initial = shareProposalFromRaw(snap.id, snap.data());
-  if (isGroupProposal(initial)) return respondToGroupProposalFirestore(fs, user, ref, initial, action, now);
+  if (isGroupProposal(initial)) {
+    if (action === "cancel") return cancelGroupProposalFirestore(fs, ref, initial, user, now);
+    if (action !== "accept" && action !== "decline" && action !== "finalize") return collaborationFailure(400, "invalid_proposal_action");
+    return respondToGroupProposalFirestore(fs, user, ref, initial, action, now);
+  }
   if (action === "finalize") return collaborationFailure(400, "invalid_proposal_action");
+  if (action === "cancel") {
+    if (initial.fromUid !== user.uid) return collaborationFailure(403, "proposal_forbidden");
+    const inboxRef = fs.collection("social_inbox").doc(initial.toUid);
+    const cancelled = await fs.runTransaction(async (tx) => {
+      const [proposalSnap, inboxSnap] = await Promise.all([tx.get(ref), tx.get(inboxRef)]);
+      if (!proposalSnap.exists) return { error: "proposal_not_found" as const };
+      const current = shareProposalFromRaw(proposalSnap.id, proposalSnap.data());
+      if (current.fromUid !== user.uid) return { error: "proposal_forbidden" as const };
+      if (current.status !== "pending") return { error: "proposal_not_pending" as const };
+      const proposal: ShareProposalRecord = { ...current, status: "void", resolvedByUid: user.uid };
+      tx.set(ref, shareProposalData(proposal), { merge: false });
+      const pending = Math.max(0, Number(inboxSnap.data()?.pendingProposals) || 0);
+      tx.set(inboxRef, { uid: current.toUid, pendingProposals: Math.max(0, pending - 1), updatedAt: now }, { merge: true });
+      return { proposal };
+    });
+    if ("error" in cancelled) {
+      const error = cancelled.error || "proposal_not_pending";
+      return collaborationFailure(error === "proposal_not_found" ? 404 : error === "proposal_forbidden" ? 403 : 409, error);
+    }
+    await updateProposalCardStatusFirestore(fs, cancelled.proposal, "void");
+    return { status: 200, body: { ok: true, proposal: cancelled.proposal } };
+  }
   if (initial.toUid !== user.uid) return collaborationFailure(403, "proposal_forbidden");
 
   // Check the materialized event before claiming acceptance. The owner-sync
@@ -8606,10 +10138,16 @@ export function applyGroupInviteInMemory(groupState: GroupMemoryState, user: App
   return { status: 200, body: { ok: true, invite, url: `https://getfasti.com/g/${token}` } };
 }
 
-export function previewGroupInviteInMemory(groupState: GroupMemoryState, socialState: SocialMemoryState, tokenOrUrl: unknown): ShareOperationResult {
+export function previewGroupInviteInMemory(
+  groupState: GroupMemoryState,
+  socialState: SocialMemoryState,
+  tokenOrUrl: unknown,
+  opts: { now?: string } = {},
+): ShareOperationResult {
   const token = cleanPortalText(tokenOrUrl, 500).split("/").filter(Boolean).pop() || "";
   const invite = token ? groupState.invites.get(token) : null;
-  if (!invite || invite.revoked || Date.parse(invite.expiresAt) <= Date.now() || invite.uses >= invite.maxUses) return collaborationFailure(410, "invite_unavailable");
+  const nowMs = Date.parse(opts.now || isoNow());
+  if (!invite || invite.revoked || Date.parse(invite.expiresAt) <= nowMs || invite.uses >= invite.maxUses) return collaborationFailure(410, "invite_unavailable");
   const group = groupState.groups.get(invite.groupId);
   if (!group || group.disbanded) return collaborationFailure(410, "invite_unavailable");
   const owner = socialProfileForState(socialState, group.ownerUid);
@@ -9666,6 +11204,7 @@ function shareGrantFromRaw(shareId: string, raw: any): ShareGrantRecord {
     createdAt: raw?.createdAt ? timestampToIso(raw.createdAt) : isoNow(),
     updatedAt: raw?.updatedAt ? timestampToIso(raw.updatedAt) : isoNow(),
     ...(raw?.revokedAt ? { revokedAt: timestampToIso(raw.revokedAt) } : {}),
+    seenRevByUid: shareSeenRevMap(raw?.seenRevByUid),
   };
 }
 
@@ -9683,6 +11222,9 @@ function shareGrantData(record: ShareGrantRecord): Record<string, unknown> {
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     ...(record.revokedAt ? { revokedAt: record.revokedAt } : {}),
+    ...(record.seenRevByUid && Object.keys(record.seenRevByUid).length
+      ? { seenRevByUid: record.seenRevByUid }
+      : {}),
   };
 }
 
@@ -9853,6 +11395,7 @@ async function createShareGrantAtomically(
           tx.set(fs.collection("social_inbox").doc(recipientUid), {
             uid: recipientUid,
             pendingShareOffers: FieldValue.increment(1),
+            activityUpdatedAt: now,
             updatedAt: now,
           }, { merge: true });
         }
@@ -9894,6 +11437,7 @@ async function createShareGrantAtomically(
         tx.set(fs.collection("social_inbox").doc(recipientUid), {
           uid: recipientUid,
           pendingShareOffers: FieldValue.increment(1),
+          activityUpdatedAt: now,
           updatedAt: now,
         }, { merge: true });
       }
@@ -9910,6 +11454,37 @@ async function loadShareGrantFirestore(fs: Firestore, shareId: string): Promise<
   if (!cleanShareId) return null;
   const snap = await fs.collection("share_grants").doc(cleanShareId).get();
   return snap.exists ? shareGrantFromRaw(snap.id, snap.data()) : null;
+}
+
+async function acknowledgeShareActivity(user: AppUser, body: any): Promise<ShareOperationResult> {
+  const items = shareActivityReadItems(body);
+  if (!items.length) return shareFailure(400, "invalid_share_activity");
+  const fs = shareStore();
+  if (!fs) return applyShareActivityReadInMemory(shareMemory, user, body);
+
+  const acknowledged = await fs.runTransaction(async (tx) => {
+    const rows = await Promise.all(items.map(async (item) => {
+      const ref = fs.collection("share_grants").doc(item.shareId);
+      const snap = await tx.get(ref);
+      return { item, ref, grant: snap.exists ? shareGrantFromRaw(snap.id, snap.data()) : null };
+    }));
+    let count = 0;
+    for (const { item, ref, grant } of rows) {
+      if (!grant || grant.status !== "active" || !grant.audience.uids.includes(user.uid)) continue;
+      const previous = grant.seenRevByUid?.[user.uid] ?? -1;
+      const nextRev = Math.min(grant.rev, Math.max(previous, item.rev));
+      if (nextRev === previous) continue;
+      tx.set(ref, {
+        seenRevByUid: {
+          ...(grant.seenRevByUid || {}),
+          [user.uid]: nextRev,
+        },
+      }, { merge: true });
+      count += 1;
+    }
+    return count;
+  });
+  return { status: 200, body: { ok: true, acknowledged } };
 }
 
 async function readShareEventsFirestore(fs: Firestore, shareId: string): Promise<ShareEventRecord[]> {
@@ -10419,6 +11994,7 @@ async function respondToShare(user: AppUser, body: any): Promise<ShareOperationR
   const now = isoNow();
   await setShareOfferFirestore(fs, grant, user.uid, "accepted", now);
   const repaired = await repairShareRecipientAccessFirestore(fs, grant, user.uid, now);
+  await acknowledgeShareActivity(user, { shares: [{ shareId: grant.shareId, rev: grant.rev }] });
   const records = await readShareEventsFirestore(fs, shareId);
   await bumpShareUpdateCountersFirestore(fs, [grant.ownerUid], now);
   const updatedGrant = await loadShareGrantFirestore(fs, shareId);
@@ -10609,7 +12185,12 @@ async function listSharesMine(user: AppUser): Promise<{ owned: ShareGrantSummary
   const receivedWithOffers = received.map((grant, index) => {
     const snap = offerSnaps[index];
     const offer = snap?.exists ? shareOfferFromRaw(snap.id, snap.data()) : null;
-    return { ...grant, offerStatus: offer?.status ?? "pending" };
+    const source = byId.get(grant.shareId);
+    return {
+      ...grant,
+      offerStatus: offer?.status ?? "pending",
+      seenRev: source?.seenRevByUid?.[user.uid] ?? null,
+    };
   });
   return {
     owned,
@@ -10807,7 +12388,47 @@ function fcmAuth(): GoogleAuth {
   return fcmAuthClient;
 }
 
-async function sendFcmMessage(token: string, notification: { title: string; body: string }, data?: Record<string, string>): Promise<{ ok: boolean; invalidToken?: boolean }> {
+export function __buildFcmMessageForTests(
+  token: string,
+  notification: { title: string; body: string } | null,
+  data?: Record<string, string>,
+  opts?: { badge?: number },
+) {
+  // notification === null → a SILENT badge-sync push: no visible alert, just corrects the
+  // OS icon badge (used after a read/decrement action that shouldn't itself notify anyone).
+  const silent = !notification;
+  const badge = Math.max(0, Math.trunc(opts?.badge ?? 1));
+  return {
+    message: {
+      token,
+      ...(silent ? {} : { notification }),
+      data: data || {},
+      ...(silent ? {} : {
+        android: {
+          priority: "HIGH",
+          notification: {
+            channel_id: "fasti_messages",
+            sound: "default",
+          },
+        },
+      }),
+      apns: {
+        headers: {
+          "apns-push-type": silent ? "background" : "alert",
+          "apns-priority": silent ? "5" : "10",
+        },
+        payload: {
+          aps: {
+            badge,
+            ...(silent ? { "content-available": 1 } : { sound: "default" }),
+          },
+        },
+      },
+    },
+  };
+}
+
+async function sendFcmMessage(token: string, notification: { title: string; body: string } | null, data?: Record<string, string>, opts?: { badge?: number }): Promise<{ ok: boolean; invalidToken?: boolean }> {
   try {
     const client = await fcmAuth().getClient();
     const accessToken = (await client.getAccessToken())?.token;
@@ -10815,7 +12436,7 @@ async function sendFcmMessage(token: string, notification: { title: string; body
     const res = await fetch(`https://fcm.googleapis.com/v1/projects/${PROJECT}/messages:send`, {
       method: "POST",
       headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ message: { token, notification, data: data || {} } }),
+      body: JSON.stringify(__buildFcmMessageForTests(token, notification, data, opts)),
     });
     if (res.ok) return { ok: true };
     const errBody = await res.json().catch(() => null);
@@ -10835,12 +12456,59 @@ export async function sendPushToUid(uid: string, notification: { title: string; 
   try {
     const records = (await pushTokenRecordsForUid(uid)).filter((record) => shouldDeliverPush(record, data));
     if (!records.length) return;
+    const badge = await totalBadgeCountForUid(uid);
     await Promise.all(records.map(async (record) => {
-      const result = await sendFcmMessage(record.token, notification, data);
+      const result = await sendFcmMessage(record.token, notification, data, { badge });
       if (result.invalidToken) await unregisterPushToken({ token: record.token }).catch(() => {});
     }));
   } catch (e: any) {
     console.warn("[push] sendPushToUid failed:", e?.message || e);
+  }
+}
+
+/** The OS icon badge should read the same total the People tab/app is showing: every
+ *  still-pending request/offer/proposal/share-update, plus unread chat messages. Every
+ *  push used to hard-code badge:1 regardless of the real count — this is the fix. */
+async function totalBadgeCountForUid(uid: string): Promise<number> {
+  try {
+    const fs = quotaStore();
+    const raw: any = fs
+      ? (await fs.collection("social_inbox").doc(uid).get()).data()
+      : socialMemory.inbox.get(uid);
+    if (!raw) return 0;
+    const unread = raw.unreadByChat && typeof raw.unreadByChat === "object"
+      ? Object.values(raw.unreadByChat as Record<string, unknown>).reduce((sum: number, n) => sum + (Number(n) || 0), 0)
+      : 0;
+    return Math.max(0, Math.round(
+      (Number(raw.pendingRequests) || 0)
+      + (Number(raw.pendingShareOffers) || 0)
+      + (Number(raw.pendingProposals) || 0)
+      + (Number(raw.shareUpdates) || 0)
+      + unread,
+    ));
+  } catch (e: any) {
+    console.warn("[push] totalBadgeCountForUid failed:", e?.message || e);
+    return 0;
+  }
+}
+
+/** Silent badge-only correction: no alert, just the current true count. Needed because a
+ *  "mark read"/decline/decrement action doesn't otherwise send its own actor a push (only
+ *  the OTHER party gets notified), so without this the OS badge would stay stuck at
+ *  whatever a past push last set it to, even after everything has been read. Bypasses
+ *  shouldDeliverPush/mute filtering on purpose — it carries no visible content, so
+ *  notification preferences don't apply; it only keeps the badge honest. */
+export async function syncBadgeForUid(uid: string): Promise<void> {
+  try {
+    const records = await pushTokenRecordsForUid(uid);
+    if (!records.length) return;
+    const badge = await totalBadgeCountForUid(uid);
+    await Promise.all(records.map(async (record) => {
+      const result = await sendFcmMessage(record.token, null, undefined, { badge });
+      if (result.invalidToken) await unregisterPushToken({ token: record.token }).catch(() => {});
+    }));
+  } catch (e: any) {
+    console.warn("[push] syncBadgeForUid failed:", e?.message || e);
   }
 }
 
@@ -11048,6 +12716,126 @@ function analyticsContextFromBody(body: any) {
   };
 }
 
+function requestPlatform(req: Request): string {
+  const explicit = cleanPortalText(req.get("x-ss-platform"), 48).toLowerCase();
+  if (explicit) return explicit;
+  const userAgent = cleanPortalText(req.get("user-agent"), 300).toLowerCase();
+  if (/android/.test(userAgent)) return "android";
+  if (/iphone|ipad|ipod/.test(userAgent)) return "ios";
+  if (/windows|macintosh|linux/.test(userAgent)) return "web";
+  return "";
+}
+
+export function scheduleUploadAnalyticsEventId(uploadId: string): string {
+  return `ae_upload_${hashId(`schedule-upload:${cleanPortalText(uploadId, 180)}`)}`;
+}
+
+function scheduleUploadAnalyticsRecord(
+  req: Request,
+  trusted: TrustedRequestContext,
+  input: {
+    uploadId: string;
+    mode: "schedule" | "syllabus";
+    sourceKind: "file" | "text";
+    durable: boolean;
+    createdAt?: string;
+  },
+): AnalyticsEventRecord | null {
+  const email = normalizeEmail(trusted.email);
+  if (email && isInternalAnalyticsEmail(email)) return null;
+  const installId = cleanPortalText(req.get("x-ss-install") || "", 180);
+  const createdAt = timestampToIso(input.createdAt) || isoNow();
+  return {
+    id: scheduleUploadAnalyticsEventId(input.uploadId),
+    name: "schedule_upload_received",
+    category: "growth",
+    feature: "import",
+    screen: "import",
+    target: input.mode,
+    path: routePath(req),
+    sessionId: `upload_${hashId(input.uploadId)}`,
+    hasInstallId: !!installId,
+    installHash: hashId(`install:${installId || requestIp(req)}`),
+    subjectHash: hashId(trusted.subject || `ip:${requestIp(req)}`),
+    email,
+    emailHash: email ? hashId(`email:${email}`) : "",
+    tier: trusted.tier,
+    authSource: trusted.source,
+    platform: requestPlatform(req),
+    appVersion: cleanPortalText(req.get("x-ss-app-version"), 64),
+    appMarketingVersion: cleanPortalText(req.get("x-ss-app-marketing-version"), 32),
+    appBuild: cleanPortalText(req.get("x-ss-app-build"), 24),
+    locale: cleanPortalText(req.get("accept-language"), 48),
+    country: "",
+    timezone: "",
+    viewport: "",
+    referrer: "",
+    userAgentHash: req.get("user-agent") ? hashId(`ua:${cleanPortalText(req.get("user-agent"), 300)}`) : "",
+    ipHash: hashId(`ip:${requestIp(req)}`),
+    rcUserHash: trusted.subject ? appUserHash(trusted.subject) : "",
+    environment: "",
+    createdAt,
+    meta: {
+      status: "processing",
+      mode: input.mode,
+      sourceKind: input.sourceKind,
+      durable: input.durable,
+      identifiedAccount: trusted.source === "firebase" || trusted.subject.startsWith("uid:") || !!email,
+      uploadIdHash: hashId(input.uploadId),
+    },
+  };
+}
+
+function analyticsFirestorePayload(record: AnalyticsEventRecord) {
+  return {
+    ...record,
+    createdAtIso: record.createdAt,
+    createdAt: FieldValue.serverTimestamp(),
+  };
+}
+
+async function saveScheduleUploadAnalytics(record: AnalyticsEventRecord | null): Promise<void> {
+  if (!record) return;
+  const col = analyticsCollection();
+  if (!col) {
+    analyticsMemory.set(record.id, record);
+    return;
+  }
+  await col.doc(record.id).set(analyticsFirestorePayload(record), { merge: true });
+}
+
+async function finishScheduleUploadAnalytics(
+  eventId: string | undefined,
+  status: "done" | "error",
+  result?: { events?: any[]; scheduleCount?: number },
+): Promise<void> {
+  if (!eventId) return;
+  const completedAt = isoNow();
+  const currentMemory = analyticsMemory.get(eventId);
+  if (currentMemory) {
+    analyticsMemory.set(eventId, {
+      ...currentMemory,
+      meta: {
+        ...currentMemory.meta,
+        status,
+        completedAt,
+        extractedEvents: Array.isArray(result?.events) ? result.events.length : 0,
+        scheduleCount: Math.max(0, Math.round(Number(result?.scheduleCount) || 0)),
+      },
+    });
+  }
+  const col = analyticsCollection();
+  if (!col) return;
+  await col.doc(eventId).update({
+    "meta.status": status,
+    "meta.completedAt": completedAt,
+    "meta.extractedEvents": Array.isArray(result?.events) ? result.events.length : 0,
+    "meta.scheduleCount": Math.max(0, Math.round(Number(result?.scheduleCount) || 0)),
+  }).catch((error: any) => {
+    console.warn("[analytics] upload outcome update failed:", error?.message || error);
+  });
+}
+
 async function saveAnalyticsBatch(req: Request): Promise<{ saved: number }> {
   const events = Array.isArray(req.body?.events) ? req.body.events.slice(0, 30) : [];
   if (!events.length) return { saved: 0 };
@@ -11109,11 +12897,7 @@ async function saveAnalyticsBatch(req: Request): Promise<{ saved: number }> {
   }
   const batch = quotaStore()!.batch();
   for (const record of records) {
-    batch.set(col.doc(record.id), {
-      ...record,
-      createdAtIso: record.createdAt,
-      createdAt: FieldValue.serverTimestamp(),
-    });
+    batch.set(col.doc(record.id), analyticsFirestorePayload(record));
   }
   await batch.commit();
   return { saved: records.length };
@@ -11286,6 +13070,58 @@ function analyticsMetaText(event: AnalyticsEventRecord, key: string, max = 160):
   return cleanPortalText(event.meta?.[key], max);
 }
 
+export function buildScheduleUploadSummary(events: AnalyticsEventRecord[]): AnalyticsDashboard["scheduleUploads"] {
+  const uploads = eventsNamed(events, "schedule_upload_received");
+  type UploadRow = AnalyticsDashboard["scheduleUploads"]["uploaders"][number] & {
+    modeSet: Set<string>;
+  };
+  const byUploader = new Map<string, UploadRow>();
+  for (const upload of uploads) {
+    const id = analyticsUserKey(upload);
+    const status = analyticsMetaText(upload, "status", 24) || "processing";
+    const mode = analyticsMetaText(upload, "mode", 24) || upload.target || "schedule";
+    const identified = upload.meta?.identifiedAccount === true || upload.email !== "" || upload.authSource === "firebase";
+    const row = byUploader.get(id) || {
+      id,
+      email: upload.email,
+      signedIn: identified,
+      uploads: 0,
+      completed: 0,
+      failed: 0,
+      lastUpload: upload.createdAt,
+      platform: upload.platform,
+      modes: [],
+      modeSet: new Set<string>(),
+    };
+    row.email ||= upload.email;
+    row.signedIn ||= identified;
+    row.uploads += 1;
+    if (status === "done") row.completed += 1;
+    if (status === "error") row.failed += 1;
+    if (Date.parse(upload.createdAt) > Date.parse(row.lastUpload)) {
+      row.lastUpload = upload.createdAt;
+      row.platform = upload.platform || row.platform;
+    }
+    if (mode) row.modeSet.add(mode);
+    byUploader.set(id, row);
+  }
+  const uploaders = [...byUploader.values()]
+    .map(({ modeSet, ...row }) => ({ ...row, modes: [...modeSet].sort() }))
+    .sort((a, b) => b.uploads - a.uploads || Date.parse(b.lastUpload) - Date.parse(a.lastUpload));
+  return {
+    uploads: uploads.length,
+    uniqueUploaders: uploaders.length,
+    identifiedUploaders: uploaders.filter((row) => row.signedIn).length,
+    anonymousUploaders: uploaders.filter((row) => !row.signedIn).length,
+    completed: uploads.filter((event) => analyticsMetaText(event, "status", 24) === "done").length,
+    failed: uploads.filter((event) => analyticsMetaText(event, "status", 24) === "error").length,
+    processing: uploads.filter((event) => !["done", "error"].includes(analyticsMetaText(event, "status", 24))).length,
+    byMode: topCounts(uploads.map((event) => analyticsMetaText(event, "mode", 24) || event.target || "schedule"), 8),
+    bySource: topCounts(uploads.map((event) => analyticsMetaText(event, "sourceKind", 24) || "unknown"), 8),
+    uploaders,
+  };
+}
+
 const ONBOARDING_COMPLETION_EVENTS = new Set([
   "onboarding_ready_reached",
   "onboarding_paywall_shown",
@@ -11320,6 +13156,14 @@ function isOnboardingCompletionEvidenceEvent(event: AnalyticsEventRecord): boole
   // event is still proof the person reached the final onboarding/paywall decision
   // point or got into the app far enough to open an upgrade surface.
   return isOnboardingCompletionEvent(event) || PAYWALL_ONBOARDING_EVIDENCE_EVENTS.has(event.name);
+}
+
+/** Strict completion only — the explicit "finished onboarding" events, with no
+ *  paywall-view fallback. Used to report a second, honest funnel step alongside
+ *  the broader evidence-based one above (which over-counts as "onboarded" anyone
+ *  who merely saw a paywall). */
+function isStrictOnboardingCompletionEvent(event: AnalyticsEventRecord): boolean {
+  return ONBOARDING_COMPLETION_EVENTS.has(event.name);
 }
 
 function isSiteAnalyticsEvent(event: AnalyticsEventRecord): boolean {
@@ -11996,7 +13840,7 @@ export function buildAnalyticsDashboard(
   const CORE_VALUE_EVENTS = new Set(Object.keys(CORE_VALUE_EVENT_LABELS));
   type IdentityAgg = {
     id: string; email: string; firstMs: number; lastMs: number; firstDay: string;
-    activeDays: Set<string>; onboardedMs: number | null; firstValueMs: number | null; firstValueName: string;
+    activeDays: Set<string>; onboardedMs: number | null; onboardedStrictMs: number | null; firstValueMs: number | null; firstValueName: string;
     importStarted: boolean; importReady: boolean; tier: ServerTier; tierMs: number;
     sourceLabel: string; sourceMs: number;
   };
@@ -12008,7 +13852,7 @@ export function buildAnalyticsDashboard(
     if (!Number.isFinite(at)) continue;
     let row = identityMap.get(key);
     if (!row) {
-      row = { id: key, email: event.email || "", firstMs: at, lastMs: at, firstDay: "", activeDays: new Set(), onboardedMs: null, firstValueMs: null, firstValueName: "", importStarted: false, importReady: false, tier: event.tier, tierMs: at, sourceLabel: "", sourceMs: 0 };
+      row = { id: key, email: event.email || "", firstMs: at, lastMs: at, firstDay: "", activeDays: new Set(), onboardedMs: null, onboardedStrictMs: null, firstValueMs: null, firstValueName: "", importStarted: false, importReady: false, tier: event.tier, tierMs: at, sourceLabel: "", sourceMs: 0 };
       identityMap.set(key, row);
     }
     row.email = row.email || event.email || "";
@@ -12016,6 +13860,7 @@ export function buildAnalyticsDashboard(
     if (at > row.lastMs) row.lastMs = at;
     row.activeDays.add(analyticsDayKey(event.createdAt));
     if (isOnboardingCompletionEvidenceEvent(event)) row.onboardedMs = row.onboardedMs == null ? at : Math.min(row.onboardedMs, at);
+    if (isStrictOnboardingCompletionEvent(event)) row.onboardedStrictMs = row.onboardedStrictMs == null ? at : Math.min(row.onboardedStrictMs, at);
     if (CORE_VALUE_EVENTS.has(event.name) && (row.firstValueMs == null || at < row.firstValueMs)) {
       row.firstValueMs = at;
       row.firstValueName = event.name;
@@ -12095,7 +13940,11 @@ export function buildAnalyticsDashboard(
   };
 
   // Activation funnel: strict subsets so each bar answers "of the previous
-  // step, how many made it here".
+  // step, how many made it here" — except onboarded_strict/onboarded, which are
+  // two SIBLING views of the same installed cohort (strict completion vs. the
+  // broader paywall-evidence proxy), not a chain of each other. Everything from
+  // first_value onward chains off the broad "onboarded" step, unchanged.
+  const stepOnboardedStrict = newInstallRows.filter((row) => row.onboardedStrictMs != null);
   const stepOnboarded = newInstallRows.filter((row) => row.onboardedMs != null);
   const stepFirstValue = activatedOf(stepOnboarded);
   const returnEligible = stepFirstValue.filter((row) => row.firstDay <= addDaysKey(todayKey, -2));
@@ -12105,7 +13954,13 @@ export function buildAnalyticsDashboard(
   });
   const activationSteps = [
     { key: "installed", label: "New observed app users", ...gatedRate(newInstallRows.length, newInstallRows.length, 1) },
-    { key: "onboarded", label: "Completed onboarding", ...gatedRate(stepOnboarded.length, newInstallRows.length, 10) },
+    // Strict: an explicit "finished onboarding" event only — no paywall-view fallback.
+    { key: "onboarded_strict", label: "Finished onboarding (strict)", ...gatedRate(stepOnboardedStrict.length, newInstallRows.length, 10) },
+    // Broad: also counts anyone who merely viewed/skipped/clicked a paywall as evidence
+    // they reached the end of onboarding, even with no completion event. Kept for the
+    // downstream first_value/returned math below (unchanged), but the label says what
+    // it actually measures so it isn't read as "% who finished onboarding".
+    { key: "onboarded", label: "Reached onboarding or paywall (broad)", ...gatedRate(stepOnboarded.length, newInstallRows.length, 10) },
     { key: "first_value", label: "First value within 72h", ...gatedRate(stepFirstValue.length, stepOnboarded.length, 10) },
     { key: "returned", label: "Came back a later day", ...gatedRate(stepReturned.length, returnEligible.length, 10) },
   ];
@@ -12339,8 +14194,18 @@ export function buildAnalyticsDashboard(
     pullThrough: gatedRate(newInstallRows.length, totalSiteSessions, 20),
   };
 
-  const importStartUsers = new Set(eventsNamed(events, "import_started").map(analyticsUserKey));
-  const importReadyUsers = new Set(eventsNamed(events, "import_ready").map(analyticsUserKey));
+  // Upload receipts are created by the API, not the app binary, so they do not
+  // carry a trustworthy client build. Keep them range/segment filtered while
+  // intentionally independent of the optional app-build filter.
+  const authoritativeUploads = eventsNamed(windowSegmentedProductEvents, "schedule_upload_received");
+  const scheduleUploads = buildScheduleUploadSummary(windowSegmentedProductEvents);
+  const importStartUsers = new Set(
+    (authoritativeUploads.length ? authoritativeUploads : eventsNamed(events, "import_started")).map(analyticsUserKey),
+  );
+  const completedAuthoritativeUploads = authoritativeUploads.filter((event) => analyticsMetaText(event, "status", 24) === "done");
+  const importReadyUsers = new Set(
+    (authoritativeUploads.length ? completedAuthoritativeUploads : eventsNamed(events, "import_ready")).map(analyticsUserKey),
+  );
 
   const appOpens24h = eventsNamed(events, "app_open").filter((event) => Date.parse(event.createdAt) >= now - 86_400_000).length;
   const appOpensPrior7d = eventsNamed(qualifiedAnalyticsEvents, "app_open").filter((event) => {
@@ -12363,6 +14228,7 @@ export function buildAnalyticsDashboard(
   if (versionFilter.minBuild != null || versionFilter.appVersion) {
     const label = versionFilter.minBuild != null ? `build ${versionFilter.minBuild}+` : versionFilter.appVersion;
     dataNotes.push(`Build filter active (${label}): ${versionFilter.productEventsAfter}/${versionFilter.productEventsBefore} product events kept. Marketing/site events are not build-filtered.`);
+    dataNotes.push("Schedule-upload receipts are server verified and remain range/segment filtered, but are not app-build filtered.");
   }
   dataNotes.push("Observed app users are first Fasti events for non-test identities, not App Store Connect downloads. Use App Store Connect First-Time Downloads for download acquisition; it excludes redownloads by Apple's definition.");
 
@@ -12429,8 +14295,8 @@ export function buildAnalyticsDashboard(
       },
       growthSignals: {
         onboardingCompleted: analyticsMetric(events.filter(isOnboardingCompletionEvent)),
-        importsStarted: metric("import_started"),
-        importsReady: metric("import_ready"),
+        importsStarted: authoritativeUploads.length ? analyticsMetric(authoritativeUploads) : metric("import_started"),
+        importsReady: authoritativeUploads.length ? analyticsMetric(completedAuthoritativeUploads) : metric("import_ready"),
         eventsCreated: metric(["event_created", "event_saved"]),
         eventTasksSaved: metric("event_tasks_saved"),
         moneyEntriesSaved: metric("money_entry_saved"),
@@ -12462,6 +14328,7 @@ export function buildAnalyticsDashboard(
     retentionWeekly,
     tierUsage,
     acquisition,
+    scheduleUploads,
     importCompletion: gatedRate(importReadyUsers.size, importStartUsers.size, 10),
     review: {
       prompted: eventsNamed(events, "review_prompt_view").length,
@@ -12492,6 +14359,14 @@ async function answerAnalyticsQuestionWithAI(question: string, dashboard: Analyt
     retentionWeekly: dashboard.retentionWeekly,
     tierUsage: dashboard.tierUsage,
     acquisition: dashboard.acquisition,
+    scheduleUploads: {
+      ...dashboard.scheduleUploads,
+      uploaders: dashboard.scheduleUploads.uploaders.map((row) => ({
+        ...row,
+        email: row.email ? "known-user" : "",
+        id: row.signedIn ? "known-account" : "anonymous",
+      })),
+    },
     importCompletion: dashboard.importCompletion,
     review: dashboard.review,
     featureAdoption: dashboard.featureAdoption,
@@ -12560,14 +14435,16 @@ async function answerAnalyticsQuestionWithAI(question: string, dashboard: Analyt
   return { answer: cleanPortalText(response.text || "", 5000) || "I could not generate an analytics answer right now." };
 }
 
-function quotaBucket(path: string): QuotaBucket | null {
+export function quotaBucket(path: string): QuotaBucket | null {
   if (path === "/api/extract" || path === "/api/extract/jobs" || path === "/api/syllabus") return "uploads";
-  if (path === "/api/transcribe" || path === "/api/assistant" || path === "/api/assistant/vision" || path === "/api/gameplan" || path === "/api/checkin") return "planner";
+  if (path === "/api/course/classify" || path === "/api/course/flashcards" || path === "/api/course/insights" || path === "/api/transcribe" || path === "/api/assistant" || path === "/api/assistant/vision" || path === "/api/gameplan" || path === "/api/checkin") return "planner";
   if (path === "/api/diagnose" || path === "/api/recommend" || path === "/api/links") return "auto";
   return null;
 }
 
 const JSON_BODY_LIMITS: Record<string, number> = {
+  "/api/course/flashcards": 80_000,
+  "/api/course/insights": 24_000,
   "/api/assistant": 180_000,
   "/api/gameplan": 220_000,
   "/api/checkin": 180_000,
@@ -12602,16 +14479,21 @@ function extractJobStatusIsCheapPoll(req: Request): boolean {
 
 function aiRateLimit(req: Request, res: Response, next: NextFunction) {
   if (extractJobStatusIsCheapPoll(req)) return next();
+  if (ALLOW_UNAUTHENTICATED_API) return next(); // local/dev only — don't throttle reliability testing
   return aiLimit(req, res, next);
 }
 
 // Monthly quotas mirror the product tiers and add a separate budget for automatic
 // AI helpers. The subject is trusted Firebase uid when present, otherwise IP
 // (client-provided install ids are intentionally not trusted in production).
-async function serverQuotaGuard(req: Request, res: Response, next: NextFunction) {
+export async function serverQuotaGuard(req: Request, res: Response, next: NextFunction) {
   const bucket = quotaBucket(routePath(req));
   if (!bucket) return next();
+  // Local/dev only: the same flag that opens the protected API also lifts the usage cap,
+  // so local reliability testing isn't throttled. Never set in production.
+  if (ALLOW_UNAUTHENTICATED_API) return next();
   const trusted = await trustedRequestContext(req);
+  (req as any).ssTrustedRequest = trusted;
   const tier = trusted.tier;
   const month = quotaMonth();
   const key = quotaUsageKey(month, trusted.subject);
@@ -12670,6 +14552,78 @@ setInterval(() => {
 }, 6 * 60 * 60 * 1000).unref();
 
 app.use(AI_ROUTE_PATHS, aiRateLimit, jsonPayloadGuard, serverQuotaGuard);
+
+// Public trust stats reuse the server-authored import receipts and app-open events
+// that already power the private analytics dashboard. The aggregate runs at most
+// hourly; no raw event or identity is ever included in the public response.
+const PUBLIC_STATS_CACHE_MS = 60 * 60 * 1000;
+let publicStatsCache: { cachedAt: number; value: PublicTrustStats } | null = null;
+let publicStatsInflight: Promise<PublicTrustStats> | null = null;
+
+async function listAnalyticsEventsForPublicStats(since: string): Promise<AnalyticsEventRecord[]> {
+  const col = analyticsCollection();
+  if (!col) {
+    return [...analyticsMemory.values()].filter((entry) => eventInWindow(entry.createdAt, since));
+  }
+  const snap = await col
+    .where("createdAtIso", ">=", since)
+    .orderBy("createdAtIso", "desc")
+    .get();
+  return snap.docs.map((doc) => analyticsDocToRecord(doc.id, doc.data()));
+}
+
+async function computePublicTrustStats(now = Date.now()): Promise<PublicTrustStats> {
+  const current = new Date(now);
+  const monthStart = new Date(Date.UTC(current.getUTCFullYear(), current.getUTCMonth(), 1)).toISOString();
+  const activeSince = new Date(now - 30 * 86_400_000).toISOString();
+  const fetchSince = Date.parse(monthStart) < Date.parse(activeSince) ? monthStart : activeSince;
+  const [events, entitlements, testIdentityKeys] = await Promise.all([
+    listAnalyticsEventsForPublicStats(fetchSince),
+    listServerEntitlements().catch(() => []),
+    listAnalyticsTestIdentityKeys().catch(() => new Set<string>()),
+  ]);
+  const classifier = classifyAnalyticsEnvironments(events, entitlements);
+  const eligibleEvents = events.filter((event) => (
+    !isSyntheticAnalyticsEvent(event)
+    && !isExcludedAnalyticsEvent(event, testIdentityKeys)
+    && classifier.ofEvent(event) !== "sandbox"
+  ));
+  const schedulesImportedThisMonth = eligibleEvents.filter((event) => (
+    event.name === "schedule_upload_received"
+    && analyticsMetaText(event, "status", 24) === "done"
+    && Date.parse(event.createdAt) >= Date.parse(monthStart)
+  )).length;
+  const activeStudents = new Set(eligibleEvents
+    .filter((event) => event.name === "app_open" && Date.parse(event.createdAt) >= Date.parse(activeSince))
+    .map(analyticsPersonKey)
+    .filter((identity): identity is string => !!identity)).size;
+  return publicTrustStatsResponse({
+    schedulesImportedThisMonth,
+    activeStudents,
+    updatedAt: new Date(now).toISOString(),
+  });
+}
+
+async function loadPublicTrustStats(): Promise<PublicTrustStats> {
+  const now = Date.now();
+  if (publicStatsCache && now - publicStatsCache.cachedAt < PUBLIC_STATS_CACHE_MS) return publicStatsCache.value;
+  if (publicStatsInflight) return publicStatsInflight;
+  publicStatsInflight = computePublicTrustStats(now).then((value) => {
+    publicStatsCache = { cachedAt: Date.now(), value };
+    return value;
+  }).finally(() => { publicStatsInflight = null; });
+  return publicStatsInflight;
+}
+
+app.get("/api/stats/public", async (_req, res) => {
+  try {
+    res.set("Cache-Control", "public, max-age=300, stale-while-revalidate=3600");
+    return res.json(await loadPublicTrustStats());
+  } catch (error: any) {
+    console.warn("[stats] public aggregate unavailable:", error?.message || error);
+    return res.status(503).end();
+  }
+});
 
 // Rollout discovery must be available before sign-in. All People data and
 // mutations remain behind requireAppUser on their own routes.
@@ -12732,13 +14686,231 @@ app.post("/api/moderation/block", socialLimit, requireAppUser, async (req, res) 
   }
 });
 
+async function challengeOutcomeText(challenge: ChallengeProgress): Promise<string> {
+  if (challenge.status === "declined") return "The XP challenge was declined.";
+  if (challenge.status === "expired") return "The XP challenge expired before it was accepted.";
+  if (challenge.status !== "completed") return "";
+  if (!challenge.winnerUid) return `The XP challenge ended in a ${challenge.fromDeltaXp}–${challenge.toDeltaXp} tie.`;
+  const profile = await getSocialProfileByUid(challenge.winnerUid).catch(() => null);
+  const winner = safeSocialDisplay(profile, "A challenger");
+  return `${winner} won the XP challenge ${challenge.fromDeltaXp}–${challenge.toDeltaXp}.`;
+}
+
+async function ensureChallengeOutcomeChat(challenge: ChallengeProgress): Promise<void> {
+  if (!["completed", "declined", "expired"].includes(challenge.status)) return;
+  const text = await challengeOutcomeText(challenge);
+  if (!text) return;
+  // Always use the original challenger as the deterministic system-message actor.
+  // applyChatSend's clientMsgId dedupe then guarantees one outcome message even if
+  // both participants repeatedly trigger the lazy completion read.
+  const systemActor: AppUser = { uid: challenge.fromUid, tier: "free" };
+  const sent = await applyChatSend(systemActor, {
+    toUid: challenge.toUid,
+    text,
+    clientMsgId: `challenge-outcome:${challenge.id}:${challenge.status}`,
+  });
+  if (sent.status !== 200 || sent.body?.idempotent || !sent.body?.message || !sent.body?.thread) return;
+  void dispatchChatPush(sent.body.thread, sent.body.message, challenge.fromUid);
+  void sendPushToUid(challenge.fromUid, {
+    title: "XP challenge update",
+    body: text,
+  }, { kind: "sharing:challenge", chatId: dmChatId(challenge.fromUid, challenge.toUid) });
+}
+
 app.post("/api/account/delete-data", socialLimit, requireAppUser, async (req, res) => {
   try {
-    const result = await deleteAccountData(currentAppUser(res), req.body?.confirmUid);
+    const result = await deleteAccountData(currentAppUser(res), req.body?.confirmUid, installHashFromRequest(req));
     return res.status(result.status).json(result.body);
   } catch (e: any) {
     console.error("[account] data deletion error:", e?.message || e);
     return res.status(500).json({ ok: false, error: "account_delete_failed" });
+  }
+});
+
+app.post("/api/xp/event", socialLimit, requireAppUser, async (req, res) => {
+  try {
+    const result = await grantXpServerEvent(currentAppUser(res), req.body || {});
+    return res.status(result.status).json(result.body);
+  } catch (error: any) {
+    console.error("[xp] event error:", error?.message || error);
+    return res.status(500).json({ ok: false, error: "xp_event_failed" });
+  }
+});
+
+app.get("/api/xp/leaderboard/:categoryKey", socialLimit, requireAppUser, async (req, res) => {
+  try {
+    const categoryKey = cleanPortalText(req.params.categoryKey, 100);
+    const window = cleanPortalText(req.query.window, 20) as XpWindow;
+    if (!parseCourseCategoryKey(categoryKey) || !["week", "month", "semester", "allTime"].includes(window)) {
+      return res.status(400).json({ ok: false, error: "invalid_leaderboard_window" });
+    }
+    const entries = await listXpLeaderboard(categoryKey, window);
+    return res.json({ ok: true, entries });
+  } catch (error: any) {
+    console.error("[xp] leaderboard error:", error?.message || error);
+    return res.status(500).json({ ok: false, error: "leaderboard_failed" });
+  }
+});
+
+app.get("/api/xp/me", socialLimit, requireAppUser, async (req, res) => {
+  try {
+    const window = (cleanPortalText(req.query.window, 20) || "allTime") as XpWindow;
+    if (window !== "allTime") return res.status(400).json({ ok: false, error: "invalid_xp_window" });
+    const totalXp = await getXpTotalForUser(currentAppUser(res), window);
+    return res.json({ ok: true, window, totalXp });
+  } catch (error: any) {
+    console.error("[xp] total read error:", error?.message || error);
+    return res.status(500).json({ ok: false, error: "xp_total_failed" });
+  }
+});
+
+function xpPreferenceResponse(profile: XpServerProfile) {
+  return {
+    optedOutOfLeaderboard: profile.optedOutOfLeaderboard,
+    revealAcademicDetail: profile.revealAcademicDetail,
+    categoryKeys: [...profile.categoryKeys],
+  };
+}
+
+app.get("/api/xp/profile", socialLimit, requireAppUser, async (_req, res) => {
+  try {
+    const profile = await getXpServerProfile(currentAppUser(res));
+    return res.json({ ok: true, profile: xpPreferenceResponse(profile) });
+  } catch (error: any) {
+    console.error("[xp] profile read error:", error?.message || error);
+    return res.status(500).json({ ok: false, error: "xp_profile_failed" });
+  }
+});
+
+app.post("/api/xp/profile", socialLimit, requireAppUser, async (req, res) => {
+  try {
+    const profile = await saveXpServerProfile(currentAppUser(res), req.body || {});
+    return res.json({ ok: true, profile: xpPreferenceResponse(profile) });
+  } catch (error: any) {
+    console.error("[xp] profile update error:", error?.message || error);
+    return res.status(500).json({ ok: false, error: "xp_profile_failed" });
+  }
+});
+
+app.post("/api/challenge/propose", socialLimit, requireAppUser, async (req, res) => {
+  try {
+    const user = currentAppUser(res);
+    const result = await createChallenge(user, req.body || {});
+    if (result.status === 200 && result.body?.challenge) {
+      const challenge = result.body.challenge as ChallengeProgress;
+      void sendPushToUid(challenge.toUid, {
+        title: "New XP challenge",
+        body: `${challenge.windowDays}-day head-to-head challenge`,
+      }, { kind: "sharing:challenge", chatId: dmChatId(challenge.fromUid, challenge.toUid) });
+    }
+    return res.status(result.status).json(result.body);
+  } catch (error: any) {
+    console.error("[challenge] propose error:", error?.message || error);
+    return res.status(500).json({ ok: false, error: "challenge_propose_failed" });
+  }
+});
+
+/**
+ * Scheduled top-up for the seeded leaderboard cohort.
+ *
+ * The seeded profiles' grants are anchored to the day they were written, so without this the
+ * whole cohort decays to 0 XP in the week/month windows within days. Cloud Scheduler calls
+ * this once a day.
+ *
+ * Retry-safe by construction: the generator is deterministic on (category, index, day) and
+ * the Firestore doc id is a hash of the guardKey, so a duplicate or retried invocation
+ * overwrites the same documents instead of inflating anyone's XP. Guarded by the same
+ * worker-key header as the extract worker — it is on the /api/internal/ prefix, which
+ * bypasses the app-key gate.
+ */
+app.post("/api/internal/xp/topup", async (req, res) => {
+  const suppliedWorkerKey = String(req.get("x-ss-worker") || "").trim();
+  if (!EXTRACT_WORKER_KEY || !safeSecretEqual(suppliedWorkerKey, EXTRACT_WORKER_KEY)) {
+    return res.status(401).json({ ok: false, error: "unauthorized" });
+  }
+  const fs = quotaStore();
+  if (!fs) return res.status(503).json({ ok: false, error: "store_unavailable" });
+
+  // Plain Date arithmetic — this module does not carry dayjs.
+  const now = new Date();
+  const dayISOAt = (offsetDays: number): string => {
+    const d = new Date(now);
+    d.setUTCDate(d.getUTCDate() - offsetDays);
+    return d.toISOString().slice(0, 10);
+  };
+  const monthsFromNow = (months: number): string => {
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + months, 1));
+    return d.toISOString().slice(0, 10);
+  };
+  // Default to yesterday+today so a single missed run still self-heals on the next one.
+  const days = Math.max(1, Math.min(7, Number(req.body?.days) || 2));
+  const semesterStart = monthsFromNow(-2);
+  const semesterEnd = monthsFromNow(3);
+
+  try {
+    let written = 0;
+    for (const subject of COURSE_SUBJECTS) {
+      for (const level of COURSE_LEVELS) {
+        const categoryKey = `${subject}|${level}`;
+        const grants: ReturnType<typeof grantsForCategoryDay> = [];
+        for (let offset = 0; offset < days; offset++) {
+          grants.push(...grantsForCategoryDay({
+            categoryKey,
+            dayISO: dayISOAt(offset),
+            semesterStart,
+            semesterEnd,
+          }));
+        }
+        // Firestore caps a batch at 500 writes.
+        for (let i = 0; i < grants.length; i += 400) {
+          const batch = fs.batch();
+          for (const grant of grants.slice(i, i + 400)) {
+            batch.set(fs.collection("xp_grants").doc(grant.id), grant);
+          }
+          await batch.commit();
+          written += Math.min(400, grants.length - i);
+        }
+      }
+    }
+    console.log(`[xp] synthetic top-up wrote ${written} grants across ${days} day(s)`);
+    return res.json({ ok: true, written, days });
+  } catch (error: any) {
+    console.error("[xp] synthetic top-up failed:", error?.message || error);
+    return res.status(500).json({ ok: false, error: "topup_failed" });
+  }
+});
+
+app.post("/api/challenge/respond", socialLimit, requireAppUser, async (req, res) => {
+  try {
+    const user = currentAppUser(res);
+    const result = await respondToChallenge(user, req.body || {});
+    const challenge = result.body?.challenge as ChallengeProgress | undefined;
+    if (challenge && ["completed", "declined", "expired"].includes(challenge.status)) {
+      void ensureChallengeOutcomeChat(challenge);
+    } else if (result.status === 200 && challenge?.status === "active" && !result.body?.idempotent) {
+      void sendPushToUid(challenge.fromUid, {
+        title: "XP challenge accepted",
+        body: `Your ${challenge.windowDays}-day challenge starts now.`,
+      }, { kind: "sharing:challenge", chatId: dmChatId(challenge.fromUid, challenge.toUid) });
+    }
+    return res.status(result.status).json(result.body);
+  } catch (error: any) {
+    console.error("[challenge] respond error:", error?.message || error);
+    return res.status(500).json({ ok: false, error: "challenge_respond_failed" });
+  }
+});
+
+app.get("/api/challenge/:id", socialLimit, requireAppUser, async (req, res) => {
+  try {
+    const result = await getChallenge(currentAppUser(res), req.params.id);
+    const challenge = result.body?.challenge as ChallengeProgress | undefined;
+    if (challenge && ["completed", "declined", "expired"].includes(challenge.status)) {
+      void ensureChallengeOutcomeChat(challenge);
+    }
+    return res.status(result.status).json(result.body);
+  } catch (error: any) {
+    console.error("[challenge] read error:", error?.message || error);
+    return res.status(500).json({ ok: false, error: "challenge_read_failed" });
   }
 });
 
@@ -12858,6 +15030,7 @@ app.post("/api/social/respond", socialLimit, requireAppUser, async (req, res) =>
       const accepterName = (await getSocialProfileByUid(user.uid))?.displayName || "Someone";
       void sendPushToUid(result.body.connection.otherUid, { title: "Connection accepted", body: `${accepterName} accepted your connection request.` }, { kind: "sharing:connect_accepted" });
     }
+    if (result.status === 200) void syncBadgeForUid(user.uid);
     return res.status(result.status).json(result.body);
   } catch (e: any) {
     console.error("[social] respond error:", e?.message || e);
@@ -12872,6 +15045,43 @@ app.get("/api/social/connections", socialLimit, requireAppUser, async (_req, res
   } catch (e: any) {
     console.error("[social] connections error:", e?.message || e);
     return res.status(500).json({ ok: false, error: "connections_failed" });
+  }
+});
+
+app.get("/api/social/blocked", socialLimit, requireAppUser, async (_req, res) => {
+  try {
+    const blocked = await listBlockedSocialUsers(currentAppUser(res));
+    return res.json({ ok: true, blocked });
+  } catch (e: any) {
+    console.error("[social] blocked list error:", e?.message || e);
+    return res.status(500).json({ ok: false, error: "blocked_list_failed" });
+  }
+});
+
+// Opening People acknowledges the notification state, not the underlying
+// requests. This mirrors mainstream messengers: the badge clears when seen,
+// while invitations and proposals remain available until acted on.
+app.post("/api/social/activity/read", socialLimit, requireAppUser, async (_req, res) => {
+  try {
+    const user = currentAppUser(res);
+    const result = await acknowledgeSocialInboxActivity(user);
+    if (result.status === 200) void syncBadgeForUid(user.uid);
+    return res.status(result.status).json(result.body);
+  } catch (e: any) {
+    console.error("[social] activity read error:", e?.message || e);
+    return res.status(500).json({ ok: false, error: "activity_read_failed" });
+  }
+});
+
+app.post("/api/share/activity/read", requireAppUser, shareLimit, async (req, res) => {
+  try {
+    const user = currentAppUser(res);
+    const result = await acknowledgeShareActivity(user, req.body || {});
+    if (result.status === 200) void syncBadgeForUid(user.uid);
+    return res.status(result.status).json(result.body);
+  } catch (e: any) {
+    console.error("[share] activity read error:", e?.message || e);
+    return res.status(500).json({ ok: false, error: "share_activity_read_failed" });
   }
 });
 
@@ -13000,6 +15210,7 @@ app.post("/api/share/respond", requireAppUser, shareLimit, async (req, res) => {
         void sendPushToUid(result.body.grant.ownerUid, { title: "Shared calendar declined", body: `${responderName} declined your shared calendar.` }, { kind: "sharing:share_declined" });
       }
     }
+    if (result.status === 200) void syncBadgeForUid(user.uid);
     return res.status(result.status).json(result.body);
   } catch (e: any) {
     console.error("[share] respond error:", e?.message || e);
@@ -13113,7 +15324,9 @@ app.post("/api/chat/read", chatLimit, requireAppUser, async (req, res) => {
   try {
     const config = await loadSharingConfig();
     if (!config.sharing.chat) return res.status(404).json({ ok: false, error: "chat_disabled" });
-    const result = await applyChatRead(currentAppUser(res), req.body || {});
+    const user = currentAppUser(res);
+    const result = await applyChatRead(user, req.body || {});
+    if (result.status === 200) void syncBadgeForUid(user.uid);
     return res.status(result.status).json(result.body);
   } catch (e: any) {
     console.error("[chat] read error:", e?.message || e);
@@ -13212,6 +15425,7 @@ app.post("/api/chat/planner", chatLimit, requireAppUser, async (req, res) => {
         allDay: (s.event as any).allDay === true,
         reminder: (s.event as any).reminder === true,
         cancelled: (s.event as any).cancelled === true,
+        ...(isIsoDateText((s.event as any).endDate) ? { endDate: (s.event as any).endDate } : {}),
       }))
       .filter((c) => c.eventId && c.date && c.start && c.end);
 
@@ -13323,13 +15537,14 @@ Rules:
 - Each event carries a "category" (school, work, fitness, personal, health, social, family, project, other). When the user refers to a domain by name — "my work stuff", "anything for school", "our fitness plans" — match it against category, not just the title text. A title never mentioning the word "work" can still BE a work event.
 - "When are we free?" / "find us a time" / similar: answer directly from FREE SLOTS in "reply" — list a few good options with day + time range. Don't touch anyone's calendar just to answer this; only act (selfActions/proposals) if the user then confirms a specific time.
 - Before creating or rescheduling a TIMED event, check the requested date/time against the relevant visible timed events in myEvents and sharedEvents. allDay items and reminders are headers/notifications, not busy intervals: never treat their normalized 00:00-23:59 values as a conflict and never use them to block a plan.
+- A trip/conference/retreat spanning multiple days is ONE all-day event (allDay:true) with "endDate" set to its last day, inclusive — never one event per day, and never a normal overlap conflict for any day it covers. An event's "endDate" field in myEvents/sharedEvents/ACCEPTED GROUP PLAN EVENTS marks it as an existing span; don't assume a multi-day request is brand new without checking there first.
 - If a REQUIRED field for the action is missing and cannot be reasonably inferred (most often: no title given for a new event), do NOT create anything yet — ask ONE short clarifying question in "reply" and return empty "selfActions"/"proposals". Never half-create an event with a placeholder title and ask afterward; get the field first, then act in one shot.
-- selfActions: "create" needs a full new event {title, category, date, start, end}; "edit" needs eventId + only the fields that change; "delete" needs just eventId. For the asker's own event, you may set allDay, reminder, location, notes, recurrence, recurrenceEnd, recurrenceStepDays, reminderLeadMinutes, priority, tags, tasks [{id,text,done}], done, cancelled, commuteMethod, color, exDates, doneDates, undoneDates, payRate, commission, actualPayReceived, and workProfileId. Omit fields that should stay unchanged, preserve the ids of existing tasks, and return an exact requested color hex. "Notify/remind me N minutes before" changes reminderLeadMinutes only; it does not convert a timed event into a reminder item or collapse its end time. Event-linked money fields are private to the asker and must never be copied into proposals or mentioned to other participants. You cannot change a photo, linked-course metadata, imports, or any sync metadata here. These apply to the asker's own calendar, so do not ask the asker to accept their own change.
-- proposals: "reschedule" needs shareId + eventId + a "proposed" time that DIFFERS from the current time (end > start, "HH:mm" 24-hour); "edit" needs shareId + eventId + a patch containing only changed shared-safe fields; "delete" needs shareId + eventId; "create" needs shareId + the same shared-safe new event fields requested for the asker's copy: title, category, date, start, end, and when requested allDay, reminder, location, notes, recurrence, recurrenceEnd, recurrenceStepDays, reminderLeadMinutes, priority, tags, tasks, done, cancelled, commuteMethod, color, exDates, doneDates, or undoneDates. Status/checklist/tag changes belong in an edit patch. Never put pay, job-profile, photo, course/import, device-sync, or other private metadata in a proposal. Set allDay:true for an all-day item (use 00:00/23:59) or reminder:true for a reminder (end equals start). Both stay non-blocking and still require confirmation.
+- selfActions: "create" needs a full new event {title, category, date, start, end}; "edit" needs eventId + only the fields that change; "delete" needs just eventId. For the asker's own event, you may set allDay, reminder, location, notes, recurrence, recurrenceEnd, recurrenceStepDays, reminderLeadMinutes, priority, tags, tasks [{id,text,done}], done, cancelled, commuteMethod, color, exDates, doneDates, undoneDates, payRate, commission, actualPayReceived, workProfileId, and endDate. Omit fields that should stay unchanged, preserve the ids of existing tasks, and return an exact requested color hex. Set endDate ONLY on a multi-day all-day item, to its last day inclusive; to extend/shorten an existing span, edit only endDate (and date if the start also moves); to collapse a span back to one day, send endDate:null. "Notify/remind me N minutes before" changes reminderLeadMinutes only; it does not convert a timed event into a reminder item or collapse its end time. Event-linked money fields are private to the asker and must never be copied into proposals or mentioned to other participants. You cannot change a photo, linked-course metadata, imports, or any sync metadata here. These apply to the asker's own calendar, so do not ask the asker to accept their own change.
+- proposals: "reschedule" needs shareId + eventId + a "proposed" time that DIFFERS from the current time (end > start, "HH:mm" 24-hour); moving only "date" on an existing span shifts the whole span by the same number of days automatically — include an explicit "endDate" in "proposed" only when deliberately resizing it. "edit" needs shareId + eventId + a patch containing only changed shared-safe fields; "delete" needs shareId + eventId; "create" needs shareId + the same shared-safe new event fields requested for the asker's copy: title, category, date, start, end, and when requested allDay, reminder, location, notes, recurrence, recurrenceEnd, recurrenceStepDays, reminderLeadMinutes, priority, tags, tasks, done, cancelled, commuteMethod, color, exDates, doneDates, undoneDates, or endDate. Status/checklist/tag changes belong in an edit patch. Never put pay, job-profile, photo, course/import, device-sync, or other private metadata in a proposal. Set allDay:true for an all-day item (use 00:00/23:59) or reminder:true for a reminder (end equals start). Both stay non-blocking and still require confirmation.
 - Never propose an unchanged time. If nothing should change, return empty arrays and say why in "reply".
 - Only touch events the user actually referenced; do not act on everything in either list.
 FINAL CHECK before you answer — ${isGroup ? "a group-wide create must contain exactly one matching create proposal and no selfAction; only an explicitly requester-only create may use selfActions." : "a shared create must contain the asker's selfAction and one matching proposal for the other person unless explicitly scoped only to the asker."}
-OUTPUT: a single JSON object { "reply": string, "selfActions": [ { "kind": "create"|"edit"|"delete", "eventId"?: string, "event"?: { "title"?: string, "category"?: string, "date"?: "YYYY-MM-DD", "start"?: "HH:mm", "end"?: "HH:mm", "allDay"?: boolean, "reminder"?: boolean, "location"?: string, "notes"?: string, "recurrence"?: string, "recurrenceEnd"?: "YYYY-MM-DD", "recurrenceStepDays"?: number, "reminderLeadMinutes"?: number|null, "priority"?: string, "tags"?: string[], "tasks"?: [{"id"?:string,"text":string,"done"?:boolean}], "done"?: boolean, "cancelled"?: boolean, "commuteMethod"?: string, "color"?: string, "exDates"?: string[], "doneDates"?: string[], "undoneDates"?: string[], "payRate"?: number, "commission"?: number, "actualPayReceived"?: number, "workProfileId"?: string } } ], "proposals": [ { "kind"?: "reschedule"|"edit"|"delete"|"create", "shareId": string, "eventId"?: string, "proposed"?: { "date":"YYYY-MM-DD", "start":"HH:mm", "end":"HH:mm", "allDay"?: boolean, "reminder"?: boolean }, "patch"?: object, "event"?: { "title": string, "category"?: string, "date":"YYYY-MM-DD", "start":"HH:mm", "end":"HH:mm", "allDay"?: boolean, "reminder"?: boolean, "location"?: string, "notes"?: string, "recurrence"?: string, "recurrenceEnd"?: "YYYY-MM-DD", "recurrenceStepDays"?: number, "reminderLeadMinutes"?: number|null, "priority"?: string, "tags"?: string[], "tasks"?: [{"id"?:string,"text":string,"done"?:boolean}], "done"?: boolean, "cancelled"?: boolean, "commuteMethod"?: string, "color"?: string, "exDates"?: string[], "doneDates"?: string[], "undoneDates"?: string[] }, "note"?: string } ] }. "eventId" is required for reschedule/edit/delete; "patch" is required only for edit; "event" is required only for create.`;
+OUTPUT: a single JSON object { "reply": string, "selfActions": [ { "kind": "create"|"edit"|"delete", "eventId"?: string, "event"?: { "title"?: string, "category"?: string, "date"?: "YYYY-MM-DD", "start"?: "HH:mm", "end"?: "HH:mm", "allDay"?: boolean, "reminder"?: boolean, "endDate"?: "YYYY-MM-DD"|null, "location"?: string, "notes"?: string, "recurrence"?: string, "recurrenceEnd"?: "YYYY-MM-DD", "recurrenceStepDays"?: number, "reminderLeadMinutes"?: number|null, "priority"?: string, "tags"?: string[], "tasks"?: [{"id"?:string,"text":string,"done"?:boolean}], "done"?: boolean, "cancelled"?: boolean, "commuteMethod"?: string, "color"?: string, "exDates"?: string[], "doneDates"?: string[], "undoneDates"?: string[], "payRate"?: number, "commission"?: number, "actualPayReceived"?: number, "workProfileId"?: string } } ], "proposals": [ { "kind"?: "reschedule"|"edit"|"delete"|"create", "shareId": string, "eventId"?: string, "proposed"?: { "date":"YYYY-MM-DD", "start":"HH:mm", "end":"HH:mm", "allDay"?: boolean, "reminder"?: boolean, "endDate"?: "YYYY-MM-DD" }, "patch"?: object, "event"?: { "title": string, "category"?: string, "date":"YYYY-MM-DD", "start":"HH:mm", "end":"HH:mm", "allDay"?: boolean, "reminder"?: boolean, "endDate"?: "YYYY-MM-DD", "location"?: string, "notes"?: string, "recurrence"?: string, "recurrenceEnd"?: "YYYY-MM-DD", "recurrenceStepDays"?: number, "reminderLeadMinutes"?: number|null, "priority"?: string, "tags"?: string[], "tasks"?: [{"id"?:string,"text":string,"done"?:boolean}], "done"?: boolean, "cancelled"?: boolean, "commuteMethod"?: string, "color"?: string, "exDates"?: string[], "doneDates"?: string[], "undoneDates"?: string[] }, "note"?: string } ] }. "eventId" is required for reschedule/edit/delete; "patch" is required only for edit; "event" is required only for create.`;
 
     // Chat is a context/permission adapter around the same planner brain as the
     // main Planner tab. Simple requests stay quick; follow-ups, multiple people,
@@ -13608,12 +15823,28 @@ app.post("/api/share/proposal/respond", requireAppUser, shareLimit, async (req, 
   try {
     const config = await loadSharingConfig();
     if (!config.sharing.proposals) return res.status(404).json({ ok: false, error: "proposals_disabled" });
-    const result = await respondToProposal(currentAppUser(res), req.body || {}, config);
+    const user = currentAppUser(res);
+    const result = await respondToProposal(user, req.body || {}, config);
     if (result.body?.proposal) {
       const p = result.body.proposal;
-      const copy = proposalOutcomePushCopy(p);
-      if (copy) void sendPushToUid(p.fromUid, copy, { kind: "sharing:proposal", chatId: dmChatId(p.fromUid, p.toUid) });
+      // A cancel is the sender withdrawing their own request — notify the recipient(s),
+      // not the sender (proposalOutcomePushCopy assumes the opposite direction and would
+      // also mislabel this as "the event changed").
+      if (req.body?.action === "cancel" && p.status === "void") {
+        const cancelCopy = { title: "Request cancelled", body: `Their ${proposalRequestLabel(p.kind)} was cancelled.` };
+        if (p.masterUid && p.groupId) {
+          for (const uid of p.participantUids.filter((participantUid: string) => participantUid !== p.masterUid)) {
+            void sendPushToUid(uid, cancelCopy, { kind: "sharing:proposal", chatId: groupChatId(p.groupId) });
+          }
+        } else if (p.toUid) {
+          void sendPushToUid(p.toUid, cancelCopy, { kind: "sharing:proposal", chatId: dmChatId(p.fromUid, p.toUid) });
+        }
+      } else {
+        const copy = proposalOutcomePushCopy(p);
+        if (copy) void sendPushToUid(p.fromUid, copy, { kind: "sharing:proposal", chatId: dmChatId(p.fromUid, p.toUid) });
+      }
     }
+    if (result.status === 200) void syncBadgeForUid(user.uid);
     return res.status(result.status).json(result.body);
   } catch (e: any) {
     console.error("[share] proposal respond error:", e?.message || e);
@@ -14351,7 +16582,8 @@ function withOperationTimeout<T>(promise: Promise<T>, timeoutMs: number, label: 
 }
 
 function generateContentWithTimeout(args: any, timeoutMs = AI_REQUEST_TIMEOUT_MS): Promise<any> {
-  return withOperationTimeout(aiClient().models.generateContent(args), timeoutMs, "ai_generate_content");
+  const request = prepareGeminiGenerationRequest(args);
+  return withOperationTimeout(aiClient().models.generateContent(request), timeoutMs, "ai_generate_content");
 }
 
 /**
@@ -14593,7 +16825,10 @@ function normalizeEvents(raw: any, todayISO: string): any[] {
     let conf = typeof e.confidence === "number" ? Math.max(0, Math.min(1, e.confidence)) : 0.6;
     if (reminder) end = end || start;
     else if (!end) { end = fromMin(toMin(start) + 60); conf = Math.min(conf, 0.5); }
-    else if (toMin(end) <= toMin(start)) { end = fromMin(toMin(start) + 60); conf = Math.min(conf, 0.55); }
+    else if (toMin(end) <= toMin(start)) {
+      end = fromMin(toMin(start) + 60);
+      conf = Math.min(conf, 0.55);
+    }
     const allDay = explicitAllDay || (!reminder && start === "00:00" && toMin(end) >= 23 * 60 + 45);
     const ev: any = {
       title,
@@ -14684,6 +16919,14 @@ type AcademicBlock = {
   end: string;
 };
 
+type AcademicBlockBounds = { x1: number; y1: number; x2: number; y2: number; area: number };
+type AcademicImageAnalysis = {
+  raw: Buffer;
+  width: number;
+  height: number;
+  blocks: AcademicBlockBounds[];
+};
+
 function mondayForWeek(dateISO: string): string {
   const d = new Date(`${dateISO}T12:00:00Z`);
   if (isNaN(d.getTime())) return dateISO;
@@ -14691,6 +16934,24 @@ function mondayForWeek(dateISO: string): string {
   const offset = day === 0 ? -6 : 1 - day;
   d.setUTCDate(d.getUTCDate() + offset);
   return d.toISOString().slice(0, 10);
+}
+
+function academicWeekMonday(events: any[], todayISO: string): string {
+  const validDates = events
+    .map((event) => normalizeDate(event?.date, todayISO))
+    .filter(Boolean) as string[];
+  if (validDates.length < 3) return mondayForWeek(todayISO);
+
+  const counts = new Map<string, number>();
+  for (const date of validDates) {
+    const monday = mondayForWeek(date);
+    counts.set(monday, (counts.get(monday) || 0) + 1);
+  }
+  const dominant = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+  const minimumAgreement = Math.max(3, Math.ceil(validDates.length * 0.7));
+  return dominant && dominant[1] >= minimumAgreement
+    ? dominant[0]
+    : mondayForWeek(todayISO);
 }
 
 function roundToQuarter(mins: number): number {
@@ -14701,8 +16962,8 @@ function eventLooksAcademic(e: any): boolean {
   return /\b(LEC|TUT|LAB|SEM|REC)\b/i.test(String(e?.title || ""));
 }
 
-async function detectAcademicBlocks(buf: Buffer, mimetype: string, events: any[]): Promise<AcademicBlock[] | null> {
-  if (!mimetype.startsWith("image/") || events.length < 5 || !events.some(eventLooksAcademic)) return null;
+async function analyzeAcademicGridImage(buf: Buffer, mimetype: string): Promise<AcademicImageAnalysis | null> {
+  if (!mimetype.startsWith("image/")) return null;
   let raw: Buffer;
   let width = 0;
   let height = 0;
@@ -14715,12 +16976,13 @@ async function detectAcademicBlocks(buf: Buffer, mimetype: string, events: any[]
     return null;
   }
   if (!width || !height || width * height > 8_000_000) return null;
+  const contentFloorY = Math.min(220, Math.floor(height * 0.05));
   const isGreenBlock = (idx: number) => {
     const r = raw[idx], g = raw[idx + 1], b = raw[idx + 2];
-    return yForIndex(idx, width) > 220 && g > 95 && g > r * 1.28 && g > b * 1.18 && r < 120 && b < 150;
+    return yForIndex(idx, width) > contentFloorY && g > 95 && g > r * 1.28 && g > b * 1.18 && r < 120 && b < 150;
   };
   const visited = new Uint8Array(width * height);
-  const blocks: { x1: number; y1: number; x2: number; y2: number; area: number }[] = [];
+  const blocks: AcademicBlockBounds[] = [];
   const q: number[] = [];
   for (let p = 0; p < width * height; p++) {
     if (visited[p]) continue;
@@ -14752,9 +17014,29 @@ async function detectAcademicBlocks(buf: Buffer, mimetype: string, events: any[]
     }
     if (area > 2500 && x2 - x1 > 60 && y2 - y1 > 40) blocks.push({ x1, y1, x2, y2, area });
   }
+  return { raw, width, height, blocks };
+}
+
+function academicImageLooksLikeGrid(analysis: AcademicImageAnalysis | null): boolean {
+  if (!analysis || analysis.blocks.length < 5) return false;
+  const cols = new Set(analysis.blocks.map((block) => block.x1));
+  return cols.size >= 4 && cols.size <= 7;
+}
+
+async function detectAcademicBlocks(
+  buf: Buffer,
+  mimetype: string,
+  events: any[],
+  timeAxisStart?: unknown,
+  providedAnalysis?: AcademicImageAnalysis | null,
+): Promise<AcademicBlock[] | null> {
+  if (!mimetype.startsWith("image/") || events.length < 5 || !events.some(eventLooksAcademic)) return null;
+  const analysis = providedAnalysis || await analyzeAcademicGridImage(buf, mimetype);
+  if (!analysis) return null;
+  const { raw, width, height, blocks } = analysis;
   if (blocks.length !== events.length) return null;
   const cols = Array.from(new Set(blocks.map((b) => b.x1))).sort((a, b) => a - b);
-  if (cols.length < 5 || cols.length > 7) return null;
+  if (cols.length < 4 || cols.length > 7) return null;
   const starts = events.map((e) => normalizeTime(e.start)).filter(Boolean) as string[];
   if (!starts.length) return null;
   const earliestStart = Math.min(...starts.map(toMin));
@@ -14762,13 +17044,28 @@ async function detectAcademicBlocks(buf: Buffer, mimetype: string, events: any[]
   const colGaps = cols.slice(1).map((x, i) => x - cols[i]).filter((gap) => gap > 40);
   colGaps.sort((a, b) => a - b);
   const columnPitch = colGaps[Math.floor(colGaps.length / 2)] || 0;
-  const detectedHourPx = detectHourSpacing(raw, width, height);
+  const gridPeaks = detectHorizontalGridPeaks(raw, width, height);
+  const detectedHourPx = detectHourSpacingFromPeaks(gridPeaks, columnPitch);
   const hourPx = detectedHourPx && (!columnPitch || detectedHourPx >= columnPitch * 0.8) ? detectedHourPx : columnPitch;
   if (!hourPx) return null;
-  const pxPerMinute = hourPx / 60;
+  const normalizedAxisStart = normalizeTime(timeAxisStart);
+  const textAxisAnchor = detectAcademicTimeAxisAnchor(raw, width, height, blocks, hourPx, normalizedAxisStart);
+  const pxPerMinute = (textAxisAnchor?.hourPx || hourPx) / 60;
+  // These academic grids alternate quarter-hour bands. The first detectable
+  // horizontal band boundary is one quarter-hour below the visible axis start.
+  const axisOriginY = gridPeaks.length ? gridPeaks[0] - hourPx / 4 : null;
+  const inferredAxisStart = axisOriginY == null
+    ? null
+    : Math.round((earliestStart - (earliestY - axisOriginY) / pxPerMinute) / 60) * 60;
+  const referenceStart = textAxisAnchor
+    ? textAxisAnchor.minute
+    : normalizedAxisStart
+    ? toMin(normalizedAxisStart)
+    : inferredAxisStart ?? earliestStart;
+  const referenceY = textAxisAnchor?.y ?? axisOriginY ?? earliestY;
   return blocks.map((b) => {
-    const start = roundToQuarter(earliestStart + (b.y1 - earliestY) / pxPerMinute);
-    const end = roundToQuarter(earliestStart + (b.y2 - earliestY) / pxPerMinute);
+    const start = roundToQuarter(referenceStart + (b.y1 - referenceY) / pxPerMinute);
+    const end = roundToQuarter(referenceStart + (b.y2 - referenceY) / pxPerMinute);
     const col = cols.reduce((best, x, i) => Math.abs(x - b.x1) < Math.abs(cols[best] - b.x1) ? i : best, 0);
     return { x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1, col, start: fromMin(start), end: fromMin(Math.max(end, start + 15)) };
   });
@@ -14778,7 +17075,7 @@ function yForIndex(idx: number, width: number): number {
   return Math.floor(idx / 3 / width);
 }
 
-function detectHourSpacing(raw: Buffer, width: number, height: number): number | null {
+function detectHorizontalGridPeaks(raw: Buffer, width: number, height: number): number[] {
   const peaks: number[] = [];
   let run: { score: number; y: number }[] = [];
   for (let y = Math.floor(height * 0.1); y < height - 20; y++) {
@@ -14796,16 +17093,143 @@ function detectHourSpacing(raw: Buffer, width: number, height: number): number |
     }
   }
   if (run.length) peaks.push(run.reduce((best, p) => p.score > best.score ? p : best, run[0]).y);
+  return peaks;
+}
+
+function detectHourSpacingFromPeaks(peaks: number[], expectedHourPx = 0): number | null {
   const diffs = peaks.flatMap((a, i) => peaks.slice(i + 1).map((b) => b - a)).filter((d) => d >= 80 && d <= 260);
   if (!diffs.length) return null;
   diffs.sort((a, b) => a - b);
+  if (expectedHourPx) {
+    const tolerance = Math.max(8, expectedHourPx * 0.08);
+    const matching = diffs.filter((diff) => Math.abs(diff - expectedHourPx) <= tolerance);
+    if (matching.length >= 2) return matching[Math.floor(matching.length / 2)];
+  }
   return diffs[Math.floor(diffs.length / 2)];
 }
 
-async function repairAcademicGridFromImage(buf: Buffer, mimetype: string, events: any[], todayISO: string): Promise<any[]> {
-  const blocks = await detectAcademicBlocks(buf, mimetype, events);
+function detectAcademicTimeAxisAnchor(
+  raw: Buffer,
+  width: number,
+  height: number,
+  blocks: AcademicBlockBounds[],
+  hourPx: number,
+  timeAxisStart: string | null,
+): { minute: number; y: number; hourPx: number } | null {
+  if (!timeAxisStart || !blocks.length || hourPx < 80) return null;
+  const gutterWidth = Math.min(...blocks.map((block) => block.x1));
+  if (gutterWidth < 40) return null;
+
+  const darkRows: number[] = [];
+  for (let y = 0; y < height; y++) {
+    let dark = 0;
+    for (let x = 0; x < gutterWidth; x++) {
+      const idx = (y * width + x) * 3;
+      const r = raw[idx], g = raw[idx + 1], b = raw[idx + 2];
+      if (
+        r < 120
+        && g < 140
+        && b < 155
+        && Math.max(r, g, b) - Math.min(r, g, b) < 55
+      ) dark++;
+    }
+    if (dark >= 3) darkRows.push(y);
+  }
+
+  const glyphRuns: { start: number; end: number }[] = [];
+  let start = -1;
+  let end = -1;
+  for (const y of darkRows) {
+    if (start < 0) {
+      start = end = y;
+      continue;
+    }
+    if (y > end + 2) {
+      if (end - start >= 8) glyphRuns.push({ start, end });
+      start = y;
+    }
+    end = y;
+  }
+  if (start >= 0 && end - start >= 8) glyphRuns.push({ start, end });
+
+  const labelBoxes: { start: number; end: number; complete: boolean }[] = [];
+  for (const run of glyphRuns) {
+    const previous = labelBoxes[labelBoxes.length - 1];
+    if (previous && run.start - previous.end <= hourPx * 0.35) {
+      previous.end = run.end;
+    } else {
+      labelBoxes.push({ ...run, complete: false });
+    }
+  }
+  for (const box of labelBoxes) {
+    box.complete = box.end - box.start + 1 >= hourPx * 0.22;
+  }
+
+  const completeIndexes = labelBoxes
+    .map((box, index) => box.complete ? index : -1)
+    .filter((index) => index >= 0);
+  const spacingMatches = (a: number, b: number) => {
+    const gap = b - a;
+    return gap >= hourPx * 0.82 && gap <= hourPx * 1.18;
+  };
+  let firstCompleteIndex = -1;
+  for (let i = 0; i + 2 < completeIndexes.length; i++) {
+    const current = completeIndexes[i];
+    const next = completeIndexes[i + 1];
+    const afterNext = completeIndexes[i + 2];
+    if (
+      spacingMatches(labelBoxes[current].start, labelBoxes[next].start)
+      && spacingMatches(labelBoxes[next].start, labelBoxes[afterNext].start)
+    ) {
+      firstCompleteIndex = current;
+      break;
+    }
+  }
+  if (firstCompleteIndex < 0) return null;
+
+  const firstComplete = labelBoxes[firstCompleteIndex];
+  const completeStarts = completeIndexes.map((index) => labelBoxes[index].start);
+  const hourGaps = completeStarts
+    .slice(1)
+    .map((value, index) => value - completeStarts[index])
+    .filter((gap) => gap >= hourPx * 0.82 && gap <= hourPx * 1.18)
+    .sort((a, b) => a - b);
+  const measuredHourPx = hourGaps.length ? hourGaps[Math.floor(hourGaps.length / 2)] : hourPx;
+  const precedingBoxes = labelBoxes.slice(0, firstCompleteIndex);
+  const hasPartialLeadingLabel = precedingBoxes
+    .some((box) => !box.complete && firstComplete.start - box.start <= measuredHourPx * 1.25);
+  const hasHeaderMergedLeadingLabel = precedingBoxes.some((box) => {
+    const gap = firstComplete.start - box.end;
+    const height = box.end - box.start + 1;
+    return (
+      box.complete
+      && height >= measuredHourPx * 1.25
+      && gap >= measuredHourPx * 0.35
+      && gap <= measuredHourPx * 0.9
+    );
+  });
+  const leadingPartial = hasPartialLeadingLabel || hasHeaderMergedLeadingLabel ? 1 : 0;
+  // The timetable's rotated HH:00 glyph begins about 31% of one hour below
+  // its exact horizontal gridline. The repeated label rail provides a stable
+  // clock anchor even when the screenshot is cropped vertically.
+  return {
+    minute: toMin(timeAxisStart) + leadingPartial * 60,
+    y: firstComplete.start - measuredHourPx * 0.31,
+    hourPx: measuredHourPx,
+  };
+}
+
+export async function repairAcademicGridFromImage(
+  buf: Buffer,
+  mimetype: string,
+  events: any[],
+  todayISO: string,
+  timeAxisStart?: unknown,
+  analysis?: AcademicImageAnalysis | null,
+): Promise<any[]> {
+  const blocks = await detectAcademicBlocks(buf, mimetype, events, timeAxisStart, analysis);
   if (!blocks) return events;
-  const monday = mondayForWeek(todayISO);
+  const monday = academicWeekMonday(events, todayISO);
   const rankedBlocks = [...blocks].sort((a, b) => toMin(a.start) - toMin(b.start) || a.col - b.col || a.y - b.y);
   const rankedEvents = events.map((event, i) => ({ event, i })).sort((a, b) =>
     toMin(a.event.start) - toMin(b.event.start) ||
@@ -14833,7 +17257,8 @@ const APP_EVENT_KIND_POLICY = `Fasti event-kind policy:
 - An all-day event has allDay=true and reminder=false. Use it for birthdays, holidays, all-day deadlines, travel days, conferences, "all day" plans, and anything that belongs in the day header. Set start="00:00" and end="23:59".
 - A reminder/to-do has reminder=true. It appears in the reminder/header area, never as a big timeline block. Use it for "remind me to...", tasks, nudges, due-date reminders, bring/buy/call/pay/check items, and reminders without a duration. If a time is given, set start=end to that time; if no time is given or the user says all-day reminder, set start=end="00:00".
 - Never represent all-day items or reminders as a 00:00-23:59 timed block. Use the allDay/reminder booleans instead.
-- For deadlines with a specific due time, prefer reminder=true at that time unless the user asks for a work session.`;
+- For deadlines with a specific due time, prefer reminder=true at that time unless the user asks for a work session.
+- A MULTI-DAY event (a trip, conference, retreat, or anything spanning more than one calendar day) is ONE all-day event with "date" set to the first day and "endDate" set to the LAST day, inclusive — never one event per day and never a normal overlap conflict for the days in between. Only set endDate when the item genuinely spans multiple days; omit it for a normal single-day item.`;
 
 const FASTI_APP_MODEL_POLICY = `Fasti app model:
 - The calendar has three surfaces: timed timeline blocks, all-day header items, and reminder/to-do header items. Only timed events consume clock time or create overlap conflicts.
@@ -14859,6 +17284,7 @@ const EVENT_SCHEMA = {
     end: { type: Type.STRING, description: "24h time HH:mm. For all-day use 23:59. For reminders use the same value as start." },
     allDay: { type: Type.BOOLEAN, description: "true for all-day header items; not a timed block" },
     reminder: { type: Type.BOOLEAN, description: "true for reminders/tasks/to-dos; shown in the reminder/header area" },
+    endDate: { type: Type.STRING, description: "optional ISO date YYYY-MM-DD — set ONLY on a multi-day all-day span (allDay:true) to the LAST day it covers, inclusive. A single-day item omits this entirely; never repeat a multi-day item as separate events." },
     location: { type: Type.STRING },
     notes: { type: Type.STRING },
     color: { type: Type.STRING, description: "optional exact CSS hex color, for example #af52de" },
@@ -14947,6 +17373,7 @@ const PATCH_SCHEMA = {
     end: { type: Type.STRING },
     allDay: { type: Type.BOOLEAN },
     reminder: { type: Type.BOOLEAN },
+    endDate: { type: Type.STRING, description: "optional ISO date YYYY-MM-DD — set ONLY on a multi-day all-day span to the LAST day it covers, inclusive; omit to leave an existing span unchanged, or send null/empty to collapse it back to a single day" },
     location: { type: Type.STRING },
     notes: { type: Type.STRING },
     color: { type: Type.STRING },
@@ -15025,10 +17452,17 @@ const APP_CHANGE_PAYLOAD_SCHEMA = {
     color: { type: Type.STRING },
     priority: { type: Type.STRING },
     weeklyStudyHours: { type: Type.NUMBER },
+    gradeTarget: { type: Type.STRING, description: "target final grade, e.g. '85%' or 'B+'" },
     instructor: { type: Type.STRING },
     location: { type: Type.STRING },
     recurrence: { type: Type.STRING, description: "courseItem cadence: none | daily | weekly | biweekly | monthly" },
     weight: { type: Type.STRING, description: "courseItem grade weight, e.g. '20%'" },
+    score: { type: Type.STRING, description: "recorded result, e.g. '85%' or '17/20'" },
+    topics: { type: Type.ARRAY, items: { type: Type.STRING }, description: "specific source-backed topics or skills" },
+    mastery: { type: Type.NUMBER, description: "student confidence/mastery from 0 to 100" },
+    estimatedMinutes: { type: Type.NUMBER, description: "total preparation effort in minutes" },
+    practicePrompts: { type: Type.ARRAY, items: { type: Type.STRING }, description: "short source-backed recall or practice prompts" },
+    milestone: { type: Type.STRING, description: "reading/project milestone, e.g. chapters 4-6" },
     confidence: { type: Type.NUMBER },
     fileName: { type: Type.STRING },
     rawText: { type: Type.STRING },
@@ -15129,11 +17563,372 @@ const COURSE_ITEM_SCHEMA = {
     end: { type: Type.STRING, description: "24h HH:mm if a time is given" },
     recurrence: { type: Type.STRING, description: "none | daily | weekly | biweekly | monthly for repeating meetings" },
     weight: { type: Type.STRING, description: "grade weight if stated, e.g. '20%'" },
+    topics: { type: Type.ARRAY, items: { type: Type.STRING }, description: "specific syllabus topics or skills assessed by this item" },
+    estimatedMinutes: { type: Type.NUMBER, description: "realistic total preparation effort in minutes, not the event duration" },
+    practicePrompts: { type: Type.ARRAY, items: { type: Type.STRING }, description: "two or three short active-recall or practice prompts grounded in the source" },
+    milestone: { type: Type.STRING, description: "reading/project milestone such as chapters, pages, or deliverable stage" },
     notes: { type: Type.STRING },
     confidence: { type: Type.NUMBER, description: "0-1" },
   },
   required: ["type", "title", "confidence"],
 };
+
+function reconcileExtractedSyllabusItems(items: any[], sourceText: string): any[] {
+  const meetingTypes = new Set(["lecture", "lab", "officeHours"]);
+  const singularAssessmentToken = (token: string) => {
+    if (token === "assignments") return "assignment";
+    if (token === "quizzes") return "quiz";
+    if (token === "exams") return "exam";
+    if (token === "tests") return "test";
+    if (token === "labs") return "lab";
+    if (token === "projects") return "project";
+    if (token === "papers") return "paper";
+    if (token === "homeworks") return "homework";
+    return token;
+  };
+  const compactWeightedTitle = (value: unknown) => String(value || "")
+    .replace(/\s+(?:weight\s+)?summary\s*$/i, "")
+    .replace(/\s+total\s*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const clean = (Array.isArray(items) ? items : []).map((item) => {
+    if (!meetingTypes.has(String(item?.type || ""))) {
+      const title = compactWeightedTitle(item?.title);
+      return { ...item, title: title || item?.title };
+    }
+    const notes = String(item?.notes || "")
+      .split(/\r?\n/)
+      .filter((line) => !/\d+(?:\.\d+)?\s*%/.test(line) && !/^\s*weight\s*:/i.test(line))
+      .join("\n")
+      .trim();
+    return { ...item, weight: undefined, notes: notes || undefined };
+  });
+  const gradingLineRe = /\b(final|midterm|exam|test|quiz(?:zes)?|assignments?|projects?|homeworks?|papers?|web\s*work|participation|grade|grading)\b/i;
+  const meetingLineRe = /\b(office hours?|lecture|tutorial|seminar|class meeting|lab(?:oratory)? hours?)\b/i;
+  const tokens = (value: string) => value
+    .toLowerCase()
+    .replace(/\d+(?:\.\d+)?\s*%/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(/\s+/)
+    .filter((token) => token.length > 1 && !["the", "total", "grade", "grading", "weight", "worth"].includes(token));
+  const identity = (value: string) => {
+    const titleTokens = value
+      .toLowerCase()
+      .replace(/\d+(?:\.\d+)?\s*%/g, " ")
+      .replace(/[^a-z0-9]+/g, " ")
+      .split(/\s+/)
+      .filter((token) => (token.length > 1 || /^\d+$/.test(token)) && !["the", "total", "grade", "grading", "weight", "worth"].includes(token))
+      .map(singularAssessmentToken);
+    const meaningful = titleTokens.filter((token) => !["summary", "component", "exam", "test"].includes(token));
+    return (meaningful.length ? meaningful : titleTokens).join(" ");
+  };
+  const family = (value: string) => new Set(
+    tokens(value)
+      .map(singularAssessmentToken)
+      .filter((token) => !/^\d+$/.test(token) && !["summary", "component", "exam", "test"].includes(token))
+  );
+  const assessmentKindWords = new Set([
+    "assignment", "quiz", "project", "homework", "paper", "final", "midterm",
+    "participation", "attendance", "lab", "webwork",
+  ]);
+  const kinds = (value: string) => new Set(
+    tokens(value.toLowerCase().replace(/\bweb\s*work\b/g, "webwork"))
+      .map(singularAssessmentToken)
+      .filter((token) => assessmentKindWords.has(token))
+  );
+  const sameKind = (a: string, b: string) => {
+    const aKinds = kinds(a);
+    const bKinds = kinds(b);
+    return aKinds.size > 0 && bKinds.size > 0 && [...aKinds].some((token) => bKinds.has(token));
+  };
+  const weightNumber = (value: unknown) => {
+    const match = String(value || "").replace(",", ".").match(/\d+(?:\.\d+)?/);
+    if (!match) return null;
+    const parsed = Number(match[0]);
+    return Number.isFinite(parsed) && parsed > 0 && parsed <= 100 ? parsed : null;
+  };
+  const merged: any[] = [];
+  for (const item of clean) {
+    const itemIdentity = !meetingTypes.has(String(item?.type || "")) && weightNumber(item?.weight) != null
+      ? identity(String(item?.title || ""))
+      : "";
+    const duplicateIndex = itemIdentity
+      ? merged.findIndex((candidate) => (
+        !meetingTypes.has(String(candidate?.type || ""))
+        && weightNumber(candidate?.weight) != null
+        && identity(String(candidate?.title || "")) === itemIdentity
+      ))
+      : -1;
+    if (duplicateIndex < 0) {
+      merged.push(item);
+      continue;
+    }
+    const previous = merged[duplicateIndex];
+    const preferItem = !!item?.date && !previous?.date;
+    const primary = preferItem ? item : previous;
+    const secondary = preferItem ? previous : item;
+    merged[duplicateIndex] = {
+      ...secondary,
+      ...primary,
+      title: compactWeightedTitle(primary?.title || secondary?.title),
+      type: primary?.type === "grading" && secondary?.type !== "grading" ? secondary.type : primary?.type,
+      weight: weightNumber(primary?.weight) != null ? primary.weight : secondary?.weight,
+      topics: Array.isArray(primary?.topics) && primary.topics.length ? primary.topics : secondary?.topics,
+      estimatedMinutes: primary?.estimatedMinutes ?? secondary?.estimatedMinutes,
+      practicePrompts: Array.isArray(primary?.practicePrompts) && primary.practicePrompts.length ? primary.practicePrompts : secondary?.practicePrompts,
+      milestone: String(primary?.milestone || "").trim() ? primary.milestone : secondary?.milestone,
+      notes: String(primary?.notes || "").trim() ? primary.notes : secondary?.notes,
+      confidence: Math.max(Number(primary?.confidence) || 0, Number(secondary?.confidence) || 0),
+    };
+  }
+  let deduped = merged.filter((candidate, index, all) => {
+    if (candidate?.date || candidate?.type !== "grading") return true;
+    const aggregateWeight = weightNumber(candidate?.weight);
+    if (aggregateWeight == null) return true;
+    const aggregateFamily = family(String(candidate?.title || ""));
+    if (!aggregateFamily.size) return true;
+    const members = all.filter((item, memberIndex) => {
+      if (memberIndex === index || meetingTypes.has(String(item?.type || ""))) return false;
+      if (!item?.date && !/\d/.test(String(item?.title || "")) && item?.type === "grading") return false;
+      if (weightNumber(item?.weight) == null) return false;
+      const memberFamily = family(String(item?.title || ""));
+      return sameKind(String(item?.title || ""), String(candidate?.title || ""))
+        || (memberFamily.size > 0 && [...memberFamily].every((token) => aggregateFamily.has(token)));
+    });
+    if (members.length < 2) return true;
+    const memberWeight = members.reduce((sum, item) => sum + (weightNumber(item?.weight) || 0), 0);
+    return Math.abs(memberWeight - aggregateWeight) > 0.2;
+  });
+
+  for (let candidateIndex = 0; candidateIndex < deduped.length; candidateIndex += 1) {
+    const candidate = deduped[candidateIndex];
+    const aggregateWeight = weightNumber(candidate?.weight);
+    if (aggregateWeight == null || candidate?.date || /\d/.test(String(candidate?.title || ""))) continue;
+    if (meetingTypes.has(String(candidate?.type || ""))) continue;
+    const aggregateHint = candidate?.type === "grading"
+      || /\b(weekly|total|combined|maximum|summary|breakdown|assignments?|quizzes?|web\s*work)\b/i.test(String(candidate?.title || ""));
+    if (!aggregateHint) continue;
+    const aggregateFamily = family(String(candidate?.title || ""));
+    if (!aggregateFamily.size) continue;
+    const memberIndices = deduped.flatMap((item, index) => {
+      if (index === candidateIndex || meetingTypes.has(String(item?.type || ""))) return [];
+      if (!item?.date && !/\d/.test(String(item?.title || "")) && item?.type === "grading") return [];
+      const memberFamily = family(String(item?.title || ""));
+      const belongs = sameKind(String(item?.title || ""), String(candidate?.title || ""))
+        || (memberFamily.size > 0 && [...memberFamily].every((token) => aggregateFamily.has(token)));
+      if (!belongs) return [];
+      return [index];
+    });
+    if (memberIndices.length < 2) continue;
+    const memberWeights = memberIndices
+      .map((index) => weightNumber(deduped[index]?.weight))
+      .filter((value): value is number => value != null);
+    const memberWeight = memberWeights.reduce((sum, value) => sum + value, 0);
+    const keepExplicitWeights = memberWeights.length === memberIndices.length
+      && Math.abs(memberWeight - aggregateWeight) <= 0.2;
+    const scaleExplicitWeights = memberWeights.length === memberIndices.length
+      && memberWeight > aggregateWeight + 0.2;
+    const memberSet = new Set(memberIndices);
+    deduped = deduped
+      .map((item, index) => {
+        if (!memberSet.has(index) || keepExplicitWeights) return item;
+        const nextWeight = scaleExplicitWeights
+          ? (weightNumber(item?.weight) || 0) * aggregateWeight / memberWeight
+          : aggregateWeight / memberIndices.length;
+        return { ...item, weight: `${Number(nextWeight.toFixed(6))}%` };
+      })
+      .filter((_, index) => index !== candidateIndex);
+    candidateIndex -= 1;
+  }
+
+  const sourceLines = String(sourceText || "")
+    .split(/\r?\n/)
+    .map((value) => value
+      .replace(/\s+/g, " ")
+      .replace(/\b\d(?:\s+\d)+\s*%/g, (match) => match.replace(/\s+/g, ""))
+      .trim())
+    .filter(Boolean);
+  const logicalSourceLines = sourceLines.slice();
+  for (let index = 1; index < sourceLines.length; index += 1) {
+    if (!/^\d+(?:\.\d+)?\s*marks?\b/i.test(sourceLines[index])) continue;
+    const titleLine = sourceLines.slice(Math.max(0, index - 4), index).reverse()
+      .find((candidate) => gradingLineRe.test(candidate) && !/\d+(?:\.\d+)?\s*(?:%|marks?)\b/i.test(candidate));
+    if (titleLine) {
+      logicalSourceLines.push(`${titleLine} ${sourceLines[index]}`);
+    }
+  }
+  const narrativeGradingWordsRe = /\b(?:must|minimum|obtain|eligible|eligibility|incur|penalty|pass|passing|missed|example|threshold|if|your|you|students?|will|receive|achieve|higher|lower|requests?|required)\b/i;
+  let weightedLines = logicalSourceLines.filter((line) => (
+    (line.match(/\d+(?:\.\d+)?\s*%/g) || []).length === 1
+    && gradingLineRe.test(line)
+    && (!meetingLineRe.test(line) || /\b(final|midterm|exam|test)\b/i.test(line))
+    && line.length <= 180
+    && !narrativeGradingWordsRe.test(line)
+    && /\d+(?:\.\d+)?\s*%(?:\s*(?:total|worth))?(?:\s*\([^)]{0,40}\))?[.,;]?\s*$/i.test(line)
+  ));
+  if (logicalSourceLines.some((line) => /\btotal\b[^0-9]{0,20}100\s*marks?\b/i.test(line))) {
+    for (const line of logicalSourceLines) {
+      if (!gradingLineRe.test(line) || /\b(?:negative|deduction|penalty)\b/i.test(line)) continue;
+      if (meetingLineRe.test(line) && !/\b(final|midterm|exam|test)\b/i.test(line)) continue;
+      const markMatches = [...line.matchAll(/(\d+(?:\.\d+)?)\s*marks?\b/gi)];
+      if (!markMatches.length) continue;
+      const parenthetical = line.match(/\(\s*(\d+(?:\.\d+)?)\s*marks?\s*\)/i);
+      const chosen = parenthetical?.[1] || markMatches.at(-1)?.[1];
+      if (!chosen || Number(chosen) <= 0 || Number(chosen) > 100) continue;
+      const firstMarkIndex = parenthetical?.index ?? markMatches[0].index ?? -1;
+      const title = line.slice(0, Math.max(0, firstMarkIndex)).replace(/[(:–—-]+$/g, "").trim();
+      if (title) weightedLines.push(`${title} ${chosen}%`);
+    }
+  }
+  const scheme = logicalSourceLines.find((line) => /\bscheme\s*(?:a|1)\s*:/i.test(line) && (line.match(/\d+(?:\.\d+)?\s*%/g) || []).length >= 2);
+  if (scheme) {
+    const schemeParts = [...scheme.matchAll(/\b(final|midterm|exam|test)\b(?:\s+exam|\s+test)?\s*=\s*(\d+(?:\.\d+)?)\s*%/gi)]
+      .map((match) => `${match[1][0].toUpperCase()}${match[1].slice(1).toLowerCase()} ${match[2]}%`)
+      .filter((line) => weightNumber(line) != null);
+    if (schemeParts.length >= 2) {
+      const schemeKinds = new Set(schemeParts.flatMap((line) => [...kinds(line)]));
+      weightedLines = [
+        ...weightedLines.filter((line) => {
+          if (!/\bflexible\b/i.test(line)) return true;
+          const lineKinds = kinds(line);
+          return ![...schemeKinds].every((kind) => lineKinds.has(kind));
+        }),
+        ...schemeParts,
+      ];
+    }
+  }
+
+  for (const line of weightedLines) {
+    const lineKinds = kinds(line);
+    const aggregateLine = lineKinds.size > 1
+      || /\b(?:weekly|combined|maximum|max|total)\b/i.test(line)
+      || (!/\d/.test(line) && /\b(?:assignments|quizzes|homeworks|papers)\b/i.test(line));
+    if (!aggregateLine) continue;
+    const weightMatch = line.match(/(\d+(?:\.\d+)?)\s*%/);
+    const aggregateWeight = weightMatch ? Number(weightMatch[1]) : NaN;
+    if (!Number.isFinite(aggregateWeight) || aggregateWeight <= 0 || aggregateWeight > 100) continue;
+    const aggregateFamily = family(line);
+    if (!aggregateFamily.size) continue;
+    const memberIndices = deduped.flatMap((item, index) => {
+      if (meetingTypes.has(String(item?.type || ""))) return [];
+      if (!item?.date && !/\d/.test(String(item?.title || "")) && item?.type === "grading") return [];
+      const memberFamily = family(String(item?.title || ""));
+      const belongs = sameKind(String(item?.title || ""), line)
+        || (memberFamily.size > 0 && [...memberFamily].every((token) => aggregateFamily.has(token)));
+      if (!belongs) return [];
+      return [index];
+    });
+    if (memberIndices.length < 2) continue;
+    const memberWeights = memberIndices
+      .map((index) => weightNumber(deduped[index]?.weight))
+      .filter((value): value is number => value != null);
+    const memberWeight = memberWeights.reduce((sum, value) => sum + value, 0);
+    const allRepeatAggregate = memberWeights.length === memberIndices.length
+      && memberWeights.every((value) => Math.abs(value - aggregateWeight) <= 0.02);
+    const hasAggregateLeak = memberWeights.some((value) => Math.abs(value - aggregateWeight) <= 0.02);
+    if (memberWeights.length !== 0 && !allRepeatAggregate && memberWeight <= aggregateWeight + 0.2) continue;
+    const scaleExistingWeights = memberWeights.length === memberIndices.length
+      && !allRepeatAggregate
+      && !hasAggregateLeak
+      && memberWeight > aggregateWeight + 0.2;
+    const memberSet = new Set(memberIndices);
+    deduped = deduped
+      .map((item, index) => {
+        if (!memberSet.has(index)) return item;
+        const nextWeight = scaleExistingWeights
+          ? (weightNumber(item?.weight) || 0) * aggregateWeight / memberWeight
+          : aggregateWeight / memberIndices.length;
+        return { ...item, weight: `${Number(nextWeight.toFixed(6))}%` };
+      })
+      .filter((item, index) => {
+        if (memberSet.has(index) || item?.date || item?.type !== "grading") return true;
+        const itemWeight = weightNumber(item?.weight);
+        if (itemWeight == null || Math.abs(itemWeight - aggregateWeight) > 0.02) return true;
+        const itemFamily = family(String(item?.title || ""));
+        return !itemFamily.size || ![...itemFamily].every((token) => aggregateFamily.has(token));
+      });
+  }
+
+  for (const line of weightedLines) {
+    const weightMatch = line.match(/(\d+(?:\.\d+)?)\s*%/);
+    if (!weightMatch || !gradingLineRe.test(line) || (meetingLineRe.test(line) && !/\b(final|midterm|exam|test)\b/i.test(line))) continue;
+    const weight = `${weightMatch[1]}%`;
+    const prefix = line.split(/[:–—-]/, 1)[0]?.trim() || line;
+    const title = prefix
+      .replace(/\d+(?:\.\d+)?\s*%/g, "")
+      .replace(/\b(total|worth|weight(?:ed)?)\b/gi, "")
+      .replace(/[()[\].,;]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim() || "Grading component";
+    const lineTokens = new Set(tokens(title));
+    const lineFamily = family(title);
+    const existingIndex = deduped.findIndex((item) => {
+      if (meetingTypes.has(String(item?.type || ""))) return false;
+      const itemTokens = tokens(String(item?.title || ""));
+      const itemFamily = family(String(item?.title || ""));
+      const bothConcrete = /\d/.test(String(item?.title || "")) && /\d/.test(title);
+      return identity(String(item?.title || "")) === identity(title)
+        || (!bothConcrete && (
+          sameKind(String(item?.title || ""), title)
+          || (itemTokens.length > 0 && itemTokens.every((token) => lineTokens.has(token)))
+          || (itemFamily.size > 0 && [...itemFamily].every((token) => lineFamily.has(token)))
+        ));
+    });
+    if (existingIndex >= 0) {
+      if (!String(deduped[existingIndex]?.weight || "").trim()) {
+        const existingTitle = String(deduped[existingIndex]?.title || "");
+        const repairTitle = /\s+\d+\s*$/.test(existingTitle) && !/\d/.test(title);
+        deduped[existingIndex] = { ...deduped[existingIndex], ...(repairTitle ? { title } : {}), weight };
+      }
+      continue;
+    }
+    const type = /\b(final|midterm|exam|test)\b/i.test(line)
+      ? "exam"
+      : /\bquiz(?:zes)?\b/i.test(line)
+        ? "quiz"
+        : /\b(assignment|project|homework|paper)\b/i.test(line)
+          ? "deadline"
+          : "grading";
+    deduped.push({ type, title, weight, notes: line, confidence: 0.9 });
+  }
+  // Re-apply aggregate/cap rows after explicit source recovery. The first pass runs
+  // before missing components are added, so it cannot scale a cap whose members all
+  // came from deterministic PDF text.
+  for (const line of weightedLines) {
+    const lineKinds = kinds(line);
+    const aggregateLine = lineKinds.size > 1
+      || /\b(?:weekly|combined|maximum|max|total)\b/i.test(line)
+      || (!/\d/.test(line) && /\b(?:assignments|quizzes|homeworks|papers)\b/i.test(line));
+    if (!aggregateLine) continue;
+    const weightMatch = line.match(/(\d+(?:\.\d+)?)\s*%/);
+    const aggregateWeight = weightMatch ? Number(weightMatch[1]) : NaN;
+    if (!Number.isFinite(aggregateWeight) || aggregateWeight <= 0 || aggregateWeight > 100) continue;
+    const aggregateFamily = family(line);
+    const memberIndices = deduped.flatMap((item, index) => {
+      if (meetingTypes.has(String(item?.type || ""))) return [];
+      const memberFamily = family(String(item?.title || ""));
+      const belongs = sameKind(String(item?.title || ""), line)
+        || (memberFamily.size > 0 && [...memberFamily].every((token) => aggregateFamily.has(token)));
+      return belongs ? [index] : [];
+    });
+    if (memberIndices.length < 2) continue;
+    const memberWeights = memberIndices.map((index) => weightNumber(deduped[index]?.weight));
+    if (memberWeights.some((value) => value == null)) continue;
+    const memberWeight = memberWeights.reduce<number>((sum, value) => sum + (value || 0), 0);
+    if (memberWeight <= aggregateWeight + 0.2) continue;
+    const hasAggregateLeak = memberWeights.some((value) => Math.abs((value || 0) - aggregateWeight) <= 0.02);
+    const memberSet = new Set(memberIndices);
+    deduped = deduped.map((item, index) => {
+      if (!memberSet.has(index)) return item;
+      const nextWeight = hasAggregateLeak
+        ? aggregateWeight / memberIndices.length
+        : (weightNumber(item?.weight) || 0) * aggregateWeight / memberWeight;
+      return { ...item, weight: `${Number(nextWeight.toFixed(6))}%` };
+    });
+  }
+  return deduped;
+}
+
 const SYLLABUS_SCHEMA = {
   type: Type.OBJECT,
   properties: {
@@ -15149,11 +17944,141 @@ const SYLLABUS_SCHEMA = {
         suggestedStudyHours: { type: Type.NUMBER, description: "recommended weekly self-study hours based on credits/load" },
         gradingSummary: { type: Type.STRING, description: "one-line grade breakdown if available" },
         summary: { type: Type.STRING, description: "1-2 sentence plain summary of what matters in this course" },
+        gradingContract: {
+          type: Type.OBJECT,
+          description: "ONLY for non-standard grade rules (a capped group, or a most-advantageous/flexible scheme). Omit for plain additive grading.",
+          properties: {
+            components: {
+              type: Type.ARRAY,
+              description: "every graded component with a stable lowercase key, label, and base weight percent",
+              items: { type: Type.OBJECT, properties: { key: { type: Type.STRING }, label: { type: Type.STRING }, weight: { type: Type.NUMBER } } },
+            },
+            caps: {
+              type: Type.ARRAY,
+              description: "groups whose COMBINED contribution is capped (e.g. 'max combined mark for WebWork+Quizzes+Project is 20%'). Components may then sum to >100%; the cap makes the effective total 100.",
+              items: { type: Type.OBJECT, properties: { keys: { type: Type.ARRAY, items: { type: Type.STRING } }, cap: { type: Type.NUMBER }, label: { type: Type.STRING } } },
+            },
+            variants: {
+              type: Type.ARRAY,
+              description: "alternative weightings when the MOST ADVANTAGEOUS is used (flexible/best-of grading, e.g. dropping the midterm if the final is better)",
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  label: { type: Type.STRING },
+                  weights: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: { key: { type: Type.STRING }, weight: { type: Type.NUMBER } } } },
+                  eligibilityKey: { type: Type.STRING, description: "component key that gates this variant, if any" },
+                  eligibilityMinScore: { type: Type.NUMBER, description: "minimum percent on eligibilityKey required to use this variant" },
+                },
+              },
+            },
+            note: { type: Type.STRING, description: "short plain-English explanation of the rule" },
+          },
+        },
       },
     },
   },
   required: ["items"],
 };
+
+const FLASHCARD_GENERATION_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    flashcards: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          type: { type: Type.STRING, enum: ["flashcard", "multipleChoice", "shortAnswer"] },
+          prompt: { type: Type.STRING },
+          answer: { type: Type.STRING },
+          choices: { type: Type.ARRAY, items: { type: Type.STRING } },
+          topic: { type: Type.STRING },
+        },
+        required: ["type", "prompt", "answer"],
+      },
+    },
+  },
+  required: ["flashcards"],
+};
+
+export async function generateCourseFlashcardsWithAi(input: FlashcardGenerationInput, today: string) {
+  const material = flashcardGenerationMaterial(input);
+  const response = await withOperationTimeout(
+    generateRobust(
+      {
+        contents: [{ role: "user", parts: [{ text: buildFlashcardGenerationPrompt(input, today) }] }],
+        config: { responseMimeType: "application/json", responseSchema: FLASHCARD_GENERATION_SCHEMA, temperature: 0.2 },
+      },
+      [EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL],
+    ),
+    SYLLABUS_AI_TIMEOUT_MS,
+    "flashcard_generation_ai",
+  );
+  const parsed: any = safeJsonParse(response.text, { flashcards: [] });
+  const createdAt = Date.now();
+  return (Array.isArray(parsed?.flashcards) ? parsed.flashcards : [])
+    .slice(0, material.count)
+    .flatMap((raw: unknown, index: number) => {
+      const card = normalizeFlashcard(raw, {
+        courseId: input.courseId,
+        id: `fc_${createdAt.toString(36)}_${index.toString(36)}_${randomBytes(5).toString("hex")}`,
+        createdAt,
+      });
+      return card ? [card] : [];
+    });
+}
+
+const PERFORMANCE_INSIGHTS_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    insights: { type: Type.ARRAY, items: { type: Type.STRING } },
+  },
+  required: ["insights"],
+};
+
+const PERFORMANCE_LANGUAGE_NAMES: Record<PerformanceInsightsPayload["language"], string> = {
+  en: "English",
+  es: "Spanish",
+  fr: "French",
+  de: "German",
+  pt: "Portuguese",
+};
+
+function normalizePerformanceInsightSentences(value: unknown): string[] {
+  const rows = Array.isArray(value) ? value : [];
+  const sentences = rows.flatMap((row) => String(row || "").split(/(?<=[.!?])\s+/));
+  return sentences
+    .map((sentence) => cleanPortalText(sentence, 280))
+    .filter(Boolean)
+    .slice(0, 4);
+}
+
+export async function generateCoursePerformanceInsightsWithAi(input: PerformanceInsightsPayload): Promise<string[]> {
+  const prompt = `You are a concise academic performance analyst. Characterize ONLY the computed statistics below.
+Return 2 to 4 short, specific sentences in ${PERFORMANCE_LANGUAGE_NAMES[input.language]}.
+Call out improvement or slippage, meaningful GPA comparisons, and the course that needs attention when the numbers support it.
+Do not invent causes, scores, assignments, time periods, or advice that is absent from the statistics. Do not mention raw data or JSON.
+Each array entry must be exactly one complete sentence.
+
+COMPUTED PERFORMANCE STATISTICS:
+${JSON.stringify(input)}`;
+  const response = await withOperationTimeout(
+    generateRobust(
+      {
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        config: { responseMimeType: "application/json", responseSchema: PERFORMANCE_INSIGHTS_SCHEMA, temperature: 0.2 },
+      },
+      [PLANNER_FAST_MODEL, PLANNER_FALLBACK_MODEL],
+      { attempts: 1, timeoutMs: ASSISTANT_REQUEST_TIMEOUT_MS },
+    ),
+    ASSISTANT_REQUEST_TIMEOUT_MS,
+    "course_performance_insights_ai",
+  );
+  const parsed: any = safeJsonParse(response.text, { insights: [] });
+  const insights = normalizePerformanceInsightSentences(parsed?.insights);
+  if (insights.length < 2) throw new Error("performance_insights_empty");
+  return insights;
+}
 
 // ───────────────────────────────────────── health
 app.get("/api/health", async (_req, res) => {
@@ -15195,18 +18120,15 @@ app.post("/api/promo", express.json(), async (req, res) => {
 });
 
 // ───────────────────────────────────────── Referral program
-// Each signed-in user has a shareable code generated by the client. A friend who
+// Each user has a shareable code generated by the client. A friend who
 // redeems it gets REFERRAL_REDEEMER_DAYS of Pro; the referrer earns
 // REFERRAL_REFERRER_DAYS (claimed on their next /status read).
 //
 // IMPORTANT SECURITY MODEL:
-// - Redemption is account-bound, not device-bound. The historical install-only
-//   model let someone generate a code on one device, sign in on another device,
-//   and redeem their own code because the server saw two installs. We now require
-//   Firebase auth for every 14-day code grant and store redemption markers for the
-//   UID + canonical email + current install aliases.
-// - Anonymous register/status remain best-effort for old clients, but anonymous
-//   installs can no longer mint new redeemable trial codes.
+// - Signed-in traffic is keyed to UID + canonical email + current install aliases,
+//   so attribution and grants survive reinstall/device changes.
+// - Signed-out traffic retains the legacy install-key fallback. This keeps referral
+//   use optional-auth while allowing a later sign-in on that install to add UID aliases.
 // Firestore-backed when available, with an in-memory fallback so dev/single-instance works.
 const REFERRAL_REDEEMER_DAYS = 14;
 const REFERRAL_REFERRER_DAYS = 14;
@@ -15217,6 +18139,7 @@ const memReferralCodeAliases = new Map<string, string[]>(); // code → owner id
 const memReferralRedeemed = new Map<string, string>();     // redeemerHash → code
 const memReferralPending = new Map<string, number>();      // ownerHash → pending days
 const memReferralCount = new Map<string, number>();        // code → uses
+const memReferralGrantUntil = new Map<string, number>();    // identity alias → exact expiry
 
 function referralInstallHash(req: Request): string {
   return installHashFromRequest(req);
@@ -15254,6 +18177,13 @@ function uniqueReferralKeys(values: Array<string | undefined | null>): string[] 
   return [...new Set(values.map((value) => String(value || "").trim()).filter(Boolean))];
 }
 
+function referralPendingKeys(aliases: string[], installHash: string): string[] {
+  // Keep the unprefixed install hash because pre-UID releases used it directly
+  // as the referral_pending document id. New UID/email/install aliases are read
+  // alongside it, so claiming the legacy row and writing the new grant is atomic.
+  return uniqueReferralKeys([...aliases, installHash]);
+}
+
 function referralUidIdentity(uid: string): string {
   return `uid:${hashId(`firebase:${uid}`)}`;
 }
@@ -15264,6 +18194,132 @@ function referralEmailIdentity(email: string): string {
 
 function referralInstallIdentity(installHash: string): string {
   return `install:${installHash}`;
+}
+
+function referralGrantUntilMs(raw: any): number {
+  const value = raw?.expiresAt ?? raw?.grantUntil ?? raw;
+  if (!value) return 0;
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  const parsed = Date.parse(timestampToIso(value));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function extendReferralGrantUntil(currentUntil: number, now: number, days: number): number {
+  return Math.max(currentUntil, now) + Math.max(1, days) * 86_400_000;
+}
+
+function referralGrantDocRefs(fs: Firestore, identities: string[]): DocumentReference[] {
+  return uniqueReferralKeys(identities).map((identity) =>
+    fs.collection("referral_grants").doc(referralIdentityDocId(identity)));
+}
+
+async function firestoreReadReferralGrant(
+  tx: Transaction,
+  fs: Firestore,
+  identities: string[],
+): Promise<{ refs: DocumentReference[]; until: number }> {
+  const refs = referralGrantDocRefs(fs, identities);
+  const snaps = await Promise.all(refs.map((ref) => tx.get(ref)));
+  return {
+    refs,
+    until: snaps.reduce((latest, snap) => Math.max(latest, snap.exists ? referralGrantUntilMs(snap.data()) : 0), 0),
+  };
+}
+
+function firestoreWriteReferralGrant(
+  tx: Transaction,
+  state: { refs: DocumentReference[]; until: number },
+  identities: string[],
+  days: number,
+  code: string,
+  now = Date.now(),
+): string {
+  const until = extendReferralGrantUntil(state.until, now, days);
+  const expiresAt = new Date(until).toISOString();
+  for (const ref of state.refs) {
+    tx.set(ref, {
+      kind: "referral",
+      code,
+      identities: uniqueReferralKeys(identities),
+      expiresAt,
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+  }
+  return expiresAt;
+}
+
+function memoryExtendReferralGrant(identities: string[], days: number, now = Date.now()): string {
+  const keys = uniqueReferralKeys(identities);
+  const current = keys.reduce((latest, key) => Math.max(latest, memReferralGrantUntil.get(key) || 0), 0);
+  const until = extendReferralGrantUntil(current, now, days);
+  for (const key of keys) memReferralGrantUntil.set(key, until);
+  return new Date(until).toISOString();
+}
+
+async function activeReferralGrantForIdentities(identities: string[], backfillLegacy = false): Promise<string> {
+  const keys = uniqueReferralKeys(identities);
+  if (!keys.length) return "";
+  const now = Date.now();
+  const fs = quotaStore();
+  if (!fs) {
+    const until = keys.reduce((latest, key) => Math.max(latest, memReferralGrantUntil.get(key) || 0), 0);
+    return until > now ? new Date(until).toISOString() : "";
+  }
+
+  const grantRefs = referralGrantDocRefs(fs, keys);
+  const grantSnaps = await Promise.all(grantRefs.map((ref) => ref.get()));
+  let until = grantSnaps.reduce((latest, snap) => Math.max(latest, snap.exists ? referralGrantUntilMs(snap.data()) : 0), 0);
+  if (until > now) {
+    // Additively copy a still-active install grant to newly available UID/email
+    // aliases. The deadline is preserved exactly; migration never mints extra days.
+    const missingRefs = grantRefs.filter((_ref, index) => !grantSnaps[index].exists);
+    if (missingRefs.length) {
+      const batch = fs.batch();
+      const expiresAt = new Date(until).toISOString();
+      for (const ref of missingRefs) {
+        batch.set(ref, {
+          kind: "referral",
+          code: "alias-migration",
+          identities: keys,
+          expiresAt,
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+      }
+      await batch.commit();
+    }
+    return new Date(until).toISOString();
+  }
+  if (!backfillLegacy) return "";
+
+  // Older releases wrote only redemption guards. Recover the original 14-day
+  // deadline from their server timestamp instead of minting a new trial.
+  const redemptionRefs = keys.map((identity) =>
+    fs.collection("referral_redemptions").doc(referralIdentityDocId(identity)));
+  const redemptionSnaps = await Promise.all(redemptionRefs.map((ref) => ref.get()));
+  until = redemptionSnaps.reduce((latest, snap) => {
+    if (!snap.exists) return latest;
+    const redeemedValue = (snap.data() as any)?.ts;
+    if (!redeemedValue) return latest;
+    const redeemedAt = Date.parse(timestampToIso(redeemedValue));
+    return Number.isFinite(redeemedAt)
+      ? Math.max(latest, redeemedAt + REFERRAL_REDEEMER_DAYS * 86_400_000)
+      : latest;
+  }, 0);
+  if (until <= now) return "";
+
+  const expiresAt = new Date(until).toISOString();
+  const batch = fs.batch();
+  for (const ref of grantRefs) {
+    batch.set(ref, {
+      kind: "referral",
+      code: "legacy-redemption",
+      identities: keys,
+      expiresAt,
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+  }
+  await batch.commit();
+  return expiresAt;
 }
 
 function referralAliasesFromOwner(raw: any): string[] {
@@ -15301,7 +18357,7 @@ async function referralActor(req: Request, options: { requireAuth?: boolean } = 
         authenticated: true,
         primary,
         aliases,
-        pendingKeys: uniqueReferralKeys([...aliases, installHash]),
+        pendingKeys: referralPendingKeys(aliases, installHash),
         installHash,
         uid: verified.uid,
         email: verified.email,
@@ -15320,7 +18376,7 @@ async function referralActor(req: Request, options: { requireAuth?: boolean } = 
     authenticated: false,
     primary: installIdentity,
     aliases: [installIdentity],
-    pendingKeys: uniqueReferralKeys([installIdentity, installHash]),
+    pendingKeys: referralPendingKeys([installIdentity], installHash),
     installHash,
   };
 }
@@ -15331,6 +18387,35 @@ function memoryReferralAlreadyRedeemed(actor: ReferralActor): boolean {
 
 function memoryMarkReferralRedeemed(actor: ReferralActor, code: string): void {
   for (const key of actor.pendingKeys) memReferralRedeemed.set(key, code);
+}
+
+function memoryReferralCountForAliases(actorAliases: string[]): number {
+  let referredCount = 0;
+  for (const [referralCode, owner] of memReferralCodes) {
+    const ownerAliases = uniqueReferralKeys([
+      ...(memReferralCodeAliases.get(referralCode) || []),
+      ...referralAliasesFromOwner(owner),
+    ]);
+    if (referralAliasesOverlap(ownerAliases, actorAliases)) referredCount += memReferralCount.get(referralCode) || 0;
+  }
+  return referredCount;
+}
+
+async function firestoreReferralCountForActor(fs: Firestore, actor: ReferralActor): Promise<number> {
+  if (!actor.authenticated) return 0;
+  const [owned, aliased] = await Promise.all([
+    fs.collection("referral_codes").where("owner", "==", actor.primary).get(),
+    fs.collection("referral_codes").where("ownerAliases", "array-contains", actor.primary).get(),
+  ]);
+  const docs = new Map([...owned.docs, ...aliased.docs].map((doc) => [doc.id, doc]));
+  let count = 0;
+  for (const doc of docs.values()) count += Math.max(0, Math.floor(Number(doc.data()?.uses) || 0));
+  return count;
+}
+
+function referralTrackerSummary(referredCount: number) {
+  const friendsJoined = Math.max(0, Math.floor(Number(referredCount) || 0));
+  return { friendsJoined, daysEarned: friendsJoined * REFERRAL_REFERRER_DAYS };
 }
 
 async function firestoreReferralRedemptionGuard(tx: Transaction, fs: Firestore, actor: ReferralActor) {
@@ -15355,16 +18440,21 @@ function firestoreSetReferralRedemptions(
   kind: "referral" | "partner",
 ) {
   for (const ref of refs) {
-    tx.set(ref, {
-      code,
-      kind,
-      redeemer: actor.primary,
-      aliases: actor.aliases,
-      installHash: actor.installHash,
-      emailHash: actor.canonicalEmail ? hashId(`referral-email-plain:${actor.canonicalEmail}`) : "",
-      ts: FieldValue.serverTimestamp(),
-    }, { merge: false });
+    tx.set(ref, referralRedemptionData(actor, code, kind), { merge: false });
   }
+}
+
+function referralRedemptionData(actor: ReferralActor, code: string, kind: "referral" | "partner") {
+  return {
+    code,
+    kind,
+    redeemer: actor.primary,
+    aliases: actor.aliases,
+    uid: actor.uid || "",
+    installHash: actor.installHash,
+    emailHash: actor.canonicalEmail ? hashId(`referral-email-plain:${actor.canonicalEmail}`) : "",
+    ts: FieldValue.serverTimestamp(),
+  };
 }
 
 export const __referralSecurityForTest = {
@@ -15375,7 +18465,12 @@ export const __referralSecurityForTest = {
   referralUidIdentity,
   referralEmailIdentity,
   referralInstallIdentity,
+  referralPendingKeys,
   uniqueReferralKeys,
+  extendReferralGrantUntil,
+  referralGrantUntilMs,
+  referralRedemptionData,
+  referralTrackerSummary,
 };
 
 const ANDROID_BETA_REWARD_LIMIT = Math.max(1, Number(process.env.ANDROID_BETA_REWARD_LIMIT || process.env.ANDROID_BETA_TARGET || 50));
@@ -15772,9 +18867,7 @@ app.post("/api/referral/register", express.json(), async (req, res) => {
   if (!code) return res.status(400).json({ ok: false });
   const actor = await referralActor(req).catch(() => null);
   linkPartnerAttributionFromRequest(req, "status").catch(() => {});
-  // Old clients may call register before Firebase finishes restoring. Treat
-  // that as harmless, but do not let anonymous installs mint redeemable codes.
-  if (!actor?.authenticated) return res.json({ ok: true, registered: false, reason: "sign_in_required" });
+  if (!actor) return res.json({ ok: true, registered: false });
   const fs = quotaStore();
   if (!fs) {
     const existingOwner = memReferralCodes.get(code);
@@ -15796,7 +18889,8 @@ app.post("/api/referral/register", express.json(), async (req, res) => {
         tx.set(ref, {
           owner: actor.primary,
           ownerAliases: actor.aliases,
-          ownerKind: "account",
+          ownerKind: actor.authenticated ? "account" : "install",
+          uid: actor.uid || "",
           installHash: actor.installHash,
           createdAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
@@ -15806,9 +18900,10 @@ app.post("/api/referral/register", express.json(), async (req, res) => {
       const existingAliases = referralAliasesFromOwner(snap.data());
       if (referralAliasesOverlap(existingAliases, actor.aliases)) {
         tx.set(ref, {
-          owner: actor.primary,
+          owner: actor.authenticated ? actor.primary : cleanPortalText(snap.data()?.owner, 120) || actor.primary,
           ownerAliases: uniqueReferralKeys([...existingAliases, ...actor.aliases]),
-          ownerKind: "account",
+          ownerKind: actor.authenticated ? "account" : cleanPortalText(snap.data()?.ownerKind, 20) || "install",
+          ...(actor.uid ? { uid: actor.uid } : {}),
           installHash: actor.installHash,
           updatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
@@ -15823,12 +18918,7 @@ app.post("/api/referral/register", express.json(), async (req, res) => {
 app.post("/api/referral/redeem", express.json(), async (req, res) => {
   const code = cleanReferralCode(req.body?.code);
   if (!code) return res.status(400).json({ ok: false, message: "Enter a code." });
-  let actor: ReferralActor;
-  try {
-    actor = await referralActor(req, { requireAuth: true });
-  } catch {
-    return res.status(401).json({ ok: false, message: "Sign in to redeem a trial code." });
-  }
+  const actor = await referralActor(req);
   const partner = await findPortalRecordByReferralCode(code).catch((e: any) => {
     console.warn("[referral] partner code lookup failed:", e?.message || e);
     return null;
@@ -15842,20 +18932,23 @@ app.post("/api/referral/redeem", express.json(), async (req, res) => {
     if (!fs) {
       if (memoryReferralAlreadyRedeemed(actor)) return res.status(400).json({ ok: false, message: "You've already used a trial code." });
       memoryMarkReferralRedeemed(actor, code);
+      const grantUntil = memoryExtendReferralGrant(actor.aliases, REFERRAL_REDEEMER_DAYS);
       await upsertPartnerAttribution(partner, req, "redeem").catch((e: any) => {
         console.warn("[referral] partner attribution failed:", e?.message || e);
       });
       await recordPartnerReferralEvent(partner, req, "redeem", "in-app-code").catch((e: any) => {
         console.warn("[referral] partner redeem event failed:", e?.message || e);
       });
-      return res.json({ ok: true, days: REFERRAL_REDEEMER_DAYS, partner: true });
+      return res.json({ ok: true, days: REFERRAL_REDEEMER_DAYS, grantUntil, partner: true });
     }
     try {
       const result = await fs.runTransaction(async (tx) => {
         const guard = await firestoreReferralRedemptionGuard(tx, fs, actor);
         if (!guard.ok) return guard;
+        const grant = await firestoreReadReferralGrant(tx, fs, actor.aliases);
         firestoreSetReferralRedemptions(tx, guard.refs, actor, code, "partner");
-        return { ok: true as const };
+        const grantUntil = firestoreWriteReferralGrant(tx, grant, actor.aliases, REFERRAL_REDEEMER_DAYS, code);
+        return { ok: true as const, grantUntil };
       });
       if (!result.ok) return res.status(result.status).json({ ok: false, message: result.message });
       await upsertPartnerAttribution(partner, req, "redeem").catch((e: any) => {
@@ -15864,7 +18957,7 @@ app.post("/api/referral/redeem", express.json(), async (req, res) => {
       await recordPartnerReferralEvent(partner, req, "redeem", "in-app-code").catch((e: any) => {
         console.warn("[referral] partner redeem event failed:", e?.message || e);
       });
-      return res.json({ ok: true, days: REFERRAL_REDEEMER_DAYS, partner: true });
+      return res.json({ ok: true, days: REFERRAL_REDEEMER_DAYS, grantUntil: result.grantUntil, partner: true });
     } catch (e: any) {
       console.error("[referral] partner redeem error:", e?.message || e);
       return res.status(500).json({ ok: false, message: "Couldn't redeem right now." });
@@ -15878,14 +18971,14 @@ app.post("/api/referral/redeem", express.json(), async (req, res) => {
       ...referralAliasesFromOwner(owner),
     ]);
     if (!owner) return res.status(400).json({ ok: false, message: "That code isn't valid." });
-    if (!referralOwnerIsAccountBacked(ownerAliases)) return res.status(400).json({ ok: false, message: "Ask your friend to reopen Fasti while signed in, then try the code again." });
     if (referralAliasesOverlap(ownerAliases, actor.aliases)) return res.status(400).json({ ok: false, message: "You can't redeem your own code." });
     if (memoryReferralAlreadyRedeemed(actor)) return res.status(400).json({ ok: false, message: "You've already used a trial code." });
     if ((memReferralCount.get(code) || 0) >= REFERRAL_CODE_MAX_USES) return res.status(429).json({ ok: false, message: "This code has reached its limit." });
     memoryMarkReferralRedeemed(actor, code);
     memReferralCount.set(code, (memReferralCount.get(code) || 0) + 1);
-    memReferralPending.set(owner, (memReferralPending.get(owner) || 0) + REFERRAL_REFERRER_DAYS);
-    return res.json({ ok: true, days: REFERRAL_REDEEMER_DAYS });
+    const grantUntil = memoryExtendReferralGrant(actor.aliases, REFERRAL_REDEEMER_DAYS);
+    memoryExtendReferralGrant(ownerAliases, REFERRAL_REFERRER_DAYS);
+    return res.json({ ok: true, days: REFERRAL_REDEEMER_DAYS, grantUntil });
   }
   try {
     const result = await fs.runTransaction(async (tx) => {
@@ -15895,21 +18988,21 @@ app.post("/api/referral/redeem", express.json(), async (req, res) => {
       const owner = String(raw?.owner || "");
       const ownerAliases = referralAliasesFromOwner(raw);
       if (!owner) return { ok: false as const, status: 400, message: "That code isn't valid." };
-      if (!referralOwnerIsAccountBacked(ownerAliases)) {
-        return { ok: false as const, status: 400, message: "Ask your friend to reopen Fasti while signed in, then try the code again." };
-      }
       if (referralAliasesOverlap(ownerAliases, actor.aliases)) return { ok: false as const, status: 400, message: "You can't redeem your own code." };
       const guard = await firestoreReferralRedemptionGuard(tx, fs, actor);
       if (!guard.ok) return guard;
       const uses = Number((codeSnap.data() as any)?.uses) || 0;
       if (uses >= REFERRAL_CODE_MAX_USES) return { ok: false as const, status: 429, message: "This code has reached its limit." };
+      const redeemerGrant = await firestoreReadReferralGrant(tx, fs, actor.aliases);
+      const referrerGrant = await firestoreReadReferralGrant(tx, fs, ownerAliases);
       firestoreSetReferralRedemptions(tx, guard.refs, actor, code, "referral");
       tx.set(codeSnap.ref, { uses: uses + 1 }, { merge: true });
-      tx.set(fs.collection("referral_pending").doc(owner), { days: FieldValue.increment(REFERRAL_REFERRER_DAYS) }, { merge: true });
-      return { ok: true as const };
+      const grantUntil = firestoreWriteReferralGrant(tx, redeemerGrant, actor.aliases, REFERRAL_REDEEMER_DAYS, code);
+      firestoreWriteReferralGrant(tx, referrerGrant, ownerAliases, REFERRAL_REFERRER_DAYS, code);
+      return { ok: true as const, grantUntil };
     });
     if (!result.ok) return res.status(result.status).json({ ok: false, message: result.message });
-    return res.json({ ok: true, days: REFERRAL_REDEEMER_DAYS });
+    return res.json({ ok: true, days: REFERRAL_REDEEMER_DAYS, grantUntil: result.grantUntil });
   } catch (e: any) {
     console.error("[referral] redeem error:", e?.message || e);
     return res.status(500).json({ ok: false, message: "Couldn't redeem right now." });
@@ -15928,29 +19021,44 @@ app.get("/api/referral/status", async (req, res) => {
       pending += memReferralPending.get(key) || 0;
       memReferralPending.set(key, 0); // deliver-once
     }
-    let referredCount = 0;
-    for (const [referralCode, owner] of memReferralCodes) {
-      const ownerAliases = uniqueReferralKeys([
-        ...(memReferralCodeAliases.get(referralCode) || []),
-        ...referralAliasesFromOwner(owner),
-      ]);
-      if (referralAliasesOverlap(ownerAliases, actorAliases)) referredCount += memReferralCount.get(referralCode) || 0;
-    }
-    return res.json({ code: "", referredCount, pendingDays: pending });
+    const referredCount = memoryReferralCountForAliases(actorAliases);
+    if (pending > 0) memoryExtendReferralGrant(actorAliases, pending);
+    const grantUntil = await activeReferralGrantForIdentities(actorAliases);
+    return res.json({
+      code: "",
+      referredCount,
+      pendingDays: pending,
+      grantUntil,
+      ...(actor?.authenticated ? { tracker: referralTrackerSummary(referredCount) } : {}),
+    });
   }
   try {
-    const pending = await fs.runTransaction(async (tx) => {
+    const legacyReward = await fs.runTransaction(async (tx) => {
       const refs = pendingKeys.map((key) => fs.collection("referral_pending").doc(key));
       const snaps = await Promise.all(refs.map((ref) => tx.get(ref)));
       let days = 0;
+      const grant = await firestoreReadReferralGrant(tx, fs, actorAliases);
       snaps.forEach((snap, index) => {
         const value = snap.exists ? Number((snap.data() as any)?.days) || 0 : 0;
         days += value;
         if (value > 0) tx.set(refs[index], { days: 0 }, { merge: true }); // deliver-once
       });
-      return days;
+      const grantUntil = days > 0
+        ? firestoreWriteReferralGrant(tx, grant, actorAliases, days, "legacy-pending")
+        : "";
+      return { days, grantUntil };
     });
-    return res.json({ code: "", referredCount: 0, pendingDays: pending });
+    const grantUntil = legacyReward.grantUntil || await activeReferralGrantForIdentities(actorAliases, true);
+    const referredCount = actor?.authenticated
+      ? await firestoreReferralCountForActor(fs, actor).catch(() => 0)
+      : 0;
+    return res.json({
+      code: "",
+      referredCount,
+      pendingDays: legacyReward.days,
+      grantUntil,
+      ...(actor?.authenticated ? { tracker: referralTrackerSummary(referredCount) } : {}),
+    });
   } catch {
     return res.json({ code: "", referredCount: 0, pendingDays: 0 });
   }
@@ -16056,6 +19164,8 @@ app.get("/api/billing/status", billingLimit, async (req, res) => {
       authenticated,
       debug: trusted.debug === true,
       webAccess,
+      entitlementSource: trusted.entitlementSource,
+      entitlementExpiresAt: trusted.entitlementExpiresAt,
     });
   } catch (err: any) {
     console.error("[billing] status error:", err?.message || err);
@@ -16130,14 +19240,225 @@ app.post("/api/billing/checkout", billingLimit, async (req, res) => {
 });
 
 // ───────────────────────────────────────── Syllabus → typed course items + context
-app.post("/api/syllabus", upload.single("file"), async (req, res) => {
+// Standalone schema for the focused grading-contract repair pass (mirrors the
+// gradingContract sub-schema in SYLLABUS_SCHEMA).
+const GRADING_CONTRACT_ONLY_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    gradingContract: {
+      type: Type.OBJECT,
+      properties: {
+        components: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: { key: { type: Type.STRING }, label: { type: Type.STRING }, weight: { type: Type.NUMBER } } } },
+        caps: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: { keys: { type: Type.ARRAY, items: { type: Type.STRING } }, cap: { type: Type.NUMBER }, label: { type: Type.STRING } } } },
+        variants: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: { label: { type: Type.STRING }, weights: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: { key: { type: Type.STRING }, weight: { type: Type.NUMBER } } } }, eligibilityKey: { type: Type.STRING }, eligibilityMinScore: { type: Type.NUMBER } } } },
+        note: { type: Type.STRING },
+      },
+    },
+  },
+};
+
+function syllabusWeightPct(value: unknown): number | null {
+  const m = String(value ?? "").replace(",", ".").match(/\d+(?:\.\d+)?/);
+  if (!m) return null;
+  const n = Number(m[0]);
+  return Number.isFinite(n) && n > 0 && n <= 100 ? n : null;
+}
+
+/** True only when the contract actually encodes a non-standard rule (a cap or a best-of scheme). */
+function structuredContractPresent(gc: any): boolean {
+  return !!gc && ((Array.isArray(gc.caps) && gc.caps.length > 0) || (Array.isArray(gc.variants) && gc.variants.length > 0));
+}
+
+const NONSTANDARD_GRADING_RE = /\bflexible\b|most advantageous|whichever is (?:higher|better|greater|more)|best of|scheme\s*[ab12]\b|drop(?:ped|s)?\s+(?:the\s+)?midterm|final\s+(?:exam\s+)?(?:will|shall|would)\s+count\s+for\s+a?\s*higher|maximum combined|combined mark|counts?\s+for\s+a\s+higher\s+percentage/i;
+
+/** Detect that the grade is probably non-standard: weights over 100% (a cap/bonus buffer)
+ *  or best-of / flexible language anywhere in the extracted items or the source. */
+function gradingNeedsContract(items: any[], context: any, sourceText: string): boolean {
+  const weightSum = (items || []).reduce((s: number, it: any) => s + (syllabusWeightPct(it?.weight) || 0), 0);
+  if (weightSum > 100.5) return true;
+  const hay = [context?.gradingSummary, context?.summary, sourceText, ...(items || []).map((it: any) => `${it?.title || ""} ${it?.notes || ""}`)].join(" ");
+  return NONSTANDARD_GRADING_RE.test(hay);
+}
+
+function gradingBreakdownText(items: any[], context: any): string {
+  const rows = (items || [])
+    .filter((it: any) => syllabusWeightPct(it?.weight) != null)
+    .map((it: any) => `- ${it.title}: ${it.weight}${it.notes ? ` (${String(it.notes).replace(/\s+/g, " ").slice(0, 120)})` : ""}`);
+  return [context?.gradingSummary ? `Summary: ${context.gradingSummary}` : "", ...rows].filter(Boolean).join("\n");
+}
+
+/** Focused second pass: given the grading breakdown (and the source, when available),
+ *  produce ONLY the structured gradingContract. Narrow tasks are far more reliable than
+ *  hoping the omnibus extraction fills the field, so this is where the reliability comes from. */
+async function extractGradingContractFocused(baseParts: any[], gradingText: string, sourceText: string): Promise<any | null> {
+  const prompt = `You are refining ONE course's grading rules into a computable contract. Return ONLY a gradingContract JSON, and ONLY if the grade is NOT a plain additive sum of weights. Two triggers:
+(1) CAP / BONUS BUFFER — components sum to MORE than 100%, or a "maximum combined" mark caps a group. You MUST provide BOTH the components (key, label, weight) AND a caps entry {keys:[the capped group's keys], cap:<the exact number>}. Never return the components without the caps entry when the weights exceed 100% — read the exact cap value from the text (e.g. "maximum combined mark ... is 20%" → cap:20).
+(2) FLEXIBLE / BEST-OF — the grade uses the most advantageous of alternative weightings (e.g. dropping the midterm when the final is higher; Scheme A vs Scheme B). Provide components and variants (each with per-component weights). If a scheme is CONDITIONAL — e.g. "you must obtain 35% on the midterm to be eligible", "provided you meet this condition" — you MUST set eligibilityKey + eligibilityMinScore on that variant (e.g. eligibilityKey:"midterm", eligibilityMinScore:35). A scheme that drops or zeroes a component almost always has such a threshold; find it in the text. Include the unconditional default scheme as a variant too.
+Use IDENTICAL component keys throughout. If the grade IS plain additive (sums to 100, no best-of), return {"gradingContract": null}.
+SELF-CHECK before returning: weights over 100% with no caps entry = error. A "drop the midterm"/flexible scheme with no eligibility threshold captured, when the text states one = error.
+
+EXAMPLES (match this exact structure):
+• Capped group — "Midterm 20, Final 60, Project 6, Quizzes 9, WebWork 10; maximum combined mark for WebWork+Quizzes+Project is 20%":
+{"gradingContract":{"components":[{"key":"midterm","label":"Midterm","weight":20},{"key":"final","label":"Final","weight":60},{"key":"project","label":"Project","weight":6},{"key":"quizzes","label":"Quizzes","weight":9},{"key":"webwork","label":"WebWork","weight":10}],"caps":[{"keys":["project","quizzes","webwork"],"cap":20}],"note":"WebWork+Quizzes+Project count for at most 20%."}}
+• Flexible exam scheme with a threshold — "Quizzes 7, Assignments 12; Scheme A Midterm 31/Final 50, Scheme B Midterm 0/Final 81, Scheme B needs Midterm ≥ 35%":
+{"gradingContract":{"components":[{"key":"quizzes","label":"Quizzes","weight":7},{"key":"assignments","label":"Assignments","weight":12},{"key":"midterm","label":"Midterm","weight":31},{"key":"final","label":"Final","weight":50}],"variants":[{"label":"Scheme A","weights":[{"key":"midterm","weight":31},{"key":"final","weight":50}]},{"label":"Scheme B","weights":[{"key":"midterm","weight":0},{"key":"final","weight":81}],"eligibilityKey":"midterm","eligibilityMinScore":35}],"note":"Most advantageous of the two; Scheme B requires Midterm ≥ 35%."}}
+• Ordinary additive grading (weights already sum to 100, no best-of): {"gradingContract":null}
+
+GRADING BREAKDOWN:
+${gradingText}${sourceText ? `\n\nFULL SYLLABUS TEXT (authoritative — read the exact cap value, scheme weights, and thresholds here):\n${sourceText.slice(0, 12000)}` : ""}`;
+  const parts = [...baseParts, { text: prompt }];
+  const resp = await generateRobust(
+    { contents: [{ role: "user", parts }], config: { responseMimeType: "application/json", responseSchema: GRADING_CONTRACT_ONLY_SCHEMA, temperature: 0 } },
+    [EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL],
+  );
+  const parsed: any = safeJsonParse(resp.text, {});
+  return structuredContractPresent(parsed?.gradingContract) ? parsed.gradingContract : null;
+}
+
+export async function classifyCourseCategoryWithAi(input: { code?: unknown; name?: unknown; topics?: unknown }) {
+  const code = cleanPortalText(input.code, 80);
+  const name = cleanPortalText(input.name, 160);
+  const topics = Array.isArray(input.topics)
+    ? input.topics.map((topic) => cleanPortalText(topic, 120)).filter(Boolean).slice(0, 30)
+    : [];
+  if (!code && !name) throw new Error("course_identity_required");
+  const response = await generateRobust({
+    contents: [{ role: "user", parts: [{ text: courseClassificationPrompt({ code, name, topics }) }] }],
+    config: {
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          subject: { type: Type.STRING, enum: [...COURSE_SUBJECTS] },
+          level: { type: Type.STRING, enum: [...COURSE_LEVELS] },
+        },
+        required: ["subject", "level"],
+      },
+      temperature: 0,
+    },
+  }, [EXTRACT_FAST_MODEL, EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL], { attempts: 1, timeoutMs: extractionModelTimeout });
+  const category = validateCourseCategoryResponse(safeJsonParse(response.text, null));
+  if (!category) throw new Error("invalid_course_classification");
+  return category;
+}
+
+app.post("/api/course/classify", async (req, res) => {
   try {
-    const text: string | undefined = req.body?.text;
+    const category = await classifyCourseCategoryWithAi(req.body || {});
+    return res.json({ ok: true, category });
+  } catch (error: any) {
+    await refundQuotaUsage(req, "planner", 1);
+    const code = error?.message === "course_identity_required" ? 400 : 502;
+    console.warn("[course] classification failed:", error?.message || error);
+    return res.status(code).json({ ok: false, error: error?.message || "course_classification_failed" });
+  }
+});
+
+app.post("/api/course/flashcards", async (req, res) => {
+  try {
+    if (!(await serverTierFeatureGuard(req, res, "studyTools"))) return;
+    const courseId = cleanPortalText(req.body?.courseId, 120);
+    if (!courseId) {
+      await refundQuotaUsage(req, "planner", 1);
+      return res.status(400).json({
+        error: "course_required",
+        message: "Choose a course before generating flashcards.",
+      });
+    }
+    const input: FlashcardGenerationInput = {
+      courseId,
+      sourceText: typeof req.body?.sourceText === "string" ? req.body.sourceText : undefined,
+      topics: Array.isArray(req.body?.topics) ? req.body.topics : undefined,
+      count: req.body?.count,
+    };
+    // Validate grounding before a model call. The same builder used by the prompt
+    // deliberately has no empty-input/hallucination path.
+    flashcardGenerationMaterial(input);
+    const today = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body?.today || ""))
+      ? String(req.body.today)
+      : new Date().toISOString().slice(0, 10);
+    const flashcards = await generateCourseFlashcardsWithAi(input, today);
+    if (!flashcards.length) throw new Error("flashcard_generation_empty");
+    return res.json({ flashcards });
+  } catch (error: any) {
+    await refundQuotaUsage(req, "planner", 1);
+    const sourceRequired = String(error?.message || "").startsWith("Add a syllabus");
+    console.warn("[flashcards] generation failed:", error?.message || error);
+    return res.status(sourceRequired ? 400 : 502).json({
+      error: sourceRequired ? "flashcard_source_required" : "flashcard_generation_failed",
+      message: sourceRequired
+        ? "Add a syllabus, reading, or source with topics before generating flashcards."
+        : "Flashcards could not be generated right now. Try again.",
+    });
+  }
+});
+
+export async function handleCourseInsightsRequest(
+  req: Request,
+  res: Response,
+  generateInsights: (input: PerformanceInsightsPayload) => Promise<string[]> = generateCoursePerformanceInsightsWithAi,
+) {
+  try {
+    if (!(await serverTierFeatureGuard(req, res, "studyTools"))) return;
+    const trustedTier = trustedAiRequestTier(req);
+    const performanceQuota = await reserveAdditionalQuota(req, "performanceInsights");
+    if (!performanceQuota.ok) {
+      await refundQuotaUsage(req, "planner", 1);
+      const limit = SERVER_QUOTAS[trustedTier].performanceInsights;
+      res.set("Retry-After", String(secondsUntilNextMonth()));
+      return res.status(429).json({
+        error: "quota_exceeded",
+        quota: "performanceInsights",
+        tier: trustedTier,
+        limit,
+        message: `performanceInsights monthly limit reached for ${trustedTier}`,
+      });
+    }
+    (req as any).ssPerformanceInsightsCharged = true;
+    res.set("X-SS-Performance-Insights-Remaining", String(performanceQuota.remaining));
+    const input = normalizePerformanceInsightsPayload(req.body);
+    if (!input) throw new Error("performance_insights_payload_invalid");
+    const insights = normalizePerformanceInsightSentences(await generateInsights(input));
+    if (insights.length < 2) throw new Error("performance_insights_empty");
+    return res.json({ insights });
+  } catch (error: any) {
+    await refundQuotaUsage(req, "planner", 1);
+    if ((req as any).ssPerformanceInsightsCharged) {
+      await refundQuotaUsage(req, "performanceInsights", 1);
+    }
+    const invalid = error?.message === "performance_insights_payload_invalid";
+    console.warn("[performance] insights failed:", error?.message || error);
+    return res.status(invalid ? 400 : 502).json({
+      error: invalid ? "performance_insights_payload_invalid" : "performance_insights_failed",
+      message: invalid
+        ? "Choose a performance view with computed grade or GPA data."
+        : "Performance insights could not be generated right now. Try again.",
+    });
+  }
+}
+
+app.post("/api/course/insights", async (req, res) => {
+  await handleCourseInsightsRequest(req, res);
+});
+
+app.post("/api/syllabus", upload.single("file"), async (req, res) => {
+  let sourceText = String(req.body?.text || "").trim();
+  try {
     const todayISO: string = req.body?.today || new Date().toISOString().slice(0, 10);
     const courseHint: string | undefined = req.body?.course;
+    const isPdf = !!req.file && (req.file.mimetype === "application/pdf" || /\.pdf$/i.test(req.file.originalname || ""));
+    if (!sourceText && req.file && isPdf) {
+      try {
+        sourceText = await decodePdfUpload(req.file);
+      } catch (pdfError: any) {
+        console.warn("[syllabus] embedded PDF text unavailable:", pdfError?.message || pdfError);
+      }
+    }
 
     const parts: any[] = [];
-    if (req.file) {
+    // Text-based PDFs are faster and more reliable when sent as extracted text. Keep
+    // the original document path for scanned/image-only files.
+    if (req.file && !(isPdf && sourceText.length >= 200)) {
       const prepped = await prepImageBuffer(req.file.buffer, req.file.mimetype);
       parts.push({ inlineData: { mimeType: prepped.mimeType, data: prepped.data.toString("base64") } });
     }
@@ -16145,25 +19466,66 @@ app.post("/api/syllabus", upload.single("file"), async (req, res) => {
 Read the ${req.file ? "document/image" : "text"} and extract a structured, app-ready breakdown of the course:
 - items: every dated or scheduled thing a student must act on — assignment/project DEADLINES, EXAMS, QUIZZES, recurring LECTURE/LAB meeting times (class/tutorial/seminar meetings should be type "lecture" with recurrence "weekly"), OFFICE HOURS, READINGS with due dates, weekly TOPICS, and GRADING weights.
   • Classify each into "type". Resolve relative dates ("week 3", "next Friday") against today; if a year is missing pick the nearest sensible future date. Use 24h HH:mm for times. Put grade weights into "weight". Keep titles short and free of dates.
+  • Never attach a grade weight to a lecture, lab, tutorial, seminar, class meeting, or office hours. A standalone grading component such as "Weekly quizzes: 15% total" must be its own quiz/grading item even when no exact quiz dates are known.
+  • Connect graded items and reading milestones to the exact topics/chapters/skills named in the source. Put them in "topics" and "milestone"; never invent a chapter or skill.
+  • Estimate the total preparation effort in "estimatedMinutes" only when the source gives enough scope to make a useful estimate. Add 2-3 concise "practicePrompts" grounded in those topics (recall, representative exercise, rubric check). These support the schedule; they are not extra calendar deadlines.
 - context: course code/name, instructor, default room, term, a recommended weekly self-study hours number, a one-line grading summary, and a 1-2 sentence summary of what matters most.
-Be thorough but do not invent dates you cannot infer. Return ONLY JSON matching the schema.${text ? `\n\nSYLLABUS TEXT:\n${text}` : ""}`;
+- context.gradingContract — REQUIRED whenever the grade is not a plain sum of weights. There are two triggers; you MUST populate it if EITHER is true:
+  (1) CAP / BONUS BUFFER — the listed component weights add up to MORE than 100%, or a line states a group has a "maximum combined" mark (e.g. "the maximum combined mark for WebWork + Quizzes + Project is 20%"). Fill "components" (EVERY graded component: a stable lowercase key like "midterm","final","webwork","quizzes","assignments","project"; a label; its base weight) AND a "caps" entry {keys:[…the group…], cap:<number>}. The listed weights legitimately exceed 100%; the cap resolves the effective total to 100.
+  (2) FLEXIBLE / MOST-ADVANTAGEOUS / BEST-OF — the grade uses whichever weighting helps the student most, e.g. "flexible grading", "if you do better on the final the midterm is dropped", "the final will count for a higher percentage", "Scheme A vs Scheme B". Fill "components" AND a "variants" array, one entry per scheme with its per-component "weights", plus "eligibilityKey"/"eligibilityMinScore" for any threshold (e.g. Midterm ≥ 35%). Include the default scheme as a variant too.
+  Use IDENTICAL component keys across components, caps, and variants. Add a short "note" explaining the rule.
+  SELF-CHECK before returning: if your grading weights sum to MORE than 100% and you did NOT add a "caps" entry, that is an error — add it. If the syllabus mentions a flexible/best-of exam scheme and you did NOT add "variants", that is an error — add it. Otherwise (ordinary grading that already sums to 100% with no best-of rule) OMIT gradingContract.
+Be thorough but do not invent dates you cannot infer. Return ONLY JSON matching the schema.${sourceText ? `\n\nSYLLABUS TEXT:\n${sourceText}` : ""}`;
     parts.push({ text: instruction });
 
-    const response = await generateRobust(
-      {
-        contents: [{ role: "user", parts }],
-        config: { responseMimeType: "application/json", responseSchema: SYLLABUS_SCHEMA, temperature: 0 },
-      },
-      [EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL],
+    const response = await withOperationTimeout(
+      generateRobust(
+        {
+          contents: [{ role: "user", parts }],
+          config: { responseMimeType: "application/json", responseSchema: SYLLABUS_SCHEMA, temperature: 0 },
+        },
+        [EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL],
+      ),
+      SYLLABUS_AI_TIMEOUT_MS,
+      "syllabus_ai",
     );
 
-    const data = safeJsonParse(response.text, { items: [], context: {} });
-    const items = data.items || [];
+    const data: any = safeJsonParse(response.text, { items: [], context: {} });
+    const items = reconcileExtractedSyllabusItems(data.items || [], sourceText);
+    const context = data.context || {};
+    // Reliability repair: a non-standard grade rule (a capped group, or a best-of/flexible
+    // scheme) is easy for the omnibus pass to miss. When the signals are present but no
+    // structured gradingContract came back, retry once with a focused ask that re-reads the
+    // source. This turns an unreliable ~60% capture into a near-deterministic one, and never
+    // fires for ordinary additive grading (the vast majority of imports).
+    if (!structuredContractPresent(context.gradingContract) && gradingNeedsContract(items, context, sourceText)) {
+      try {
+        const contract = await extractGradingContractFocused(parts.filter((p: any) => p.inlineData), gradingBreakdownText(items, context), sourceText);
+        if (contract) context.gradingContract = contract;
+      } catch (repairErr: any) {
+        console.warn("[syllabus] grading-contract repair failed:", repairErr?.message || repairErr);
+      }
+    }
     if (!items.length) await refundUploadUsage(req, 1);
-    res.json({ items, context: data.context || {} });
+    res.json({ items, context });
   } catch (err: any) {
-    await refundUploadUsage(req, 1);
     console.error("[syllabus] error:", err?.message || err);
+    // A text-based PDF still has a deterministic useful path when the model is
+    // unavailable: recover explicit grading-table rows instead of reducing the
+    // entire source to a generic manual-review placeholder.
+    if (sourceText) {
+      const items = reconcileExtractedSyllabusItems([], sourceText);
+      if (items.length) {
+        return res.json({
+          items,
+          context: {
+            summary: "Imported explicit syllabus grading rows locally; review dates that could not be confirmed.",
+          },
+          fallback: "embedded_pdf_text",
+        });
+      }
+    }
+    await refundUploadUsage(req, 1);
     res.status(500).json({ error: "syllabus parse failed", items: [], context: {} });
   }
 });
@@ -16197,6 +19559,7 @@ type ExtractJobRecord = {
   today: string;
   mode: "schedule" | "syllabus";
   quota: QuotaChargeMeta;
+  analyticsEventId?: string;
   leaseUntil?: number;
   quotaRefunded?: boolean;
   result?: { events: any[]; scheduleCount: number };
@@ -16268,7 +19631,11 @@ async function deleteExtractSource(objectName: string): Promise<void> {
 }
 
 // ───────────────────────────────────────── extract events from image / pdf / text
-async function extractFromRequest(req: Request): Promise<{ events: any[]; scheduleCount: number }> {
+async function extractFromRequest(
+  req: Request,
+  options: { manageQuota?: boolean } = {},
+): Promise<{ events: any[]; scheduleCount: number }> {
+    const manageQuota = options.manageQuota !== false;
     const traceId = EXTRACT_TRACE ? randomBytes(3).toString("hex") : "";
     const traceStart = Date.now();
     const trace = (stage: string, extra = "") => {
@@ -16328,6 +19695,7 @@ ${policyInstruction}
 For each event return title, category, date (resolve relative dates against today), start/end in 24h HH:mm,
 allDay, reminder, location, notes, recurrence, and a confidence score 0-1 (lower it when a time is ambiguous or inferred). If a year is missing assume the nearest future date.
 Also set scheduleCount = the number of DISTINCT separate schedules/timetables in the source — 1 normally, 2+ only if the image clearly contains multiple separate schedules (e.g. two people's timetables, or two different weeks side by side).
+For a weekly/daily grid with a vertical time axis, also set timeAxisStart to the earliest visible printed hour label as HH:mm (for example "07:00"). Omit it for month calendars and non-grid sources.
 Return ONLY JSON matching the schema.${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`;
 
     const extractConfig = {
@@ -16337,6 +19705,7 @@ Return ONLY JSON matching the schema.${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`
         properties: {
           events: { type: Type.ARRAY, items: EVENT_SCHEMA },
           scheduleCount: { type: Type.NUMBER, description: "distinct schedules/timetables in the source (usually 1)" },
+          timeAxisStart: { type: Type.STRING, description: "for a vertical time grid only: earliest visible printed hour label as HH:mm" },
         },
         required: ["events"],
       },
@@ -16386,6 +19755,25 @@ For this app, university blocks usually have titles like ENGR 213 TUT, ENGR 213 
     // catch a silently-dropped line, so there's no speed reason to risk completeness there.
     const pass1Models = imagePart ? [EXTRACT_FAST_MODEL, EXTRACT_MODEL] : [EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL];
     const pass1Base = { contents: [{ role: "user", parts: pass1Parts }], config: extractConfig };
+    const academicImageAnalysis = gridEnabled && req.file
+      ? await analyzeAcademicGridImage(req.file.buffer, req.file.mimetype)
+      : null;
+    const pixelAcademicGrid = academicImageLooksLikeGrid(academicImageAnalysis);
+    const generateGridResponse = () => generateRobust(
+      {
+        contents: [{ role: "user", parts: [imagePart!, { text: gridInstruction }] }],
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: GRID_RECONSTRUCTION_SCHEMA,
+          temperature: 0,
+        },
+      },
+      [EXTRACT_FAST_MODEL, EXTRACT_GRID_MODEL, EXTRACT_MODEL],
+      { attempts: 1, timeoutMs: extractionModelTimeout },
+    ).catch((e: any) => {
+      console.warn("[extract] grid reconstruction skipped:", e?.message || e);
+      return null;
+    });
     const shouldHedgePass1 = !!imagePart && EXTRACT_PASS1_HEDGE_MS > 0;
     trace("pass1:start", `models=${pass1Models.join(",")} prompt=${EXTRACT_PROMPT_STYLE}${shouldHedgePass1 ? ` hedge=${EXTRACT_PASS1_HEDGE_MODEL}@${EXTRACT_PASS1_HEDGE_MS}ms` : ""}`);
     const r1 = shouldHedgePass1
@@ -16410,6 +19798,7 @@ For this app, university blocks usually have titles like ENGR 213 TUT, ENGR 213 
         );
     const r1obj = safeJsonParse<any>(r1.text, {});
     let events = normalizeEvents(r1obj?.events ?? r1obj, todayISO);
+    let timeAxisStart = r1obj?.timeAxisStart;
     const pass1Events = events; // the generic read, kept for the agreement check below
     const scheduleCount = Math.max(1, Math.min(5, Math.round(Number(r1obj?.scheduleCount) || 1)));
     const minEventConfidence = (items: any[]) => items.reduce((m, e) => Math.min(m, typeof e.confidence === "number" ? e.confidence : 1), 1);
@@ -16426,28 +19815,31 @@ For this app, university blocks usually have titles like ENGR 213 TUT, ENGR 213 
         });
     };
 
+    // Academic week grids are dense enough that a model can return a polished,
+    // high-confidence list while silently omitting one or more blocks. Always run
+    // the independent geometry-oriented inventory for these images; agreement
+    // between the generic read and the grid read is the completeness signal.
+    const likelyAcademicGrid = pixelAcademicGrid || (
+      gridEnabled
+      && pass1Events.length >= 5
+      && pass1Events.filter(eventLooksAcademic).length >= Math.ceil(pass1Events.length * 0.6)
+    );
+    const pass1MatchesAcademicGeometry = pixelAcademicGrid
+      && !!academicImageAnalysis
+      && pass1Events.length === academicImageAnalysis.blocks.length
+      && pass1Events.every(eventLooksAcademic);
+    const needsGridReconstruction = gridEnabled
+      && !pass1MatchesAcademicGeometry
+      && (likelyAcademicGrid || !imageReadIsComplete(events));
     let gridDraft: any = null;
     let gridEvents: any[] = [];
-    if (gridEnabled && !imageReadIsComplete(events)) trace("grid:start", `models=${[EXTRACT_FAST_MODEL, EXTRACT_GRID_MODEL, EXTRACT_MODEL].join(",")}`);
-    const gridResponse = gridEnabled && !imageReadIsComplete(events)
-      ? await generateRobust(
-          {
-            contents: [{ role: "user", parts: [imagePart!, { text: gridInstruction }] }],
-            config: {
-              responseMimeType: "application/json",
-              responseSchema: GRID_RECONSTRUCTION_SCHEMA,
-              temperature: 0,
-            },
-          },
-          [EXTRACT_FAST_MODEL, EXTRACT_GRID_MODEL, EXTRACT_MODEL],
-          { attempts: 1, timeoutMs: extractionModelTimeout },
-        ).catch((e: any) => {
-          console.warn("[extract] grid reconstruction skipped:", e?.message || e);
-          return null;
-        })
+    if (needsGridReconstruction) trace("grid:start", `models=${[EXTRACT_FAST_MODEL, EXTRACT_GRID_MODEL, EXTRACT_MODEL].join(",")} reason=count_or_confidence`);
+    const gridResponse = needsGridReconstruction
+      ? await generateGridResponse()
       : null;
     if (gridResponse) {
       gridDraft = safeJsonParse<any>(gridResponse.text, null);
+      timeAxisStart = gridDraft?.timeAxisStart || timeAxisStart;
       gridEvents = normalizeGridEvents(gridDraft, todayISO);
       trace("grid:done", `events=${gridEvents.length} isGrid=${gridDraft?.isCalendarGrid === true}`);
       if (gridEvents.length >= events.length || (gridEvents.length >= 3 && eventSetSignature(gridEvents) !== eventSetSignature(events))) {
@@ -16470,10 +19862,22 @@ For this app, university blocks usually have titles like ENGR 213 TUT, ENGR 213 
     const readsAgree = gridEvents.length > 0 && eventSetSignature(gridEvents) === eventSetSignature(pass1Events);
     const confidentAgreement = readsAgree && minConfidence >= 0.85;
     const completeFastImageRead = imageReadIsComplete(events);
+    const academicGeometryMatches = likelyAcademicGrid
+      && !!req.file?.mimetype.startsWith("image/")
+      && !!(await detectAcademicBlocks(
+        req.file.buffer,
+        req.file.mimetype,
+        events,
+        timeAxisStart,
+        academicImageAnalysis,
+      ));
+    const imageNeedsVerify = likelyAcademicGrid
+      ? !academicGeometryMatches
+      : (!confidentAgreement && !completeFastImageRead);
     const needsVerify = process.env.EXTRACT_ALWAYS_VERIFY === "1"
       ? (!!imagePart || (events.length > 0 && minConfidence < 0.7))
-      : ((!!imagePart && !confidentAgreement && !completeFastImageRead) || (events.length > 0 && minConfidence < 0.7));
-    trace("verify:decision", `needs=${needsVerify} events=${events.length} minConf=${minConfidence.toFixed(2)} readsAgree=${readsAgree} completeFast=${completeFastImageRead}`);
+      : ((!!imagePart && imageNeedsVerify) || (events.length > 0 && minConfidence < 0.7));
+    trace("verify:decision", `needs=${needsVerify} events=${events.length} minConf=${minConfidence.toFixed(2)} readsAgree=${readsAgree} completeFast=${completeFastImageRead} geometryMatches=${academicGeometryMatches}`);
     if (needsVerify) try {
       trace("verify:start", `models=${[EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL].join(",")}`);
       const verifyInstruction = compactPrompt
@@ -16508,6 +19912,7 @@ ${JSON.stringify(events)}${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`;
         { attempts: 1, timeoutMs: extractionModelTimeout },
       );
       const r2obj = safeJsonParse<any>(r2.text, {});
+      timeAxisStart = r2obj?.timeAxisStart || timeAxisStart;
       const verified = normalizeEvents(r2obj?.events ?? r2obj, todayISO);
       trace("verify:done", `events=${verified.length} minConf=${minEventConfidence(verified).toFixed(2)}`);
       // Trust the corrected pass unless it came back empty (then keep the draft).
@@ -16519,13 +19924,20 @@ ${JSON.stringify(events)}${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`;
     }
 
     if (imagePart && mode === "schedule" && req.file?.mimetype.startsWith("image/")) {
-      events = await repairAcademicGridFromImage(req.file.buffer, req.file.mimetype, events, todayISO);
+      events = await repairAcademicGridFromImage(
+        req.file.buffer,
+        req.file.mimetype,
+        events,
+        todayISO,
+        timeAxisStart,
+        academicImageAnalysis,
+      );
       trace("repair:done", `events=${events.length}`);
     }
 
-    if (!events.length) {
+    if (manageQuota && !events.length) {
       await refundUploadUsage(req, 1);
-    } else if (scheduleCount > 1) {
+    } else if (manageQuota && scheduleCount > 1) {
       // Two schedules in one upload = two uploads. The quota guard already charged
       // one; atomically reserve the rest without crossing the tier cap.
       const reserved = await addUploadUsage(req, scheduleCount - 1);
@@ -16539,9 +19951,21 @@ ${JSON.stringify(events)}${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`;
 }
 
 app.post("/api/extract", upload.single("file"), async (req, res) => {
+  const uploadId = extractJobId(req);
+  const trusted = (req as any).ssTrustedRequest as TrustedRequestContext | undefined || await trustedRequestContext(req);
+  const audit = scheduleUploadAnalyticsRecord(req, trusted, {
+    uploadId,
+    mode: req.body?.mode === "syllabus" ? "syllabus" : "schedule",
+    sourceKind: req.file ? "file" : "text",
+    durable: false,
+  });
   try {
-    res.json(await extractFromRequest(req));
+    await saveScheduleUploadAnalytics(audit);
+    const result = await extractFromRequest(req);
+    await finishScheduleUploadAnalytics(audit?.id, "done", result);
+    res.json(result);
   } catch (err: any) {
+    await finishScheduleUploadAnalytics(audit?.id, "error");
     if (!err?.quotaRefunded) await refundUploadUsage(req, 1);
     if (err instanceof UploadQuotaExceededError) {
       return res.status(429).json({ error: "quota_exceeded", quota: "uploads", message: "Upload limit reached for this plan" });
@@ -16562,6 +19986,13 @@ app.post("/api/extract/jobs", upload.single("file"), async (req, res) => {
   }
   const quota = (req as any).ssQuota as QuotaChargeMeta | undefined;
   if (!quota) return res.status(500).json({ error: "quota_context_missing" });
+  const trusted = (req as any).ssTrustedRequest as TrustedRequestContext | undefined || await trustedRequestContext(req);
+  const audit = scheduleUploadAnalyticsRecord(req, trusted, {
+    uploadId: id,
+    mode: req.body?.mode === "syllabus" ? "syllabus" : "schedule",
+    sourceKind,
+    durable: true,
+  });
   const sourceObject = `extract-jobs/${id}/source`;
   const job: ExtractJobRecord = {
     id,
@@ -16577,6 +20008,7 @@ app.post("/api/extract/jobs", upload.single("file"), async (req, res) => {
     today: String(req.body?.today || new Date().toISOString().slice(0, 10)),
     mode: req.body?.mode === "syllabus" ? "syllabus" : "schedule",
     quota,
+    analyticsEventId: audit?.id,
   };
 
   let created = false;
@@ -16586,6 +20018,7 @@ app.post("/api/extract/jobs", upload.single("file"), async (req, res) => {
       const existing = await tx.get(ref);
       if (existing.exists) return;
       tx.create(ref, job);
+      if (audit) tx.set(analyticsCollection()!.doc(audit.id), analyticsFirestorePayload(audit), { merge: true });
       created = true;
     });
     if (!created) {
@@ -16603,6 +20036,7 @@ app.post("/api/extract/jobs", upload.single("file"), async (req, res) => {
     return res.status(202).json(publicExtractJob(job));
   } catch (err: any) {
     if (created) await extractJobStore().doc(id).delete().catch(() => {});
+    await finishScheduleUploadAnalytics(audit?.id, "error");
     await deleteExtractSource(sourceObject);
     await refundUploadUsage(req, 1);
     console.error("[extract-job] enqueue failed:", err?.message || err);
@@ -16687,6 +20121,7 @@ app.post("/api/internal/extract/jobs/:id/run", async (req, res) => {
       updatedAt: Date.now(),
       leaseUntil: FieldValue.delete(),
     }, { merge: true });
+    await finishScheduleUploadAnalytics(claimedJob.analyticsEventId, "done", result);
     await deleteExtractSource(claimedJob.sourceObject);
     return res.json({ ok: true });
   } catch (err: any) {
@@ -16706,6 +20141,7 @@ app.post("/api/internal/extract/jobs/:id/run", async (req, res) => {
       updatedAt: Date.now(),
       leaseUntil: FieldValue.delete(),
     }, { merge: true });
+    await finishScheduleUploadAnalytics(claimedJob.analyticsEventId, "error");
     await deleteExtractSource(claimedJob.sourceObject);
     return res.json({ ok: false });
   }
@@ -16735,6 +20171,15 @@ function appMutationUnavailableReply(allowAppChanges: unknown, trustedTier: stri
       : "I can see you asked me to change app data, but this request did not verify an active Pro plan. Open Settings, restore/manage your plan if needed, then try again.";
   }
   return "That app-wide control is a Pro feature. Upgrade to Pro and I can edit money, workspace, themes, and settings from Planner.";
+}
+
+function calendarMutationUnavailableReply(allowEdits: unknown, trustedTier: ServerTier): string {
+  if (allowEdits) {
+    return serverTierAllowsFeature(trustedTier, "aiEdits")
+      ? "I couldn't make that calendar update yet. Try again in a moment."
+      : "I can see you asked me to change your calendar, but this request did not verify an active Plus or Pro plan. Open Settings, restore/manage your plan if needed, then try again.";
+  }
+  return "AI calendar editing is a Plus feature. Upgrade to Plus and I can create, move, and update events from Planner.";
 }
 
 function aiGenerationUnavailable(err: any): boolean {
@@ -17044,6 +20489,57 @@ async function buildPlannerVisionParts(files: any[]): Promise<{ parts: any[]; si
   return { parts, signatures: files.map(plannerVisionFileSignature).sort(), labels };
 }
 
+const PLANNER_VISION_SCHEDULE_RE = /\b(?:schedule|timetable|calendar|agenda|class|classes|course|courses|lecture|lectures|tutorial|tutorials|seminar|seminars|lab|labs|shift|shifts|appointment|appointments|event|events|block|blocks|horaire|horaires|calendrier|calendriers|cours|classe|classes|emploi du temps|agenda|calendario|horario|horarios|clase|clases|curso|cursos|turno|turnos|veranstaltung|veranstaltungen|stundenplan|kalender|vorlesung|vorlesungen|termine|termin|aula|aulas|turnos)\b/i;
+
+export function plannerVisionNeedsScheduleGrounding(
+  message: unknown,
+  history: unknown,
+  files: Array<{ originalname?: unknown; mimetype?: unknown; size?: unknown }>,
+): boolean {
+  const hasVisualScheduleSource = files.some((file) => {
+    const kind = plannerVisionFileKind({
+      name: String(file?.originalname || ""),
+      type: String(file?.mimetype || ""),
+      size: Number(file?.size) || 0,
+    });
+    return kind === "image" || kind === "pdf";
+  });
+  if (!hasVisualScheduleSource) return false;
+  const recentHistory = Array.isArray(history)
+    ? history.slice(-6).map((item: any) => cleanChatText(item?.text, 800)).filter(Boolean).join("\n")
+    : "";
+  return PLANNER_VISION_SCHEDULE_RE.test(`${cleanChatText(message, 4000)}\n${recentHistory}`);
+}
+
+export function plannerVisionMessageRequestsMutation(message: unknown): boolean {
+  const positiveText = String(message || "")
+    .replace(/\b(?:do\s+not|don't|dont|never)\s+(?:add|create|schedule|book|put|block|remind|move|reschedule|shift|change|edit|rename|delete|remove|cancel|mark|complete|finish)\b/gi, "")
+    .replace(/\bwithout\s+(?:adding|creating|scheduling|booking|putting|blocking|reminding|moving|rescheduling|shifting|changing|editing|renaming|deleting|removing|cancelling|marking|completing|finishing)\b/gi, "")
+    .replace(/\b(?:sans)\s+(?:ajouter|créer|planifier|déplacer|modifier|changer|supprimer|annuler)\b/gi, "");
+  const explicitMutation = /\b(?:add|create|schedule|book|put|remind|move|reschedule|change|edit|rename|delete|remove|cancel|mark|complete|finish|undo|ajoute|crée|planifie|déplace|modifie|change|supprime|annule|agrega|crea|programa|mueve|cambia|edita|elimina|cancela|füge|erstelle|plane|verschiebe|ändere|bearbeite|lösche|storniere|adiciona|cria|agenda|move|altera|edita|remove|cancela)\b/i;
+  const contextualMutation = /\bblock\s+(?:off\s+)?(?:my\s+)?(?:calendar|time|from|today|tomorrow|\d)|\bshift\s+(?:it|that|this|the|my|from|to|by|\d)/i;
+  return explicitMutation.test(positiveText) || contextualMutation.test(positiveText);
+}
+
+function plannerVisionScheduleEvidence(extractions: Array<{ label: string; events: any[] }>): string {
+  const sources = extractions
+    .filter((item) => item.events.length)
+    .map((item) => ({
+      attachment: item.label,
+      events: item.events.map((event) => ({
+        title: event.title,
+        date: event.date,
+        start: event.start,
+        end: event.end,
+        allDay: event.allDay === true,
+        reminder: event.reminder === true,
+        ...(event.location ? { location: event.location } : {}),
+      })),
+    }));
+  if (!sources.length) return "";
+  return `STRUCTURED SCHEDULE EVIDENCE (verified from the attachment geometry): ${JSON.stringify(sources)}\nUse this structured evidence as authoritative for event counts, titles, dates, and exact start/end times. It overrides any conflicting visual guess. Continue answering the user's actual question; do not mention this hidden grounding step.`;
+}
+
 function parsePlannerVisionJson(value: unknown, fallback: unknown): any {
   if (typeof value !== "string") return fallback;
   try {
@@ -17066,11 +20562,18 @@ function plannerVisionUploadMiddleware(req: Request, res: Response, next: NextFu
   });
 }
 
-async function runPlannerAssistant(req: Request, res: Response, visualParts: any[] = []) {
+async function runPlannerAssistant(
+  req: Request,
+  res: Response,
+  visualParts: any[] = [],
+  options: { preferFastModel?: boolean } = {},
+) {
   try {
     const { message, context, history, lang, allowEdits, allowAppChanges } = req.body || {};
-    const trustedTier = ((req as any).ssQuota as QuotaChargeMeta | undefined)?.tier || "free";
-    const effectiveAllowAppChanges = !!allowAppChanges && trustedTier === "pro";
+    const trustedTier = trustedAiRequestTier(req);
+    const effectiveAccess = plannerAssistantTierAccess(trustedTier, { allowEdits, allowAppChanges });
+    const effectiveAllowEdits = effectiveAccess.allowEdits;
+    const effectiveAllowAppChanges = effectiveAccess.allowAppChanges;
     const messageText = typeof message === "string" ? message : "";
     const today = typeof context?.today === "string" ? context.today : undefined;
     const recentPlannerHistory = Array.isArray(history)
@@ -17079,7 +20582,21 @@ async function runPlannerAssistant(req: Request, res: Response, visualParts: any
         .slice(-8)
       : [];
     const shouldUseConversationForCalendar = recentPlannerHistory.length > 0 && plannerMessageNeedsConversationContext(messageText);
-    if (!visualParts.length && allowEdits && messageText && !shouldUseConversationForCalendar) {
+    const requestedCalendarMutation = wantsPlannerCalendarMutation(messageText);
+    if (!effectiveAllowEdits && requestedCalendarMutation) {
+      return res.json({ reply: calendarMutationUnavailableReply(allowEdits, trustedTier), changes: [], appChanges: [] });
+    }
+    if (effectiveAllowEdits && messageText) {
+      const deterministicFollowup = deterministicCalendarFollowupEdit(messageText, context);
+      if (deterministicFollowup) {
+        return res.json({
+          reply: deterministicFollowup.reply,
+          changes: deterministicFollowup.changes,
+          appChanges: [],
+        });
+      }
+    }
+    if (!visualParts.length && effectiveAllowEdits && messageText && !shouldUseConversationForCalendar) {
       const deterministicCalendar = deterministicCalendarChangesFromText(messageText, today);
       if (deterministicCalendar) {
         return res.json({
@@ -17103,12 +20620,13 @@ async function runPlannerAssistant(req: Request, res: Response, visualParts: any
 ${personaLine(req)}
 Answer in a friendly, confident, plain-spoken way (no markdown headers, keep it short).
 Always write the "reply" field in ${langName(lang)}.
-${visualParts.length ? `VISUAL ATTACHMENTS: The current user turn includes image(s), PDF(s), or text files. Treat those attachments as primary evidence and answer the user's actual instruction, not as an automatic import. You can explain what you see, compare files, identify conflicts, extract details, answer questions, or create planning changes when the user explicitly asks. Never invent unreadable details. State uncertainty briefly when text, dates, or times are unclear. A follow-up may refer to the visual source with words like "that", "the second image", "the Tuesday class", or "add those too"; combine the active conversation with the visual evidence before asking another question. Do not expose a source's raw contents in logs or mention hidden metadata.\n` : ""}
-${allowEdits
+${visualParts.length ? `VISUAL ATTACHMENTS: The current user turn includes image(s), PDF(s), or text files. Treat those attachments as primary evidence and answer the user's actual instruction, not as an automatic import. You can explain what you see, compare files, identify conflicts, extract details, answer questions, or create planning changes when the user explicitly asks. Never invent unreadable details. State uncertainty briefly when text, dates, or times are unclear. For timetable and calendar grids, read each block boundary against the smallest visible interval, including quarter-hours. Never round a boundary to the nearest hour. Before stating an exact time, cross-check both edges of the block against adjacent axis labels; if the boundary remains ambiguous, describe it as approximate instead of inventing precision. A follow-up may refer to the visual source with words like "that", "the second image", "the Tuesday class", or "add those too"; combine the active conversation with the visual evidence before asking another question. Do not expose a source's raw contents in logs or mention hidden metadata.\n` : ""}
+${effectiveAllowEdits
   ? `When the user clearly wants to create/edit/delete events, return them in "changes":
 - op "add" with an "event"; op "edit" with the target "id" and a "patch" of only the fields that change; op "delete" with "id".
 - Resolve relative dates against today. Avoid clashing with existing events. Keep "reply" a short confirmation of what you changed.
-- The client supports planner contract v3 calendar fields: color, tasks, priority, tags, done/cancelled state, recurrenceEnd/recurrenceStepDays, reminderLeadMinutes, commuteMethod, payRate/commission/actualPayReceived/workProfileId. Use these fields when they match the user's intent instead of hiding details in prose. If a color is requested, return its exact hex value.
+- The client supports planner contract v3 calendar fields: color, tasks, priority, tags, done/cancelled state, recurrenceEnd/recurrenceStepDays, reminderLeadMinutes, commuteMethod, payRate/commission/actualPayReceived/workProfileId, endDate. Use these fields when they match the user's intent instead of hiding details in prose. If a color is requested, return its exact hex value.
+- A trip/conference/retreat spanning multiple days is ONE all-day event (allDay:true) with "endDate" set to its last day, inclusive — never one event per day. Look for an existing span in USER CONTEXT.events by its "endDate" field (an item can be all-day without one; that just means a normal single-day item) before assuming a multi-day request is brand new. Extending/shortening a trip is an op:edit patch that changes only "endDate" (and "date" if the start also moves); collapsing it back to a single day sends endDate:null. A multi-day span never counts as an overlap conflict for any day it covers.
 - A request such as "notify/remind me 30 minutes before" changes reminderLeadMinutes only. It does NOT turn a timed event into a reminder item and must not set reminder=true or collapse the event's end time. Set reminder=true only when the user explicitly asks to create or convert the item itself into a reminder/to-do.
 - For edits, preserve every omitted field. Keep existing task ids when returning a checklist. Never unlink or alter course/source/import/photo/sync/share metadata through the Planner.
 - Conversation awareness is mandatory. The prior messages in "contents" are active context, not decoration. If your last assistant turn asked for a missing title and the user now replies with a short noun/name ("bell", "study", "dentist"), combine it with the pending request and create/update the event in one shot. If your last assistant turn warned about a conflict and the user says "do it anyway", "no put it still", "still add it", or similar, treat that as permission to proceed despite the overlap. Do not ask what "it" means when the immediately previous turns resolve it.
@@ -17133,10 +20651,11 @@ SELF-CORRECTION: If USER CONTEXT.plannerState.lastApplyResult.app.failedOps has 
 - domain "debt": add/edit/delete (kind: credit_card|line_of_credit|loan|friend|other). Set name, balance, apr, minPayment, dueDay (1-31) when stated.
 - domain "goal": add/edit/delete/contribute. Set title, targetAmount, savedAmount, deadline (ISO). For "contribute": amount positive to add, negative to withdraw.
 - RECURRING SALARY/pay ("I get paid $800 every 2 weeks", "paycheck is $X biweekly") is NOT a one-off income line — use domain "investmentProfile" with paySchedule {enabled:true, frequency: weekly|biweekly|semimonthly|monthly, anchorDate: an ISO payday}. Use expense+flow=income only for one-off money in (a bonus, gift, refund). If the user gives pay cadence but no exact next payday, choose the next plausible payday from today and say the cadence can be refined.
-- domain "course": set code and/or name, plus term, instructor, location, color, priority, weeklyStudyHours when given. When you're adding ITEMS for a course via courseCode/courseName, do NOT also emit a separate course "add" — the item auto-creates/links the course (a separate add would duplicate it).
-- domain "courseItem" (assignments/exams/quizzes/labs/readings): set type (one of: deadline|exam|quiz|lecture|lab|officeHours|reading|topic|grading), title, an absolute ISO date, start/end (HH:mm), recurrence (none|daily|weekly|biweekly|monthly), weight ("20%"). status is ONLY one of needsReview|approved|dismissed — there is NO "done"/"complete" status, so never set status to those. Link with an existing courseId from USER CONTEXT, or courseCode/courseName. If you can't tell which course, ask rather than dropping it.
+- domain "course": set code and/or name, plus term, instructor, location, color, priority, weeklyStudyHours and gradeTarget when given. When you're adding ITEMS for a course via courseCode/courseName, do NOT also emit a separate course "add" — the item auto-creates/links the course (a separate add would duplicate it).
+- domain "courseItem" (assignments/exams/quizzes/labs/readings/topics): set type (one of: deadline|exam|quiz|lecture|lab|officeHours|reading|topic|grading), title, an absolute ISO date, start/end (HH:mm), recurrence (none|daily|weekly|biweekly|monthly), weight ("20%"), score ("85%" or "17/20"), topics, mastery (0-100), estimatedMinutes, practicePrompts, and milestone when the user or source provides them. status is ONLY one of needsReview|approved|dismissed — there is NO "done"/"complete" status, so never set status to those. Link with an existing courseId from USER CONTEXT, or courseCode/courseName. If you can't tell which course, ask rather than dropping it. Topics, milestones, effort, and practice prompts must be grounded in the user's syllabus/source or explicit input; never invent chapter names, readings, or course content.
 - To mark an assignment/quiz/exam as DONE or COMPLETE: it's tracked as a calendar deadline, not a workspace status. Find the matching event in USER CONTEXT events and mark it done with a calendar change ({op:"edit", id:<event id>, patch:{done:true}}). If no matching event exists, tell the user it isn't on their calendar yet rather than changing the workspace item.
 - domain "courseSource": a syllabus/file/manual source for a course (title, type), linked like courseItem. If the user pastes syllabus text or says "remember this syllabus/source/rubric/schedule for CHEM 101", create a courseSource with rawText and the best source type, then courseItems only for explicit dates/deadlines you can extract.
+- STUDY PLANS: prioritize upcoming work by deadline/exam proximity, grade weight, the score needed for the user's grade target, and low-mastery topics. Allocate more time to weak, high-impact material instead of spreading every topic evenly. Put study blocks directly into genuine free calendar time, preserve existing commitments, and include concrete recall/practice tasks inside each block. Practice is a companion to the schedule, not a detached exercise list. If syllabus detail is missing, use neutral diagnosis/practice/error-review steps and say better source detail would improve the plan; never fabricate content.
 - WORKSPACE FOLLOW-UPS: "add this to MATH", "same course", "make that quiz worth 20%", "move the midterm", "delete the syllabus" must resolve from existing workspace context/recent app apply result before changing anything. If one recent course/item/source is unambiguous, use it; if several match, ask. Never create a second course just because a follow-up omitted the code.
 - domain "settings": only safe preferences: themeMode (light|dark|system), accent, mapsProvider, soundEffectsEnabled, language/languageAuto, todayCards, bottomTabs, userProfile, notifPrefs, and "goals" — a nested object for the user's personal targets: { studyTarget (weekly study hours), sleepTarget (nightly hours), maxWorkHours (weekly), wage (hourly $), commuteBuffer (minutes) }. e.g. "study 20h/week, sleep 8" -> settings edit data:{ goals:{ studyTarget:20, sleepTarget:8 } }.
 GENERIC FUTURE-SERVER OPS: The client can safely apply known-domain generic ops (merge, append, remove, toggle, increment, setPath) through validators. Use them only for safe known fields when a newer server-side behavior needs no app build, never for identity/billing/account/tier/subscription fields.
@@ -17178,7 +20697,7 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
     // mutations get a larger quality budget so real work is not cut off at 15s.
     const assistantBudgetInput = {
       message: messageText,
-      allowEdits,
+      allowEdits: effectiveAllowEdits,
       allowAppChanges: effectiveAllowAppChanges,
       requestedAppMutation,
       contextSize: Buffer.byteLength(JSON.stringify(context ?? {}), "utf8"),
@@ -17203,7 +20722,10 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
     // Each candidate gets only the time remaining, so trying flash→pro→fallback
     // can never exceed the request's latency ceiling (previously 3× the budget).
     const plannerDeadline = plannerStartedAt + assistantTimeoutMs;
-    for (const model of plannerModelCandidates(assistantBudgetInput)) {
+    const modelCandidates = options.preferFastModel
+      ? uniqueModels([PLANNER_FAST_MODEL, PLANNER_STRONG_MODEL, PLANNER_FALLBACK_MODEL])
+      : plannerModelCandidates(assistantBudgetInput);
+    for (const model of modelCandidates) {
       const remainingMs = plannerDeadline - Date.now();
       if (remainingMs < 2_000) break; // not enough time left for another useful attempt
       try {
@@ -17230,8 +20752,8 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
       elapsedMs: Date.now() - plannerStartedAt,
     };
     if (Array.isArray(data.changes)) data.changes = normalizePlannerCalendarChanges(data.changes);
-    if (!allowEdits) data.changes = [];
-    if (allowEdits && messageText && Array.isArray(data.changes)) {
+    if (!effectiveAllowEdits) data.changes = [];
+    if (effectiveAllowEdits && messageText && Array.isArray(data.changes)) {
       const repaired = repairCalendarChangesFromMessage(data.changes, messageText, today);
       data.changes = repaired.changes;
       if (repaired.blockedUnsafeDelete && repaired.workdayExpanded) data.reply = `${assistantWorkdayCalendarReply(data.changes, data.reply)} I did not delete any existing events.`;
@@ -17266,8 +20788,8 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
       data.appChanges = mergePlannerAppChangesFromText(messageText, Array.isArray(data.appChanges) ? data.appChanges : [], today);
     }
     if (
-      allowEdits &&
-      wantsPlannerCalendarMutation(messageText) &&
+      effectiveAllowEdits &&
+      requestedCalendarMutation &&
       (!Array.isArray(data.changes) || data.changes.length === 0) &&
       (!Array.isArray(data.appChanges) || data.appChanges.length === 0) &&
       replyClaimsCompletedMutation(data.reply)
@@ -17301,6 +20823,9 @@ app.post("/api/assistant/vision", plannerVisionUploadMiddleware, async (req, res
       await refundQuotaUsage(req, "planner").catch(() => {});
       return res.status(400).json({ error: "source_required", message: "Attach at least one image, PDF, or text file." });
     }
+    const context = parsePlannerVisionJson(req.body?.context, {});
+    const history = parsePlannerVisionJson(req.body?.history, []);
+    const message = cleanChatText(req.body?.message, 4000) || "Analyze the attached file(s) and help me with them.";
     const source = await buildPlannerVisionParts(files);
     const meta = (req as any).ssQuota as QuotaChargeMeta | undefined;
     const subject = hashId(meta?.key || "");
@@ -17315,10 +20840,41 @@ app.post("/api/assistant/vision", plannerVisionUploadMiddleware, async (req, res
       (req as any).ssVisionUploadCharged = true;
     }
 
-    const context = parsePlannerVisionJson(req.body?.context, {});
-    const history = parsePlannerVisionJson(req.body?.history, []);
+    let hasStructuredScheduleEvidence = false;
+    if (plannerVisionNeedsScheduleGrounding(message, history, files)) {
+      const groundingFiles = files.filter((file: any) => {
+        const kind = plannerVisionFileKind({ name: file?.originalname, type: file?.mimetype, size: file?.size });
+        return kind === "image" || kind === "pdf";
+      });
+      const extractions = await Promise.all(groundingFiles.map(async (file: any) => {
+        const extractionReq = {
+          body: {
+            today: typeof context?.today === "string" ? context.today : new Date().toISOString().slice(0, 10),
+            mode: "schedule",
+          },
+          file,
+          ssQuota: (req as any).ssQuota,
+        } as unknown as Request;
+        try {
+          const result = await extractFromRequest(extractionReq, { manageQuota: false });
+          return {
+            label: cleanChatText(file?.originalname || "attachment", 120) || "attachment",
+            events: result.events,
+          };
+        } catch (error: any) {
+          console.warn("[assistant-vision] structured schedule grounding skipped:", error?.message || error);
+          return null;
+        }
+      }));
+      const evidence = plannerVisionScheduleEvidence(extractions.filter((item): item is { label: string; events: any[] } => !!item));
+      if (evidence) {
+        source.parts.push({ text: evidence });
+        hasStructuredScheduleEvidence = true;
+      }
+    }
+
     req.body = {
-      message: cleanChatText(req.body?.message, 4000) || "Analyze the attached file(s) and help me with them.",
+      message,
       context,
       history: Array.isArray(history) ? history : [],
       lang: cleanPortalText(req.body?.lang, 16) || "en",
@@ -17331,7 +20887,10 @@ app.post("/api/assistant/vision", plannerVisionUploadMiddleware, async (req, res
     const originalJson = res.json.bind(res);
     (res as any).json = (body: any) => originalJson({ ...(body && typeof body === "object" ? body : {}), visionSession: session });
     res.set("Cache-Control", "no-store");
-    return runPlannerAssistant(req, res, source.parts);
+    const preferFastModel = hasStructuredScheduleEvidence
+      && !plannerVisionMessageRequestsMutation(message)
+      && !wantsPlannerAppMutation(message);
+    return runPlannerAssistant(req, res, source.parts, { preferFastModel });
   } catch (error: any) {
     await refundQuotaUsage(req, "planner").catch(() => {});
     if ((req as any).ssVisionUploadCharged) await refundQuotaUsage(req, "uploads").catch(() => {});
@@ -17515,19 +21074,22 @@ EXISTING_EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, ki
 // ───────────────────────────────────────── Study "game plan" (Pro)
 app.post("/api/gameplan", async (req, res) => {
   try {
+    if (!(await serverTierFeatureGuard(req, res, "gamePlan"))) return;
     const { request, courseName, midtermDate, syllabus, priorSessions, events, goals, calendarSync, today, lang } = req.body || {};
     const prompt = `You are a focused-prep planner. ${personaLine(req)}
 Build (or REVISE) a "game plan" of concrete prep/study sessions
 leading up to an exam/midterm, returned as calendar events in "changes" (all op "add").
 
 Rules:
-- Spread the syllabus topics EVENLY across the available days from today up to (and not past) the exam date.
-- Put each session in the user's FREE time — never overlap existing events. Sessions are 60–120 min.
-- Title each session like "Study: <Course> — <topic>" and put the topic in notes too. category = "school".
+- Rank work by exam/deadline proximity, grade weight, weak or low-confidence topics, prerequisite order, and the user's explicit priorities. Spend MORE time on weak, high-impact material; do not distribute topics evenly.
+- Put each session in the user's actual FREE calendar time — never overlap timed existing events. All-day items and reminder nudges do not block the full day. Prefer focused 40–90 minute sessions; use up to 120 minutes only when the workload and open slot justify it.
+- Title each session like "Study: <Course> — <topic>" and put the exact source-backed topic or milestone in notes. category = "school".
+- Add concrete tasks for active recall, representative practice, and reviewing errors. Practice supports the scheduled session; do not return a separate detached exercise list.
 - Study sessions are normal timed events (allDay=false, reminder=false). If you add a due-date nudge instead of a work session, make it reminder=true.
 - Honor the user's instructions EXACTLY and dynamically: number of days to cram into, more/less time on weekends,
   specific hours on specific weekdays, moving a topic to a chosen day, etc.
 - If revising a prior plan, keep what still fits and only adjust per the new instruction.
+- Use only topics, chapters, readings, skills, and milestones provided by the user or source. When detail is missing, use honest neutral stages such as "diagnose weak areas", "mixed practice", and "review mistakes"; never invent course content.
 - Today is ${today}. Write "reply" (a one-line summary) in ${langName(lang)}.
 ${APP_EVENT_KIND_POLICY}
 ${FASTI_APP_MODEL_POLICY}
@@ -17536,7 +21098,7 @@ ${PLANNER_SYNC_POLICY}
 REQUEST: ${request}
 COURSE: ${courseName || "(infer from request)"}
 EXAM/MIDTERM DATE: ${midtermDate || "(infer from request)"}
-SYLLABUS / TOPICS: ${syllabus || "(not provided — infer a sensible topic breakdown for this course and note it)"}
+SYLLABUS / TOPICS: ${syllabus || "(not provided — do not invent topics; use neutral diagnose, practice, and error-review stages)"}
 PRIOR PLAN SESSIONS: ${JSON.stringify(priorSessions ?? [])}
 CALENDAR SYNC: ${JSON.stringify(calendarSync ?? {})}
 EXISTING EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty })))}
@@ -17570,6 +21132,7 @@ GOALS: ${JSON.stringify(goals ?? {})}`;
 // ───────────────────────────────────────── end-of-day check-in → suggestions (Plus+)
 app.post("/api/checkin", async (req, res) => {
   try {
+    if (!(await serverTierFeatureGuard(req, res, "aiEdits"))) return;
     const { answers, dayEvents, events, goals, calendarSync, today, lang } = req.body || {};
     const prompt = `The user just did an end-of-day reflection. Turn it into a SHORT, empathetic note plus concrete
 calendar fixes returned in "changes".
@@ -17885,7 +21448,12 @@ app.use(async (err: any, req: Request, res: Response, next: NextFunction) => {
   next(err);
 });
 
-app.listen(PORT, () => {
-  console.log(`\n  Fasti API → http://localhost:${PORT}`);
-  console.log(`  Planning service · project=${PROJECT} · location=${LOCATION} · vertex=${VERTEX_LOCATION} · model=${MODEL} · extractPrompt=${EXTRACT_PROMPT_STYLE} · pass1Hedge=${EXTRACT_PASS1_HEDGE_MODEL}@${EXTRACT_PASS1_HEDGE_MS}ms\n`);
-});
+// Self-tests set PORT=0 before importing this module to exercise the exact server
+// policies in-process. Do not open a throwaway socket in that mode; production and
+// local API startup always provide/use a positive port.
+if (PORT > 0) {
+  app.listen(PORT, () => {
+    console.log(`\n  Fasti API → http://localhost:${PORT}`);
+    console.log(`  Planning service · project=${PROJECT} · location=${LOCATION} · vertex=${VERTEX_LOCATION} · model=${MODEL} · extractPrompt=${EXTRACT_PROMPT_STYLE} · pass1Hedge=${EXTRACT_PASS1_HEDGE_MODEL}@${EXTRACT_PASS1_HEDGE_MS}ms\n`);
+  });
+}

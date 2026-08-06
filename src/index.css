@@ -372,31 +372,30 @@ input::-webkit-date-and-time-value {
   transition: background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease, opacity 0.22s ease;
 }
 
-.calendar-month-grid.is-expanded .calendar-month-cell {
-  min-height: clamp(126px, 16dvh, 184px);
+.calendar-today-icon {
+  display: none;
 }
 
-.month-event-pill {
-  transition: background 0.18s ease, border-color 0.18s ease, filter 0.18s ease;
-}
-
-.month-event-pill:hover {
-  filter: brightness(1.08);
-}
-
-@media (min-width: 700px) {
-  .calendar-month-grid.is-expanded .calendar-month-cell {
-    min-height: clamp(138px, 14.5dvh, 210px);
+@media (max-width: 460px) {
+  .calendar-title {
+    font-size: 22px;
   }
 
-  .month-event-pill {
-    padding-block: 5px;
+  .calendar-today-control {
+    width: 36px;
+    padding-inline: 0;
   }
-}
 
-@media (min-width: 1100px) {
-  html[data-app-surface="web"] .calendar-month-grid.is-expanded .calendar-month-cell {
-    min-height: clamp(146px, 14dvh, 230px);
+  .calendar-today-label {
+    display: none;
+  }
+
+  /* Below the breakpoint the text label is hidden for space; without this the
+     button rendered as an empty circle with no visible content (found via a
+     pre-launch Android device pass, but the breakpoint also covers iPhone SE
+     and other <=460px devices on iOS — not platform-specific). */
+  .calendar-today-icon {
+    display: flex;
   }
 }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
-import { deterministicCalendarChangesFromText, normalizePlannerCalendarChanges, repairCalendarChangesFromMessage, resolvePlannerDateIntent, weekdayForIso } from "../src/lib/plannerDateGuard";
+import { deterministicCalendarChangesFromText, deterministicCalendarFollowupEdit, normalizePlannerCalendarChanges, repairCalendarChangesFromMessage, resolvePlannerDateIntent, weekdayForIso } from "../src/lib/plannerDateGuard";
 
 const TODAY = "2026-07-02"; // Thursday
 
@@ -258,6 +258,87 @@ const explicitReminderItem = repairCalendarChangesFromMessage([
 ], "add a reminder to call mom from 1 PM to 2 PM", TODAY);
 assert.equal(explicitReminderItem.repaired, false, "an explicit reminder-item request keeps reminder semantics");
 assert.equal(explicitReminderItem.changes[0].event.reminder, true);
+
+const followupContext = {
+  events: [{
+    id: "event-interview",
+    title: "Interview with Associate Dean",
+    date: "2026-07-28",
+    start: "10:00",
+    end: "11:00",
+    location: "",
+    notes: "Bring portfolio",
+  }],
+  plannerState: {
+    lastApplyResult: {
+      calendar: { appliedIds: ["event-interview"], editedIds: [] },
+    },
+    recentPlannerActions: [],
+  },
+};
+const deterministicFollowup = deterministicCalendarFollowupEdit(
+  "Modify the address for guy Concordia station and add EV 2.301 in notes",
+  followupContext,
+);
+assert.ok(deterministicFollowup, "location and notes follow-up should work without the model");
+assert.deepEqual(deterministicFollowup.changes, [{
+  op: "edit",
+  id: "event-interview",
+  patch: {
+    location: "Guy-Concordia station",
+    notes: "Bring portfolio\nEV 2.301",
+  },
+}]);
+assert.match(deterministicFollowup.reply, /Interview with Associate Dean/);
+
+const explicitFollowup = deterministicCalendarFollowupEdit(
+  "Change Interview with Associate Dean location to Hall Building",
+  {
+    ...followupContext,
+    events: [
+      ...followupContext.events,
+      { id: "event-other", title: "Doctor appointment", location: "", notes: "" },
+    ],
+    plannerState: {
+      ...followupContext.plannerState,
+      lastApplyResult: { calendar: { appliedIds: ["event-other"], editedIds: [] } },
+    },
+  },
+);
+assert.deepEqual(explicitFollowup?.changes, [{
+  op: "edit",
+  id: "event-interview",
+  patch: { location: "Hall Building" },
+}]);
+
+assert.equal(
+  deterministicCalendarFollowupEdit(
+    "Add EV 2.301 in notes",
+    {
+      events: [
+        followupContext.events[0],
+        { id: "event-other", title: "Doctor appointment", location: "", notes: "" },
+      ],
+      plannerState: {
+        lastApplyResult: {
+          calendar: { appliedIds: ["event-interview", "event-other"], editedIds: [] },
+        },
+      },
+    },
+  ),
+  null,
+  "ambiguous multi-event follow-ups must not guess",
+);
+assert.equal(
+  deterministicCalendarFollowupEdit("What is the location?", followupContext),
+  null,
+  "read-only questions must not become edits",
+);
+assert.equal(
+  deterministicCalendarFollowupEdit("Change the location using that screenshot", followupContext),
+  null,
+  "visual-reference edits must stay on the multimodal path",
+);
 
 const start = performance.now();
 for (let i = 0; i < 1000; i++) {

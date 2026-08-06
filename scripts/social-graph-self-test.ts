@@ -7,7 +7,9 @@ const {
   applySocialConnectInMemory,
   applySocialConnectionActionInMemory,
   applySocialContactOperationInMemory,
+  acknowledgeSocialInboxActivityInMemory,
   createSocialMemoryState,
+  listBlockedSocialUsersInMemory,
   listSocialConnectionsInMemory,
   lookupSocialProfileInMemory,
   previewSocialProfileInviteInMemory,
@@ -105,11 +107,15 @@ upsertSocialProfileInMemory(state, "carol", { displayName: "Carol", handle: "car
 const selfConnect = applySocialConnectInMemory(state, "alice", "alice");
 assert.equal(selfConnect.httpStatus, 400, "self-connect is rejected");
 
-const pending = applySocialConnectInMemory(state, "alice", "bob");
+const pending = applySocialConnectInMemory(state, "alice", "bob", "2026-07-22T10:00:00.000Z");
 assert.equal(pending.httpStatus, 200, "connect succeeds");
 assert.equal(pending.connection?.status, "pending_out", "caller sees outgoing pending request");
 assert.equal(listSocialConnectionsInMemory(state, "bob")[0]?.status, "pending_in", "recipient sees incoming pending request");
 assert.equal(socialInboxPendingRequestsInMemory(state, "bob"), 1, "pending inbox counter increments");
+assert.equal(state.inbox.get("bob")?.activityUpdatedAt, "2026-07-22T10:00:00.000Z", "new connection request marks People activity unseen");
+acknowledgeSocialInboxActivityInMemory(state, "bob", "2026-07-22T10:00:01.000Z");
+assert.equal(state.inbox.get("bob")?.activitySeenAt, "2026-07-22T10:00:01.000Z", "opening People records the activity as seen");
+assert.equal(socialInboxPendingRequestsInMemory(state, "bob"), 1, "seeing a request never auto-resolves it");
 
 const accepted = applySocialConnectInMemory(state, "bob", "alice");
 assert.equal(accepted.httpStatus, 200, "reverse connect succeeds");
@@ -121,6 +127,8 @@ const block = applySocialConnectionActionInMemory(state, "bob", socialPairId("al
 assert.equal(block.httpStatus, 200, "block succeeds");
 assert.deepEqual(listSocialConnectionsInMemory(state, "alice"), [], "blocked_by_other is hidden from blocked user");
 assert.deepEqual(listSocialConnectionsInMemory(state, "bob"), [], "blocked connections are not in the client-facing list");
+assert.equal(listBlockedSocialUsersInMemory(state, "bob")[0]?.profile.uid, "alice", "the blocker can manage the blocked user after a fresh list");
+assert.deepEqual(listBlockedSocialUsersInMemory(state, "alice"), [], "the blocked peer cannot infer who blocked them");
 
 const blockedConnect = applySocialConnectInMemory(state, "alice", "bob");
 assert.equal(blockedConnect.httpStatus, 200, "blocked connect returns 200 — a 403 would leak the block via status code");
@@ -130,6 +138,7 @@ assert.equal(socialInboxPendingRequestsInMemory(state, "bob"), 0, "blocked conne
 
 const unblock = applySocialConnectionActionInMemory(state, "bob", socialPairId("alice", "bob"), "unblock");
 assert.equal(unblock.httpStatus, 200, "unblock succeeds");
+assert.deepEqual(listBlockedSocialUsersInMemory(state, "bob"), [], "unblock removes the persistent blocked-list entry");
 assert.deepEqual(listSocialConnectionsInMemory(state, "alice"), [], "unblock does not restore the old accepted connection");
 const afterUnblock = applySocialConnectInMemory(state, "alice", "bob");
 assert.equal(afterUnblock.connection?.status, "pending_out", "new connect after unblock starts pending");

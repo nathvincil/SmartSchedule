@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Pencil, MapPin, Navigation, Clock, FileText, Repeat, Lock, Check, ListChecks, CalendarClock, EyeOff, LogOut, X, Share2, type LucideIcon } from "lucide-react";
+import { Pencil, MapPin, Navigation, Clock, FileText, Repeat, Lock, Check, ListChecks, CalendarClock, EyeOff, LogOut, X, Share2, Palette, ChevronDown, type LucideIcon } from "lucide-react";
 import dayjs from "dayjs";
 import { Sheet, PrimaryButton, Tap } from "./ui";
 import Paywall from "./Paywall";
@@ -24,6 +24,8 @@ import ShareScheduleFlow from "./ShareScheduleFlow";
 import { leaveShare } from "../lib/peopleHub";
 import { proposeReschedule, proposeSharedEventEdit } from "../lib/proposals";
 import { extraEventDetails } from "../lib/eventDetailFields";
+import { IOS_CALENDAR_COLOR_PALETTE, normalizeHexColor } from "../lib/calendarColors";
+import { EXTENDED_EVENT_COLORS } from "../lib/eventAppearance";
 
 function proposalErrorMessage(error: unknown, t: (key: string) => string): string {
   const code = error instanceof Error ? error.message : "";
@@ -53,6 +55,7 @@ export default function EventDetailSheet({
   const mapsProvider = useStore((s) => s.mapsProvider);
   const goals = useStore((s) => s.goals);
   const updateEvent = useStore((s) => s.updateEvent);
+  const setSharedEventLocalColor = useStore((s) => s.setSharedEventLocalColor);
   const addEvent = useStore((s) => s.addEvent);
   const toggleShareHidden = useStore((s) => s.toggleShareHidden);
   const sharingConfig = useStore((s) => s.sharingConfig);
@@ -66,6 +69,7 @@ export default function EventDetailSheet({
   const event = initialEvent && storeEvent
     ? { ...storeEvent, date: initialEvent.date, start: initialEvent.start, end: initialEvent.end, tasks }
     : initialEvent ? { ...initialEvent, tasks } : null;
+  const sharedLocalColor = useStore((s) => initialSharedKey ? s.sharedEventLocalOverrides[initialSharedKey]?.color : undefined);
   const hasLiveTraffic = TIERS[tier].limits.liveTraffic;
   const [geo, setGeo] = useState<GeoPoint | null>(null);
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
@@ -82,6 +86,8 @@ export default function EventDetailSheet({
   const [proposeError, setProposeError] = useState("");
   const [proposeSent, setProposeSent] = useState(false);
   const [taskProposal, setTaskProposal] = useState<{ taskId: string; state: "sending" | "sent" | "failed" } | null>(null);
+  const [sharedMoreColorsOpen, setSharedMoreColorsOpen] = useState(false);
+  const [sharedHexColorDraft, setSharedHexColorDraft] = useState("");
 
   const open = !!event;
   const loc = event?.location?.trim();
@@ -114,6 +120,7 @@ export default function EventDetailSheet({
   }, [open, hasLiveTraffic, geo, userCoords, event?.commuteMethod, goals.commuteMethod]);
 
   useEffect(() => {
+    if (open) setSharedHexColorDraft(sharedLocalColor || "");
     if (!open) {
       setDoneScopePrompt(false);
       setScopedPatch(null);
@@ -122,8 +129,10 @@ export default function EventDetailSheet({
       setProposeError("");
       setProposeSent(false);
       setTaskProposal(null);
+      setSharedMoreColorsOpen(false);
+      setSharedHexColorDraft("");
     }
-  }, [open]);
+  }, [open, sharedLocalColor]);
 
   if (!event) return <Sheet open={false} onClose={onClose} title=""><div /></Sheet>;
 
@@ -132,14 +141,14 @@ export default function EventDetailSheet({
   const shared = !!sharedEvent;
   const sharedEditable = sharedEvent ? canEditShared(sharedEvent) : false;
   const sharedAccent = sharedEvent ? shareOwnerAccent(sharedEvent.shareOwnerUid) : null;
-  const eventColor = sharedAccent?.border || event.color || m.color;
+  const eventColor = event.color || sharedAccent?.border || m.color;
   const target = resolveProvider(mapsProvider);
   const when = dayjs(`${event.date}T${event.start}`);
   // Distance from the user right now (all tiers) — drives the "you're already here" state.
   const hereKm = userCoords && geo ? distanceKm({ lat: userCoords.lat, lon: userCoords.lng }, { lat: geo.lat, lon: geo.lon }) : null;
   const alreadyHere = hereKm != null && hereKm < 0.16;
   const dur = Math.round(durationH(event) * 10) / 10;
-  const recurs = event.recurrence && event.recurrence !== "none";
+  const recurs = (!!event.recurrence && event.recurrence !== "none") || (!!event.rotationCycleId && Number.isInteger(event.rotationDayIndex));
   const allDay = !!event.allDay && !event.reminder;
   const reminder = !!event.reminder;
   const series = storeEvent || event;
@@ -165,8 +174,7 @@ export default function EventDetailSheet({
     updateEvent(event.id, patch);
     haptics.selection();
   };
-  const toggleTask = (taskId: string) => {
-    const patch = { tasks: tasks.map((task) => task.id === taskId ? { ...task, done: !task.done } : task) };
+  const commitTaskPatch = (patch: Pick<SchedEvent, "tasks">, taskId: string) => {
     if (!shared) {
       applyScopedPatch(patch);
       return;
@@ -188,8 +196,31 @@ export default function EventDetailSheet({
       .catch(() => {
         setTaskProposal({ taskId, state: "failed" });
         haptics.error();
-      });
+    });
     haptics.selection();
+  };
+  const toggleTask = (taskId: string) => {
+    const patch = {
+      tasks: tasks.map((task) => task.id === taskId
+        ? task.progress !== undefined
+          ? { ...task, progress: task.progress >= 100 ? 0 : 100, done: task.progress < 100 }
+          : { ...task, done: !task.done }
+        : task),
+    };
+    commitTaskPatch(patch, taskId);
+  };
+  const toggleSubtask = (taskId: string, subtaskId: string) => {
+    const patch = {
+      tasks: tasks.map((task) => task.id === taskId ? {
+        ...task,
+        subtasks: task.subtasks?.map((subtask) => subtask.id === subtaskId
+          ? subtask.progress !== undefined
+            ? { ...subtask, progress: subtask.progress >= 100 ? 0 : 100, done: subtask.progress < 100 }
+            : { ...subtask, done: !subtask.done }
+          : subtask),
+      } : task),
+    };
+    commitTaskPatch(patch, subtaskId);
   };
   const applyPatchScope = (scope: "this" | "series") => {
     if (!scopedPatch) return;
@@ -294,6 +325,79 @@ export default function EventDetailSheet({
                 <div className="font-semibold">{sharedEditable ? t("people.event.editableBy", { name: sharedEvent.shareOwnerName }) : t("people.event.viewOnlyBy", { name: sharedEvent.shareOwnerName })}</div>
                 <div className="truncate" style={{ color: "var(--text-dim)" }}>{sharedEvent.shareOwnerHandle ? `@${sharedEvent.shareOwnerHandle}` : sharedEvent.shareOwnerUid}</div>
               </div>
+            </div>
+          )}
+
+          {shared && (
+            <div className="rounded-2xl p-3.5 space-y-2.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+              <div className="flex items-center gap-2 text-[13px] font-semibold" style={{ color: "var(--accent-soft)" }}>
+                <Palette size={15} />
+                <span>Color</span>
+                <span className="ml-auto text-[11px] font-medium" style={{ color: "var(--text-dim)" }}>Only you see this color</span>
+              </div>
+              <div className="grid grid-cols-6 gap-2">
+                <Tap
+                  haptic="selection"
+                  onClick={() => setSharedEventLocalColor(sharedEvent.shareId, sharedEvent.id)}
+                  ariaLabel="Use shared color"
+                  className="min-h-[34px] rounded-xl flex items-center justify-center text-[10px] font-semibold"
+                  style={{ background: !sharedLocalColor ? "var(--grad)" : "var(--fill-2)", color: !sharedLocalColor ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)" }}
+                >
+                  Auto
+                </Tap>
+                {IOS_CALENDAR_COLOR_PALETTE.map(({ color, label }) => {
+                  const active = sharedLocalColor === color;
+                  return (
+                    <Tap
+                      key={color}
+                      haptic="selection"
+                      onClick={() => setSharedEventLocalColor(sharedEvent.shareId, sharedEvent.id, color)}
+                      ariaLabel={`Use ${label.toLowerCase()} for me`}
+                      className="min-h-[34px] rounded-xl flex items-center justify-center"
+                      style={{ background: color, boxShadow: active ? `0 0 0 3px ${color}55` : "none", border: active ? "2px solid #fff" : "1px solid rgba(255,255,255,0.25)" }}
+                    >
+                      {active && <Check size={14} color="#fff" strokeWidth={3} />}
+                    </Tap>
+                  );
+                })}
+              </div>
+              <Tap haptic="selection" onClick={() => setSharedMoreColorsOpen((open) => !open)} className="w-full rounded-xl px-3 py-2.5 flex items-center gap-2 text-left" style={{ background: "var(--fill-2)", border: "1px solid var(--card-border)" }}>
+                <span className="w-5 h-5 rounded-full shrink-0" style={{ background: sharedLocalColor || sharedAccent?.border || "var(--grad)", border: "1px solid var(--card-border)" }} />
+                <span className="flex-1 text-[11.5px] font-semibold">More colors and exact color</span>
+                <ChevronDown size={14} color="var(--text-dim)" style={{ transform: sharedMoreColorsOpen ? "rotate(180deg)" : undefined, transition: "transform 160ms ease" }} />
+              </Tap>
+              {sharedMoreColorsOpen && (
+                <div className="rounded-xl p-2.5 space-y-2.5" style={{ background: "var(--fill-2)", border: "1px solid var(--card-border)" }}>
+                  <div className="grid grid-cols-6 gap-1.5">
+                    {EXTENDED_EVENT_COLORS.map(({ color, label }) => {
+                      const active = sharedLocalColor === color;
+                      return <Tap key={color} haptic="selection" onClick={() => setSharedEventLocalColor(sharedEvent.shareId, sharedEvent.id, color)} ariaLabel={`Use ${label.toLowerCase()} for me`} className="h-7 rounded-lg flex items-center justify-center" style={{ background: color, border: active ? "2px solid #fff" : "1px solid rgba(255,255,255,0.2)", boxShadow: active ? `0 0 0 2px ${color}66` : "none" }}>{active && <Check size={12} color="#fff" strokeWidth={3} />}</Tap>;
+                    })}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label className="relative w-9 h-9 rounded-full shrink-0 cursor-pointer overflow-hidden" style={{ background: sharedLocalColor || sharedAccent?.border || "var(--grad)", border: "2px solid var(--card-border)" }} aria-label="Choose an exact personal event color">
+                      <input type="color" value={normalizeHexColor(sharedLocalColor) || "#7c5cff"} onChange={(ev) => setSharedEventLocalColor(sharedEvent.shareId, sharedEvent.id, normalizeHexColor(ev.target.value))} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" />
+                    </label>
+                    <input
+                      value={sharedHexColorDraft}
+                      onChange={(ev) => {
+                        const raw = ev.target.value;
+                        setSharedHexColorDraft(raw);
+                        if (!raw.trim()) setSharedEventLocalColor(sharedEvent.shareId, sharedEvent.id);
+                        else {
+                          const normalized = normalizeHexColor(raw);
+                          if (normalized) setSharedEventLocalColor(sharedEvent.shareId, sharedEvent.id, normalized);
+                        }
+                      }}
+                      placeholder="#RRGGBB"
+                      inputMode="text"
+                      spellCheck={false}
+                      className="input h-9 flex-1 text-[12px]"
+                      aria-label="Exact personal event color hex value"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -436,14 +540,34 @@ export default function EventDetailSheet({
                 {taskProposal?.state === "failed" && <span className="text-[11px]" style={{ color: "#ff8f9b" }}>{t("people.proposal.failed")}</span>}
               </div>
               {tasks.map((task) => (
-                <Tap key={task.id} haptic="selection" disabled={taskProposal?.state === "sending"} onClick={() => toggleTask(task.id)}
-                  className="w-full flex items-center gap-2 rounded-xl p-2 text-left"
-                  style={{ background: "var(--fill)", border: "1px solid var(--card-border)", opacity: task.done ? 0.72 : 1 }}>
-                  <span className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0" style={{ background: task.done ? "var(--grad)" : "var(--fill-2)" }}>
-                    {task.done && <Check size={13} color="#fff" strokeWidth={3} />}
-                  </span>
-                  <span className="text-[13.5px] flex-1 min-w-0 truncate" style={{ textDecoration: task.done ? "line-through" : "none" }}>{task.text}</span>
-                </Tap>
+                <div key={task.id} className="rounded-xl overflow-hidden" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", opacity: task.done ? 0.72 : 1 }}>
+                  <Tap haptic="selection" disabled={taskProposal?.state === "sending"} onClick={() => toggleTask(task.id)}
+                    className="w-full flex items-start gap-2 p-2 text-left">
+                    <span className="w-8 h-6 rounded-lg flex items-center justify-center shrink-0 text-[9px] font-bold" style={{ background: task.done ? "var(--grad)" : "var(--fill-2)", color: task.done ? "#fff" : "var(--accent-soft)" }}>
+                      {task.progress !== undefined ? `${task.progress}%` : task.done ? <Check size={13} color="#fff" strokeWidth={3} /> : null}
+                    </span>
+                    <span className="flex-1 min-w-0">
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[13.5px] flex-1 min-w-0 truncate" style={{ textDecoration: task.done ? "line-through" : "none" }}>{task.text}</span>
+                        {task.type && <span className="px-1.5 py-0.5 rounded-md text-[9px] font-bold uppercase shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 14%, transparent)", color: "var(--accent-soft)" }}>{t(`task.type.${task.type}`)}</span>}
+                      </span>
+                      {task.progress !== undefined && <span className="block mt-1.5 h-1.5 rounded-full overflow-hidden" style={{ background: "var(--fill-2)" }}><span className="block h-full rounded-full" style={{ width: `${task.progress}%`, background: "var(--grad)" }} /></span>}
+                    </span>
+                  </Tap>
+                  {!!task.subtasks?.length && (
+                    <div className="px-2 pb-2 pl-12 space-y-1">
+                      {task.subtasks.map((subtask) => (
+                        <Tap key={subtask.id} haptic="selection" disabled={taskProposal?.state === "sending"} onClick={() => toggleSubtask(task.id, subtask.id)} className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left" style={{ background: "var(--fill-2)" }}>
+                          <span className="w-5 h-5 rounded-md flex items-center justify-center shrink-0 text-[8px] font-bold" style={{ background: subtask.done ? "var(--grad)" : "var(--fill)", color: subtask.done ? "#fff" : "var(--accent-soft)" }}>
+                            {subtask.progress !== undefined ? `${subtask.progress}%` : subtask.done ? <Check size={10} color="#fff" strokeWidth={3} /> : null}
+                          </span>
+                          <span className="text-[12px] flex-1 min-w-0 truncate" style={{ textDecoration: subtask.done ? "line-through" : "none" }}>{subtask.text}</span>
+                          {subtask.type && <span className="px-1 py-0.5 rounded text-[8px] font-bold uppercase shrink-0" style={{ color: "var(--accent-soft)" }}>{t(`task.type.${subtask.type}`)}</span>}
+                        </Tap>
+                      ))}
+                    </div>
+                  )}
+                </div>
               ))}
             </div>
           )}

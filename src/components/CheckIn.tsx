@@ -24,6 +24,8 @@ import type { PaywallContext } from "../lib/paywallContext";
 export function CheckInCard({ events, forceShow = false }: { events: SchedEvent[]; forceShow?: boolean }) {
   const t = useT();
   const checkIns = useStore((s) => s.checkIns);
+  const rotationCycles = useStore((s) => s.rotationCycles);
+  const breaks = useStore((s) => s.breaks);
   const [open, setOpen] = useState(false);
   const iso = todayISO();
 
@@ -45,10 +47,10 @@ export function CheckInCard({ events, forceShow = false }: { events: SchedEvent[
   const due = useMemo(() => {
     if (doneToday) return false;
     const now = dayjs();
-    const todays = expandEvents(events, now.startOf("day"), now.endOf("day")).filter((e) => e.date === iso);
+    const todays = expandEvents(events, now.startOf("day"), now.endOf("day"), { rotationCycles, breaks }).filter((e) => e.date === iso);
     const hasPast = todays.some((e) => dayjs(`${e.date}T${e.end}`).isBefore(now));
     return now.hour() >= 16 || hasPast;
-  }, [doneToday, events, iso]);
+  }, [breaks, doneToday, events, iso, rotationCycles]);
 
   if (!due && !forceShow) return null;
 
@@ -77,6 +79,8 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
   const t = useT();
   const events = useStore((s) => s.events);
   const goals = useStore((s) => s.goals);
+  const rotationCycles = useStore((s) => s.rotationCycles);
+  const breaks = useStore((s) => s.breaks);
   const tier = useStore((s) => s.tier);
   const language = useStore((s) => s.language);
   const calendarSync = useStore((s) => s.calendarSync);
@@ -92,8 +96,8 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
   const iso = todayISO();
 
   const todays = useMemo(
-    () => expandEvents(events, dayjs(iso).startOf("day"), dayjs(iso).endOf("day")).filter((e) => e.date === iso).sort((a, b) => a.start.localeCompare(b.start)),
-    [events, iso]
+    () => expandEvents(events, dayjs(iso).startOf("day"), dayjs(iso).endOf("day"), { rotationCycles, breaks }).filter((e) => e.date === iso).sort((a, b) => a.start.localeCompare(b.start)),
+    [breaks, events, iso, rotationCycles]
   );
 
   const [step, setStep] = useState(0);
@@ -126,7 +130,7 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
     };
     for (const e of todays) {
       // Check-in is about today only, so recurring series receive a per-date override.
-      const recurs = e.recurrence && e.recurrence !== "none";
+      const recurs = (!!e.recurrence && e.recurrence !== "none") || (!!e.rotationCycleId && Number.isInteger(e.rotationDayIndex));
       const isDone = doneIds.has(e.id);
       if (recurs) {
         const series = events.find((x) => x.id === e.id) || e;

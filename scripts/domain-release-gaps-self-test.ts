@@ -751,24 +751,12 @@ function testLinkStoreCascades() {
   }
 }
 
-function expectedSessionOffsets(value: Course, type: CourseItemType) {
-  const base = type === "exam" ? 3 : 2;
-  const priority = value.priority === "high" ? 1 : value.priority === "low" ? -1 : 0;
-  const load = value.weeklyStudyHours >= 8 ? 1 : value.weeklyStudyHours <= 2 ? -1 : 0;
-  const count = Math.max(1, Math.min(4, base + priority + load));
-  const offsets = count >= 4 ? [10, 7, 4, 2] : count === 3 ? [7, 4, 2] : [4, 2];
-  return offsets.slice(0, count);
-}
-
 function testStudyPlanBoundsAndCaps() {
   const today = dayjs("2028-02-29");
   const priorities: Course["priority"][] = ["low", "normal", "high"];
   const loads = [1, 2, 3, 8, 20];
   const types: CourseItemType[] = ["deadline", "quiz", "exam"];
   const dueOffsets = [1, 2, 3, 5, 8, 11, 30];
-  const candidateDurations = new Map([
-    ["18:00", "19:30"], ["19:30", "21:00"], ["10:00", "11:30"], ["14:00", "15:30"],
-  ]);
   let matrixIndex = 0;
 
   for (const priority of priorities) {
@@ -779,25 +767,21 @@ function testStudyPlanBoundsAndCaps() {
           const value = course(`course-${matrixIndex}`, { priority, weeklyStudyHours });
           const item = courseItem(`item-${matrixIndex}`, value.id, { type, date: today.add(dueOffset, "day").format("YYYY-MM-DD") });
           const planned = buildStudyPlanForDate(value, [item], [], today.format("YYYY-MM-DD"));
-          const expectedOffsets = expectedSessionOffsets(value, type).filter((offset) => offset < dueOffset);
-          equal("course", planned.length, expectedOffsets.length, `${priority}/${weeklyStudyHours}/${type}/${dueOffset}: date-clipped session count`);
-          ok("course", planned.length <= 4, `${priority}/${weeklyStudyHours}/${type}/${dueOffset}: four-session cap`);
-          deepEqual(
-            "course",
-            [...planned.map((draft) => dayjs(item.date).diff(dayjs(draft.date), "day"))].sort((a, b) => b - a),
-            [...expectedOffsets].sort((a, b) => b - a),
-            `${priority}/${weeklyStudyHours}/${type}/${dueOffset}: exact offsets`,
-          );
+          ok("course", planned.length >= 1, `${priority}/${weeklyStudyHours}/${type}/${dueOffset}: creates guided sessions`);
+          ok("course", planned.length <= 6, `${priority}/${weeklyStudyHours}/${type}/${dueOffset}: per-item session cap`);
           const seen = new Set<string>();
           for (const draft of planned) {
-            ok("course", dayjs(draft.date).isAfter(today, "day"), `${matrixIndex}: session after today`);
+            ok("course", !dayjs(draft.date).isBefore(today, "day"), `${matrixIndex}: session today or later`);
             ok("course", dayjs(draft.date).isBefore(dayjs(item.date), "day"), `${matrixIndex}: session before target`);
-            equal("course", candidateDurations.get(draft.start), draft.end, `${matrixIndex}: stable 90-minute slot`);
+            const duration = dayjs(`2028-01-01T${draft.end}`).diff(dayjs(`2028-01-01T${draft.start}`), "minute");
+            ok("course", duration >= 25 && duration <= 60, `${matrixIndex}: focused bounded duration`);
             equal("course", draft.courseId, value.id, `${matrixIndex}: course link`);
             equal("course", draft.courseItemId, item.id, `${matrixIndex}: item link`);
             equal("course", draft.sourceId, item.sourceId, `${matrixIndex}: source link`);
             equal("course", draft.recurrence, "none", `${matrixIndex}: one-off study block`);
-            equal("course", draft.reminderLeadMinutes, 60, `${matrixIndex}: study reminder`);
+            equal("course", draft.reminderLeadMinutes, 30, `${matrixIndex}: study reminder`);
+            ok("course", draft.tags?.includes("study"), `${matrixIndex}: study tag`);
+            equal("course", draft.tasks?.length, 3, `${matrixIndex}: actionable checklist`);
             const key = `${draft.date}|${draft.start}|${draft.end}`;
             ok("course", !seen.has(key), `${matrixIndex}: unique study slot`);
             seen.add(key);
@@ -822,12 +806,16 @@ function testStudyPlanBoundsAndCaps() {
               : dateMode === "invalid" ? "not-a-date" : undefined;
         const item = courseItem(`eligibility-item-${type}-${status}-${dateMode}`, value.id, { type, status, date });
         const planned = buildStudyPlanForDate(value, [item], [], today.format("YYYY-MM-DD"));
-        const eligible = status === "approved" && dateMode === "future" && ["deadline", "exam", "quiz"].includes(type);
+        const eligible = status === "approved" && (dateMode === "today" || dateMode === "future") && ["deadline", "exam", "quiz", "reading", "topic"].includes(type);
         equal("course", planned.length > 0, eligible, `${type}/${status}/${dateMode}: eligibility gate`);
         if (eligible) {
-          equal("course", planned.length, expectedSessionOffsets(value, type).length, `${type}/${status}/${dateMode}: eligible session count`);
-          ok("course", planned.every((draft) => dayjs(draft.date).isAfter(today, "day")), `${type}/${status}/${dateMode}: eligible lower bound`);
-          ok("course", planned.every((draft) => dayjs(draft.date).isBefore(dayjs(date), "day")), `${type}/${status}/${dateMode}: eligible upper bound`);
+          ok("course", planned.length <= 6, `${type}/${status}/${dateMode}: eligible session cap`);
+          ok("course", planned.every((draft) => !dayjs(draft.date).isBefore(today, "day")), `${type}/${status}/${dateMode}: eligible lower bound`);
+          if (dateMode === "future") {
+            ok("course", planned.every((draft) => dayjs(draft.date).isBefore(dayjs(date), "day")), `${type}/${status}/${dateMode}: eligible upper bound`);
+          } else {
+            ok("course", planned.every((draft) => draft.date === date), `${type}/${status}/${dateMode}: due-today placement`);
+          }
         }
       }
     }
@@ -838,34 +826,40 @@ function testStudyPlanBoundsAndCaps() {
 function testStudyPlanSlotsAndIdempotence() {
   const today = dayjs("2028-02-29");
   const value = course("slot-course", { priority: "low", weeklyStudyHours: 1 });
-  const item = courseItem("slot-item", value.id, { date: today.add(20, "day").format("YYYY-MM-DD") });
-  const studyDate = today.add(16, "day").format("YYYY-MM-DD");
-  const slots = [
-    ["18:00", "19:30"], ["19:30", "21:00"], ["10:00", "11:30"], ["14:00", "15:30"],
+  const item = courseItem("slot-item", value.id, {
+    date: today.format("YYYY-MM-DD"),
+    estimatedMinutes: 50,
+    topics: ["Dependency graph"],
+  });
+  const studyDate = today.format("YYYY-MM-DD");
+  const blockers = [
+    ["08:00", "12:00"], ["13:00", "17:00"], ["18:00", "22:00"],
   ] as const;
-  for (let mask = 0; mask < 16; mask++) {
+  for (let mask = 0; mask < 8; mask++) {
     scenarios.course++;
-    const blockers = slots.flatMap(([start, end], index) => mask & (1 << index)
+    const activeBlockers = blockers.flatMap(([start, end], index) => mask & (1 << index)
       ? [event(`block-${mask}-${index}`, { category: "school", title: "Existing class", date: studyDate, start, end })]
       : []);
-    const planned = buildStudyPlanForDate(value, [item], blockers, today.format("YYYY-MM-DD"));
-    const expectedIndex = slots.findIndex((_, index) => !(mask & (1 << index)));
-    equal("course", planned.length, expectedIndex < 0 ? 0 : 1, `slot mask ${mask}: capacity result`);
-    if (expectedIndex >= 0) {
-      equal("course", planned[0].start, slots[expectedIndex][0], `slot mask ${mask}: first open start`);
-      equal("course", planned[0].end, slots[expectedIndex][1], `slot mask ${mask}: first open end`);
-      equal("course", planned[0].date, studyDate, `slot mask ${mask}: target study date`);
-    }
+    const planned = buildStudyPlanForDate(value, [item], activeBlockers, today.format("YYYY-MM-DD"));
+    equal("course", planned.length, 1, `slot mask ${mask}: capacity result`);
+    ok("course", activeBlockers.every((blocker) => {
+      const blockStart = dayjs(`${studyDate}T${blocker.start}`);
+      const blockEnd = dayjs(`${studyDate}T${blocker.end}`);
+      const planStart = dayjs(`${studyDate}T${planned[0].start}`);
+      const planEnd = dayjs(`${studyDate}T${planned[0].end}`);
+      return !planStart.isBefore(blockEnd) || !blockStart.isBefore(planEnd);
+    }), `slot mask ${mask}: no blocker overlap`);
+    equal("course", planned[0].date, studyDate, `slot mask ${mask}: due-today study date`);
   }
 
-  const cancelled = slots.map(([start, end], index) => event(`cancelled-${index}`, {
+  const cancelled = blockers.map(([start, end], index) => event(`cancelled-${index}`, {
     category: "school", title: "Cancelled", date: studyDate, start, end, cancelled: true,
   }));
   const withCancelled = buildStudyPlanForDate(value, [item], cancelled, today.format("YYYY-MM-DD"));
   equal("course", withCancelled.length, 1, "cancelled blockers do not consume capacity");
-  equal("course", withCancelled[0].start, "18:00", "cancelled blockers leave first slot open");
+  equal("course", withCancelled[0].start, "08:00", "cancelled blockers leave the full day open");
 
-  const existingStudy = event("existing-study", { title: "STUDY COMP 248: Project", category: "school", courseId: value.id, courseItemId: item.id });
+  const existingStudy = event("existing-study", { title: "COMP 248: Dependency graph", category: "school", courseId: value.id, courseItemId: item.id, tags: ["study", "guided"] });
   equal("course", buildStudyPlanForDate(value, [item], [existingStudy], today.format("YYYY-MM-DD")).length, 0, "existing study block dedupes an item");
   const existingNonStudy = event("existing-target", { title: "Due: Project", category: "school", courseId: value.id, courseItemId: item.id });
   equal("course", buildStudyPlanForDate(value, [item], [existingNonStudy], today.format("YYYY-MM-DD")).length, 1, "published target does not suppress its study block");
@@ -902,7 +896,7 @@ function testStudyPlanSlotsAndIdempotence() {
 
     const storedItem = useStore.getState().courseItems[0];
     const firstPlan = buildStudyPlanForDate(currentCourse, [storedItem], useStore.getState().events, today.format("YYYY-MM-DD"));
-    equal("course", firstPlan.length, expectedSessionOffsets(currentCourse, type).length, `publish ${caseIndex}: first plan count`);
+    ok("course", firstPlan.length >= 1 && firstPlan.length <= 6, `publish ${caseIndex}: bounded first plan count`);
     for (const planned of firstPlan) {
       const id = useStore.getState().addEvent(planned);
       useStore.getState().linkCourseItemEvents(firstId, [id, id, "missing-event"]);
@@ -918,7 +912,7 @@ function testStudyPlanSlotsAndIdempotence() {
 
     const publishDates = () => {
       const state = useStore.getState();
-      if (state.events.some((scheduled) => scheduled.courseItemId === firstId && !scheduled.title.toLowerCase().includes("study"))) return 0;
+      if (state.events.some((scheduled) => scheduled.courseItemId === firstId && !scheduled.tags?.includes("study"))) return 0;
       const scheduled = courseItemToEvent(currentCourse, state.courseItems[0]);
       if (!scheduled) return 0;
       const id = state.addEvent(scheduled);
@@ -927,7 +921,7 @@ function testStudyPlanSlotsAndIdempotence() {
     };
     equal("course", publishDates(), 1, `publish ${caseIndex}: first date publish creates event`);
     equal("course", publishDates(), 0, `publish ${caseIndex}: repeated date publish is idempotent`);
-    equal("course", useStore.getState().events.filter((scheduled) => scheduled.courseItemId === firstId && !scheduled.title.toLowerCase().includes("study")).length, 1, `publish ${caseIndex}: one target event`);
+    equal("course", useStore.getState().events.filter((scheduled) => scheduled.courseItemId === firstId && !scheduled.tags?.includes("study")).length, 1, `publish ${caseIndex}: one target event`);
     const targetDraft = courseItemToEvent(currentCourse, useStore.getState().courseItems[0])!;
     const beforeReimport = useStore.getState().events.length;
     useStore.getState().addEvents([targetDraft, targetDraft]);

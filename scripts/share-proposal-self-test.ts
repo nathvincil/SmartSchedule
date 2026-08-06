@@ -34,6 +34,7 @@ const config: SharingConfig = {
   sharing: { enabled: true, chat: true, groups: false, proposals: true, plannerChat: false, icsFeed: false },
   limits: { maxRecipientsPerShare: 5, maxEventsPerShare: 20, maxActiveSharesFree: 1 },
 };
+const TEST_NOW = new Date(Date.now() - 60_000).toISOString();
 
 assert.deepEqual(
   proposalCreatedPushCopy({ kind: "edit", eventTitle: "Study session" }),
@@ -128,7 +129,7 @@ function seedGroupProposal() {
     eventId: "e1",
     proposed: { date: "2026-07-11", start: "10:00", end: "18:00" },
     note: "Could this work?",
-  }, { now: "2026-07-09T12:00:00.000Z" });
+  }, { now: TEST_NOW });
   assert.equal(made.status, 200, "recipient can propose on view-only share");
   assert.equal(social.inbox.get("owner")?.pendingProposals, 1, "owner gets pending proposal counter");
   const proposalId = made.body.proposal.id;
@@ -198,7 +199,7 @@ function seedGroupProposal() {
     eventId: "e1",
     patch: { title: "Work + lab", start: "10:00", end: "18:00" },
     note: "Could we rename this and start later?",
-  }, { now: "2026-07-09T12:30:00.000Z" });
+  }, { now: TEST_NOW });
   assert.equal(made.status, 200, "recipient edit creates a proposal when edit permission is enabled");
   assert.equal(shares.ownerEvents.get("owner")?.[0].title, "Work", "edit proposal does not silently mutate owner event before accept");
   const proposalId = made.body.proposal.id;
@@ -359,7 +360,7 @@ function seedGroupProposal() {
       payRate: 999,
       actualPayReceived: 999,
     },
-  }, { groupMemberUids: memberUids, now: "2026-07-09T12:00:00.000Z" });
+  }, { groupMemberUids: memberUids, now: TEST_NOW });
   assert.equal(made.status, 200);
   const pid = made.body.proposal.id;
   assert.equal(made.body.proposal.masterUid, "master");
@@ -535,6 +536,142 @@ for (const kind of ["reschedule", "delete"] as const) {
   assert.equal(finalized.status, 409);
   assert.equal(proposals.proposals.get(pid)?.status, "void");
   assert.equal(shares.ownerEvents.get("acceptor")?.[0].date, "2026-07-10", "accepted peer stays unchanged after atomic abort");
+}
+
+// Sender-side cancel: the proposer can withdraw their own pending DM proposal.
+// They were never offered "decline" (they aren't the recipient) and had no way
+// to withdraw a request at all before this.
+{
+  const { social, shares, proposals, chat } = seed();
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, {
+    shareId: "s1",
+    eventId: "e1",
+    proposed: { date: "2026-07-11", start: "10:00", end: "18:00" },
+  }, { now: TEST_NOW });
+  const pid = made.body.proposal.id;
+  const forbidden = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "owner", tier: "plus" }, { pid, action: "cancel" }, config);
+  assert.equal(forbidden.status, 403, "only the proposal's own sender can cancel it");
+  assert.equal(social.inbox.get("owner")?.pendingProposals, 1, "a rejected cancel attempt leaves the recipient's pending count untouched");
+  const cancelled = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, { pid, action: "cancel" }, config);
+  assert.equal(cancelled.status, 200, "the sender can cancel their own pending proposal");
+  assert.equal(cancelled.body.proposal.status, "void");
+  assert.equal(social.inbox.get("owner")?.pendingProposals, 0, "cancelling clears the recipient's pending counter");
+  const card = [...chat.messages.values()].find((m) => m.type === "proposal" && (m.card as any)?.proposalId === pid);
+  assert.equal((card?.card as any)?.status, "void", "the chat card reflects the cancellation");
+  const again = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "owner", tier: "plus" }, { pid, action: "accept" }, config);
+  assert.equal(again.status, 409, "a cancelled proposal can no longer be accepted");
+}
+
+// Sender-side cancel for group proposals: only the master (creator) may cancel,
+// and doing so clears every still-pending participant's inbox count without
+// disturbing anyone who already responded.
+{
+  const { social, shares, proposals, chat, groups, memberUids } = seedGroupProposal();
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, {
+    kind: "reschedule", groupId: "group-proposals", shareId: "group-share", eventId: "group-event-master",
+    proposed: { date: "2026-07-11", start: "10:00", end: "18:00" },
+  }, { groupMemberUids: memberUids });
+  const pid = made.body.proposal.id;
+  assert.equal(applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "acceptor", tier: "plus" }, { pid, action: "accept" }, config, { groupState: groups }).status, 200);
+  const forbidden = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "acceptor", tier: "plus" }, { pid, action: "cancel" }, config, { groupState: groups });
+  assert.equal(forbidden.status, 403, "only the group proposal's master can cancel it");
+  const cancelled = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, { pid, action: "cancel" }, config, { groupState: groups });
+  assert.equal(cancelled.status, 200, "the master can cancel their own pending group proposal");
+  assert.equal(cancelled.body.proposal.status, "void");
+  assert.equal(social.inbox.get("decliner")?.pendingProposals, 0, "cancelling clears the still-pending decliner's inbox count");
+  const finalizeAfterCancel = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, { pid, action: "finalize" }, config, { groupState: groups });
+  assert.equal(finalizeAfterCancel.status, 409, "a cancelled group proposal can no longer be finalized");
+}
+
+// Multi-day spans through the proposal pipeline: reschedule preserves span
+// length by default (shifting endDate along with date), an explicit endDate
+// in the same reschedule overrides that auto-shift, and edit proposals can
+// extend/shorten/clear a span outright.
+{
+  const tripEvent: SchedEvent = {
+    id: "e1", title: "Trip to Miami", category: "work",
+    date: "2026-07-10", endDate: "2026-07-14", start: "00:00", end: "23:59", allDay: true,
+  };
+  const { social, shares, proposals, chat } = seedWithEvent(tripEvent);
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, {
+    shareId: "s1", eventId: "e1", proposed: { date: "2026-07-12" },
+  });
+  assert.equal(made.status, 200, "reschedule proposal on a multi-day span is accepted");
+  assert.equal(made.body.proposal.proposed.date, "2026-07-12");
+  assert.equal(made.body.proposal.proposed.endDate, "2026-07-16", "moving only the start date shifts the whole 5-day span, not just day one");
+  const accepted = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "owner", tier: "plus" }, { pid: made.body.proposal.id, action: "accept" }, config);
+  assert.equal(accepted.status, 200);
+  assert.equal(shares.ownerEvents.get("owner")?.[0].date, "2026-07-12");
+  assert.equal(shares.ownerEvents.get("owner")?.[0].endDate, "2026-07-16", "accepting the reschedule keeps the span's length on the owner's canonical event");
+}
+
+{
+  const tripEvent: SchedEvent = {
+    id: "e1", title: "Trip to Miami", category: "work",
+    date: "2026-07-10", endDate: "2026-07-14", start: "00:00", end: "23:59", allDay: true,
+  };
+  const { social, shares, proposals, chat } = seedWithEvent(tripEvent);
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, {
+    shareId: "s1", eventId: "e1", proposed: { date: "2026-07-12", endDate: "2026-07-13" },
+  });
+  assert.equal(made.status, 200, "an explicit endDate in a reschedule overrides the auto-preserved span length");
+  assert.equal(made.body.proposal.proposed.endDate, "2026-07-13", "the caller's own shorter span wins over the auto-shift");
+}
+
+{
+  const tripEvent: SchedEvent = {
+    id: "e1", title: "Trip to Miami", category: "work",
+    date: "2026-07-10", endDate: "2026-07-14", start: "00:00", end: "23:59", allDay: true,
+  };
+  const { social, shares, proposals, chat } = seedWithEvent(tripEvent);
+  const grant = shares.grants.get("s1");
+  assert.ok(grant);
+  shares.grants.set("s1", { ...grant, permissions: { ...grant.permissions, edit: true } });
+  const extend = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, {
+    kind: "edit", shareId: "s1", eventId: "e1", patch: { endDate: "2026-07-20" },
+  });
+  assert.equal(extend.status, 200, "an edit proposal can extend a span's endDate");
+  assert.equal(extend.body.proposal.proposed.endDate, "2026-07-20");
+  assert.equal(extend.body.proposal.proposed.date, "2026-07-10", "extending the span does not touch the start date");
+  const extendAccepted = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "owner", tier: "plus" }, { pid: extend.body.proposal.id, action: "accept" }, config);
+  assert.equal(extendAccepted.status, 200);
+  assert.equal(shares.ownerEvents.get("owner")?.[0].endDate, "2026-07-20", "accepted extension lands on the owner's calendar");
+
+  const clear = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, {
+    kind: "edit", shareId: "s1", eventId: "e1", patch: { endDate: null },
+  });
+  assert.equal(clear.status, 200, "an edit proposal can clear a span back to a single day");
+  assert.equal(clear.body.proposal.proposed.endDate, undefined, "clearing endDate removes the span from the proposed time");
+  const clearAccepted = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "owner", tier: "plus" }, { pid: clear.body.proposal.id, action: "accept" }, config);
+  assert.equal(clearAccepted.status, 200);
+  assert.equal(shares.ownerEvents.get("owner")?.[0].endDate, undefined, "accepted clear removes the span from the owner's canonical event");
+}
+
+// A group "create" proposal for a brand-new multi-day event must carry endDate
+// through to every accepted participant's calendar on finalize — this was a
+// live bug in acceptedProposalCreateEvent, which built the finalized event from
+// proposal.current but forgot to copy endDate, silently truncating any shared
+// multi-day trip down to its first day for every participant who accepted.
+{
+  const { social, shares, proposals, chat, groups, memberUids } = seedGroupProposal();
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, {
+    kind: "create",
+    groupId: "group-proposals",
+    shareId: "group:group-proposals",
+    event: { title: "Trip to Miami", category: "personal", date: "2026-07-20", endDate: "2026-07-24", allDay: true },
+  }, { groupMemberUids: memberUids });
+  assert.equal(made.status, 200);
+  assert.equal(made.body.proposal.current.endDate, "2026-07-24", "the proposal itself records the full span");
+  const pid = made.body.proposal.id;
+  assert.equal(applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "acceptor", tier: "plus" }, { pid, action: "accept" }, config, { groupState: groups }).status, 200);
+  assert.equal(applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "decliner", tier: "plus" }, { pid, action: "decline" }, config, { groupState: groups }).status, 200);
+  const finalized = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "master", tier: "pro" }, { pid, action: "finalize" }, config, { groupState: groups });
+  assert.equal(finalized.status, 200);
+  const masterCopy = shares.ownerEvents.get("master")?.find((event) => event.sourceProposalId === pid);
+  const acceptorCopy = shares.ownerEvents.get("acceptor")?.find((event) => event.sourceProposalId === pid);
+  assert.equal(masterCopy?.endDate, "2026-07-24", "the requester's own calendar gets the full 5-day span, not just day one");
+  assert.equal(acceptorCopy?.endDate, "2026-07-24", "every accepting participant's calendar gets the full span");
+  assert.equal(masterCopy?.allDay, true);
 }
 
 console.log("share proposal self-test passed");

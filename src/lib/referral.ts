@@ -91,7 +91,26 @@ export function referralShareText(): string {
   return `I plan my week with Fasti — snap your timetable and it builds your week. Use my code ${myReferralCode()} for free Pro: https://getfasti.com`;
 }
 
-export interface ReferralStatus { code: string; referredCount: number; pendingDays: number }
+export interface ReferralTrackerSummary { friendsJoined: number; daysEarned: number }
+export interface ReferralStatus {
+  code: string;
+  referredCount: number;
+  pendingDays: number;
+  grantUntil?: string;
+  tracker?: ReferralTrackerSummary;
+}
+
+export function normalizeReferralTracker(value: unknown): ReferralTrackerSummary | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const friendsJoined = Number(raw.friendsJoined);
+  const daysEarned = Number(raw.daysEarned);
+  if (!Number.isFinite(friendsJoined) || !Number.isFinite(daysEarned)) return undefined;
+  return {
+    friendsJoined: Math.max(0, Math.floor(friendsJoined)),
+    daysEarned: Math.max(0, Math.floor(daysEarned)),
+  };
+}
 
 export type RedeemResult =
   | { ok: true; days: number }
@@ -128,7 +147,12 @@ export async function redeemReferral(code: string): Promise<RedeemResult> {
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.ok) {
       const days = Number(data.days) || REFERRAL_REDEEMER_DAYS;
-      useStore.getState().applyPromoGrant(days, "referral");
+      const grantUntil = Date.parse(String(data.grantUntil || ""));
+      if (Number.isFinite(grantUntil) && grantUntil > Date.now()) {
+        useStore.getState().applyPromoGrantUntil(grantUntil, "referral");
+      } else {
+        useStore.getState().applyPromoGrant(days, "referral");
+      }
       return { ok: true, days };
     }
     return { ok: false, error: data?.message || (res.status === 429 ? "This code has reached its limit." : "That code isn't valid.") };
@@ -147,8 +171,19 @@ export async function syncReferralRewards(): Promise<ReferralStatus | null> {
     const data = (await res.json().catch(() => null)) as ReferralStatus | null;
     if (!data) return null;
     // Server zeroes pendingDays on read (deliver-once), so apply whatever it returned.
-    if (data.pendingDays > 0) useStore.getState().applyPromoGrant(data.pendingDays, "referral");
-    return { code: data.code || myReferralCode(), referredCount: data.referredCount || 0, pendingDays: data.pendingDays || 0 };
+    const grantUntil = Date.parse(String(data.grantUntil || ""));
+    if (Number.isFinite(grantUntil) && grantUntil > Date.now()) {
+      useStore.getState().applyPromoGrantUntil(grantUntil, "referral");
+    } else if (data.pendingDays > 0) {
+      useStore.getState().applyPromoGrant(data.pendingDays, "referral");
+    }
+    return {
+      code: data.code || myReferralCode(),
+      referredCount: data.referredCount || 0,
+      pendingDays: data.pendingDays || 0,
+      grantUntil: typeof data.grantUntil === "string" ? data.grantUntil : undefined,
+      tracker: normalizeReferralTracker(data.tracker),
+    };
   } catch {
     return null;
   }

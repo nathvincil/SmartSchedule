@@ -7,6 +7,8 @@ export type WebBillingStatus = {
   tier: Tier;
   pro: boolean;
   source?: string;
+  entitlementSource?: string;
+  entitlementExpiresAt?: string;
   authenticated?: boolean;
   debug?: boolean;
   webAccess?: boolean;
@@ -36,6 +38,8 @@ export async function fetchWebBillingStatus(user?: BillingStatusUser | null, opt
     tier,
     pro: tier === "pro" && data?.pro !== false,
     source: typeof data?.source === "string" ? data.source : undefined,
+    entitlementSource: typeof data?.entitlementSource === "string" ? data.entitlementSource : undefined,
+    entitlementExpiresAt: typeof data?.entitlementExpiresAt === "string" ? data.entitlementExpiresAt : undefined,
     authenticated: !!data?.authenticated,
     debug: data?.debug === true,
     webAccess: data?.webAccess === true,

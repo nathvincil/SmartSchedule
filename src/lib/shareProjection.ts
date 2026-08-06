@@ -47,7 +47,7 @@ export interface ShareFilter {
 /** Fields that may leave the owner's device unconditionally. Anything not
  * listed here (or added via a toggle below) is private by default. */
 export const SHARE_BASE_FIELDS = [
-  "id", "title", "category", "date", "start", "end", "allDay", "reminder",
+  "id", "title", "category", "date", "endDate", "start", "end", "allDay", "reminder",
   "reminderLeadMinutes", "color", "recurrence", "recurrenceEnd",
   "recurrenceStepDays", "exDates", "priority", "tags", "cancelled",
   "sharedPlanId",
@@ -119,6 +119,14 @@ export function advanceSeriesTo(event: Pick<SchedEvent, "date" | "recurrence" | 
   return iso;
 }
 
+/** A multi-day span's coverage reaches its endDate, not just its start — used so a
+ * "from X" share window doesn't drop a trip that started earlier but is still
+ * ongoing when the window begins. Anything that isn't an actual span (the far
+ * more common case) just returns event.date, unchanged from prior behavior. */
+function spanCoverageEnd(event: Pick<SchedEvent, "date" | "endDate" | "allDay">): string {
+  return event.allDay && isIsoDate(event.endDate) && event.endDate! > event.date ? event.endDate! : event.date;
+}
+
 /** Does the event (or any occurrence of its series) fall inside the filter? */
 export function matchesShareFilter(event: SchedEvent, filter: ShareFilter): boolean {
   const id = String(event.id || "");
@@ -134,7 +142,8 @@ export function matchesShareFilter(event: SchedEvent, filter: ShareFilter): bool
     if (!filter.categories.includes(event.category)) return false;
   }
   if (isIsoDate(filter.dateFrom)) {
-    if (advanceSeriesTo(event, filter.dateFrom) == null) return false;
+    const stillOngoingAtWindowStart = spanCoverageEnd(event) >= filter.dateFrom;
+    if (!stillOngoingAtWindowStart && advanceSeriesTo(event, filter.dateFrom) == null) return false;
   }
   if (isIsoDate(filter.dateTo)) {
     if (!isIsoDate(event.date) || event.date > filter.dateTo) return false;
@@ -170,6 +179,13 @@ export function projectEventForShare(event: SchedEvent, filter: ShareFilter): Pr
     if (filter[toggle] === true && source[field] !== undefined && source[field] !== null && source[field] !== "") {
       out[field] = source[field];
     }
+  }
+  // Clamp a multi-day span's visible extent to the share window, same idea as the
+  // recurring-series clamp below — a "through dateTo" share must not leak days of
+  // a trip that runs past it. (out.date <= filter.dateTo is already guaranteed by
+  // the dateTo check in matchesShareFilter above, so this can never invert the range.)
+  if (typeof out.endDate === "string" && isIsoDate(filter.dateTo) && out.endDate > filter.dateTo) {
+    out.endDate = filter.dateTo;
   }
   // Clamp recurring series into the share window so a "next 2 weeks" share
   // never leaks the rest of the semester.

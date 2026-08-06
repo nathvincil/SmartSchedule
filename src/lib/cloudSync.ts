@@ -3,12 +3,12 @@ import { GoogleAuthProvider, OAuthProvider, getRedirectResult, onAuthStateChange
 import { deleteDoc, doc, getDoc, onSnapshot, runTransaction, serverTimestamp, setDoc, type Unsubscribe } from "firebase/firestore";
 import dayjs from "dayjs";
 import { auth, db, firebaseReady } from "./firebase";
-import { useStore } from "./store";
+import { migrateBottomTabs, normalizeInvestmentProfile, normalizeSharedEventLocalOverrides, useStore } from "./store";
 import { expandEvents } from "./date";
 import { repairEventCollection, sanitizeStoredEvent, type EventRepairResult } from "./eventSanitize";
 import { isDuplicateLikeEvent } from "./eventIdentity";
 import { isReceivedSharedProjection } from "./sharedEventIdentity";
-import type { BottomDockTab, EventLink, NotifPrefs, Persona, SchedEvent, UserProfile } from "./types";
+import type { BottomDockTab, EventLink, InvestmentProfile, NotifPrefs, Persona, SchedEvent, SharedEventLocalOverride, UserProfile } from "./types";
 import { syncLog } from "./syncDebug";
 import { runSyncTransaction } from "./syncCoordinator";
 import { clearImportPayloads } from "./importPayloadStore";
@@ -42,6 +42,7 @@ const SYNC_KEYS = [
   "courses",
   "courseSources",
   "courseItems",
+  "earnedBadges",
   "usage",
   "comments",
   "links",
@@ -68,14 +69,19 @@ interface AccountPreferences {
   calendarAutoSync: boolean;
   widgetOrder: string[];
   todayCards: string[];
+  todayCardsVersion: number;
   tourSeen: boolean;
   seenFlows: Record<string, boolean>;
   pendingImportDemo: boolean;
   bottomTabs: BottomDockTab[];
   peopleDockDefaultApplied: boolean;
+  bottomDockForcedResetApplied: boolean;
+  activeTerm: string;
+  activeTermInitialized: boolean;
   collapsedSettingsSections: string[];
   settingsSectionDefaultsApplied: boolean;
   contactNicknames: Record<string, string>;
+  sharedEventLocalOverrides: Record<string, SharedEventLocalOverride>;
 }
 type SyncState = Partial<Record<SyncKey, unknown>> & { accountPrefs?: AccountPreferences };
 const RECORD_SYNC_KEYS = [
@@ -1016,7 +1022,7 @@ function restoreLocalStoreSnapshot(previousState: ReturnType<typeof useStore.get
 const SAFE_PERSONAS = new Set<Persona>(["student", "studentJob", "professional", "freelancer", "parent", "general"]);
 const SAFE_THEME_MODES = new Set<AccountPreferences["themeMode"]>(["light", "dark", "system"]);
 const SAFE_MAPS_PROVIDERS = new Set<AccountPreferences["mapsProvider"]>(["auto", "apple", "google"]);
-const SAFE_BOTTOM_TABS = new Set<BottomDockTab>(["home", "calendar", "courses", "money", "people", "assistant"]);
+const SAFE_BOTTOM_TABS = new Set<BottomDockTab>(["home", "calendar", "courses", "people", "assistant"]);
 const SAFE_ACCENTS = new Set<Accent>(ALL_ACCENTS);
 
 function safeText(value: unknown, max = 120): string | undefined {
@@ -1104,6 +1110,13 @@ function accountPreferencesFromSource(source: Record<string, unknown>): AccountP
   const updatedAt = typeof source.accountPrefsUpdatedAt === "number" && Number.isFinite(source.accountPrefsUpdatedAt)
     ? Math.max(0, Math.floor(source.accountPrefsUpdatedAt))
     : 0;
+  const todayCardsVersion = typeof source.todayCardsVersion === "number" && Number.isFinite(source.todayCardsVersion)
+    ? Math.max(1, Math.floor(source.todayCardsVersion))
+    : 1;
+  const sourceTodayCards = safeStringArray(source.todayCards, 24);
+  const todayCards = todayCardsVersion >= 2
+    ? sourceTodayCards
+    : ["launch", ...sourceTodayCards.filter((id) => id !== "launch")];
   const rawNicknames = source.contactNicknames && typeof source.contactNicknames === "object" && !Array.isArray(source.contactNicknames)
     ? source.contactNicknames as Record<string, unknown>
     : {};
@@ -1114,6 +1127,7 @@ function accountPreferencesFromSource(source: Record<string, unknown>): AccountP
       return uid && nickname ? [[uid, nickname]] : [];
     }),
   );
+  const sharedEventLocalOverrides = normalizeSharedEventLocalOverrides(source.sharedEventLocalOverrides);
   return {
     version: 1,
     updatedAt,
@@ -1143,15 +1157,23 @@ function accountPreferencesFromSource(source: Record<string, unknown>): AccountP
     }),
     calendarAutoSync: safeBoolean(rawCalendarSync.auto, true),
     widgetOrder: safeStringArray(source.widgetOrder, 24),
-    todayCards: safeStringArray(source.todayCards, 24),
+    todayCards,
+    todayCardsVersion: 2,
     tourSeen: safeBoolean(source.tourSeen, false),
     seenFlows,
     pendingImportDemo: safeBoolean(source.pendingImportDemo, false),
     bottomTabs,
     peopleDockDefaultApplied: safeBoolean(source.peopleDockDefaultApplied, true),
+    // Defaults to false so an account written BEFORE this migration existed still
+    // gets the one-time forced dock reset when it is restored on a device.
+    bottomDockForcedResetApplied: safeBoolean(source.bottomDockForcedResetApplied, false),
+    // The chosen semester follows the account so a second device opens on the same one.
+    activeTerm: safeText(source.activeTerm, 64) || "",
+    activeTermInitialized: safeBoolean(source.activeTermInitialized, false),
     collapsedSettingsSections: safeStringArray(source.collapsedSettingsSections, 40),
     settingsSectionDefaultsApplied: safeBoolean(source.settingsSectionDefaultsApplied, true),
     contactNicknames,
+    sharedEventLocalOverrides,
   };
 }
 
@@ -1171,6 +1193,15 @@ function accountPreferencesPatch(preferences: AccountPreferences, current: Recor
   const currentCalendarSync = current.calendarSync && typeof current.calendarSync === "object"
     ? current.calendarSync as Record<string, unknown>
     : {};
+  const currentSharedEvents = current.sharedEvents && typeof current.sharedEvents === "object"
+    ? current.sharedEvents as Record<string, SchedEvent>
+    : undefined;
+  const sharedEvents = currentSharedEvents
+    ? Object.fromEntries(Object.entries(currentSharedEvents).map(([key, event]) => {
+        const color = preferences.sharedEventLocalOverrides[key]?.color;
+        return [key, color ? { ...event, color } : event];
+      }))
+    : undefined;
   return {
     persona: preferences.persona,
     userProfile: preferences.userProfile,
@@ -1186,14 +1217,26 @@ function accountPreferencesPatch(preferences: AccountPreferences, current: Recor
     calendarSync: { ...currentCalendarSync, auto: preferences.calendarAutoSync },
     widgetOrder: preferences.widgetOrder,
     todayCards: preferences.todayCards,
+    todayCardsVersion: preferences.todayCardsVersion,
     tourSeen: preferences.tourSeen,
     seenFlows: preferences.seenFlows,
     pendingImportDemo: preferences.pendingImportDemo,
-    bottomTabs: preferences.bottomTabs,
+    // A restored account carrying a pre-migration dock runs the same one-time forced
+    // reset as local hydration, so signing in on a second device cannot resurrect the
+    // old layout after this device already reset it.
+    bottomTabs: migrateBottomTabs(preferences.bottomTabs, {
+      peopleDockDefaultApplied: preferences.peopleDockDefaultApplied,
+      forcedResetApplied: preferences.bottomDockForcedResetApplied,
+    }),
     peopleDockDefaultApplied: preferences.peopleDockDefaultApplied,
+    bottomDockForcedResetApplied: true,
+    activeTerm: preferences.activeTerm,
+    activeTermInitialized: preferences.activeTermInitialized,
     collapsedSettingsSections: preferences.collapsedSettingsSections,
     settingsSectionDefaultsApplied: preferences.settingsSectionDefaultsApplied,
     contactNicknames: preferences.contactNicknames,
+    sharedEventLocalOverrides: preferences.sharedEventLocalOverrides,
+    ...(sharedEvents ? { sharedEvents } : {}),
     accountPrefsUpdatedAt: preferences.updatedAt,
   };
 }
@@ -1324,7 +1367,11 @@ function parsePayload(payload: string): { state: SyncState; version?: number; de
   const input = raw?.state && typeof raw.state === "object" ? raw.state : raw;
   const state: SyncState = {};
   for (const key of SYNC_KEYS) {
-    if (key in input) state[key] = input[key];
+    if (key in input) {
+      state[key] = key === "investmentProfile"
+        ? normalizeSyncedInvestmentProfile(input[key])
+        : input[key];
+    }
   }
   const accountPrefs = parseAccountPreferences(input.accountPrefs);
   if (accountPrefs) state.accountPrefs = accountPrefs;
@@ -1338,6 +1385,21 @@ function mergePayloads(localPayload: string, remotePayload: string) {
   const remote = remoteParsed.state;
   const deleted = mergeDeletedRecords(remoteParsed.deleted, localParsed.deleted);
   const merged: SyncState = { ...remote, ...local };
+
+  // Onboarding completion is monotonic during account restore. A fresh install
+  // contributes the default `false`, but it must never make a returning account
+  // with a completed cloud profile look new again.
+  const remoteHasSavedData = [
+    remote.events,
+    remote.expenses,
+    remote.debts,
+    remote.userGoals,
+    remote.importJobs,
+    remote.courses,
+    remote.courseSources,
+    remote.courseItems,
+  ].some((value) => Array.isArray(value) && value.length > 0);
+  merged.onboarded = remote.onboarded === true || local.onboarded === true || remoteHasSavedData;
 
   merged.goals = mergeGoals(remote.goals, local.goals);
   merged.investmentProfile = mergeInvestmentProfiles(remote.investmentProfile, local.investmentProfile);
@@ -1374,8 +1436,8 @@ function mergePayloads(localPayload: string, remotePayload: string) {
  *  is a job deleted on one device reappearing if the other device was offline with a stale copy —
  *  an accepted, far-rarer outcome than losing a job the user just created. */
 function mergeInvestmentProfiles(remoteValue: unknown, localValue: unknown): unknown {
-  const remote = remoteValue && typeof remoteValue === "object" ? (remoteValue as Record<string, unknown>) : undefined;
-  const local = localValue && typeof localValue === "object" ? (localValue as Record<string, unknown>) : undefined;
+  const remote = normalizeSyncedInvestmentProfile(remoteValue) as unknown as Record<string, unknown> | undefined;
+  const local = normalizeSyncedInvestmentProfile(localValue) as unknown as Record<string, unknown> | undefined;
   if (!remote) return local;
   if (!local) return remote;
   const remoteAt = typeof remote.updatedAt === "number" ? remote.updatedAt : 0;
@@ -1383,9 +1445,13 @@ function mergeInvestmentProfiles(remoteValue: unknown, localValue: unknown): unk
   const localNewer = localAt >= remoteAt;
   const base: Record<string, unknown> = localNewer ? { ...remote, ...local } : { ...local, ...remote };
   const workProfiles = unionWorkProfiles(remote.workProfiles, local.workProfiles, localNewer);
-  if (workProfiles) base.workProfiles = workProfiles;
-  else delete base.workProfiles;
-  return base;
+  base.workProfiles = workProfiles || [];
+  return normalizeInvestmentProfile(base as unknown as InvestmentProfile);
+}
+
+function normalizeSyncedInvestmentProfile(value: unknown): InvestmentProfile | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return normalizeInvestmentProfile(value as InvestmentProfile);
 }
 
 /** Union two workProfiles arrays by id, preserving first-seen order; the newer side wins on a
@@ -1612,8 +1678,14 @@ function mergeEventTasks(a?: SchedEvent["tasks"], b?: SchedEvent["tasks"]): Sche
     const id = existing?.id || task.id || `task-${byId.size}-${textKey.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "item"}`;
     byText.set(textKey, id);
       byId.set(id, existing
-        ? { ...existing, text: localWins ? text : existing.text || text, done: localWins ? !!task.done : !!existing.done }
-        : { id, text, done: !!task.done });
+        ? {
+            ...(localWins ? existing : task),
+            ...(localWins ? task : existing),
+            id,
+            text: localWins ? text : existing.text || text,
+            done: localWins ? !!task.done : !!existing.done,
+          }
+        : { ...task, id, text, done: !!task.done });
     }
   };
   add(a, false);

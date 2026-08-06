@@ -33,8 +33,8 @@ for (let index = 2; index < process.argv.length; index += 1) {
 clearInterval(keepAlive);
 
 const packageName = args.get("package") || process.env.ANDROID_PACKAGE_NAME || "com.getfasti.app";
-const versionName = args.get("version") || process.env.ANDROID_VERSION_NAME || "1.6.6";
-const versionCode = args.get("version-code") || process.env.ANDROID_VERSION_CODE || "46";
+const versionName = args.get("version") || process.env.ANDROID_VERSION_NAME || "1.7.2";
+const versionCode = args.get("version-code") || process.env.ANDROID_VERSION_CODE || "53";
 const track = args.get("track") || process.env.GOOGLE_PLAY_TRACK || "internal";
 const status = args.get("status") || process.env.GOOGLE_PLAY_RELEASE_STATUS || "completed";
 const skipUpload = args.get("skip-upload") === "true";
@@ -43,7 +43,7 @@ const aabPath = path.resolve(args.get("aab") || process.env.ANDROID_AAB_PATH || 
 const keyFile = path.resolve(args.get("key-file") || process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_PATH || path.join(root, ".secrets", "google-play", "play-service-account.json"));
 const releaseNotes = args.get("release-notes")
   || process.env.GOOGLE_PLAY_RELEASE_NOTES
-  || "Improved onboarding and guides, clearer group sender names, reliable shared-event proposals, richer planner previews, recurring-event controls, sync deduplication, and safety improvements.";
+  || "Updated Free, Plus, and Pro plan limits for consistency across the app and website, plus reliability improvements to usage tracking.";
 
 if (!fs.existsSync(keyFile)) throw new Error(`Google Play service account not found: ${keyFile}`);
 if (!skipUpload && !fs.existsSync(aabPath)) throw new Error(`Android App Bundle not found: ${aabPath}`);

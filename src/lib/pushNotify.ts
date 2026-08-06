@@ -1,4 +1,4 @@
-import { Capacitor } from "@capacitor/core";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { peopleHubApi } from "./peopleHub";
 
 // Expose the same privacy-safe chat copy to push-delivery integrations.
@@ -17,6 +17,8 @@ async function mod() {
 
 let cachedToken: string | null = null;
 let listenersAttached = false;
+const FastiPushBridge = registerPlugin<{ getFcmToken: () => Promise<{ token?: string }> }>("FastiPushBridge");
+const FCM_TOKEN_RETRY_DELAYS_MS = [0, 250, 750, 1500, 3000];
 type PushPreferences = {
   notificationsEnabled: boolean;
   sharingEnabled: boolean;
@@ -46,6 +48,24 @@ async function registerTokenWithServer(token: string): Promise<void> {
   });
 }
 
+/** Capacitor's iOS push plugin exposes the APNs token, while the server sends
+ * through FCM. The native bridge reads the FCM token directly after APNs has
+ * finished mapping it, which keeps iOS and Android on the same delivery path. */
+async function loadNativeFcmToken(): Promise<string | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  for (const delay of FCM_TOKEN_RETRY_DELAYS_MS) {
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    try {
+      const result = await FastiPushBridge.getFcmToken();
+      const token = typeof result?.token === "string" ? result.token.trim() : "";
+      if (token) return token;
+    } catch {
+      /* APNs/FCM may still be completing its first registration. */
+    }
+  }
+  return null;
+}
+
 /** Requests permission and registers this device for remote push. No-ops on web
  *  or if the native plugin isn't linked in yet (i.e. before a build that includes
  *  it) — safe to call unconditionally. A tapped sharing notification opens People,
@@ -65,6 +85,11 @@ export async function registerForPushNotifications(): Promise<void> {
     if (!listenersAttached) {
       listenersAttached = true;
       await PushNotifications.addListener("registration", (token) => {
+        // On iOS Capacitor reports the APNs device token here, while the API
+        // sends through FCM. The native bridge below registers the FCM token;
+        // caching this APNs value would make a transient FCM warm-up failure
+        // look like a successful registration and block later retries.
+        if (Capacitor.getPlatform() === "ios") return;
         cachedToken = token.value;
         void registerTokenWithServer(token.value).catch(() => {});
       });
@@ -79,6 +104,13 @@ export async function registerForPushNotifications(): Promise<void> {
       });
     }
     await PushNotifications.register();
+    if (Capacitor.getPlatform() === "ios") {
+      const fcmToken = await loadNativeFcmToken();
+      if (fcmToken) {
+        cachedToken = fcmToken;
+        await registerTokenWithServer(fcmToken).catch(() => {});
+      }
+    }
   } catch {
     /* best-effort — a push registration failure must never block app launch */
   }
@@ -106,6 +138,9 @@ export async function syncPushNotificationPreferences(input: Partial<PushPrefere
  * authenticated API call was too early. The server upsert is idempotent.
  */
 export async function retryCachedPushRegistration(): Promise<void> {
+  if (!cachedToken && Capacitor.getPlatform() === "ios") {
+    cachedToken = await loadNativeFcmToken();
+  }
   if (!cachedToken) return;
   await registerTokenWithServer(cachedToken).catch(() => {});
 }

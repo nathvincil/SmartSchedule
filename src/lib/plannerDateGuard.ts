@@ -59,6 +59,12 @@ export interface DeterministicPlannerCalendarResult {
   reason: "recurring_schedule";
 }
 
+export interface DeterministicPlannerFollowupResult {
+  reply: string;
+  changes: CalendarChange[];
+  reason: "event_followup_edit";
+}
+
 function cleanText(value: unknown): string {
   return String(value || "")
     .normalize("NFD")
@@ -743,6 +749,145 @@ export function deterministicCalendarChangesFromText(
       event: { title, category, date: anchor, start: time.start, end: time.end, recurrence, ...(recurrenceEnd ? { recurrenceEnd } : {}), ...(tasks ? { tasks } : {}) },
     }],
     reason: "recurring_schedule",
+  };
+}
+
+function plannerContextEvents(context: any): Array<Record<string, any>> {
+  return Array.isArray(context?.events)
+    ? context.events.filter((event: any) => event && typeof event.id === "string" && event.id)
+    : [];
+}
+
+function eventTitleMentioned(message: string, event: Record<string, any>): boolean {
+  const title = cleanText(event.title);
+  if (title.length < 3) return false;
+  return ` ${cleanText(message)} `.includes(` ${title} `);
+}
+
+function resolveDeterministicFollowupTarget(message: string, context: any): Record<string, any> | null {
+  const events = plannerContextEvents(context);
+  if (!events.length) return null;
+
+  const explicit = events.filter((event) => eventTitleMentioned(message, event));
+  const explicitIds = new Set(explicit.map((event) => event.id));
+  if (explicitIds.size === 1) return explicit[0];
+  if (explicitIds.size > 1) return null;
+
+  const calendarResult = context?.plannerState?.lastApplyResult?.calendar;
+  const lastIds = [...new Set([
+    ...(Array.isArray(calendarResult?.appliedIds) ? calendarResult.appliedIds : []),
+    ...(Array.isArray(calendarResult?.editedIds) ? calendarResult.editedIds : []),
+  ].filter((id) => typeof id === "string" && id))];
+  const lastEvents = events.filter((event) => lastIds.includes(event.id));
+  if (new Set(lastEvents.map((event) => event.id)).size === 1) return lastEvents[0];
+  if (lastIds.length > 1) return null;
+
+  const actions = Array.isArray(context?.plannerState?.recentPlannerActions)
+    ? context.plannerState.recentPlannerActions
+    : [];
+  for (let i = actions.length - 1; i >= 0; i--) {
+    const calendar = actions[i]?.calendar;
+    if (!calendar || calendar.undone || !Array.isArray(calendar.added)) continue;
+    const ids = [...new Set(calendar.added.map((event: any) => event?.id).filter(Boolean))];
+    if (ids.length !== 1) continue;
+    const target = events.find((event) => event.id === ids[0]);
+    if (target) return target;
+  }
+  return null;
+}
+
+function cleanFollowupValue(value: unknown): string {
+  return String(value || "")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s:,-]+|[\s,;.-]+$/g, "")
+    .trim();
+}
+
+function normalizedLocationValue(value: string): string {
+  const location = cleanFollowupValue(value);
+  const guyConcordia = location.match(/^guy[\s-]+concordia(?:\s+(station|metro(?:\s+station)?))?$/i);
+  if (!guyConcordia) return location;
+  return `Guy-Concordia${guyConcordia[1] ? ` ${guyConcordia[1].toLowerCase()}` : ""}`;
+}
+
+function extractFollowupLocation(message: string): string | null {
+  const direct = message.match(
+    /\b(?:modify|change|update|set|move)\s+(?:the\s+)?(?:address|location)\s*(?:to|as|for)?\s+(.+?)(?=\s+(?:and|then)\s+(?:add|append|put|set|change|update)\b|[;\n]|$)/i,
+  );
+  const namedEvent = direct ? null : message.match(
+    /\b(?:modify|change|update|set|move)\s+.+?\s+(?:address|location)\s*(?:to|as|for)?\s+(.+?)(?=\s+(?:and|then)\s+(?:add|append|put|set|change|update)\b|[;\n]|$)/i,
+  );
+  const value = normalizedLocationValue(direct?.[1] || namedEvent?.[1] || "");
+  return value || null;
+}
+
+function extractFollowupNotes(message: string): { value: string; append: boolean } | null {
+  const valueFirst = message.match(
+    /\b(add|append|put|set|change|update)\s+(.+?)\s+(?:in|into|to|as)\s+(?:the\s+)?notes?\b/i,
+  );
+  if (valueFirst) {
+    const value = cleanFollowupValue(valueFirst[2]);
+    if (value) return { value, append: /^(add|append|put)$/i.test(valueFirst[1]) };
+  }
+  const notesFirst = message.match(
+    /\b(add|append|put|set|change|update)\s+(?:to\s+)?(?:the\s+)?notes?\s*(?:to|as|:|-)?\s+(.+?)(?=[;\n]|$)/i,
+  );
+  if (!notesFirst) return null;
+  const value = cleanFollowupValue(notesFirst[2]);
+  return value ? { value, append: /^(add|append|put)$/i.test(notesFirst[1]) } : null;
+}
+
+function appendUniqueNote(existing: unknown, addition: string): string {
+  const current = String(existing || "").trim();
+  if (!current) return addition;
+  const additionKey = cleanText(addition);
+  if (current.split(/[\n;]/).some((line) => cleanText(line) === additionKey)) return current;
+  return `${current}\n${addition}`;
+}
+
+/**
+ * Executes narrow, reversible follow-up edits without depending on model
+ * availability. It only acts when exactly one target can be resolved.
+ */
+export function deterministicCalendarFollowupEdit(
+  message: unknown,
+  context: any,
+): DeterministicPlannerFollowupResult | null {
+  const raw = String(message || "").trim();
+  if (!raw) return null;
+  if (/\b(image|photo|picture|screenshot|attachment|attached file|file|pdf|document|upload|scan)\b/i.test(raw)) {
+    return null;
+  }
+  const location = extractFollowupLocation(raw);
+  const notes = extractFollowupNotes(raw);
+  if (!location && !notes) return null;
+  const target = resolveDeterministicFollowupTarget(raw, context);
+  if (!target) return null;
+
+  const patch: Record<string, any> = {};
+  const updates: string[] = [];
+  if (location && cleanText(location) !== cleanText(target.location)) {
+    patch.location = location;
+    updates.push(`location set to ${location}`);
+  }
+  if (notes) {
+    const nextNotes = notes.append ? appendUniqueNote(target.notes, notes.value) : notes.value;
+    if (cleanText(nextNotes) !== cleanText(target.notes)) {
+      patch.notes = nextNotes;
+      updates.push(notes.append ? `notes updated with ${notes.value}` : "notes updated");
+    }
+  }
+  if (!Object.keys(patch).length) {
+    return {
+      reply: `${String(target.title || "That event")} already has those details.`,
+      changes: [],
+      reason: "event_followup_edit",
+    };
+  }
+  return {
+    reply: `I've updated ${String(target.title || "that event")}: ${updates.join(" and ")}.`,
+    changes: [{ op: "edit", id: target.id, patch }],
+    reason: "event_followup_edit",
   };
 }
 

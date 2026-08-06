@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import dayjs from "dayjs";
-import { Banknote, BriefcaseBusiness, CalendarClock, Check, LineChart, Plus, ReceiptText, Settings2, Target, Trash2, WalletCards, type LucideIcon } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { ArrowLeft, Banknote, BriefcaseBusiness, CalendarClock, Check, ChevronDown, LineChart, Plus, ReceiptText, Settings2, Target, Trash2, WalletCards, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
 import type { Expense, Goal, SchedEvent, WorkProfile } from "../lib/types";
 import { PAY_REGION_CUTS, payImportLabelCounts, projectWealth, resolvePayRegion } from "../lib/finance";
@@ -8,7 +9,7 @@ import { currentPeriodMoney, periodMoney } from "../lib/money";
 import { upcomingPaydays } from "../lib/pay";
 import { CATEGORY_META } from "../lib/theme";
 import { TIERS } from "../lib/tiers";
-import { PrimaryButton, Tap } from "../components/ui";
+import { PrimaryButton, Tap, spring } from "../components/ui";
 import MoneyCalendar from "../components/MoneyCalendar";
 import ExpenseSheet from "../components/ExpenseSheet";
 import EventEditor from "../components/EventEditor";
@@ -19,7 +20,7 @@ import { haptics } from "../lib/haptics";
 import { useT } from "../lib/useT";
 import { trackAnalyticsEvent } from "../lib/analytics";
 
-export default function MoneyScreen() {
+export default function MoneyScreen({ onBack }: { onBack: () => void }) {
   const t = useT();
   const events = useStore((s) => s.events);
   const expenses = useStore((s) => s.expenses);
@@ -62,8 +63,11 @@ export default function MoneyScreen() {
 
   return (
     <div className="app-page app-page-wide space-y-5">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
+      <div className="flex items-start gap-3">
+        <Tap haptic="light" onClick={onBack} aria-label={t("workspace.backToWorkspace")} className="w-10 h-10 rounded-full glass flex items-center justify-center shrink-0">
+          <ArrowLeft size={18} />
+        </Tap>
+        <div className="flex-1 min-w-0">
           <h1 className="text-[26px] font-bold tracking-tight">{t("money.title")}</h1>
           <p className="text-[13px] mt-1 max-w-[34rem]" style={{ color: "var(--text-dim)" }}>
             Pay, expenses, goals, and investing in one place.
@@ -81,7 +85,7 @@ export default function MoneyScreen() {
       </div>
 
       <div data-tour="tour-money-paydays">
-        <Section title={t("pay.setupTitle")} icon={CalendarClock}>
+        <Section id="paydays" title={t("pay.setupTitle")} icon={CalendarClock}>
           <PaydaysCard paydays={paydays} schedule={investmentProfile.paySchedule} />
         </Section>
       </div>
@@ -120,7 +124,7 @@ export default function MoneyScreen() {
         }}
       />
 
-      <Section title="Pay setup" icon={Settings2}>
+      <Section id="pay-setup" title="Pay setup" icon={Settings2}>
         <div className="glass rounded-3xl p-4 space-y-4">
           <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
             <NumberField label={t("onboard.wage")} value={goals.wage} prefix="$" step={0.5} onChange={(wage) => setGoals({ wage })} />
@@ -151,7 +155,7 @@ export default function MoneyScreen() {
         </div>
       </Section>
 
-      <Section title="Investing" icon={LineChart}>
+      <Section id="investing" title="Investing" icon={LineChart}>
         <div className="glass rounded-3xl p-4 space-y-4">
           <div className="grid grid-cols-3 gap-2">
             <CompactStat label={t("invest.weekly")} value={`$${Math.round(projection.weeklyContribution)}`} />
@@ -216,6 +220,7 @@ function PayImportSources() {
   const selected = new Set(profile.payImportLabels || []);
   const jobs = profile.workProfiles || [];
   const jobColors = ["#5b8cff", "#34d399", "#f59e0b", "#ff6b9d", "#18e0c8", "#a78bfa"];
+  const [pendingDeleteJobId, setPendingDeleteJobId] = useState<string | null>(null);
 
   const toggle = (label: string) => {
     const next = new Set(selected);
@@ -248,6 +253,7 @@ function PayImportSources() {
     for (const event of events.filter((e) => e.workProfileId === id)) updateEvent(event.id, { workProfileId: undefined });
     trackAnalyticsEvent({ name: "money_work_profile_deleted", category: "feature", feature: "money", screen: "money", meta: { jobCount: Math.max(0, jobs.length - 1) } });
     haptics.warning();
+    setPendingDeleteJobId(null);
   };
   const assignSourceToJob = (label: string, jobId: string) => {
     const next = jobs.map((job) => {
@@ -308,13 +314,20 @@ function PayImportSources() {
                   <button
                     type="button"
                     aria-label={`Delete ${job.name}`}
-                    onClick={() => deleteJob(job.id)}
+                    onClick={() => { setPendingDeleteJobId(job.id); haptics.warning(); }}
                     className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
                     style={{ background: "rgba(255,107,107,0.1)", color: "#ff6b6b", border: "1px solid rgba(255,107,107,0.18)" }}
                   >
                     <Trash2 size={14} />
                   </button>
                 </div>
+                {pendingDeleteJobId === job.id && (
+                  <div role="alert" className="rounded-xl p-2.5 flex items-center gap-2" style={{ background: "rgba(255,107,107,0.08)", border: "1px solid rgba(255,107,107,0.22)" }}>
+                    <span className="text-[11.5px] font-semibold flex-1">Delete this job? Linked shifts will keep their times but lose this job assignment.</span>
+                    <Tap haptic="light" onClick={() => setPendingDeleteJobId(null)} className="px-2.5 py-2 rounded-lg text-[11px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>Cancel</Tap>
+                    <Tap haptic="heavy" onClick={() => deleteJob(job.id)} className="px-2.5 py-2 rounded-lg text-[11px] font-semibold" style={{ background: "rgba(255,107,107,0.16)", color: "#ff8f8f" }}>Delete job</Tap>
+                  </div>
+                )}
                 <div className="grid gap-2" style={{ gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)" }}>
                   <NumberField label="Hourly wage" value={job.wage ?? goals.wage} prefix="$" step={0.5} onChange={(wage) => updateJob(job.id, { wage })} />
                   <div>
@@ -435,13 +448,43 @@ function CompactStat({ label, value }: { label: string; value: string }) {
   );
 }
 
-function Section({ title, icon: Icon, children }: { title: string; icon: LucideIcon; children: React.ReactNode }) {
+/** Section title doubles as a minimize toggle, same pattern as Settings — collapse
+ *  state is per-section and persists across sessions. */
+function Section({ id, title, icon: Icon, children }: { id: string; title: string; icon: LucideIcon; children: React.ReactNode }) {
+  const collapsed = useStore((s) => s.collapsedMoneyCategories.includes(id));
+  const toggleMoneyCategory = useStore((s) => s.toggleMoneyCategory);
+  const expanded = !collapsed;
   return (
     <section>
-      <div className="text-[12px] uppercase tracking-wide font-semibold mb-2 px-1 flex items-center gap-1.5" style={{ color: "var(--text-dim)" }}>
-        <Icon size={13} /> {title}
-      </div>
-      {children}
+      <Tap
+        haptic="selection"
+        onClick={() => toggleMoneyCategory(id)}
+        ariaLabel={expanded ? `${title} — collapse` : `${title} — expand`}
+        ariaExpanded={expanded}
+        ariaControls={`money-section-content-${id}`}
+        className="w-full flex items-center justify-between gap-2 mb-2 px-1"
+      >
+        <span className="text-[12px] uppercase tracking-wide font-semibold flex items-center gap-1.5" style={{ color: "var(--text-dim)" }}>
+          <Icon size={13} /> {title}
+        </span>
+        <motion.span animate={{ rotate: expanded ? 0 : -90 }} transition={spring} style={{ color: "var(--text-dim)" }}>
+          <ChevronDown size={14} />
+        </motion.span>
+      </Tap>
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div
+            id={`money-section-content-${id}`}
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.2 }}
+            className="overflow-hidden"
+          >
+            {children}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </section>
   );
 }

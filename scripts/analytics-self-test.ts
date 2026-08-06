@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 process.env.PORT = "0";
 process.env.ALLOW_UNAUTHENTICATED_API = "1";
 
-const { buildAnalyticsDashboard } = await import("../server.ts");
+const {
+  buildAnalyticsDashboard,
+  buildScheduleUploadSummary,
+  scheduleUploadAnalyticsEventId,
+} = await import("../server.ts");
 
 function iso(minutesAgo: number): string {
   return new Date(Date.now() - minutesAgo * 60_000).toISOString();
@@ -46,6 +50,74 @@ function event(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+assert.equal(
+  scheduleUploadAnalyticsEventId("same-job"),
+  scheduleUploadAnalyticsEventId("same-job"),
+  "a retry of the same upload job must address the same analytics record",
+);
+assert.notEqual(
+  scheduleUploadAnalyticsEventId("same-job"),
+  scheduleUploadAnalyticsEventId("another-job"),
+  "different upload jobs must not share an analytics record",
+);
+
+const uploadEvents = [
+  event({
+    id: "upload_alice_done",
+    name: "schedule_upload_received",
+    email: "alice@example.com",
+    subjectHash: "alice_subject",
+    installHash: "alice_install",
+    createdAt: iso(5),
+    meta: { status: "done", mode: "schedule", sourceKind: "file", identifiedAccount: true },
+  }),
+  event({
+    id: "upload_alice_failed",
+    name: "schedule_upload_received",
+    email: "alice@example.com",
+    subjectHash: "alice_subject",
+    installHash: "alice_install",
+    createdAt: iso(4),
+    meta: { status: "error", mode: "syllabus", sourceKind: "file", identifiedAccount: true },
+  }),
+  event({
+    id: "upload_anonymous_processing",
+    name: "schedule_upload_received",
+    email: "",
+    authSource: "install",
+    subjectHash: "anonymous_subject",
+    installHash: "anonymous_install",
+    createdAt: iso(3),
+    meta: { status: "processing", mode: "schedule", sourceKind: "text", identifiedAccount: false },
+  }),
+];
+const uploadSummary = buildScheduleUploadSummary(uploadEvents as any);
+assert.equal(uploadSummary.uploads, 3);
+assert.equal(uploadSummary.uniqueUploaders, 2);
+assert.equal(uploadSummary.identifiedUploaders, 1);
+assert.equal(uploadSummary.anonymousUploaders, 1);
+assert.equal(uploadSummary.completed, 1);
+assert.equal(uploadSummary.failed, 1);
+assert.equal(uploadSummary.processing, 1);
+assert.equal(uploadSummary.uploaders.find((row) => row.email === "alice@example.com")?.uploads, 2);
+
+const uploadDashboard = buildAnalyticsDashboard([
+  ...uploadEvents,
+  event({
+    id: "upload_internal_owner",
+    name: "schedule_upload_received",
+    email: "essoussena@gmail.com",
+    subjectHash: "internal_subject",
+    installHash: "internal_install",
+    meta: { status: "done", mode: "schedule", sourceKind: "file", identifiedAccount: true },
+  }),
+] as any, 30);
+assert.equal(uploadDashboard.scheduleUploads.uploads, 3, "internal owner uploads must stay excluded");
+assert.equal(uploadDashboard.funnels.growthSignals.importsStarted.events, 3, "authoritative server uploads replace client starts");
+assert.equal(uploadDashboard.funnels.growthSignals.importsReady.events, 1, "completed server uploads are authoritative");
+assert.equal(uploadDashboard.importCompletion.num, 1);
+assert.equal(uploadDashboard.importCompletion.den, 2);
 
 const heavyUserEvents = Array.from({ length: 24 }, (_, index) => event({
   id: `heavy_${index}`,

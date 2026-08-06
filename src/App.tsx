@@ -7,15 +7,15 @@ import "dayjs/locale/de";
 import "dayjs/locale/es";
 import "dayjs/locale/fr";
 import "dayjs/locale/pt";
-import { CalendarPlus, CheckCircle2, House, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, LogIn, LogOut, Lock, RefreshCw, ShieldCheck, ExternalLink, UsersRound, type LucideIcon } from "lucide-react";
+import { CalendarPlus, CheckCircle2, SunMedium, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, LogIn, LogOut, Lock, RefreshCw, ShieldCheck, ExternalLink, UsersRound, type LucideIcon } from "lucide-react";
 import { useStore, visibleBottomTabsForSharing } from "./lib/store";
 import { useT } from "./lib/useT";
 import { haptics } from "./lib/haptics";
-import { PrimaryButton, Sheet, Spinner, Tap, spring } from "./components/ui";
+import { pageTransition, PrimaryButton, Sheet, Spinner, Tap, spring } from "./components/ui";
 import type { BottomDockTab, Recurrence, SchedEvent } from "./lib/types";
 import { alignImportDateToPeriod, importRecurrenceEnd, type BackgroundImportInput } from "./lib/importJob";
 import { deleteImportPayload, loadImportPayload, saveImportPayload, type ResumableImportInput } from "./lib/importPayloadStore";
-import { TIERS, type Tier } from "./lib/tiers";
+import { TIERS, tierAllowsImportKind, type Tier } from "./lib/tiers";
 import { todayISO } from "./lib/date";
 import { normalizeTimeValue, sanitizeEventDraft } from "./lib/eventSanitize";
 import { filterDuplicateMeetings } from "./lib/courseSync";
@@ -58,6 +58,9 @@ import PeopleProfileInviteScreen from "./components/PeopleProfileInviteScreen";
 import SharingNotifyController from "./components/SharingNotifyController";
 import ShareSyncController from "./components/ShareSyncController";
 import AppleSignInButton from "./components/AppleSignInButton";
+import ReferralPrompt from "./components/ReferralPrompt";
+import { claimReferralExpiryPaywall, REFERRAL_PROMO_EXPIRED_EVENT, type ReferralPromoExpiry } from "./lib/referralExpiry";
+import type { PaywallContext } from "./lib/paywallContext";
 
 export type Tab = "home" | "calendar" | "assistant" | "import" | "settings" | "courses" | "money" | "people";
 type ImportRunInput = ({ source: "file"; file: File } | { source: "text"; text: string } | { source: "server"; serverJobId: string }) & Omit<BackgroundImportInput, "source">;
@@ -83,7 +86,7 @@ const MoneyScreen = lazy(() => import("./screens/MoneyScreen"));
 const PeopleScreen = lazy(() => import("./screens/PeopleScreen"));
 
 const TABS: { key: Tab; icon: LucideIcon; labelKey?: string; label?: string }[] = [
-  { key: "home", icon: House, labelKey: "nav.today", label: "Today" },
+  { key: "home", icon: SunMedium, labelKey: "nav.today", label: "Today" },
   { key: "calendar", icon: CalendarDays, labelKey: "nav.calendar", label: "Calendar" },
   { key: "courses", icon: GraduationCap, labelKey: "nav.courses", label: "Workspace" },
   { key: "money", icon: WalletCards, labelKey: "money.title", label: "Money" },
@@ -180,14 +183,21 @@ function AppLoading() {
   );
 }
 
-function applyVerifiedWebAccess(tier: Tier) {
-  if (tier !== "pro") {
+function applyVerifiedWebAccess(status: WebBillingStatus) {
+  if (status.tier !== "pro") {
     useStore.getState().setTier("free");
     return;
   }
+  const referralUntil = status.entitlementSource === "referral"
+    ? Date.parse(status.entitlementExpiresAt || "")
+    : Number.NaN;
+  if (Number.isFinite(referralUntil) && referralUntil > Date.now()) {
+    useStore.getState().applyPromoGrantUntil(referralUntil, "referral");
+    return;
+  }
   useStore.getState().applyStoreEntitlement({
-    tier,
-    productIdentifier: `server_verified_web_${tier}`,
+    tier: status.tier,
+    productIdentifier: `server_verified_web_${status.tier}`,
     renewsAt: Date.now() + 32 * 86_400_000,
     willRenew: null,
   });
@@ -230,7 +240,7 @@ function WebAccessGate({ onVerified }: { onVerified: (uid: string | null) => voi
       if (hydration.cloudError) throw hydration.cloudError;
       const status = await fetchWebBillingStatus(nextUser, { forceRefresh: true });
       if (webStatusAllowsAccess(status)) {
-        applyVerifiedWebAccess(status.tier);
+        applyVerifiedWebAccess(status);
         haptics.success();
         onVerified(nextUser.uid);
         return true;
@@ -440,6 +450,9 @@ export default function App() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
+  const [paywallSource, setPaywallSource] = useState("app");
+  const [paywallContext, setPaywallContext] = useState<PaywallContext | undefined>(undefined);
+  const [paywallInitialInterval, setPaywallInitialInterval] = useState<"monthly" | "yearly">("yearly");
   const [webAccessUserId, setWebAccessUserId] = useState<string | null>(null);
   const [webCloudUser, setWebCloudUser] = useState<User | null>(null);
   const [webAuthReady, setWebAuthReady] = useState(!WEB_APP_REQUIRES_CLOUD_SYNC);
@@ -457,6 +470,12 @@ export default function App() {
   const backgroundedAtRef = useRef<number | null>(null);
   const sharingConfig = useStore((s) => s.sharingConfig);
   const sharingEnabled = sharingConfig?.sharing.enabled === true;
+  const openAppPaywall = useCallback((source = "app", initialInterval: "monthly" | "yearly" = "yearly", context?: PaywallContext) => {
+    setPaywallSource(source);
+    setPaywallInitialInterval(initialInterval);
+    setPaywallContext(context);
+    setPaywallOpen(true);
+  }, []);
 
   useEffect(() => {
     if (!onboarded) return;
@@ -566,7 +585,7 @@ export default function App() {
         const status = await fetchWebBillingStatus(webCloudUser, { forceRefresh: true });
         if (disposed) return;
         if (webStatusAllowsAccess(status)) {
-          applyVerifiedWebAccess(status.tier);
+          applyVerifiedWebAccess(status);
         } else if (status.authenticated) {
           clearVerifiedWebAccess();
           setWebAccessUserId(null);
@@ -625,6 +644,16 @@ export default function App() {
 
   // simulate recurring billing roll-over + request notification permission on launch
   useEffect(() => {
+    const onReferralExpired = (event: Event) => {
+      const detail = (event as CustomEvent<ReferralPromoExpiry>).detail;
+      if (!detail?.expiryId || !claimReferralExpiryPaywall(detail.expiryId)) return;
+      openAppPaywall("referral_expired", "monthly");
+    };
+    window.addEventListener(REFERRAL_PROMO_EXPIRED_EVENT, onReferralExpired);
+    return () => window.removeEventListener(REFERRAL_PROMO_EXPIRED_EVENT, onReferralExpired);
+  }, [openAppPaywall]);
+
+  useEffect(() => {
     let stopBillingListener: (() => void) | null = null;
     let stopAuthListener: (() => void) | null = null;
     let stopBillingResumeListener: (() => void) | null = null;
@@ -638,6 +667,7 @@ export default function App() {
     if (onboarded) {
       reviewTimer = setTimeout(() => {
         import("./lib/review").then((m) => m.maybeRequestReviewInApp()).catch(() => {});
+        import("./lib/referralPrompt").then((m) => m.noteReferralPromptSession()).catch(() => {});
       }, 4000);
     }
     // sync the real store entitlement (RevenueCat) → app tier; no-op in dev/web
@@ -874,7 +904,7 @@ export default function App() {
     }
     if (limits.activeEvents >= 0 && useStore.getState().events.length >= limits.activeEvents) {
       haptics.warning();
-      setPaywallOpen(true);
+      openAppPaywall("active_event_limit");
       return;
     }
     addEvent(e);
@@ -885,6 +915,9 @@ export default function App() {
       screen: tab,
       meta: { category: e.category, allDay: !!e.allDay, reminder: !!e.reminder },
     });
+    // Count a manually created schedule item as a value moment. The review module
+    // still waits for mature usage and multiple outcomes before showing anything.
+    void import("./lib/review").then((m) => m.maybeRequestReviewAfterPositiveOutcome("event_created"));
     setEditorOpen(false);
   };
 
@@ -922,6 +955,17 @@ export default function App() {
       let terminal = false;
       let retryAfterEntitlementRefresh = false;
       try {
+        let importTier = useStore.getState().tier;
+        if (!tierAllowsImportKind(importTier, input.kind)) {
+          importTier = await useStore.getState().syncStoreEntitlement({ force: true });
+        }
+        if (!tierAllowsImportKind(importTier, input.kind)) {
+          terminal = true;
+          updateImportJob(id, { status: "error", messageKey: "import.errSyllabusUpgrade" });
+          openAppPaywall("syllabus_import", "yearly", "syllabusAi");
+          haptics.warning();
+          return;
+        }
         const startOrResumeJob = async (): Promise<ExtractJob> => {
           throwIfCancelled();
           if (input.source === "server") return getExtractJob(input.serverJobId);
@@ -1032,7 +1076,7 @@ export default function App() {
             updateImportJob(id, { status: "uploading", messageKey: undefined });
             return;
           }
-          if (freshTier === "free") setPaywallOpen(true);
+          if (freshTier === "free") openAppPaywall("upload_limit");
         }
         updateImportJob(id, {
           status: "error",
@@ -1055,7 +1099,7 @@ export default function App() {
         }
       }
     })();
-  }, [bumpUploads, updateImportJob]);
+  }, [bumpUploads, openAppPaywall, updateImportJob]);
 
   const resumeUploadingImports = useCallback(async () => {
     const jobs = useStore.getState().importJobs.filter((j) => j.status === "uploading");
@@ -1139,6 +1183,15 @@ export default function App() {
   }, [resumeUploadingImports, storeHydrated]);
 
   const startBackgroundImport = async (input: ResumableImportInput) => {
+    let importTier = useStore.getState().tier;
+    if (!tierAllowsImportKind(importTier, input.kind)) {
+      importTier = await useStore.getState().syncStoreEntitlement({ force: true });
+    }
+    if (!tierAllowsImportKind(importTier, input.kind)) {
+      openAppPaywall("syllabus_import", "yearly", "syllabusAi");
+      haptics.warning();
+      throw new Error("syllabus_ai_upgrade_required");
+    }
     const id = addImportJob({
       label: input.label,
       category: input.category,
@@ -1279,20 +1332,33 @@ export default function App() {
               >
                 <ErrorBoundary label="main">
                   <Suspense fallback={<AppLoading />}>
-                    <div key={tab}>
-                      {tab === "home" && <HomeScreen onNavigate={setTab} openDay={dayJump} openWeeklyReview={weeklyReviewJump} openCheckin={checkInJump} />}
-                      {tab === "calendar" && <CalendarScreen onSelectedDateChange={setCalendarDate} />}
-                      {tab === "courses" && <CourseHubScreen />}
-                      {tab === "money" && <MoneyScreen />}
-                      {tab === "people" && sharingEnabled && <PeopleScreen />}
-                      {tab === "import" && (
-                        <ImportScreen
-                          onStartImport={startBackgroundImport}
-                          onDone={() => setTab("calendar")}
-                        />
+                    <AnimatePresence initial={false} mode="wait">
+                      {tab === "money" ? (
+                        <motion.div
+                          key="money"
+                          initial={{ opacity: 0, x: 14, scale: 0.985 }}
+                          animate={{ opacity: 1, x: 0, scale: 1 }}
+                          exit={{ opacity: 0, x: 14, scale: 0.985 }}
+                          transition={pageTransition}
+                        >
+                          <MoneyScreen onBack={() => setTab("courses")} />
+                        </motion.div>
+                      ) : (
+                        <div key={tab}>
+                          {tab === "home" && <HomeScreen onNavigate={setTab} openDay={dayJump} openWeeklyReview={weeklyReviewJump} openCheckin={checkInJump} />}
+                          {tab === "calendar" && <CalendarScreen onSelectedDateChange={setCalendarDate} />}
+                          {tab === "courses" && <CourseHubScreen onNavigate={setTab} />}
+                          {tab === "people" && sharingEnabled && <PeopleScreen />}
+                          {tab === "import" && (
+                            <ImportScreen
+                              onStartImport={startBackgroundImport}
+                              onDone={() => setTab("calendar")}
+                            />
+                          )}
+                          {tab === "settings" && <SettingsScreen />}
+                        </div>
                       )}
-                      {tab === "settings" && <SettingsScreen />}
-                    </div>
+                    </AnimatePresence>
                   </Suspense>
                 </ErrorBoundary>
               </div>
@@ -1307,7 +1373,7 @@ export default function App() {
               )}
               <EventEditor open={editorOpen} onClose={() => setEditorOpen(false)} initial={quickAddInitial} onSave={onQuickSave} />
               <GoalEditor open={goalOpen} onClose={() => setGoalOpen(false)} />
-              <Paywall open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" />
+              <Paywall key={`${paywallSource}:${paywallInitialInterval}:${paywallContext || "general"}`} open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" source={paywallSource} context={paywallContext} initialInterval={paywallInitialInterval} />
               <TourOverlay />
               <TourImportWatcher />
               <Sheet open={tourPromptOpen} onClose={() => { setTourPromptOpen(false); setTourSeen(true); }} title="Want a quick tour?">
@@ -1410,6 +1476,7 @@ export default function App() {
         )}
         <GlobalMapsSheet />
         <CalendarMatchPrompt />
+        <ReferralPrompt />
       </main>
     </div>
   );
@@ -1519,7 +1586,7 @@ function DesktopSidebar({
   onSignOut?: () => void;
 }) {
   const t = useT();
-  const navItems = TABS.filter((item) => item.key !== "people" || sharingEnabled);
+  const navItems = TABS.filter((item) => item.key !== "money" && (item.key !== "people" || sharingEnabled));
   const actions = [
     { key: "add", label: t("add.event"), icon: CalendarPlus, onClick: onAdd, primary: true },
     { key: "import", label: t("nav.import"), icon: Upload, onClick: onImport },

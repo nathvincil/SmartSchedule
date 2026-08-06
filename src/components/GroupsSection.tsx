@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { collection, onSnapshot, query, where } from "firebase/firestore";
-import { ChevronDown, Copy, Crown, Flag, LogOut, Mail, MessageCircle, Pencil, ShieldCheck, Trash2, UserMinus, UserPlus, UsersRound, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, Crown, Flag, LogOut, Mail, MessageCircle, Pencil, ShieldCheck, Trash2, UserMinus, UserPlus, UsersRound, X } from "lucide-react";
 import { motion } from "motion/react";
 import { Spinner, Tap, spring } from "./ui";
 import Paywall from "./Paywall";
@@ -11,6 +11,7 @@ import { haptics } from "../lib/haptics";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { useStore } from "../lib/store";
 import type { SocialConnection } from "../lib/types";
+import type { PeopleChatActivity } from "../lib/peopleActivity";
 import { useT } from "../lib/useT";
 import { watchCloudUser } from "../lib/cloudSync";
 import { socialProfileNameForViewer } from "../lib/userFacingText";
@@ -38,7 +39,13 @@ function sameGroups(current: Group[], next: Group[]): boolean {
   return current.every((group, index) => JSON.stringify(group) === JSON.stringify(next[index]));
 }
 
-export default function GroupsSection({ onMessage }: { onMessage?: (group: Group) => void }) {
+export default function GroupsSection({
+  onMessage,
+  activityByGroupId = new Map(),
+}: {
+  onMessage?: (group: Group) => void;
+  activityByGroupId?: Map<string, PeopleChatActivity>;
+}) {
   const t = useT();
   const tier = useStore((s) => s.tier);
   const contactNicknames = useStore((s) => s.contactNicknames);
@@ -70,8 +77,10 @@ export default function GroupsSection({ onMessage }: { onMessage?: (group: Group
   const [reportDetails, setReportDetails] = useState("");
   const [reportBusy, setReportBusy] = useState(false);
   const [reportResult, setReportResult] = useState("");
+  const [pendingDestructiveAction, setPendingDestructiveAction] = useState<{ kind: "kick" | "leave" | "disband"; groupId: string; uid?: string; label: string } | null>(null);
   const conductAcceptedRef = useRef(hasAcceptedCommunityConduct(auth?.currentUser?.uid || ""));
   const pendingConductActionRef = useRef<(() => void) | null>(null);
+  const totalUnread = [...activityByGroupId.values()].reduce((sum, activity) => sum + activity.unread, 0);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -334,6 +343,11 @@ export default function GroupsSection({ onMessage }: { onMessage?: (group: Group
           <UsersRound size={16} color="var(--text-dim)" />
           <span className="text-[13px] font-semibold">{t("people.groups.title")}</span>
           {groups.length > 0 && <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-md" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>{groups.length}</span>}
+          {totalUnread > 0 && (
+            <span className="min-w-5 h-5 px-1.5 rounded-full inline-flex items-center justify-center text-[10px] font-bold text-white" style={{ background: "#ff6675" }}>
+              {totalUnread > 99 ? "99+" : totalUnread}
+            </span>
+          )}
         </div>
         <ChevronDown size={17} color="var(--text-dim)" style={{ transform: open ? "rotate(180deg)" : "none", transition: "transform 0.18s ease" }} />
       </Tap>
@@ -353,15 +367,20 @@ export default function GroupsSection({ onMessage }: { onMessage?: (group: Group
 
               {groups.map((group) => {
                 const expanded = expandedId === group.groupId;
+                const activity = activityByGroupId.get(group.groupId);
                 return (
                   <div key={group.groupId} className="rounded-[16px] p-3" style={{ background: "var(--fill)" }}>
-                    <Tap onClick={() => setExpandedId(expanded ? null : group.groupId)} className="w-full flex items-center gap-3 text-left">
-                      <div className="w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0 overflow-hidden text-[14px] font-semibold" style={{ background: "color-mix(in srgb, var(--accent) 11%, transparent)", color: "var(--accent-soft)" }}>
+                    <Tap
+                      onClick={() => activity && onMessage ? onMessage(group) : setExpandedId(expanded ? null : group.groupId)}
+                      className="w-full flex items-center gap-3 text-left"
+                    >
+                      <div className="relative w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0 overflow-visible text-[14px] font-semibold" style={{ background: "color-mix(in srgb, var(--accent) 11%, transparent)", color: "var(--accent-soft)" }}>
                         {group.photoRef ? (
-                          <img src={group.photoRef} alt="" className="w-full h-full object-cover" />
+                          <img src={group.photoRef} alt="" className="w-full h-full rounded-[12px] object-cover overflow-hidden" />
                         ) : (
                           group.name.trim().charAt(0).toUpperCase() || "G"
                         )}
+                        {activity && <span className="absolute -right-1 -top-1 w-3 h-3 rounded-full border-2" style={{ background: "#ff6675", borderColor: "var(--fill)" }} />}
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="text-[14px] font-semibold truncate flex items-center gap-1.5">
@@ -369,8 +388,15 @@ export default function GroupsSection({ onMessage }: { onMessage?: (group: Group
                           {group.isOwner && <Crown size={12} color="var(--accent-soft)" />}
                         </div>
                         <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{t("people.groups.memberCount", { n: group.members.length })}</div>
+                        {activity && (
+                          <div className="inline-flex mt-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold" style={{ background: "color-mix(in srgb, #ff6675 11%, transparent)", color: "#ff6675" }}>
+                            {groupActivityLabel(activity, t)}
+                          </div>
+                        )}
                       </div>
-                      <ChevronDown size={16} color="var(--text-dim)" style={{ transform: expanded ? "rotate(180deg)" : "none", transition: "transform 0.18s ease" }} />
+                      {activity && onMessage
+                        ? <ChevronRight size={16} color="#ff6675" />
+                        : <ChevronDown size={16} color="var(--text-dim)" style={{ transform: expanded ? "rotate(180deg)" : "none", transition: "transform 0.18s ease" }} />}
                     </Tap>
 
                     {expanded && (
@@ -425,7 +451,7 @@ export default function GroupsSection({ onMessage }: { onMessage?: (group: Group
                                 {member.role === "owner" && <span className="ml-1.5 text-[10.5px] font-semibold" style={{ color: "var(--text-dim)" }}>{t("people.groups.owner")}</span>}
                               </div>
                               {group.isOwner && member.role !== "owner" && (
-                                <Tap haptic="light" disabled={busy === `kick:${group.groupId}:${member.uid}`} onClick={() => void kick(group.groupId, member.uid)} className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, #ff5c5c 12%, transparent)" }}>
+                                <Tap aria-label={`Remove ${socialProfileNameForViewer(member.profile, contactNicknames, "member")} from ${group.name}`} haptic="light" disabled={busy === `kick:${group.groupId}:${member.uid}`} onClick={() => { setPendingDestructiveAction({ kind: "kick", groupId: group.groupId, uid: member.uid, label: socialProfileNameForViewer(member.profile, contactNicknames, "this member") }); haptics.warning(); }} className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, #ff5c5c 12%, transparent)" }}>
                                   {busy === `kick:${group.groupId}:${member.uid}` ? <Spinner size={12} /> : <UserMinus size={13} color="#ff8f9b" />}
                                 </Tap>
                               )}
@@ -506,7 +532,7 @@ export default function GroupsSection({ onMessage }: { onMessage?: (group: Group
                             </Tap>
                           )}
                           <Tap haptic="light" disabled={busy === `leave:${group.groupId}` || busy === `disband:${group.groupId}`}
-                            onClick={() => void (group.isOwner ? disband(group.groupId) : leave(group.groupId))}
+                            onClick={() => { setPendingDestructiveAction({ kind: group.isOwner ? "disband" : "leave", groupId: group.groupId, label: group.name }); haptics.warning(); }}
                             className="py-2.5 rounded-[14px] text-[12.5px] font-semibold text-center flex items-center justify-center gap-1.5"
                             style={{ background: "color-mix(in srgb, #ff5c5c 12%, transparent)", color: "#ff8f9b" }}>
                             {busy === `leave:${group.groupId}` || busy === `disband:${group.groupId}` ? <Spinner size={13} /> : group.isOwner ? <Trash2 size={14} /> : <LogOut size={14} />}
@@ -559,6 +585,29 @@ export default function GroupsSection({ onMessage }: { onMessage?: (group: Group
           )}
         </motion.div>
       )}
+      {pendingDestructiveAction && (
+        <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="group-delete-title">
+          <button type="button" className="absolute inset-0" aria-label="Cancel group action" style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => setPendingDestructiveAction(null)} />
+          <div className="relative w-full max-w-[420px] rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
+            <h2 id="group-delete-title" className="text-[17px] font-semibold">
+              {pendingDestructiveAction.kind === "kick" ? `Remove ${pendingDestructiveAction.label}?` : pendingDestructiveAction.kind === "disband" ? `Delete ${pendingDestructiveAction.label}?` : `Leave ${pendingDestructiveAction.label}?`}
+            </h2>
+            <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--text-dim)" }}>
+              {pendingDestructiveAction.kind === "disband"
+                ? "The group and its active group shares will end for every member."
+                : pendingDestructiveAction.kind === "kick"
+                  ? "They will lose access to this group and its group shares."
+                  : "You will lose access to this group and its group shares."}
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <Tap haptic="light" onClick={() => setPendingDestructiveAction(null)} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ border: "1px solid var(--card-border)" }}>{t("common.cancel")}</Tap>
+              <Tap haptic="heavy" onClick={() => { const action = pendingDestructiveAction; setPendingDestructiveAction(null); if (action.kind === "kick" && action.uid) void kick(action.groupId, action.uid); else if (action.kind === "disband") void disband(action.groupId); else void leave(action.groupId); }} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ background: "rgba(255,92,92,0.14)", color: "#ff8f9b", border: "1px solid rgba(255,92,92,0.28)" }}>
+                {pendingDestructiveAction.kind === "disband" ? t("people.groups.disband") : pendingDestructiveAction.kind === "leave" ? t("people.groups.leave") : t("people.action.remove")}
+              </Tap>
+            </div>
+          </div>
+        </div>
+      )}
       {conductOpen && (
         <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="group-conduct-title">
           <button type="button" className="absolute inset-0" aria-label="Close" style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} />
@@ -586,4 +635,15 @@ export default function GroupsSection({ onMessage }: { onMessage?: (group: Group
       <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="people_groups" context="groupCreate" />
     </section>
   );
+}
+
+function groupActivityLabel(
+  activity: PeopleChatActivity,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string {
+  if (activity.kind === "proposal") return t("people.activity.proposal");
+  if (activity.kind === "planner") return t("people.activity.planner");
+  return activity.unread === 1
+    ? t("people.activity.message")
+    : t("people.activity.messages", { n: activity.unread });
 }

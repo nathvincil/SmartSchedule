@@ -1,5 +1,18 @@
+# Fasti is a public product site. Keep the important discovery crawlers
+# explicit so search and answer engines do not inherit an ambiguous policy.
+User-agent: Googlebot
+Allow: /
+
+User-agent: Bingbot
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: OAI-AdsBot
+Allow: /
+
 User-agent: *
 Allow: /
 
 Sitemap: https://getfasti.com/sitemap.xml
-Host: https://getfasti.com

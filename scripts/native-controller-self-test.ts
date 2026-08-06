@@ -62,6 +62,11 @@ const storeMock = `${harnessAccessor}
 export function useStore(selector) { return selector(harness().store); }
 useStore.getState = () => harness().store;
 export const normalizeRetention = (value) => value || { streakDates: [] };
+export const normalizeInvestmentProfile = (value) => value || {};
+export const normalizeSharedEventLocalOverrides = (value) => value || {};
+export const migrateBottomTabs = (ids, opts) => (opts && opts.forcedResetApplied
+  ? (ids || [])
+  : ["home", "calendar", "courses", "people", "assistant"]);
 `;
 
 function sameDeps(left?: unknown[], right?: unknown[]): boolean {
@@ -640,13 +645,25 @@ async function testSharingMuteSuppression(): Promise<void> {
     `,
     "../lib/cloudSync": `${harnessAccessor} export const watchCloudUser = (callback) => harness().watchCloudUser(callback);`,
     "../lib/firebase": "export const db = null; export const authenticatedFirestoreSubscription = () => () => {};",
-    "../lib/peopleHub": `${harnessAccessor} export const fetchPeopleHubData = async () => harness().hub;`,
+    "../lib/peopleHub": `${harnessAccessor}
+      export const fetchPeopleHubData = async () => harness().hub;
+      export const acknowledgeShareActivity = async (shares) => { harness().acknowledgedShares = shares; };
+    `,
     "../lib/notify": `${harnessAccessor}
       export const buildChatActivityNotification = () => ({ title: "Study Crew", body: "New message" });
       export const sendSharingNotification = (...args) => harness().sent.push(args);
     `,
     "../lib/shareOfferDedupe": "export const dedupePendingShareOffers = (offers) => offers;",
-    "../lib/peopleActivity": "export const PEOPLE_ACTIVITY_REFRESH_EVENT = 'fasti:people-activity-refresh';",
+    "../lib/peopleActivity": `
+      export const PEOPLE_ACTIVITY_REFRESH_EVENT = 'fasti:people-activity-refresh';
+      export const requestPeopleActivityRefresh = () => {};
+      // Same semantics as src/lib/peopleActivity.ts — kept in sync here rather than mocked
+      // away, since the harness's hub.shares.received can carry real-shaped grants.
+      export const legacyReceivedSharesNeedingBaseline = (shares) => shares.filter((grant) =>
+        grant.status === "active" && grant.offerStatus === "accepted" && grant.seenRev == null);
+      export const unseenReceivedShareUpdates = (shares) => shares.filter((grant) =>
+        grant.status === "active" && grant.offerStatus === "accepted" && grant.seenRev != null && grant.rev > grant.seenRev);
+    `,
     "../lib/useT": `${harnessAccessor} export const useT = () => harness().translate;`,
   });
   const env = installEnvironment();
@@ -705,7 +722,10 @@ async function testSharingMuteSuppression(): Promise<void> {
 
 async function testPushTokenContracts(): Promise<void> {
   const load = await compileModule("src/lib/pushNotify.ts", {
-    "@capacitor/core": `${harnessAccessor} export const Capacitor = { isNativePlatform: () => true, getPlatform: () => "ios" };`,
+    "@capacitor/core": `${harnessAccessor}
+      export const Capacitor = { isNativePlatform: () => true, getPlatform: () => harness().platform };
+      export const registerPlugin = () => ({ getFcmToken: async () => ({ token: harness().nativeFcmToken }) });
+    `,
     "@capacitor/push-notifications": `${harnessAccessor} export const PushNotifications = harness().pushPlugin;`,
     "./peopleHub": `${harnessAccessor} export const peopleHubApi = (...args) => harness().peopleHubApi(...args);`,
     "./notify": "export const buildChatActivityNotification = () => null;",
@@ -722,6 +742,8 @@ async function testPushTokenContracts(): Promise<void> {
         addListener: listeners.addListener,
         register: async () => { registerCalls += 1; },
       },
+      platform: "ios",
+      nativeFcmToken: "native-fcm-token",
       peopleHubApi: async (requestPath: string, options: any) => { requests.push({ path: requestPath, options }); return {}; },
     };
     const { registerForPushNotifications, syncPushNotificationPreferences, unregisterPushNotifications } = await load();
@@ -730,10 +752,11 @@ async function testPushTokenContracts(): Promise<void> {
     assert.equal(registerCalls, 2, "repeat registration asks the OS for a token again");
     assert.deepEqual(listeners.registrations, ["registration", "registrationError", "pushNotificationActionPerformed"], "push listeners attach once");
 
+    harnessGlobals()[HARNESS_KEY].platform = "android";
     listeners.emit("registration", { value: "device-token-1" });
     await flushPromises();
-    assert.equal(requests[0].path, "/api/push/register");
-    assert.equal(JSON.parse(requests[0].options.body).token, "device-token-1");
+    assert.ok(requests.some((request) => request.path === "/api/push/register" && JSON.parse(request.options.body).token === "device-token-1"), "the Capacitor registration token is registered");
+    assert.ok(requests.some((request) => request.path === "/api/push/register" && JSON.parse(request.options.body).token === "native-fcm-token"), "the iOS FCM bridge token is registered");
 
     await syncPushNotificationPreferences({ mutedChatIds: ["chat-a", " chat-a ", "", "chat-b"] });
     const preferences = JSON.parse(requests.at(-1)!.options.body);
@@ -780,6 +803,11 @@ async function testSignOutRemovesTokenBeforeAuth(): Promise<void> {
     `,
     "./firebase": "export const auth = { currentUser: { uid: 'user-1' } }; export const db = null; export const firebaseReady = true;",
     "./store": `${harnessAccessor}
+      export const normalizeInvestmentProfile = (value) => value || {};
+      export const normalizeSharedEventLocalOverrides = (value) => value || {};
+      export const migrateBottomTabs = (ids, opts) => (opts && opts.forcedResetApplied
+        ? (ids || [])
+        : ["home", "calendar", "courses", "people", "assistant"]);
       export const useStore = { getState: () => ({
         applyStoreEntitlement: () => harness().events.push("entitlement-reset"),
         reconcileBilling: () => harness().events.push("billing-reconciled"),
@@ -834,7 +862,7 @@ async function testCalendarEngineOrchestration(): Promise<void> {
       import("dayjs"),
     ]);
     const dayjs = dayjsModule.default;
-    const date = dayjs(FIXED_NOW).add(2, "day").format("YYYY-MM-DD");
+    const date = dayjs().add(2, "day").format("YYYY-MM-DD");
     const nextWeek = dayjs(date).add(7, "day").format("YYYY-MM-DD");
     const deviceEvents: any[] = [];
     const calls = { created: 0, modified: 0, deleted: 0 };

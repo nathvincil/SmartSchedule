@@ -8,9 +8,16 @@ const MONEY_SECTION_RE = /\b(subscription|subscriptions|payment|payments|bill|bi
 const MONEY_DECLARATIVE_RE = /\b(rent|mortgage|loan|credit card|bill|bills|subscription|membership|payment|payments|due|renews?|renewal|costs?|charged|charge)\b/i;
 const CURRENCY_RE = /(?:\b(?:ca|cad|us|usd)\s*)?\$\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)|([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:cad|usd|dollars?|bucks)\b/i;
 const CURRENCY_GLOBAL_RE = /(?:\b(?:ca|cad|us|usd)\s*)?\$\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?|[0-9][0-9,]*(?:\.[0-9]{1,2})?\s*(?:cad|usd|dollars?|bucks)\b/ig;
-const READ_ONLY_APP_RE = /\b(can i|can we|could i|could we|should i|should we|do i|do we|will i|will we|am i able|are we able|afford|recommend|suggest|advice|strategy|strategies|analy[sz]e|forecast|how much|what should|is it safe|do you think|tell me)\b/i;
+const READ_ONLY_APP_RE = /\b(can i|can we|could i|could we|should i|should we|do i|do we|will i|will we|am i able|are we able|afford|recommend|suggest|advice|strategy|strategies|analy[sz]e|forecast|how much|what should|is it safe|do you think|tell(?: me)?|show(?: me)?|list|read|summari[sz]e|identify|explain|compare|which|what|when|where)\b/i;
 const DECISION_ADVICE_RE = /\b(should i|should we|do you think i should|would it be smart to|is it worth|shouldn'?t i|shouldn'?t we)\b/i;
 const EXPLICIT_APP_MUTATION_RE = /\b(add|create|set up|log|record|track|remember|save|delete|remove|mark|switch|turn on|turn off|rename|cancel|bump|raise|lower|drop|dropped|spent|paid|owe|put|bought|ordered|got|received|earned|made|sold)\b|\b(change|update|edit|set)\b.{0,80}\b(to|as|from)\b/i;
+
+function withoutNegatedMutationVerbs(message: string): string {
+  return String(message || "")
+    .replace(/\b(?:do\s+not|don't|dont|never)\s+(?:add|create|set\s+up|log|record|track|remember|save|delete|remove|mark|switch|turn\s+on|turn\s+off|rename|cancel|change|update|edit|modify|put)\b/gi, "")
+    .replace(/\bwithout\s+(?:adding|creating|setting\s+up|logging|recording|tracking|remembering|saving|deleting|removing|marking|switching|turning\s+on|turning\s+off|renaming|cancelling|changing|updating|editing|modifying|putting)\b/gi, "")
+    .replace(/\b(?:sans)\s+(?:ajouter|créer|enregistrer|supprimer|modifier|changer)\b/gi, "");
+}
 
 function normalizeDashes(text: string): string {
   return text.replace(/[\u2010-\u2015]/g, "-");
@@ -374,11 +381,12 @@ export function wantsPlannerAppMutation(message: string): boolean {
   if (shouldParseMoneyList(message, rawLines)) return true;
 
   if (DECISION_ADVICE_RE.test(message)) return false;
-  if (READ_ONLY_APP_RE.test(message) && !EXPLICIT_APP_MUTATION_RE.test(message)) return false;
+  const positiveIntent = withoutNegatedMutationVerbs(message);
+  if (READ_ONLY_APP_RE.test(message) && !EXPLICIT_APP_MUTATION_RE.test(positiveIntent)) return false;
 
   const action = /\b(add|create|make|set|change|update|edit|delete|remove|track|log|record|remember|mark|switch|turn on|turn off|drop|dropped|spent|put|bump|raise|lower|paid|owe|save|saved|budget|rename|cancel)\b/i;
   const domain = /\b(expense|expenses|income|spend|spent|cost|rent|bill|bills|debt|loan|credit card|money goal|saving|savings|paycheck|pay ?day|pay schedule|pay profile|payment|payments|recurring|due|job|job profile|salary|wage|course|class|workspace|syllabus|deadline|assignment|homework|exam|midterm|final|quiz|lecture|lab|reading|grade|theme|accent|dark mode|light mode|color mode|settings|widget|today card|dock|tab|language|maps|notifications?|sound effects?|subscription|subscriptions|membership|netflix|spotify|disney|amazon|gym|coffee|groceries)\b/i;
-  return (action.test(message) && domain.test(message)) || (MONEY_DECLARATIVE_RE.test(message) && CURRENCY_RE.test(message));
+  return (action.test(positiveIntent) && domain.test(positiveIntent)) || (MONEY_DECLARATIVE_RE.test(positiveIntent) && CURRENCY_RE.test(positiveIntent));
 }
 
 export function mergePlannerAppChangesFromText(message: string, appChanges: PlannerAppChange[], today = dayjs().format("YYYY-MM-DD")): PlannerAppChange[] {

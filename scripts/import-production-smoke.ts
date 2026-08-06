@@ -22,6 +22,8 @@ const TIMEOUT_MS = Number(process.env.IMPORT_SMOKE_TIMEOUT_MS || 240_000);
 const DIRECT_EXTRACT = process.env.IMPORT_SMOKE_DIRECT === "1";
 const FILTER = (process.env.IMPORT_SMOKE_FILTER || "").trim().toLowerCase();
 const REPEAT = Math.max(1, Math.floor(Number(process.env.IMPORT_SMOKE_REPEAT || 1)));
+const CONFIRM_PROD = process.env.IMPORT_SMOKE_CONFIRM_PROD === "1";
+const HITS_PRODUCTION = API_BASE === PROD_API_BASE;
 
 type ExpectedEvent = { title: string; date: string; start: string; end: string };
 type SmokeFixture = {
@@ -62,6 +64,76 @@ const fixtures: SmokeFixture[] = [
       "ENCS 282 LEC": 1,
       "ENCS 282 TUT": 1,
     },
+  },
+  {
+    name: "cropped four-column academic timetable",
+    file: "academic-timetable-cropped-four-columns.jpeg",
+    expectedCount: 10,
+    expectedTitleTimeCounts: {
+      "ENGR 213 TUT|08:15|10:00": 2,
+      "ENGR 213 LEC|10:15|13:00": 2,
+      "COEN 311 LEC|11:45|14:30": 2,
+      "COEN 352 LEC|14:45|17:30": 2,
+      "COEN 311 TUT|17:45|19:30": 1,
+      "COEN 352 TUT|17:45|19:30": 1,
+    },
+    expectedTitleCounts: {
+      "ENGR 213 TUT": 2,
+      "ENGR 213 LEC": 2,
+      "COEN 311 LEC": 2,
+      "COEN 352 LEC": 2,
+      "COEN 311 TUT": 1,
+      "COEN 352 TUT": 1,
+    },
+  },
+  {
+    name: "full academic timetable with labs",
+    file: "academic-timetable-full-labs.png",
+    expectedCount: 15,
+    expectedTitleTimeCounts: {
+      "MATH 205 LEC|08:45|10:00": 2,
+      "COEN 212 LEC|08:45|10:00": 2,
+      "MATH 205 TUT|08:45|10:00": 1,
+      "COEN 231 TUT|10:15|11:15": 1,
+      "COEN 244 LEC|13:15|14:30": 2,
+      "COEN 212 TUT|13:15|15:00": 1,
+      "COEN 231 LEC|14:45|16:00": 2,
+      "COEN 244 TUT|16:15|18:00": 1,
+      "COEN 212 LAB|17:45|20:30": 1,
+      "ENCS 282 LEC|17:45|20:15": 1,
+      "ENCS 282 TUT|17:45|19:30": 1,
+    },
+    expectedTitleCounts: {
+      "MATH 205 LEC": 2,
+      "COEN 212 LEC": 2,
+      "MATH 205 TUT": 1,
+      "COEN 231 TUT": 1,
+      "COEN 244 LEC": 2,
+      "COEN 212 TUT": 1,
+      "COEN 231 LEC": 2,
+      "COEN 244 TUT": 1,
+      "COEN 212 LAB": 1,
+      "ENCS 282 LEC": 1,
+      "ENCS 282 TUT": 1,
+    },
+  },
+  {
+    name: "dated academic timetable June 1-7 2026",
+    file: "academic-timetable-june-1-7-2026.png",
+    expectedCount: 11,
+    expectedEvents: [
+      { title: "COEN 311 LEC", date: "2026-06-01", start: "11:45", end: "14:30" },
+      { title: "COEN 352 LEC", date: "2026-06-01", start: "14:45", end: "17:30" },
+      { title: "COEN 311 TUT", date: "2026-06-01", start: "17:45", end: "19:30" },
+      { title: "ENGR 213 TUT", date: "2026-06-02", start: "08:15", end: "10:00" },
+      { title: "ENGR 213 LEC", date: "2026-06-02", start: "10:15", end: "13:00" },
+      { title: "COEN 311 LEC", date: "2026-06-03", start: "11:45", end: "14:30" },
+      { title: "COEN 352 LEC", date: "2026-06-03", start: "14:45", end: "17:30" },
+      { title: "COEN 352 TUT", date: "2026-06-03", start: "17:45", end: "19:30" },
+      { title: "ENGR 213 TUT", date: "2026-06-04", start: "08:15", end: "10:00" },
+      { title: "ENGR 213 LEC", date: "2026-06-04", start: "10:15", end: "13:00" },
+      { title: "COEN 311 LAB", date: "2026-06-05", start: "10:15", end: "13:00" },
+    ],
   },
   {
     name: "BX286 June 2026",
@@ -110,6 +182,60 @@ const fixtures: SmokeFixture[] = [
       { title: "BX286", date: "2026-07-16", start: "14:00", end: "21:15" },
       { title: "BX286", date: "2026-07-17", start: "14:00", end: "21:15" },
       { title: "BX286", date: "2026-07-18", start: "09:45", end: "18:00" },
+    ],
+  },
+  {
+    name: "BX286 July 2026 full selected 18",
+    file: "bx286-july-2026-full-selected-18.png",
+    expectedCount: 20,
+    expectedEvents: [
+      { title: "BX286", date: "2026-07-02", start: "15:30", end: "21:30" },
+      { title: "BX286", date: "2026-07-03", start: "15:00", end: "21:00" },
+      { title: "BX286", date: "2026-07-04", start: "09:45", end: "19:15" },
+      { title: "BX286", date: "2026-07-05", start: "10:45", end: "18:30" },
+      { title: "BX286", date: "2026-07-07", start: "14:30", end: "21:00" },
+      { title: "BX286", date: "2026-07-09", start: "14:00", end: "21:15" },
+      { title: "BX286", date: "2026-07-10", start: "14:30", end: "20:45" },
+      { title: "BX286", date: "2026-07-11", start: "12:15", end: "19:15" },
+      { title: "BX286", date: "2026-07-12", start: "11:00", end: "18:15" },
+      { title: "BX286", date: "2026-07-14", start: "15:00", end: "21:15" },
+      { title: "BX286", date: "2026-07-16", start: "14:00", end: "21:15" },
+      { title: "BX286", date: "2026-07-17", start: "14:00", end: "21:15" },
+      { title: "BX286", date: "2026-07-18", start: "09:45", end: "18:00" },
+      { title: "BX286", date: "2026-07-19", start: "10:45", end: "18:15" },
+      { title: "BX286", date: "2026-07-23", start: "14:00", end: "21:15" },
+      { title: "BX286", date: "2026-07-24", start: "15:30", end: "21:15" },
+      { title: "BX286", date: "2026-07-25", start: "09:45", end: "17:30" },
+      { title: "BX286", date: "2026-07-26", start: "10:45", end: "18:15" },
+      { title: "BX286", date: "2026-07-28", start: "15:30", end: "21:15" },
+      { title: "BX286", date: "2026-07-30", start: "14:00", end: "21:15" },
+    ],
+  },
+  {
+    name: "BX286 July 2026 full selected 13",
+    file: "bx286-july-2026-full-selected-13.png",
+    expectedCount: 20,
+    expectedEvents: [
+      { title: "BX286", date: "2026-07-02", start: "15:30", end: "21:30" },
+      { title: "BX286", date: "2026-07-03", start: "15:00", end: "21:00" },
+      { title: "BX286", date: "2026-07-04", start: "09:45", end: "19:15" },
+      { title: "BX286", date: "2026-07-05", start: "10:45", end: "18:30" },
+      { title: "BX286", date: "2026-07-07", start: "14:30", end: "21:00" },
+      { title: "BX286", date: "2026-07-09", start: "14:00", end: "21:15" },
+      { title: "BX286", date: "2026-07-10", start: "14:30", end: "20:45" },
+      { title: "BX286", date: "2026-07-11", start: "12:15", end: "19:15" },
+      { title: "BX286", date: "2026-07-12", start: "10:45", end: "18:15" },
+      { title: "BX286", date: "2026-07-14", start: "15:00", end: "21:15" },
+      { title: "BX286", date: "2026-07-16", start: "14:00", end: "21:15" },
+      { title: "BX286", date: "2026-07-17", start: "14:00", end: "21:15" },
+      { title: "BX286", date: "2026-07-18", start: "09:45", end: "18:00" },
+      { title: "BX286", date: "2026-07-19", start: "10:45", end: "18:15" },
+      { title: "BX286", date: "2026-07-23", start: "14:00", end: "21:15" },
+      { title: "BX286", date: "2026-07-24", start: "15:30", end: "21:15" },
+      { title: "BX286", date: "2026-07-25", start: "09:45", end: "17:30" },
+      { title: "BX286", date: "2026-07-26", start: "10:45", end: "18:15" },
+      { title: "BX286", date: "2026-07-28", start: "15:30", end: "21:15" },
+      { title: "BX286", date: "2026-07-30", start: "14:00", end: "21:15" },
     ],
   },
 ];
@@ -188,7 +314,11 @@ function validateFixture(fixture: SmokeFixture, events: any[]) {
       counts.set(key, (counts.get(key) || 0) + 1);
     }
     for (const [key, count] of Object.entries(fixture.expectedTitleTimeCounts)) {
-      assert.equal(counts.get(key) || 0, count, `${fixture.name} should extract ${count} × ${key}`);
+      assert.equal(
+        counts.get(key) || 0,
+        count,
+        `${fixture.name} should extract ${count} × ${key}; actual=${JSON.stringify(Object.fromEntries(counts))}`,
+      );
     }
   }
 }
@@ -221,7 +351,8 @@ function fixtureFormData(fixture: SmokeFixture): FormData {
   const fd = new FormData();
   fd.append("today", TODAY);
   fd.append("mode", "schedule");
-  fd.append("file", new Blob([new Uint8Array(readFileSync(file))], { type: "image/png" }), fixture.file);
+  const mime = /\.(?:jpe?g)$/i.test(fixture.file) ? "image/jpeg" : "image/png";
+  fd.append("file", new Blob([new Uint8Array(readFileSync(file))], { type: mime }), fixture.file);
   return fd;
 }
 
@@ -291,7 +422,22 @@ function selectedFixtures(): SmokeFixture[] {
 async function main() {
   if (!APP_KEY) throw new Error("Missing APP_API_KEY/VITE_APP_API_KEY for production smoke");
   const runFixtures = selectedFixtures();
+  const callCount = runFixtures.length * REPEAT;
+  if (HITS_PRODUCTION && !CONFIRM_PROD) {
+    console.error(
+      `\nThis script sends ${callCount} real extraction request(s) to PRODUCTION Vertex AI (project ai-studio-applet-webapp-b5618).\n` +
+      "Each run bills real money to the live billing account — a single QA pass has already cost $50+ from this script.\n\n" +
+      "To proceed anyway, re-run with IMPORT_SMOKE_CONFIRM_PROD=1.\n" +
+      "To test locally instead (no cost), point IMPORT_SMOKE_API_BASE at a local `npm run dev` server, e.g.:\n" +
+      "  IMPORT_SMOKE_API_BASE=http://localhost:8787 npm run import:prod-smoke\n",
+    );
+    process.exitCode = 1;
+    return;
+  }
   console.log(`Production import smoke: ${API_BASE}${DIRECT_EXTRACT ? " (direct mode)" : ""}`);
+  if (HITS_PRODUCTION) {
+    console.log(`⚠️  Hitting PRODUCTION billing — ${callCount} real Vertex AI call(s) about to run.`);
+  }
   console.log(`Fixtures: ${runFixtures.map((fixture) => fixture.file).join(", ")}${FILTER ? ` (filter=${FILTER})` : ""}${REPEAT > 1 ? ` x${REPEAT}` : ""}`);
   for (let run = 1; run <= REPEAT; run++) {
     if (REPEAT > 1) console.log(`Run ${run}/${REPEAT}`);

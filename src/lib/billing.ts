@@ -163,6 +163,17 @@ export function trialDaysForPaywall(
   return platform === "android" ? ANDROID_TRIAL_DAYS[interval] : null;
 }
 
+/** Post-expiry offers may only mention a trial the store says this account can use. */
+export function eligibleTrialDaysForPaywall(
+  platform: string,
+  interval: BillingInterval,
+  eligibleTrialDays?: number | null,
+): number | null {
+  const actual = Number(eligibleTrialDays);
+  if (!Number.isFinite(actual) || actual <= 0) return null;
+  return trialDaysForPaywall(platform, interval, actual);
+}
+
 const TIER_RANK: Record<Tier, number> = { free: 0, plus: 1, pro: 2 };
 
 function keyStatus(key?: string): BillingDiagnostics["keyStatus"] {

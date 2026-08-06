@@ -100,6 +100,13 @@ for (const [courseIndex, [courseCode, courseName]] of courses.entries()) {
               ...(type === "lecture" || type === "lab" || type === "officeHours" ? { start: "10:00", end: "11:15" } : {}),
               recurrence,
               weight: type === "exam" || type === "quiz" || type === "deadline" ? `${10 + dateIndex}%` : undefined,
+              score: type === "grading" ? "84%" : undefined,
+              gradeTarget: "B+",
+              topics: [`${courseCode} topic ${typeIndex + 1}`, `Skill ${dateIndex + 1}`],
+              mastery: 37,
+              estimatedMinutes: 185,
+              practicePrompts: [`Explain ${title} without notes.`, `Complete one ${type} practice question.`],
+              milestone: `Module ${dateIndex + 1}`,
               status,
               confidence: 0.9,
               notes: `Generated coverage for ${courseCode} ${type}`,
@@ -110,6 +117,7 @@ for (const [courseIndex, [courseCode, courseName]] of courses.entries()) {
             assert.equal(state.courses.length, 1, "course auto-created once");
             assert.equal(state.courses[0].code, courseCode, "course code saved");
             assert.equal(state.courses[0].name, courseName, "course name saved");
+            assert.equal(state.courses[0].gradeTarget, "B+", "course grade target saved");
             assert.equal(state.courseItems.length, 1, "workspace item saved");
             const item = state.courseItems[0];
             assert.equal(item.courseId, state.courses[0].id, "workspace item linked to course");
@@ -122,6 +130,11 @@ for (const [courseIndex, [courseCode, courseName]] of courses.entries()) {
               assert.equal(item.end, "11:15", "end saved");
             }
             assert.equal(item.recurrence, recurrence, "recurrence saved");
+            assert.deepEqual(item.topics, [`${courseCode} topic ${typeIndex + 1}`, `Skill ${dateIndex + 1}`], "study topics saved");
+            assert.equal(item.mastery, 37, "mastery saved");
+            assert.equal(item.estimatedMinutes, 185, "estimated effort saved");
+            assert.deepEqual(item.practicePrompts, [`Explain ${title} without notes.`, `Complete one ${type} practice question.`], "practice prompts saved");
+            assert.equal(item.milestone, `Module ${dateIndex + 1}`, "milestone saved");
           },
           `courseItem ${courseCode} ${type} ${date}`,
         );

@@ -144,6 +144,7 @@ export interface ImportJob extends ImportJobMeta {
 export interface CourseImportJob {
   id: string;
   courseId: string;
+  sourceId?: string;
   courseLabel: string;
   status: "reading" | "done" | "error";
   count?: number; // course items found on success

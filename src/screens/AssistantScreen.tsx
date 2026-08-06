@@ -19,7 +19,7 @@ import { summarizeMoney } from "../lib/finance";
 import { upcomingPaydays, debtSummary, affordability, moneyHealth, classifyRecurring, canAfford, financialSnapshot } from "../lib/pay";
 import { wantsPlannerAppMutation } from "../lib/plannerAppRepair";
 import { compressImageForUpload } from "../lib/imageCompress";
-import { plannerVisionFileKind, validatePlannerVisionFiles } from "../lib/plannerVision";
+import { plannerVisionFileKind, shouldReusePlannerVisionContext, validatePlannerVisionFiles } from "../lib/plannerVision";
 import { buildEventChangesPreviewChangeSet } from "../lib/plannerEventActions";
 import type { PaywallContext } from "../lib/paywallContext";
 
@@ -169,7 +169,10 @@ export default function AssistantScreen({
               recurrence: event!.recurrence || "none",
               reminder: !!event!.reminder,
               allDay: !!event!.allDay,
-              tasks: (event!.tasks || []).map((task) => ({ text: task.text, done: !!task.done })).slice(0, 8),
+              tasks: (event!.tasks || []).map((task) => ({
+                ...task,
+                subtasks: task.subtasks?.map((subtask) => ({ ...subtask, subtasks: undefined })).slice(0, 8),
+              })).slice(0, 8),
             })),
             affectedDates: cs.affectedDates,
             undone: !!cs.undone,
@@ -231,8 +234,8 @@ export default function AssistantScreen({
     setPreparingAttachments(true);
     setVisionAttachmentError("");
     try {
-      // Keep the prepared File objects in memory. Follow-ups resend the exact same
-      // bytes, which lets the server safely recognize this as one visual context.
+      // Keep the prepared File objects in memory so an explicit visual follow-up
+      // can reuse the source without making it a permanent active attachment.
       const prepared = await Promise.all(picked.map((file) => compressImageForUpload(file)));
       const preparedValid = validatePlannerVisionFiles(prepared);
       if (!preparedValid.ok) throw new Error(preparedValid.message);
@@ -264,7 +267,14 @@ export default function AssistantScreen({
 
   const send = async (text?: string) => {
     const typed = (text ?? input).trim();
-    const turnAttachments = stagedAttachments.length ? stagedAttachments : visualContextAttachments;
+    const reuseVisualContext = stagedAttachments.length === 0
+      && visualContextAttachments.length > 0
+      && shouldReusePlannerVisionContext(typed);
+    const turnAttachments = stagedAttachments.length
+      ? stagedAttachments
+      : reuseVisualContext
+        ? visualContextAttachments
+        : [];
     const msg = typed || (turnAttachments.length ? "Analyze the attached file(s) and help me with them." : "");
     if (!msg || busy) return;
     if (wantsProtectedAppEdit(msg)) {
@@ -679,12 +689,12 @@ export default function AssistantScreen({
         className="app-fixed-page pt-2 shrink-0"
         style={{ paddingBottom: keyboardOpen ? "calc(var(--safe-bottom) + 10px)" : "calc(var(--safe-bottom) + 100px)" }}
       >
-        {(stagedAttachments.length > 0 || visualContextAttachments.length > 0 || visionAttachmentError) && (
+        {(stagedAttachments.length > 0 || visionAttachmentError) && (
           <div className="mb-2 px-1">
             {visionAttachmentError && <div className="mb-2 text-[12px] font-medium" style={{ color: "var(--danger)" }}>{visionAttachmentError}</div>}
-            {(stagedAttachments.length > 0 || visualContextAttachments.length > 0) && (
+            {stagedAttachments.length > 0 && (
               <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-                {(stagedAttachments.length ? stagedAttachments : visualContextAttachments).map((attachment) => (
+                {stagedAttachments.map((attachment) => (
                   <div key={`${attachment.name}_${attachment.size}`} className="flex max-w-[190px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px]" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
                     <Paperclip size={12} color="var(--accent-soft)" />
                     <span className="truncate">{attachment.name}</span>
@@ -734,9 +744,9 @@ export default function AssistantScreen({
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
             placeholder={t("assist.placeholder")} rows={1}
             className="flex-1 min-w-0 bg-transparent outline-none resize-none text-[15px] py-2 max-h-28" style={{ color: "var(--text)" }} />
-          <Tap haptic="medium" disabled={(!input.trim() && stagedAttachments.length === 0 && visualContextAttachments.length === 0) || busy || preparingAttachments} onClick={() => send()}
+          <Tap haptic="medium" disabled={(!input.trim() && stagedAttachments.length === 0) || busy || preparingAttachments} onClick={() => send()}
             className="w-10 h-10 rounded-full flex items-center justify-center shrink-0"
-            style={{ background: (input.trim() || stagedAttachments.length || visualContextAttachments.length) && !busy ? "var(--grad)" : "var(--fill-2)" }}>
+            style={{ background: (input.trim() || stagedAttachments.length) && !busy ? "var(--grad)" : "var(--fill-2)" }}>
             {busy ? <Spinner size={16} /> : <SendHorizontal size={18} color="#fff" />}
           </Tap>
         </div>

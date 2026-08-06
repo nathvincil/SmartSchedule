@@ -41,9 +41,11 @@ export default function ExpenseSheet({
   const [category, setCategory] = useState<ExpenseCategory | IncomeCategory>("food");
   const [date, setDate] = useState(todayISO());
   const [recurring, setRecurring] = useState<Expense["recurring"]>("none");
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     if (!open) return;
+    setConfirmDelete(false);
     if (initial) {
       const nextFlow = initial.flow || "expense";
       setFlow(nextFlow); setTitle(initial.title); setAmount(String(initial.amount)); setCategory(validCategory(initial.category, nextFlow)); setDate(initial.date); setRecurring(initial.recurring || "none");
@@ -146,14 +148,30 @@ export default function ExpenseSheet({
         </div>
 
         {/* save / delete */}
-        <div className="flex gap-3 pt-1 min-w-0">
-          {onDelete && initial && (
-            <Tap haptic="heavy" onClick={() => { trackAnalyticsEvent({ name: "money_entry_deleted", category: "feature", feature: "money", screen: "money", target: flow }); onDelete(); onClose(); }} className="w-[52px] rounded-2xl flex items-center justify-center shrink-0" style={{ background: "rgba(255,80,80,0.14)", border: "1px solid rgba(255,80,80,0.4)" }}>
-              <Trash2 size={18} color="#ff6b6b" />
-            </Tap>
-          )}
-          <div className="flex-1 min-w-0"><PrimaryButton disabled={!canSave} onClick={save}>{initial ? t("common.save") : income ? t("money.addIncome") : t("money.saveExpense")}</PrimaryButton></div>
-        </div>
+        {confirmDelete && initial && onDelete ? (
+          <div className="rounded-2xl p-3 space-y-3" role="alert" style={{ background: "rgba(255,80,80,0.1)", border: "1px solid rgba(255,80,80,0.35)" }}>
+            <p className="text-[13px] font-semibold" style={{ color: "#ff8f8f" }}>
+              Delete “{initial.title}”? This cannot be undone.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <Tap haptic="light" onClick={() => setConfirmDelete(false)} className="py-3 rounded-xl text-[13px] font-semibold" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
+                {t("common.cancel")}
+              </Tap>
+              <Tap haptic="heavy" onClick={() => { trackAnalyticsEvent({ name: "money_entry_deleted", category: "feature", feature: "money", screen: "money", target: flow }); onDelete(); onClose(); }} className="py-3 rounded-xl text-[13px] font-semibold" style={{ background: "rgba(255,80,80,0.18)", color: "#ff8f8f" }}>
+                Delete {income ? "income" : "expense"}
+              </Tap>
+            </div>
+          </div>
+        ) : (
+          <div className="flex gap-3 pt-1 min-w-0">
+            {onDelete && initial && (
+              <Tap aria-label={`Delete ${initial.title}`} haptic="heavy" onClick={() => { setConfirmDelete(true); }} className="w-[52px] rounded-2xl flex items-center justify-center shrink-0" style={{ background: "rgba(255,80,80,0.14)", border: "1px solid rgba(255,80,80,0.4)" }}>
+                <Trash2 size={18} color="#ff6b6b" />
+              </Tap>
+            )}
+            <div className="flex-1 min-w-0"><PrimaryButton disabled={!canSave} onClick={save}>{initial ? t("common.save") : income ? t("money.addIncome") : t("money.saveExpense")}</PrimaryButton></div>
+          </div>
+        )}
       </div>
       <style>{`.expense-sheet-form,.expense-sheet-form *{box-sizing:border-box;min-width:0}.money-input{width:100%;max-width:100%;min-width:0;background:var(--fill);border:1px solid var(--card-border);border-radius:14px;padding:12px 14px;color:var(--text);font-size:15px;outline:none}.money-input:focus{border-color:var(--accent)}.money-input::placeholder{color:var(--text-dim);opacity:.7}`}</style>
     </Sheet>

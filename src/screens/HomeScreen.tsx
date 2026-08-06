@@ -6,21 +6,22 @@ import {
   Activity, AlertTriangle, Moon, BookOpen, DollarSign, Car, CloudRain, CheckCircle2, ClipboardCheck, RefreshCw, Plus, Lock,
   MapPinned, Send, Trash2, MessageCircle, Scale, Target, Backpack,
   TrendingUp, CalendarDays, Wallet, ChevronLeft, ChevronRight,
-  X, BellRing, ArrowLeftRight, Sun, Bell, Check, CalendarClock, Repeat,
+  X, BellRing, ArrowLeftRight, Sun, Bell, Check, CalendarClock, Repeat, SlidersHorizontal, Flame, Snowflake, Coffee, TimerReset,
 } from "lucide-react";
 import { useStore, selectVisibleEvents } from "../lib/store";
+import { remainingTime } from "../lib/pomodoro";
 import { computeWeek } from "../lib/diagnostics";
 import { diagnoseWeek, getRecommendations, askAssistant, compactPlannerEventContext, isQuotaError, plannerSyncContext } from "../lib/ai";
 import { suggestStops, type StopSuggestion } from "../lib/stops";
 import type { Diagnosis, DiagnosisInsight, SchedEvent, Recommendation, Expense, ExpenseCategory, Goal } from "../lib/types";
 import { CATEGORY_META, categoryMeta } from "../lib/theme";
-import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, overlapMinutes, isTimedEvent } from "../lib/date";
+import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, overlapMinutes, overlapRatio, isTimedEvent, type EventExpansionOptions } from "../lib/date";
 import { compareEventTimes } from "../lib/eventSanitize";
-import { canEditShared, isSharedEvent } from "../lib/shareSync";
+import { canEditShared, isSharedEvent, overlapInvolvesShared } from "../lib/shareSync";
 import { shareOwnerAccent } from "../lib/shareScope";
 import { proposeSharedEventEdit } from "../lib/proposals";
 import { TIERS } from "../lib/tiers";
-import { MotionStack, PrimaryButton, Sheet, Stat, Tap, Spinner, spring } from "../components/ui";
+import { MAX_OVERLAP_TUCK, MotionStack, PrimaryButton, Sheet, Stat, Tap, Spinner, spring } from "../components/ui";
 import TimeRing from "../components/TimeRing";
 import EventEditor from "../components/EventEditor";
 import OverlapFixSheet from "../components/OverlapFixSheet";
@@ -34,22 +35,40 @@ import ExpenseSheet from "../components/ExpenseSheet";
 import GoalEditor from "../components/GoalEditor";
 import MoneyCalendar from "../components/MoneyCalendar";
 import TodayCustomizer from "../components/TodayCustomizer";
+import PomodoroTimer, { PomodoroRingButton } from "../components/PomodoroTimer";
 import FeatureInfoPrompt from "../components/FeatureInfoPrompt";
 import FeatureDiscoveryNudge from "../components/FeatureDiscoveryNudge";
 import WeatherChip from "../components/WeatherChip";
+import SharedEventIndicator from "../components/SharedEventIndicator";
 import { useT } from "../lib/useT";
 import { todayISO } from "../lib/date";
 import { forgettability, PREDAY_REMINDER_THRESHOLD } from "../lib/reminderScore";
 import { haptics } from "../lib/haptics";
 import { projectWealth, summarizeMoney } from "../lib/finance";
-import { currentPeriodMoney, type PeriodMoney } from "../lib/money";
+import { periodMoney, type PeriodMoney } from "../lib/money";
 import { upcomingPaydays, debtSummary, affordability, moneyHealth } from "../lib/pay";
 import { MoneyHealthCard, PaydaysCard, DebtsCard } from "../components/MoneyExtras";
-import { buildFirstWeekLoop, computeWeekHealth, streakInfo, type FirstWeekAction, type FirstWeekLoop } from "../lib/retention";
+import { buildFirstWeekLoop, computeWeekHealth, type FirstWeekAction, type FirstWeekLoop } from "../lib/retention";
+import { reportXpEvent } from "../lib/leaderboard";
+import { XP_STREAK_DAY } from "../lib/xp";
 import { notifPermission } from "../lib/notify";
 import { buildWeeklyReviewDiagnosis, semanticScheduleSignature } from "../lib/weeklyReview";
 import { detachedRecurringOccurrenceDraft, detachRecurringOccurrencePatch } from "../lib/recurrenceScope";
 import type { PaywallContext } from "../lib/paywallContext";
+import { buildMultiDaySpanIndex, type MultiDaySpan } from "../lib/multiDay";
+import { eventAppearanceStyle } from "../lib/eventAppearance";
+import { cycleLabelForDate, rotationCycleWithBreaks } from "../lib/rotation";
+import {
+  UP_NEXT_ME_SOURCE,
+  filterUpNextEvents,
+  isUpNextSourceSelected,
+  normalizeUpNextSelection,
+  toggleUpNextSource,
+  upNextSourceIds,
+  upNextSources,
+  type UpNextSource,
+  type UpNextSourceSelection,
+} from "../lib/upNextFilter";
 
 const ICON: Record<DiagnosisInsight["icon"], typeof AlertTriangle> = {
   alert: AlertTriangle, sleep: Moon, study: BookOpen, pay: DollarSign,
@@ -63,7 +82,7 @@ const TIP_KEYS = ["tips.1", "tips.2", "tips.3", "tips.4", "tips.5", "tips.6"];
 const AI_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 function homeEventColor(event: SchedEvent): string {
-  if (isSharedEvent(event)) return shareOwnerAccent(event.shareOwnerUid).border;
+  if (isSharedEvent(event)) return event.color || shareOwnerAccent(event.shareOwnerUid).border;
   return event.color || categoryMeta(event.category).color;
 }
 
@@ -117,15 +136,20 @@ function writeAiCache<T>(key: string, value: T) {
 
 // Product-tour spotlight anchors for the toggleable Today cards (see lib/tour/flows).
 const TODAY_CARD_TOUR_ANCHOR: Record<string, string> = {
+  launch: "tour-home-retention-card",
   ring: "tour-home-time-ring",
   upnext: "tour-home-upnext-carousel",
   money: "tour-home-money-card",
   weekhealth: "tour-home-weekhealth-card",
+  pomodoro: "tour-home-pomodoro-card",
 };
 
 export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, openCheckin }: { onNavigate?: (t: any) => void; insights?: boolean; openDay?: { date: string; n: number } | null; openWeeklyReview?: number; openCheckin?: number }) {
   const t = useT();
   const events = useStore(selectVisibleEvents);
+  const sharedEvents = useStore((s) => s.sharedEvents);
+  const rotationCycles = useStore((s) => s.rotationCycles);
+  const breaks = useStore((s) => s.breaks);
   const expenses = useStore((s) => s.expenses);
   const goals = useStore((s) => s.goals);
   const areas = useStore((s) => s.areas);
@@ -147,7 +171,6 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const investmentProfile = useStore((s) => s.investmentProfile);
   const tier = useStore((s) => s.tier);
   const language = useStore((s) => s.language);
-  const userProfile = useStore((s) => s.userProfile);
   const todayCards = useStore((s) => s.todayCards);
   const setTodayCards = useStore((s) => s.setTodayCards);
   const addEvent = useStore((s) => s.addEvent);
@@ -165,6 +188,8 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const pendingStudyActionId = useRef<string | null>(null);
   const [fixPair, setFixPair] = useState<{ first: SchedEvent; second: SchedEvent } | null>(null);
   const [detailEvent, setDetailEvent] = useState<SchedEvent | null>(null);
+  const [streakXpGain, setStreakXpGain] = useState<{ amount: number; nonce: number } | null>(null);
+  const [pomodoroOpen, setPomodoroOpen] = useState(false);
   const [view, setView] = useState<"today" | "week" | "money" | "widgets">("today");
   // swipe navigation: offset in days (today view) or weeks (week view) from now
   const [periodOffset, setPeriodOffset] = useState(0);
@@ -174,8 +199,33 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const swipeView = view === "today" || view === "week";
   useEffect(() => { setPeriodOffset(0); }, [view]);
   useEffect(() => {
+    const onTourView = (event: Event) => {
+      const requested = (event as CustomEvent<{ view?: string }>).detail?.view;
+      if (requested === "today" || requested === "week" || requested === "widgets") setView(requested);
+    };
+    window.addEventListener("fasti-tour-home-view", onTourView);
+    return () => window.removeEventListener("fasti-tour-home-view", onTourView);
+  }, []);
+  useEffect(() => {
     useStore.getState().touchRetentionDay();
   }, []);
+
+  useEffect(() => {
+    const tick = retention.lastStreakTick;
+    if (!tick || tick.date !== dayjs().format("YYYY-MM-DD") || tick.state === "started") return;
+    void reportXpEvent({
+      source: "streak",
+      action: "continuation",
+      itemId: tick.date,
+      timestamp: Date.now(),
+      amount: XP_STREAK_DAY,
+    }).then(({ grantedXp }) => {
+      if (grantedXp <= 0) return;
+      const nonce = Date.now();
+      setStreakXpGain({ amount: grantedXp, nonce });
+      window.setTimeout(() => setStreakXpGain((current) => current?.nonce === nonce ? null : current), 1700);
+    }).catch(() => {});
+  }, [retention.lastStreakTick]);
 
   // A tapped night-before reminder hands us a date → open that day's detail sheet.
   useEffect(() => {
@@ -202,26 +252,37 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const isToday = view === "today" && periodOffset === 0;
 
   const metrics = useMemo(
-    () => computeWeek(events, goals, investmentProfile, weekAnchor),
-    [events, goals, investmentProfile, weekAnchor]
+    () => computeWeek(events, goals, investmentProfile, weekAnchor, { rotationCycles, breaks }),
+    [breaks, events, goals, investmentProfile, rotationCycles, weekAnchor]
   );
   const projection = useMemo(
     () => projectWealth(metrics.estHourlyPay, metrics.estCommission, investmentProfile),
     [metrics.estHourlyPay, metrics.estCommission, investmentProfile]
   );
   const moneySummary = useMemo(() => summarizeMoney(metrics.estPay, expenses, investmentProfile, events, goals.wage), [events, expenses, goals.wage, investmentProfile, metrics.estPay]);
+  // Today's money snapshot is deliberately always THIS week (not the user's pay-schedule
+  // period like biweekly/monthly) — same window as `metrics` above, so every number on this
+  // page agrees. The full Money page is where period switching (weekly/biweekly/monthly) lives.
   const headlineMoney = useMemo(
-    () => currentPeriodMoney(events, expenses, goals.wage, investmentProfile, dayjs()).money,
-    [events, expenses, goals.wage, investmentProfile]
+    () => periodMoney(events, expenses, goals.wage, investmentProfile, "weekly", weekAnchor),
+    [events, expenses, goals.wage, investmentProfile, weekAnchor]
   );
   const weekHealth = useMemo(() => {
     const now = dayjs();
-    const expanded = expandEvents(events, now.startOf("day"), now.add(7, "day").endOf("day")).filter((e) => !e.cancelled);
-    return computeWeekHealth(metrics, goals, expanded, retention);
-  }, [events, goals, metrics, retention]);
+    const expanded = expandEvents(events, now.startOf("day"), now.add(7, "day").endOf("day"), { rotationCycles, breaks }).filter((e) => !e.cancelled);
+    return computeWeekHealth(metrics, goals, expanded, retention, breaks);
+  }, [breaks, events, goals, metrics, retention, rotationCycles]);
+  const healthyWeekPromptKeyRef = useRef("");
+  useEffect(() => {
+    if (view !== "week" || weekHealth.label !== "Healthy week") return;
+    const key = `${weekAnchor.format("YYYY-MM-DD")}:${weekHealth.score}`;
+    if (healthyWeekPromptKeyRef.current === key) return;
+    healthyWeekPromptKeyRef.current = key;
+    void import("../lib/referralPrompt").then((m) => m.maybeShowReferralPrompt("healthy_week"));
+  }, [view, weekAnchor, weekHealth.label, weekHealth.score]);
   const firstWeekLoop = useMemo(() => {
     try {
-      return buildFirstWeekLoop({ events, goals, persona, areas, metrics, checkIns, importJobs, onboardedAt, progress: retention });
+      return buildFirstWeekLoop({ events, goals, persona, areas, metrics, checkIns, importJobs, onboardedAt, progress: retention, rotationCycles, breaks });
     } catch (err) {
       console.error("[HomeScreen] firstWeekLoop failed", err);
       return {
@@ -242,7 +303,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
         actions: [],
       } satisfies FirstWeekLoop;
     }
-  }, [areas, checkIns, events, goals, importJobs, metrics, onboardedAt, persona, retention]);
+  }, [areas, breaks, checkIns, events, goals, importJobs, metrics, onboardedAt, persona, retention, rotationCycles]);
 
   const [diag, setDiag] = useState<Diagnosis | null>(null);
   const [loading, setLoading] = useState(false);
@@ -324,6 +385,9 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       return false;
     }
     addEvent(e);
+    // A real schedule item is a positive outcome, but review.ts applies the
+    // install-age, session, and spacing guards before any native prompt.
+    void import("../lib/review").then((m) => m.maybeRequestReviewAfterPositiveOutcome("event_created"));
     return true;
   }, [addEvent, events.length, limits.activeEvents]);
 
@@ -338,18 +402,53 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     setInsertSeed({ date: focusDay.format("YYYY-MM-DD"), start, end: fromMin(endM) });
   };
 
-  const upcoming = useMemo(() => upcomingEvents(events), [events]);
+  const allUpcoming = useMemo(() => upcomingEvents(events, 2, { rotationCycles, breaks }), [breaks, events, rotationCycles]);
+  const [upNextSelection, setUpNextSelection] = useState<UpNextSourceSelection>(null);
+  const [upNextFilterOpen, setUpNextFilterOpen] = useState(false);
+  // Filter OPTIONS are built from every currently-shared friend (all of `sharedEvents`), not just
+  // the ~2-day Up Next window — otherwise a friend whose next event is further out silently
+  // disappears from the filter, and the available-id list churns every time the rolling window
+  // shifts, which was also spuriously collapsing an explicit "All" deselection back to null.
+  const upNextSourcesAvailable = useMemo(() => upNextSources(Object.values(sharedEvents)), [sharedEvents]);
+  const upNextSourceIdsAvailable = useMemo(() => upNextSourceIds(upNextSourcesAvailable), [upNextSourcesAvailable]);
+  useEffect(() => {
+    setUpNextSelection((current) => normalizeUpNextSelection(current, upNextSourceIdsAvailable));
+  }, [upNextSourceIdsAvailable]);
+  const upcoming = useMemo(
+    () => filterUpNextEvents(allUpcoming, upNextSelection),
+    [allUpcoming, upNextSelection],
+  );
   const [upNextIndex, setUpNextIndex] = useState(0);
   useEffect(() => {
     setUpNextIndex((idx) => Math.min(idx, Math.max(0, upcoming.length - 1)));
   }, [upcoming.length]);
+  const commuteActiveIndex = useMemo(() => {
+    const current = upcoming[Math.min(upNextIndex, Math.max(0, upcoming.length - 1))];
+    if (!current) return 0;
+    const index = allUpcoming.findIndex((event) => event.id === current.id && event.date === current.date && event.start === current.start);
+    return index >= 0 ? index : 0;
+  }, [allUpcoming, upcoming, upNextIndex]);
   const focusISO = focusDay.format("YYYY-MM-DD");
+  // The same local source selection controls both Up Next and the day timeline.
+  // Filtering happens after shared visibility has been resolved, so this never
+  // changes what is shared or hidden for the rest of the app.
+  const dayEvents = useMemo(() => filterUpNextEvents(events, upNextSelection), [events, upNextSelection]);
+  // Wide enough to cover swipe range on the day view plus a full max-length span.
+  const spanByDay = useMemo(
+    () => buildMultiDaySpanIndex(dayEvents, dayjs().subtract(75, "day").format("YYYY-MM-DD"), dayjs().add(75, "day").format("YYYY-MM-DD")),
+    [dayEvents],
+  );
+  const focusSpan = spanByDay.get(focusISO);
+  const todaySpan = spanByDay.get(todayISO());
   const focusDayEvents = useMemo(() => {
-    return expandEvents(events, focusDay.startOf("day"), focusDay.endOf("day"))
+    return expandEvents(dayEvents, focusDay.startOf("day"), focusDay.endOf("day"), { rotationCycles, breaks })
       .filter((e) => e.date === focusISO)
       .sort((a, b) => compareEventTimes(a.start, b.start));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [events, focusISO]);
+  }, [breaks, dayEvents, focusDay, focusISO, rotationCycles]);
+  const focusCycleLabels = useMemo(
+    () => rotationCycles.map((cycle) => cycleLabelForDate(rotationCycleWithBreaks(cycle, breaks), focusISO)).filter((label): label is string => !!label),
+    [breaks, focusISO, rotationCycles],
+  );
   // Split the day: timed blocks go in the list/Up-Next; all-day events & reminders
   // ride in the header bar above (the way Apple/Google calendars surface them).
   const focusDayTimed = useMemo(() => focusDayEvents.filter(isTimedEvent), [focusDayEvents]);
@@ -390,7 +489,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       if (action.target?.date) setDayDetail(action.target.date);
     }
     if (action.intent === "fixConflict" && action.target?.eventIds?.length === 2) {
-      const expanded = expandEvents(events, dayjs().startOf("day"), dayjs().add(7, "day").endOf("day"));
+      const expanded = expandEvents(events, dayjs().startOf("day"), dayjs().add(7, "day").endOf("day"), { rotationCycles, breaks });
       const first = expanded.find((e) => e.id === action.target?.eventIds?.[0]);
       const second = expanded.find((e) => e.id === action.target?.eventIds?.[1]);
       if (first && second) setFixPair({ first, second });
@@ -420,7 +519,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       markRetentionAction(action.id);
       haptics.success();
     }
-  }, [events, markRetentionAction, onNavigate, tryAdd]);
+  }, [breaks, events, markRetentionAction, onNavigate, rotationCycles, tryAdd]);
 
   // Tapping a conflict card's message (not its Fix button) jumps to where the clash is, so the
   // user can see the two events in context. The Fix button still opens the resolver via onAction.
@@ -472,7 +571,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     if (!actionId) return;
     setRetentionLaunchAction(null);
     const st = useStore.getState();
-    const metricsNow = computeWeek(st.events, st.goals, st.investmentProfile);
+    const metricsNow = computeWeek(st.events, st.goals, st.investmentProfile, undefined, { rotationCycles: st.rotationCycles, breaks: st.breaks });
     const loop = buildFirstWeekLoop({
       events: st.events,
       goals: st.goals,
@@ -483,6 +582,8 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       importJobs: st.importJobs,
       onboardedAt: st.onboardedAt,
       progress: st.retention,
+      rotationCycles: st.rotationCycles,
+      breaks: st.breaks,
     });
     const action = loop.actions.find((a) => a.id === actionId);
     if (action) runRetentionActionRef.current(action);
@@ -493,14 +594,27 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   // bar, the day's timeline list) are always shown and live outside this map.
   const renderTodayCard = (id: string) => {
     switch (id) {
+      case "launch":
+        return <FirstWeekLoopCard loop={firstWeekLoop} streakXpGain={streakXpGain} onAction={runRetentionAction} onComplete={markRetentionAction} onDismiss={dismissRetentionAction} onLocate={locateRetentionAction} />;
       case "ring":
         return <TimeRing />;
       case "upnext":
-        return upcoming.length > 0 ? (
-          <UpNextCarousel events={upcoming} activeIndex={upNextIndex} onActiveIndexChange={setUpNextIndex} onEdit={setDetailEvent} />
+        return allUpcoming.length > 0 ? (
+          <div>
+            <UpNextFilterControl
+              selection={upNextSelection}
+              sources={upNextSourcesAvailable}
+              onOpen={() => setUpNextFilterOpen(true)}
+            />
+            {upcoming.length > 0 ? (
+              <UpNextCarousel events={upcoming} activeIndex={upNextIndex} onActiveIndexChange={setUpNextIndex} onEdit={setDetailEvent} />
+            ) : (
+              <UpNextFilterEmpty onOpen={() => setUpNextFilterOpen(true)} />
+            )}
+          </div>
         ) : null;
       case "commute":
-        return <CommuteCheck upcoming={upcoming} activeIndex={upNextIndex} />;
+        return <CommuteCheck upcoming={allUpcoming} activeIndex={commuteActiveIndex} />;
       case "money":
         return <MoneyTodayCard money={headlineMoney} onOpen={() => setView("money")} />;
       case "weekhealth":
@@ -515,6 +629,8 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
         return <GoalsSection filter="event" title={t("goal.journeys")} />;
       case "review":
         return <DiagnosisCard diag={reviewDiag} loading={loading} />;
+      case "pomodoro":
+        return <PomodoroTodayCard onOpen={() => setPomodoroOpen(true)} />;
       default:
         return null;
     }
@@ -526,36 +642,45 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       <div className="relative z-20 mb-4 space-y-3">
       <div className="flex items-start justify-between gap-3 min-w-0">
         <div className="min-w-0">
-          <p className="text-sm" style={{ color: "var(--text-dim)" }}>{userProfile?.name ? `${t(greetingKey())}, ${userProfile.name}` : t(greetingKey())}</p>
-          <h1 className="text-[26px] font-bold tracking-tight leading-tight break-words">{dayjs().format("dddd, MMM D")}</h1>
-          <StreakPill retention={retention} />
+          <h1 className="text-[25px] font-bold tracking-tight leading-tight">{t("home.today")}</h1>
+          <p className="mt-0.5 text-[14px] font-medium" style={{ color: "var(--text-dim)" }}>{focusDay.format("dddd, MMM D")}</p>
+          {focusCycleLabels.length > 0 && <div className="mt-1 flex flex-wrap gap-1.5">{focusCycleLabels.map((label) => <span key={label} className="px-2 py-0.5 rounded-full text-[11px] font-bold" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)", color: "var(--accent-soft)" }}>{label}</span>)}</div>}
         </div>
-        <Tap haptic="light" onClick={() => runDiagnosis(true)} className="glass w-10 h-10 rounded-full flex items-center justify-center shrink-0">
-          <motion.div animate={loading ? { rotate: 360 } : {}} transition={{ repeat: loading ? Infinity : 0, duration: 0.8, ease: "linear" }}>
-            <RefreshCw size={18} color="var(--accent-soft)" />
-          </motion.div>
-        </Tap>
+        <div className="flex items-center gap-2 shrink-0">
+          <div data-tour="tour-home-pomodoro-card">
+            <PomodoroRingButton onOpen={() => setPomodoroOpen(true)} size={40} />
+          </div>
+          <Tap ariaLabel={view === "money" ? "Show schedule" : "Show money"} haptic="selection" onClick={() => setView(view === "money" ? "today" : "money")} className="relative w-10 h-10 rounded-full flex items-center justify-center overflow-hidden"
+            style={{ background: view === "money" ? "var(--grad)" : "var(--fill)", border: "1px solid var(--card-border)" }}>
+            <AnimatePresence mode="wait">
+              <motion.span key={view === "money" ? "calendar" : "money"} initial={{ rotate: -90, opacity: 0, scale: 0.7 }} animate={{ rotate: 0, opacity: 1, scale: 1 }} exit={{ rotate: 90, opacity: 0, scale: 0.7 }} transition={spring} className="flex">
+                {view === "money" ? <CalendarDays size={18} color="#fff" strokeWidth={2.5} /> : <DollarSign size={18} color="var(--accent-soft)" strokeWidth={2.5} />}
+              </motion.span>
+            </AnimatePresence>
+          </Tap>
+          <Tap ariaLabel="Refresh week" haptic="light" onClick={() => runDiagnosis(true)} className="glass w-10 h-10 rounded-full flex items-center justify-center">
+            <motion.div animate={loading ? { rotate: 360 } : {}} transition={{ repeat: loading ? Infinity : 0, duration: 0.8, ease: "linear" }}>
+              <RefreshCw size={18} color="var(--accent-soft)" />
+            </motion.div>
+          </Tap>
+        </div>
       </div>
 
       <div className="flex items-center gap-2 min-w-0">
-        <div data-tour="tour-home-view-tabs" className="grid grid-cols-[repeat(3,minmax(0,1fr))] flex-1 gap-1.5 p-1 rounded-2xl min-w-0" style={{ background: "var(--fill)" }}>
-          {(["today", "week", "widgets"] as const).map((v) => {
+        <div data-tour="tour-home-view-tabs" className="grid grid-cols-2 flex-1 gap-1.5 p-1 rounded-2xl min-w-0" style={{ background: "var(--fill)" }}>
+          {(["today", "week"] as const).map((v) => {
             const active = view === v;
             return (
               <Tap key={v} haptic="selection" onClick={() => setView(v)} className="min-w-0 relative py-2 px-1 rounded-xl text-[13px] font-semibold leading-tight overflow-hidden">
                 {active && <motion.div layoutId="home-seg" className="absolute inset-0 rounded-xl" style={{ background: "var(--grad)" }} transition={spring} />}
-                <span className="relative z-10 block truncate" style={{ color: active ? "#fff" : "var(--text-dim)" }}>{v === "today" ? t("home.today") : v === "week" ? t("home.week") : t("widget.title")}</span>
+                <span className="relative z-10 block truncate" style={{ color: active ? "#fff" : "var(--text-dim)" }}>{v === "today" ? t("home.today") : t("home.week")}</span>
               </Tap>
             );
           })}
         </div>
-        <Tap ariaLabel={view === "money" ? "Show schedule" : "Show money"} haptic="selection" onClick={() => setView(view === "money" ? "today" : "money")} className="relative w-11 h-11 rounded-full flex items-center justify-center shrink-0 overflow-hidden"
-          style={{ background: view === "money" ? "var(--grad)" : "var(--fill)", border: "1px solid var(--card-border)" }}>
-          <AnimatePresence mode="wait">
-            <motion.span key={view === "money" ? "calendar" : "money"} initial={{ rotate: -90, opacity: 0, scale: 0.7 }} animate={{ rotate: 0, opacity: 1, scale: 1 }} exit={{ rotate: 90, opacity: 0, scale: 0.7 }} transition={spring} className="flex">
-              {view === "money" ? <CalendarDays size={18} color="var(--bg)" strokeWidth={2.6} /> : <DollarSign size={18} color="var(--accent-soft)" strokeWidth={2.6} />}
-            </motion.span>
-          </AnimatePresence>
+        <Tap ariaLabel={t("widget.edit")} haptic="selection" onClick={() => setView("widgets")} className="relative w-10 h-10 rounded-full flex items-center justify-center shrink-0 overflow-hidden"
+          style={{ background: view === "widgets" ? "var(--grad)" : "var(--fill)", border: "1px solid var(--card-border)" }}>
+          <SlidersHorizontal size={18} color={view === "widgets" ? "#fff" : "var(--accent-soft)"} strokeWidth={2.5} />
         </Tap>
       </div>
 
@@ -577,6 +702,13 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
             <ChevronRight size={18} />
           </Tap>
         </div>
+      )}
+      {view === "today" && upNextSourcesAvailable.length > 0 && (
+        <TodayEventFilterControl
+          selection={upNextSelection}
+          sources={upNextSourcesAvailable}
+          onOpen={() => setUpNextFilterOpen(true)}
+        />
       )}
       </div>
 
@@ -613,12 +745,12 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                 locked={!limits.payForecast}
                 onUpgrade={() => { haptics.warning(); setPaywallContext("moneyForecast"); setPaywall(true); }}
                 onEditShift={setEditingEvent}
+                onNavigate={onNavigate}
               />
             ) : view === "today" ? (
               isToday ? (
                 <MotionStack className="space-y-4">
                   <DailyHeader events={events} />
-                  <div data-tour="tour-home-retention-card"><FirstWeekLoopCard loop={firstWeekLoop} onAction={runRetentionAction} onDismiss={dismissRetentionAction} onLocate={locateRetentionAction} /></div>
                   {!notifPrefs.enabled && !reminderPromptDismissed && events.length > 0 && (
                     <SmartReminderPrompt
                       onEnable={async () => {
@@ -630,6 +762,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                     />
                   )}
                   <FeatureDiscoveryNudge onNavigate={onNavigate} />
+                  <MultiDaySpanBanner span={focusSpan} />
                   <AllDayReminderBar items={focusDayHeader} onOpen={setDetailEvent} />
                   {todayCards.map((id) => {
                     const card = renderTodayCard(id);
@@ -654,6 +787,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                   <div className="-mt-1 flex justify-end px-1">
                     <WeatherChip dateISO={focusISO} variant="chip" />
                   </div>
+                  <MultiDaySpanBanner span={focusSpan} />
                   <AllDayReminderBar items={focusDayHeader} onOpen={setDetailEvent} />
                   <TimeRing dateISO={focusISO} />
                   <TodayList events={focusDayTimed} onEdit={setDetailEvent} onInsert={onInsert} onFix={(first, second) => setFixPair({ first, second })} />
@@ -661,7 +795,8 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
               )
             ) : (
               <MotionStack className="space-y-4">
-                {periodOffset === 0 && <FirstWeekLoopCard loop={firstWeekLoop} onAction={runRetentionAction} onDismiss={dismissRetentionAction} onLocate={locateRetentionAction} compact />}
+                {periodOffset === 0 && todayCards.includes("launch") && <FirstWeekLoopCard loop={firstWeekLoop} streakXpGain={streakXpGain} onAction={runRetentionAction} onComplete={markRetentionAction} onDismiss={dismissRetentionAction} onLocate={locateRetentionAction} compact />}
+                {periodOffset === 0 && <MultiDaySpanBanner span={todaySpan} />}
                 <div className="glass rounded-3xl p-5 grid grid-cols-3 gap-2">
                   <Stat label={t("home.studyNeeded")} value={metrics.requiredStudy} suffix="h" color="var(--accent-soft)" />
                   <Stat label={t("home.workHours")} value={metrics.workHours} suffix="h" color="#18e0c8" />
@@ -703,6 +838,18 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
         }}
       />
       <EventDetailSheet event={detailEvent} onClose={() => setDetailEvent(null)} onEdit={(e) => { setDetailEvent(null); setEditingEvent(e); }} />
+      <PomodoroTimer open={pomodoroOpen} onClose={() => setPomodoroOpen(false)} />
+      <UpNextFilterSheet
+        open={upNextFilterOpen}
+        onClose={() => setUpNextFilterOpen(false)}
+        sources={upNextSourcesAvailable}
+        selection={upNextSelection}
+        onSelectAll={() => setUpNextSelection(null)}
+        onToggleSource={(sourceId) => setUpNextSelection((current) => toggleUpNextSource(current, sourceId, upNextSourceIdsAvailable))}
+        title={view === "today" ? t("cal.filter") : undefined}
+        sub={view === "today" ? t("cal.filter.peopleHint") : undefined}
+        allHint={view === "today" ? t("cal.filter.showAll") : undefined}
+      />
       <DayDetailSheet date={dayDetail} onClose={() => setDayDetail(null)} onEditEvent={(ev) => { setDayDetail(null); setEditingEvent(ev); }} />
       <EventEditor
         open={!!editingEvent}
@@ -735,7 +882,7 @@ function retentionPhase(loop: FirstWeekLoop) {
   const doneSegments = Math.min(activeSegments, Math.max(loop.health.progressCount, Math.min(loop.health.streak, activeSegments)));
   return {
     label: launch ? "Launch week" : "Momentum month",
-    caption: launch ? `Day ${Math.min(loop.day, 7)} setup pulse` : `Day ${loop.day} monthly rhythm`,
+    caption: launch ? `Day ${Math.min(loop.day, 7)} of 7` : `Day ${Math.min(loop.day, 30)} of 30`,
     segmentCount,
     activeSegments,
     doneSegments,
@@ -744,13 +891,17 @@ function retentionPhase(loop: FirstWeekLoop) {
 
 function FirstWeekLoopCard({
   loop,
+  streakXpGain,
   onAction,
+  onComplete,
   onDismiss,
   onLocate,
   compact = false,
 }: {
   loop: FirstWeekLoop;
+  streakXpGain?: { amount: number; nonce: number } | null;
   onAction: (action: FirstWeekAction) => void;
+  onComplete: (id: string) => void;
   onDismiss: (id: string) => void;
   onLocate?: (action: FirstWeekAction) => void;
   compact?: boolean;
@@ -758,48 +909,120 @@ function FirstWeekLoopCard({
   const main = loop.actions[0];
   const rest = loop.actions.slice(1, compact ? 2 : 4);
   const phase = retentionPhase(loop);
+  const [pendingDone, setPendingDone] = useState<Record<string, boolean>>({});
+  const doneTimers = useRef<Record<string, number>>({});
+  const actionIdsKey = [main?.id, ...rest.map((a) => a.id)].filter(Boolean).join("\u001f");
+
+  const clearPendingDone = useCallback((id: string) => {
+    const timer = doneTimers.current[id];
+    if (timer) window.clearTimeout(timer);
+    delete doneTimers.current[id];
+    setPendingDone((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }, []);
+
+  const toggleDone = useCallback((action: FirstWeekAction) => {
+    if (pendingDone[action.id] || doneTimers.current[action.id]) {
+      clearPendingDone(action.id);
+      // The second tap is an explicit undo inside the one-second commit window.
+      // A lighter impact makes it feel different from the forward completion cue.
+      haptics.impact("light");
+      return;
+    }
+    // Give the user immediate confirmation, then add the stronger success cue
+    // when the action is actually committed below.
+    haptics.impact("medium");
+    setPendingDone((prev) => ({ ...prev, [action.id]: true }));
+    doneTimers.current[action.id] = window.setTimeout(() => {
+      delete doneTimers.current[action.id];
+      onComplete(action.id);
+      haptics.success();
+      setPendingDone((prev) => {
+        const next = { ...prev };
+        delete next[action.id];
+        return next;
+      });
+    }, 1000);
+  }, [clearPendingDone, onComplete, pendingDone]);
+
+  useEffect(() => {
+    const visible = new Set(actionIdsKey.split("\u001f").filter(Boolean));
+    for (const id of Object.keys(doneTimers.current)) {
+      if (!visible.has(id)) clearPendingDone(id);
+    }
+  }, [actionIdsKey, clearPendingDone]);
+
+  useEffect(() => () => {
+    for (const timer of Object.values(doneTimers.current)) window.clearTimeout(timer);
+    doneTimers.current = {};
+  }, []);
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 18, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={spring}
-      className="rounded-3xl p-4 overflow-hidden relative"
+      className="rounded-[24px] p-4 overflow-hidden relative"
       style={{
-        background: "linear-gradient(135deg, color-mix(in srgb,var(--accent) 18%,transparent), color-mix(in srgb,var(--accent-2) 12%,transparent) 48%, var(--card))",
-        border: "1px solid color-mix(in srgb,var(--accent) 34%,transparent)",
-        boxShadow: "0 18px 44px -28px color-mix(in srgb,var(--accent) 70%, transparent)",
+        background: "var(--card)",
+        border: "1px solid var(--card-border)",
+        boxShadow: "0 12px 30px -24px color-mix(in srgb, var(--accent) 45%, transparent)",
       }}
     >
-      <motion.div
-        aria-hidden
-        className="absolute inset-x-0 top-0 h-px"
-        animate={{ opacity: [0.15, 0.65, 0.15], x: ["-30%", "30%", "-30%"] }}
-        transition={{ repeat: Infinity, duration: 4.8, ease: "easeInOut" }}
-        style={{ background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.8), transparent)" }}
-      />
-
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
+        <div className="min-w-0 pt-0.5">
           <div className="flex items-center gap-2">
-            <motion.span
-              aria-hidden
-              animate={{ y: [0, -2, 0], opacity: [0.78, 1, 0.78] }}
-              transition={{ repeat: Infinity, duration: 3.2, ease: "easeInOut" }}
-              className="flex"
-            >
-              <Activity size={15} color="var(--accent-soft)" />
-            </motion.span>
-            <div className="text-[11px] uppercase tracking-[0.16em] font-bold" style={{ color: "var(--accent-soft)" }}>{phase.label}</div>
-          </div>
-          <div className="text-[18px] font-bold leading-tight mt-1">{loop.health.label}</div>
-          <div className="text-[12.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{loop.health.summary}</div>
-          {!compact && (
-            <div className="text-[10.5px] uppercase tracking-[0.12em] font-bold mt-2" style={{ color: "color-mix(in srgb, var(--accent-soft) 74%, var(--text-dim))" }}>
-              {phase.caption}
+            <span className="w-6 h-6 rounded-lg flex items-center justify-center" style={{ background: "color-mix(in srgb, var(--accent) 14%, transparent)" }}>
+              <Activity size={13} color="var(--accent-soft)" />
+            </span>
+            <div className="min-w-0 leading-tight">
+              <div className="text-[13px] font-semibold">{phase.label}</div>
+              {!compact && <div className="text-[11px] mt-0.5" style={{ color: "var(--text-dim)" }}>{phase.caption}</div>}
             </div>
-          )}
+            {loop.health.streak > 0 && (() => {
+              const tickedToday = loop.health.streakTickDate === dayjs().format("YYYY-MM-DD");
+              const saved = tickedToday && (loop.health.streakState === "freeze" || loop.health.streakState === "break");
+              return (
+                <motion.span
+                  key={`${loop.health.streak}:${loop.health.streakState || "steady"}`}
+                  initial={tickedToday ? { opacity: 0, y: 7, scale: 0.55, rotate: saved ? -8 : 0 } : false}
+                  animate={{ opacity: 1, y: 0, scale: saved ? [1, 1.12, 1] : 1, rotate: 0 }}
+                  transition={saved ? { ...spring, times: [0, 0.55, 1] } : spring}
+                  className="relative h-7 px-2 rounded-xl inline-flex items-center gap-1 text-[10.5px] font-black tabular-nums shrink-0"
+                  style={{
+                    background: saved ? "rgba(96,165,250,0.16)" : "rgba(251,146,60,0.14)",
+                    color: saved ? "#60a5fa" : "#fb923c",
+                    border: `1px solid ${saved ? "rgba(96,165,250,0.3)" : "rgba(251,146,60,0.26)"}`,
+                  }}
+                  aria-label={saved ? `${loop.health.streak} day streak saved` : `${loop.health.streak} day streak`}
+                >
+                  {saved ? <Snowflake size={12} /> : <Flame size={12} />}
+                  {loop.health.streak}{saved ? " saved" : " day"}
+                  <AnimatePresence>
+                    {streakXpGain && (
+                      <motion.span
+                        key={streakXpGain.nonce}
+                        initial={{ opacity: 0, y: 7, scale: 0.4 }}
+                        animate={{ opacity: 1, y: -25, scale: 1 }}
+                        exit={{ opacity: 0, y: -39, scale: 0.86 }}
+                        transition={{ ...spring, opacity: { duration: 0.2 } }}
+                        className="absolute left-1/2 -translate-x-1/2 top-0 whitespace-nowrap pointer-events-none px-2 py-1 rounded-full text-[10.5px] font-black"
+                        style={{ background: "var(--grad)", color: "#fff", boxShadow: "0 8px 24px -10px var(--accent)" }}
+                      >+{streakXpGain.amount} XP</motion.span>
+                    )}
+                  </AnimatePresence>
+                </motion.span>
+              );
+            })()}
+          </div>
+          <div className="text-[20px] font-bold leading-tight mt-3">{loop.health.label}</div>
+          <div className="text-[13px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>{loop.health.summary}</div>
         </div>
-        <div className="relative w-16 h-16 shrink-0">
+        <div className="relative w-16 h-16 shrink-0" aria-label={`${loop.health.score} out of 100 week health score`}>
           <motion.div
             aria-hidden
             className="absolute -inset-1 rounded-full"
@@ -823,7 +1046,7 @@ function FirstWeekLoopCard({
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5 mt-3">
+      <div className="flex items-center gap-1 mt-4">
         {Array.from({ length: phase.segmentCount }).map((_, i) => {
           const active = i < phase.activeSegments;
           const done = i < phase.doneSegments;
@@ -833,7 +1056,7 @@ function FirstWeekLoopCard({
               initial={{ scaleX: 0 }}
               animate={{ scaleX: 1 }}
               transition={{ ...spring, delay: i * 0.035 }}
-              className="h-1.5 rounded-full flex-1 origin-left"
+              className="h-1 rounded-full flex-1 origin-left"
               style={{ background: done ? loop.health.color : active ? "var(--grad)" : "var(--fill-2)" }}
             />
           );
@@ -843,25 +1066,36 @@ function FirstWeekLoopCard({
       {main ? (
         <motion.div
           whileHover={{ y: -2 }}
+          animate={pendingDone[main.id] ? { scale: [1, 1.018, 1] } : { scale: 1 }}
+          transition={pendingDone[main.id] ? { duration: 0.42, ease: "easeOut" } : spring}
           className="mt-4 rounded-2xl p-3"
-          style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}
+          style={{ background: pendingDone[main.id] ? `color-mix(in srgb, ${main.accent} 12%, var(--fill))` : "var(--fill)", border: pendingDone[main.id] ? `1px solid color-mix(in srgb, ${main.accent} 48%, var(--card-border))` : "1px solid var(--card-border)", boxShadow: pendingDone[main.id] ? `0 10px 28px -18px ${main.accent}` : "none" }}
         >
           <div className="flex items-start gap-3">
+            <RetentionActionCheckbox
+              checked={!!pendingDone[main.id]}
+              accent={main.accent}
+              label={pendingDone[main.id] ? "Undo completion" : `Mark ${main.title} done`}
+              onToggle={() => toggleDone(main)}
+            />
             <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: `color-mix(in srgb, ${main.accent} 20%, transparent)` }}>
               <RetentionIcon action={main} />
             </div>
-            {onLocate && main.intent === "fixConflict" ? (
-              <Tap haptic="light" onClick={() => onLocate(main)} className="flex-1 min-w-0 text-left">
+            <div className="flex-1 min-w-0">
+              {onLocate && main.intent === "fixConflict" ? (
+                <Tap haptic="light" onClick={() => onLocate(main)} className="w-full text-left">
+                  <div className="text-[14px] font-bold leading-snug">{main.title}</div>
+                  <div className="text-[12.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{main.body}</div>
+                  <div className="text-[11px] font-bold mt-1 flex items-center gap-0.5" style={{ color: main.accent }}>Show me <ChevronRight size={12} /></div>
+                </Tap>
+              ) : (
+                <>
                 <div className="text-[14px] font-bold leading-snug">{main.title}</div>
                 <div className="text-[12.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{main.body}</div>
-                <div className="text-[11px] font-bold mt-1 flex items-center gap-0.5" style={{ color: main.accent }}>Show me <ChevronRight size={12} /></div>
-              </Tap>
-            ) : (
-              <div className="flex-1 min-w-0">
-                <div className="text-[14px] font-bold leading-snug">{main.title}</div>
-                <div className="text-[12.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{main.body}</div>
-              </div>
-            )}
+                </>
+              )}
+              <PendingCompletionStatus visible={!!pendingDone[main.id]} accent={main.accent} />
+            </div>
             <Tap haptic="light" onClick={() => onDismiss(main.id)} className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>
               <X size={13} />
             </Tap>
@@ -909,16 +1143,36 @@ function FirstWeekLoopCard({
       {rest.length > 0 && (
         <div className="mt-2 grid gap-2">
           {rest.map((a) => (
-            <Tap key={a.id} haptic="light" onClick={() => onAction(a)} className="w-full rounded-2xl px-3 py-2.5 flex items-center gap-2 text-left" style={{ background: "color-mix(in srgb, var(--fill) 72%, transparent)", border: "1px solid var(--card-border)" }}>
-              <RetentionIcon action={a} size={14} />
-              <span
-                className="flex-1 min-w-0 text-[12.5px] font-semibold leading-snug"
-                style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}
+            <motion.div
+              key={a.id}
+              layout
+              animate={pendingDone[a.id] ? { scale: [1, 1.012, 1] } : { scale: 1 }}
+              transition={pendingDone[a.id] ? { duration: 0.38, ease: "easeOut" } : spring}
+              className="w-full rounded-2xl px-3 py-2.5 flex items-center gap-2 text-left"
+              style={{ background: pendingDone[a.id] ? `color-mix(in srgb, ${a.accent} 11%, var(--fill))` : "color-mix(in srgb, var(--fill) 72%, transparent)", border: pendingDone[a.id] ? `1px solid color-mix(in srgb, ${a.accent} 42%, var(--card-border))` : "1px solid var(--card-border)", boxShadow: pendingDone[a.id] ? `0 8px 22px -18px ${a.accent}` : "none" }}
+            >
+              <RetentionActionCheckbox
+                checked={!!pendingDone[a.id]}
+                accent={a.accent}
+                small
+                label={pendingDone[a.id] ? "Undo completion" : `Mark ${a.title} done`}
+                onToggle={() => toggleDone(a)}
+              />
+              <Tap
+                haptic="light"
+                onClick={() => onAction(a)}
+                className="flex-1 min-w-0 flex items-center gap-2 text-left"
               >
-                {a.title}
-              </span>
-              <span className="text-[11px] font-semibold shrink-0" style={{ color: "var(--accent-soft)" }}>{a.cta}</span>
-            </Tap>
+                <RetentionIcon action={a} size={14} />
+                <span
+                  className="flex-1 min-w-0 text-[12.5px] font-semibold leading-snug"
+                  style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}
+                >
+                  {a.title}
+                </span>
+                <span className="text-[11px] font-semibold shrink-0" style={{ color: "var(--accent-soft)" }}>{a.cta}</span>
+              </Tap>
+            </motion.div>
           ))}
         </div>
       )}
@@ -936,6 +1190,72 @@ function RetentionIcon({ action, size = 18 }: { action: FirstWeekAction; size?: 
   if (action.icon === "widget") return <Target size={size} color={color} />;
   if (action.icon === "calendar") return <CalendarDays size={size} color={color} />;
   return <Target size={size} color={color} />;
+}
+
+function PendingCompletionStatus({ visible, accent }: { visible: boolean; accent: string }) {
+  return (
+    <AnimatePresence initial={false}>
+      {visible && (
+        <motion.div
+          key="completion-pending"
+          initial={{ opacity: 0, height: 0, y: -4 }}
+          animate={{ opacity: 1, height: "auto", y: 0 }}
+          exit={{ opacity: 0, height: 0, y: -4 }}
+          transition={{ duration: 0.22, ease: "easeOut" }}
+          className="text-[11px] font-bold mt-1.5 flex items-center gap-1 overflow-hidden"
+          style={{ color: accent }}
+          aria-live="polite"
+        >
+          <motion.span aria-hidden animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 0.9, ease: "linear" }} className="flex">
+            <RefreshCw size={11} />
+          </motion.span>
+          Completion pending
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+function RetentionActionCheckbox({
+  checked,
+  accent,
+  label,
+  onToggle,
+  small = false,
+}: {
+  checked: boolean;
+  accent: string;
+  label: string;
+  onToggle: () => void;
+  small?: boolean;
+}) {
+  return (
+    <Tap
+      haptic="none"
+      onClick={onToggle}
+      role="checkbox"
+      aria-checked={checked}
+      ariaLabel={label}
+      animate={checked ? { scale: [1, 1.12, 1], rotate: [0, -3, 2, 0] } : { scale: 1, rotate: 0 }}
+      transition={{ duration: 0.42, ease: "easeOut" }}
+      className={`${small ? "w-6 h-6 rounded-lg" : "w-8 h-8 rounded-xl mt-1"} shrink-0 flex items-center justify-center relative overflow-hidden`}
+      style={{
+        background: checked ? `color-mix(in srgb, ${accent} 82%, var(--accent))` : "var(--fill-2)",
+        border: checked ? "1px solid transparent" : `1.5px solid color-mix(in srgb, ${accent} 72%, var(--card-border))`,
+        color: checked ? "#fff" : accent,
+      }}
+    >
+      {checked && <motion.span aria-hidden className="absolute inset-0 rounded-[inherit]" initial={{ opacity: 0, scale: 0.55 }} animate={{ opacity: [0, 0.7, 0], scale: [0.62, 1.25, 1.42] }} transition={{ duration: 0.62, ease: "easeOut" }} style={{ border: `1.5px solid ${accent}` }} />}
+      {checked && <motion.span aria-hidden className="absolute inset-[2px] rounded-[inherit]" initial={{ rotate: -90, opacity: 0.35 }} animate={{ rotate: 270, opacity: [0.35, 0.95, 0.35] }} transition={{ duration: 1, ease: "linear" }} style={{ border: `2px solid transparent`, borderTopColor: "rgba(255,255,255,0.9)", borderRightColor: "rgba(255,255,255,0.35)" }} />}
+      <AnimatePresence initial={false} mode="wait">
+        {checked && (
+          <motion.span key="checked" aria-hidden initial={{ scale: 0.2, opacity: 0, rotate: -18 }} animate={{ scale: [0.2, 1.22, 1], opacity: 1, rotate: 0 }} exit={{ scale: 0.35, opacity: 0, rotate: 18 }} transition={{ duration: 0.34, ease: "easeOut" }} className="flex relative z-10">
+            <Check size={small ? 13 : 16} color="#fff" strokeWidth={3.2} />
+          </motion.span>
+        )}
+      </AnimatePresence>
+    </Tap>
+  );
 }
 
 function SmartReminderPrompt({ onEnable, onDismiss }: { onEnable: () => Promise<void>; onDismiss: () => void }) {
@@ -1011,7 +1331,7 @@ function MoneyTodayCard({ money, onOpen }: { money: PeriodMoney; onOpen: () => v
   const net = Math.round(money.net);
   return (
     <TodayCardFrame onClick={onOpen}>
-      <TodayCardLabel icon={Wallet} text={t("money.title")} />
+      <TodayCardLabel icon={Wallet} text={`${t("money.title")} · ${t("home.thisWeek")}`} />
       <div className="flex items-end gap-5 mt-2">
         <div>
           <div className="text-[11px]" style={{ color: "var(--text-dim)" }}>{t("money.takeHome")}</div>
@@ -1079,6 +1399,49 @@ function StudyTodayCard({ required, target }: { required: number; target: number
   );
 }
 
+function PomodoroTodayCard({ onOpen }: { onOpen: () => void }) {
+  const t = useT();
+  const timer = useStore((s) => s.pomodoroTimer);
+  const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    if (timer.status !== "running") return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [timer.status]);
+
+  const active = timer.status === "running" || timer.status === "paused";
+  const isBreak = timer.phase !== "work";
+  const remaining = remainingTime(timer, now);
+  const progress = active && timer.phaseDurationMs > 0 ? Math.round(Math.max(0, Math.min(1, 1 - remaining / timer.phaseDurationMs)) * 100) : 0;
+  const seconds = Math.max(0, Math.ceil(remaining / 1000));
+  const clock = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+  const phaseLabel = timer.phase === "work" ? t("pomodoro.work") : timer.phase === "shortBreak" ? t("pomodoro.shortBreak") : t("pomodoro.longBreak");
+
+  return (
+    <TodayCardFrame accent={active ? (isBreak ? "#34d399" : "var(--accent)") : undefined} onClick={onOpen}>
+      <div className="flex items-center gap-4">
+        {active ? <MiniRing pct={progress} color={isBreak ? "#34d399" : "var(--accent)"} /> : (
+          <div className="w-14 h-14 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}>
+            <TimerReset size={24} color="var(--accent-soft)" />
+          </div>
+        )}
+        <div className="min-w-0">
+          <TodayCardLabel icon={isBreak && active ? Coffee : TimerReset} text={t("tcard.pomodoro")} color={active ? (isBreak ? "#34d399" : "var(--accent-soft)") : undefined} />
+          {active ? (
+            <>
+              <div className="text-[20px] font-black tabular-nums mt-1">{clock}</div>
+              <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{phaseLabel}{timer.status === "paused" ? ` · ${t("pomodoro.pause")}` : ""}</div>
+            </>
+          ) : (
+            <div className="text-[13px] mt-1" style={{ color: "var(--text-dim)" }}>{t("pomodoro.start")}</div>
+          )}
+        </div>
+      </div>
+    </TodayCardFrame>
+  );
+}
+
 function MiniRing({ pct, color }: { pct: number; color: string }) {
   const size = 56, stroke = 6, r = (size - stroke) / 2, c = 2 * Math.PI * r;
   return (
@@ -1102,6 +1465,7 @@ function MoneyView({
   locked,
   onUpgrade,
   onEditShift,
+  onNavigate,
 }: {
   metrics: ReturnType<typeof computeWeek>;
   projection: ReturnType<typeof projectWealth>;
@@ -1111,6 +1475,7 @@ function MoneyView({
   locked: boolean;
   onUpgrade: () => void;
   onEditShift: (event: SchedEvent) => void;
+  onNavigate?: (t: any) => void;
 }) {
   const t = useT();
   const addExpense = useStore((s) => s.addExpense);
@@ -1146,6 +1511,16 @@ function MoneyView({
     <>
     <MotionStack className="space-y-4">
       <FeatureInfoPrompt active open={paySettingsOpen} onClose={() => setPaySettingsOpen(false)} />
+      <div className="flex items-center justify-between gap-3 px-1">
+        <span className="text-[12px] uppercase tracking-wide font-semibold" style={{ color: "var(--text-dim)" }}>
+          {t("home.thisWeek")} · {t("money.title")}
+        </span>
+        {onNavigate && (
+          <Tap haptic="light" onClick={() => onNavigate("money")} className="flex items-center gap-1 text-[12px] font-semibold shrink-0" style={{ color: "var(--accent-soft)" }}>
+            {t("home.openMoneyPage")} <ChevronRight size={13} />
+          </Tap>
+        )}
+      </div>
       {!locked && <MoneyHealthCard health={health} />}
       <div className="glass rounded-3xl p-5 grid grid-cols-3 gap-2">
         {locked ? (
@@ -1273,11 +1648,13 @@ function RollingCard({ onAdd }: { onAdd: (e: Omit<SchedEvent, "id">) => void }) 
   const events = useStore(selectVisibleEvents);
   const goals = useStore((s) => s.goals);
   const investmentProfile = useStore((s) => s.investmentProfile);
+  const rotationCycles = useStore((s) => s.rotationCycles);
+  const breaks = useStore((s) => s.breaks);
   const language = useStore((s) => s.language);
   const calendarSync = useStore((s) => s.calendarSync);
   const addEvent = useStore((s) => s.addEvent);
   const addLink = useStore((s) => s.addLink);
-  const metrics = useMemo(() => computeWeek(events, goals, investmentProfile), [events, goals, investmentProfile]);
+  const metrics = useMemo(() => computeWeek(events, goals, investmentProfile, undefined, { rotationCycles, breaks }), [breaks, events, goals, investmentProfile, rotationCycles]);
   const recCacheKey = useMemo(
     () => aiCacheKey(
       "recommendations",
@@ -1448,15 +1825,18 @@ function CommentsSection() {
   const events = useStore(selectVisibleEvents);
   const goals = useStore((s) => s.goals);
   const investmentProfile = useStore((s) => s.investmentProfile);
+  const rotationCycles = useStore((s) => s.rotationCycles);
+  const breaks = useStore((s) => s.breaks);
   const language = useStore((s) => s.language);
   const calendarSync = useStore((s) => s.calendarSync);
-  const metrics = useMemo(() => computeWeek(events, goals, investmentProfile), [events, goals, investmentProfile]);
+  const metrics = useMemo(() => computeWeek(events, goals, investmentProfile, undefined, { rotationCycles, breaks }), [breaks, events, goals, investmentProfile, rotationCycles]);
   const limits = TIERS[tier].limits;
   const aiLimit = limits.aiAsksPerMonth;
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [paywall, setPaywall] = useState(false);
   const [paywallContext, setPaywallContext] = useState<PaywallContext | undefined>(undefined);
+  const [pendingDeleteCommentId, setPendingDeleteCommentId] = useState<string | null>(null);
 
   const post = () => { const v = text.trim(); if (!v) return; addComment(v, "you"); setText(""); haptics.success(); };
   const askAi = async () => {
@@ -1547,7 +1927,14 @@ function CommentsSection() {
                     </div>
                     <div className="text-[13.5px] leading-snug" style={{ whiteSpace: "pre-wrap" }}>{c.text}</div>
                   </div>
-                  <Tap haptic="heavy" onClick={() => { deleteComment(c.id); haptics.warning(); }} className="shrink-0 self-start p-1"><Trash2 size={14} color="var(--text-dim)" /></Tap>
+                  {pendingDeleteCommentId === c.id ? (
+                    <div role="alert" className="shrink-0 flex items-center gap-1">
+                      <Tap haptic="light" aria-label="Cancel deleting note" onClick={() => setPendingDeleteCommentId(null)} className="px-2 py-1 rounded-lg text-[10px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>Cancel</Tap>
+                      <Tap haptic="heavy" aria-label="Confirm delete note" onClick={() => { deleteComment(c.id); setPendingDeleteCommentId(null); haptics.warning(); }} className="px-2 py-1 rounded-lg text-[10px] font-semibold" style={{ background: "rgba(255,107,107,0.14)", color: "#ff8f8f" }}>Delete</Tap>
+                    </div>
+                  ) : (
+                    <Tap haptic="heavy" aria-label="Delete note" onClick={() => { setPendingDeleteCommentId(c.id); haptics.warning(); }} className="shrink-0 self-start p-1"><Trash2 size={14} color="var(--text-dim)" /></Tap>
+                  )}
                 </motion.div>
               );
             })}
@@ -1597,6 +1984,205 @@ function DiagnosisCard({ diag, loading }: { diag: Diagnosis | null; loading: boo
   );
 }
 
+function TodayEventFilterControl({
+  selection,
+  sources,
+  onOpen,
+}: {
+  selection: UpNextSourceSelection;
+  sources: readonly UpNextSource[];
+  onOpen: () => void;
+}) {
+  const t = useT();
+  const summary = upNextSelectionLabel(selection, sources, t);
+  const custom = selection !== null;
+  return (
+    <div className="flex justify-center px-1 -mt-1">
+      <Tap
+        haptic="selection"
+        onClick={onOpen}
+        ariaLabel={t("cal.filter")}
+        className="max-w-full min-h-8 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1"
+        style={{
+          background: custom ? "color-mix(in srgb, var(--accent) 15%, var(--fill))" : "var(--fill)",
+          border: `1px solid ${custom ? "color-mix(in srgb, var(--accent) 36%, var(--card-border))" : "var(--card-border)"}`,
+        }}
+      >
+        <SlidersHorizontal size={13} className="shrink-0" style={{ color: custom ? "var(--accent-soft)" : "var(--text-dim)" }} />
+        <span className="text-[11px] font-semibold" style={{ color: "var(--text-dim)" }}>{t("cal.filter.people")}</span>
+        <span className="text-[11px] font-semibold truncate" style={{ color: custom ? "var(--accent-soft)" : "var(--text)" }}>{summary}</span>
+        <ChevronRight size={13} className="shrink-0" style={{ color: "var(--text-dim)" }} />
+      </Tap>
+    </div>
+  );
+}
+
+function upNextSelectionLabel(
+  selection: UpNextSourceSelection,
+  sources: readonly UpNextSource[],
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string {
+  if (selection === null) return t("home.upNextFilter.all");
+  const selectedNames = [
+    ...(selection.includes(UP_NEXT_ME_SOURCE) ? [t("home.upNextFilter.me")] : []),
+    ...sources.filter((source) => selection.includes(source.id)).map((source) => source.name),
+  ];
+  if (selectedNames.length === 0) return t("home.upNextFilter.none");
+  if (selectedNames.length === 1) return selectedNames[0];
+  return t("home.upNextFilter.selected", { n: selectedNames.length });
+}
+
+/** Small, plain-language entry point above Up Next. It intentionally says what
+ * is being shown, rather than presenting a cryptic icon-only filter. */
+function UpNextFilterControl({
+  selection,
+  sources,
+  onOpen,
+}: {
+  selection: UpNextSourceSelection;
+  sources: readonly UpNextSource[];
+  onOpen: () => void;
+}) {
+  const t = useT();
+  const summary = upNextSelectionLabel(selection, sources, t);
+  const custom = selection !== null;
+  return (
+    <div className="flex items-center justify-between mb-1.5 px-0.5">
+      <span className="text-[10.5px] uppercase tracking-[0.14em] font-semibold" style={{ color: "var(--text-dim)" }}>{t("home.upNext")}</span>
+      <Tap
+        haptic="selection"
+        onClick={onOpen}
+        ariaLabel={t("home.upNextFilter.title")}
+        className="min-h-8 max-w-[72%] inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-left"
+        style={{
+          background: custom ? "color-mix(in srgb, var(--accent) 15%, var(--fill))" : "var(--fill)",
+          border: `1px solid ${custom ? "color-mix(in srgb, var(--accent) 36%, var(--card-border))" : "var(--card-border)"}`,
+        }}
+      >
+        <SlidersHorizontal size={13} className="shrink-0" style={{ color: custom ? "var(--accent-soft)" : "var(--text-dim)" }} />
+        <span className="text-[11px] font-semibold shrink-0" style={{ color: "var(--text-dim)" }}>{t("home.upNextFilter")}</span>
+        <span className="text-[11px] font-semibold truncate" style={{ color: custom ? "var(--accent-soft)" : "var(--text)" }}>{summary}</span>
+        <ChevronRight size={13} className="shrink-0" style={{ color: "var(--text-dim)" }} />
+      </Tap>
+    </div>
+  );
+}
+
+function UpNextFilterEmpty({ onOpen }: { onOpen: () => void }) {
+  const t = useT();
+  return (
+    <Tap
+      haptic="light"
+      onClick={onOpen}
+      className="glass rounded-3xl p-5 w-full text-left flex items-center gap-3"
+    >
+      <span className="w-9 h-9 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)", color: "var(--accent-soft)" }}>
+        <SlidersHorizontal size={17} />
+      </span>
+      <span className="min-w-0 flex-1 text-[13px] leading-snug" style={{ color: "var(--text-dim)" }}>{t("home.upNextFilter.noEvents")}</span>
+      <ChevronRight size={16} className="shrink-0" color="var(--text-dim)" />
+    </Tap>
+  );
+}
+
+function UpNextFilterSheet({
+  open,
+  onClose,
+  sources,
+  selection,
+  onSelectAll,
+  onToggleSource,
+  title,
+  sub,
+  allHint,
+}: {
+  open: boolean;
+  onClose: () => void;
+  sources: readonly UpNextSource[];
+  selection: UpNextSourceSelection;
+  onSelectAll: () => void;
+  onToggleSource: (sourceId: string) => void;
+  title?: string;
+  sub?: string;
+  allHint?: string;
+}) {
+  const t = useT();
+  return (
+    <Sheet open={open} onClose={onClose} title={title || t("home.upNextFilter.title")}>
+      <div className="space-y-4 pb-2">
+        <p className="text-[13px] leading-relaxed px-0.5" style={{ color: "var(--text-dim)" }}>{sub || t("home.upNextFilter.sub")}</p>
+        <div className="rounded-[18px] overflow-hidden" style={{ border: "1px solid var(--card-border)" }}>
+          <UpNextFilterRow
+            label={t("home.upNextFilter.all")}
+            detail={allHint || t("home.upNextFilter.allHint")}
+            checked={selection === null}
+            onClick={onSelectAll}
+            accent="var(--accent-soft)"
+          />
+          <UpNextFilterRow
+            label={t("home.upNextFilter.me")}
+            detail={t("home.upNextFilter.meHint")}
+            checked={isUpNextSourceSelected(selection, UP_NEXT_ME_SOURCE)}
+            onClick={() => onToggleSource(UP_NEXT_ME_SOURCE)}
+            accent="var(--accent)"
+            bordered
+          />
+          {sources.map((source) => (
+            <UpNextFilterRow
+              key={source.id}
+              label={source.name}
+              detail={source.handle ? `@${source.handle.replace(/^@/, "")}` : t("home.upNextFilter.sharedHint")}
+              checked={isUpNextSourceSelected(selection, source.id)}
+              onClick={() => onToggleSource(source.id)}
+              accent="var(--accent-soft)"
+              bordered
+            />
+          ))}
+        </div>
+      </div>
+    </Sheet>
+  );
+}
+
+function UpNextFilterRow({
+  label,
+  detail,
+  checked,
+  onClick,
+  accent,
+  bordered = false,
+}: {
+  label: string;
+  detail: string;
+  checked: boolean;
+  onClick: () => void;
+  accent: string;
+  bordered?: boolean;
+}) {
+  return (
+    <Tap
+      haptic="selection"
+      onClick={onClick}
+      className="w-full min-h-[60px] px-3.5 py-3 flex items-center gap-3 text-left"
+      style={{
+        background: checked ? "color-mix(in srgb, var(--accent) 8%, var(--bg-soft))" : "var(--bg-soft)",
+        borderTop: bordered ? "1px solid var(--card-border)" : undefined,
+      }}
+    >
+      <span className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 text-[12px] font-bold" style={{ background: `color-mix(in srgb, ${accent} 17%, var(--fill))`, color: accent }}>
+        {label.trim().slice(0, 1).toUpperCase()}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[14px] font-semibold truncate">{label}</span>
+        <span className="block text-[11.5px] truncate mt-0.5" style={{ color: "var(--text-dim)" }}>{detail}</span>
+      </span>
+      <span className="w-5 h-5 rounded-full shrink-0 flex items-center justify-center" style={{ background: checked ? "var(--accent)" : "var(--fill)", border: checked ? "none" : "1px solid var(--card-border)" }}>
+        {checked && <Check size={12} color="#fff" strokeWidth={3} />}
+      </span>
+    </Tap>
+  );
+}
+
 function NextEventCard({ ev, onEdit }: { ev: SchedEvent; onEdit?: (e: SchedEvent) => void }) {
   const t = useT();
   const m = categoryMeta(ev.category);
@@ -1634,6 +2220,7 @@ function NextEventCard({ ev, onEdit }: { ev: SchedEvent; onEdit?: (e: SchedEvent
       </div>
       <div className="text-xl font-bold" style={{ textDecoration: ev.done ? "line-through" : "none" }}>{ev.title}</div>
       {shared && <div className="text-[12px] mt-1 font-semibold" style={{ color: "var(--text-dim)" }}>{t("home.sharedBy", { name: ev.shareOwnerName })}</div>}
+      {!shared && <SharedEventIndicator event={ev} />}
       {ev.location && <div className="text-[13px] mt-1" style={{ color: "var(--text-dim)" }} onClick={(e) => e.stopPropagation()}><LocationLink location={ev.location} /></div>}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <div className="text-[13px]" style={{ color: "var(--text-dim)" }}>{fmtTime(ev.start)} – {fmtTime(ev.end)} · {Math.round(durationH(ev) * 10) / 10}h</div>
@@ -1805,6 +2392,20 @@ function UpNextCarousel({
   );
 }
 
+/** Names the multi-day span the shown day falls inside (a trip, a conference) — the
+ *  Today tab's counterpart to the day/week/month tinting in CalendarScreen, since a
+ *  span's own event object only lives on its first day and would otherwise be
+ *  invisible on every other day of the trip. */
+function MultiDaySpanBanner({ span }: { span?: MultiDaySpan }) {
+  if (!span) return null;
+  return (
+    <div className="rounded-2xl px-3.5 py-2.5 flex items-center gap-2.5" style={{ background: `color-mix(in srgb, ${span.color || "var(--accent)"} 16%, var(--bg-soft))`, border: `1px solid color-mix(in srgb, ${span.color || "var(--accent)"} 40%, transparent)` }}>
+      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: span.color || "var(--accent)" }} />
+      <span className="text-[13px] font-semibold truncate">{span.title}</span>
+    </div>
+  );
+}
+
 /** The header bar above Up Next: all-day events and reminders, the way Apple/Google
  *  calendars surface them. A tappable title flips between "All day" and "Reminders"
  *  (a swap icon signals it's interactive); items scroll horizontally and each opens
@@ -1857,23 +2458,11 @@ function AllDayReminderBar({ items, onOpen }: { items: SchedEvent[]; onOpen: (e:
                 ? <span className="w-3.5 h-3.5 rounded-full flex items-center justify-center shrink-0" style={{ background: done ? "var(--grad)" : "transparent", border: done ? "none" : `1.5px solid ${color}` }}>{done && <Check size={9} color="#fff" strokeWidth={3} />}</span>
                 : <span className="w-1.5 self-stretch rounded-full shrink-0" style={{ background: color }} />}
               <span className="text-[12.5px] font-semibold truncate" style={{ textDecoration: done ? "line-through" : "none" }}>{e.title}</span>
+              {!shared && <SharedEventIndicator event={e} compact />}
             </Tap>
           );
         })}
       </div>
-    </div>
-  );
-}
-
-/** Daily-use streak pill (🔥 N-day streak). Hidden below 2 days — nothing to celebrate/protect
- *  yet. Loss-aversion habit loop: pairs with the evening "keep your streak" notification. */
-function StreakPill({ retention }: { retention: { streakDates?: string[] } }) {
-  const info = streakInfo(retention.streakDates || []);
-  if (info.count < 2) return null;
-  return (
-    <div className="inline-flex items-center gap-1.5 mt-1.5 px-2.5 py-1 rounded-full text-[12px] font-bold"
-      style={{ background: "color-mix(in srgb, #ffb454 16%, transparent)", color: "#ffb454", border: "1px solid color-mix(in srgb, #ffb454 40%, transparent)" }}>
-      <span>🔥</span>{info.count}-day streak{!info.includesToday ? " · keep it going" : ""}
     </div>
   );
 }
@@ -1918,11 +2507,30 @@ function TodayList({ events, onEdit, onInsert, onFix }: { events: SchedEvent[]; 
     const prev = events[i - 1];
     const prevOv = prev ? overlapMinutes(prev.start, prev.end, e.start, e.end) : 0; // overlap with card above
     const overlapping = prevOv > 0;
+    // Same split as the calendar day list: a shared event overlapping the user's own
+    // isn't something they can unilaterally fix, so it blends proportionally instead of
+    // getting the amber "conflict" treatment. Only own-vs-own is a real conflict.
+    const sharedOverlap = overlapping && !!prev && overlapInvolvesShared(prev, e);
+    const ownOverlap = overlapping && !sharedOverlap;
+    const overlapRatioValue = prev ? overlapRatio(prev.start, prev.end, e.start, e.end) : 0;
     rows.push(
       <motion.div key={e.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: i * 0.04 }}
         className="relative"
-        style={{ marginTop: overlapping ? -Math.min(42, Math.round(prevOv * 0.7)) : undefined, zIndex: overlapping ? 20 + i : 1 }}>
-        {overlapping && onFix && prev && (
+        // Cards are translucent, so a stacked card previously let the card beneath show
+        // straight through it and neither was readable. Back the stacked card with the
+        // opaque page colour so it composites exactly like a normal card and each row in
+        // the stack stays legible. Applied here rather than on the card so per-event
+        // appearance colours survive.
+        style={{
+          marginTop: ownOverlap
+            ? -Math.min(MAX_OVERLAP_TUCK, Math.round(prevOv * 0.7))
+            : sharedOverlap
+              ? -Math.round(overlapRatioValue * MAX_OVERLAP_TUCK)
+              : undefined,
+          zIndex: overlapping ? 20 + i : 1,
+          ...(overlapping ? { background: "var(--bg-soft)", borderRadius: 16 } : {}),
+        }}>
+        {ownOverlap && onFix && prev && (
           <Tap haptic="light" onClick={() => onFix(prev, e)}
             className="absolute -top-2.5 right-3 z-30 flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold"
             style={{ background: "#ffb454", color: "#1a1206", boxShadow: "0 4px 12px -3px rgba(0,0,0,0.5)" }}>
@@ -1931,7 +2539,7 @@ function TodayList({ events, onEdit, onInsert, onFix }: { events: SchedEvent[]; 
         )}
         <Tap haptic="light" onClick={() => onEdit?.(e)} disabled={!onEdit}
           className="w-full text-left glass rounded-2xl p-3.5 flex items-center gap-3"
-          style={{ opacity: e.cancelled ? 0.5 : e.done ? 0.72 : 1, ...(overlapping ? { background: "var(--fill-2)", boxShadow: "0 10px 28px -12px rgba(0,0,0,0.7)", borderLeft: "3px solid #ffb454" } : {}) }}>
+          style={{ ...eventAppearanceStyle(e, eventColor), opacity: e.cancelled ? 0.5 : e.done ? 0.72 : 1, ...(ownOverlap ? { boxShadow: "0 10px 28px -12px rgba(0,0,0,0.7)", borderLeft: "3px solid #ffb454" } : sharedOverlap ? { boxShadow: "0 6px 18px -10px rgba(0,0,0,0.45)" } : {}) }}>
           <div className="w-1 self-stretch rounded-full" style={{ background: eventColor }} />
           <span className="text-base self-start mt-0.5">{shared ? <span className="inline-flex w-5 h-5 rounded-md items-center justify-center text-[9px] font-black text-white" style={{ background: eventColor }}>{sharedOwnerInitials(e)}</span> : m.emoji}</span>
           <div className="flex-1 min-w-0">
@@ -1940,6 +2548,7 @@ function TodayList({ events, onEdit, onInsert, onFix }: { events: SchedEvent[]; 
               <span className="font-medium truncate text-[14px]" style={{ textDecoration: e.cancelled || e.done ? "line-through" : "none" }}>{e.title}</span>
             </div>
             {shared && <div className="text-[11px] font-semibold mt-0.5 truncate" style={{ color: "var(--text-dim)" }}>{t("home.sharedBy", { name: e.shareOwnerName })}</div>}
+            {!shared && <SharedEventIndicator event={e} />}
             <EventMetaLine event={e} dayEvents={events} />
           </div>
           <WeatherChip dateISO={e.date} time={e.start} location={e.location} eventTitle={e.title} variant="mini" interactive={false} />
@@ -2002,19 +2611,21 @@ function WeekBars({ metrics, onPick }: { metrics: ReturnType<typeof computeWeek>
 function DayDetailSheet({ date, onClose, onEditEvent }: { date: string | null; onClose: () => void; onEditEvent: (e: SchedEvent) => void }) {
   const t = useT();
   const events = useStore(selectVisibleEvents);
+  const rotationCycles = useStore((s) => s.rotationCycles);
+  const breaks = useStore((s) => s.breaks);
   const addEvent = useStore((s) => s.addEvent);
   const updateEvent = useStore((s) => s.updateEvent);
   const [cancelScopeEvent, setCancelScopeEvent] = useState<SchedEvent | null>(null);
   const dayEvents = useMemo(() => {
     if (!date) return [] as SchedEvent[];
-    return expandEvents(events, dayjs(date).startOf("day"), dayjs(date).endOf("day"))
+    return expandEvents(events, dayjs(date).startOf("day"), dayjs(date).endOf("day"), { rotationCycles, breaks })
       .filter((e) => e.date === date)
       .sort((a, b) => compareEventTimes(a.start, b.start));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [events, date]);
+  }, [breaks, events, date, rotationCycles]);
   const load = dayEvents.filter((e) => !e.cancelled && !e.allDay && !e.reminder).reduce((h, e) => h + durationH(e), 0);
   const busy = load >= 10;
-  const isRecurringEvent = (event: SchedEvent) => !!event.recurrence && event.recurrence !== "none";
+  const isRecurringEvent = (event: SchedEvent) => (!!event.recurrence && event.recurrence !== "none") || (!!event.rotationCycleId && Number.isInteger(event.rotationDayIndex));
   const cancelPatch = (event: SchedEvent): Partial<SchedEvent> => ({
     cancelled: !event.cancelled,
     ...(!event.cancelled ? { done: false } : {}),
@@ -2067,7 +2678,7 @@ function DayDetailSheet({ date, onClose, onEditEvent }: { date: string | null; o
                 const m = CATEGORY_META[e.category] || CATEGORY_META.other;
                 const eventColor = e.color || m.color;
                 return (
-                  <div key={e.id} className="glass rounded-2xl p-3 flex items-center gap-3" style={{ opacity: e.cancelled ? 0.5 : e.done ? 0.72 : 1 }}>
+                  <div key={e.id} className="glass rounded-2xl p-3 flex items-center gap-3" style={{ ...eventAppearanceStyle(e, eventColor), opacity: e.cancelled ? 0.5 : e.done ? 0.72 : 1 }}>
                     <div className="w-1 self-stretch rounded-full" style={{ background: eventColor }} />
                     <Tap haptic="light" onClick={() => onEditEvent(e)} className="flex-1 min-w-0 text-left">
                       <div className="font-semibold text-[14px] truncate" style={{ textDecoration: e.cancelled || e.done ? "line-through" : "none" }}>{priorityMark(e) ? `${priorityMark(e)} ` : ""}{m.emoji} {e.title}</div>
@@ -2143,21 +2754,14 @@ function EmptyState({ onAdd, onImport }: { onAdd: () => void; onImport: () => vo
 }
 
 /** Upcoming events from now through the next 2 days (occurrences expanded), soonest first. */
-function upcomingEvents(events: SchedEvent[], untilDays = 2): SchedEvent[] {
+function upcomingEvents(events: SchedEvent[], untilDays = 2, options: EventExpansionOptions = {}): SchedEvent[] {
   const now = dayjs();
   const until = now.add(untilDays, "day");
-  return expandEvents(events, now.subtract(1, "day"), until)
+  return expandEvents(events, now.subtract(1, "day"), until, options)
     .filter((e) => {
       if (!isTimedEvent(e)) return false; // all-day / reminders live in the header bar
       const start = dayjs(`${e.date}T${e.start}`);
       return !e.cancelled && start.isAfter(now) && start.isBefore(until);
     })
     .sort((a, b) => `${a.date}T${a.start}`.localeCompare(`${b.date}T${b.start}`));
-}
-
-function greetingKey() {
-  const h = dayjs().hour();
-  if (h < 12) return "home.greetMorning";
-  if (h < 18) return "home.greetAfternoon";
-  return "home.greetEvening";
 }

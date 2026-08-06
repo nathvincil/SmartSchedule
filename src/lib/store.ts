@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import dayjs from "dayjs";
-import { sanitizeEventDraft, sanitizeEventTasks, repairEventCollection, type EventRepairResult } from "./eventSanitize";
+import { sanitizeEventDraft, sanitizeEventEndDate, sanitizeEventTasks, repairEventCollection, type EventRepairResult } from "./eventSanitize";
 import { isReceivedSharedProjection, preferredSharedProjection, sharedProjectionSourceKey } from "./sharedEventIdentity";
 import type {
   SchedEvent,
@@ -33,6 +33,7 @@ import type {
   UserProfile,
   BottomDockTab,
   SharedSchedEvent,
+  SharedEventLocalOverride,
   ShareViewState,
   SharingConfig,
   Course,
@@ -41,9 +42,19 @@ import type {
   CourseItemStatus,
   CourseComponent,
   CoursePriority,
+  GradingContract,
   CalMatch,
   WorkProfile,
+  RotationCycle,
+  Break,
+  PomodoroSession,
+  PomodoroSettings,
+  PomodoroTimerState,
+  Badge,
+  Flashcard,
 } from "./types";
+import { validateCourseCategoryResponse } from "./courseCategory";
+import { ALL_TERMS, defaultTerm, resolveActiveTerm } from "./terms";
 import { ALL_ACCENTS, TIERS, accentUnlocked, type Tier, type Accent } from "./tiers";
 import { LANGS, detectLang, type Lang } from "./i18n";
 import { DEFAULT_INVESTMENT_PROFILE, clampPayCut, safeNonNegative } from "./finance";
@@ -51,12 +62,16 @@ import { normalizePaySchedule } from "./pay";
 import type { ImportJob, ImportJobMeta, CourseImportJob } from "./importJob";
 import { deriveCourseGroups, inferTerm, pickCourseColor } from "./courseSync";
 import type { StoreEntitlement } from "./billing";
-import type { RetentionProgress } from "./retention";
+import { advanceStreakDay, type RetentionProgress } from "./retention";
 import { normalizeHexColor } from "./calendarColors";
+import { normalizeEventAppearance } from "./eventAppearance";
 import { wantsPlannerAppMutation } from "./plannerAppRepair";
 import { clearImportReminderOverride, detachReminderImportGroup, pruneImportReminderOverrides, sanitizeReminderImportEvents } from "./reminderGroups";
 import type { PeopleHubData } from "./peopleHub";
 import { normalizeContactNickname } from "./userFacingText";
+import { createPomodoroTimer, DEFAULT_POMODORO_SETTINGS, normalizePomodoroSettings } from "./pomodoro";
+import { notifyReferralPromoExpired, referralPromoExpiry, type ReferralPromoExpiry } from "./referralExpiry";
+import { applyFlashcardReview, normalizeFlashcard, normalizeFlashcards } from "./flashcards";
 
 const MAX_IMPORT_JOBS = 12;
 const IMPORT_STALE_MS = 10 * 60 * 1000;
@@ -150,7 +165,7 @@ function sanitizeDebt(d: Debt): Debt {
   };
 }
 
-function normalizeInvestmentProfile(profile: InvestmentProfile): InvestmentProfile {
+export function normalizeInvestmentProfile(profile: InvestmentProfile): InvestmentProfile {
   const payRegion = ["auto", "quebec", "canada", "us", "other"].includes(profile.payRegion || "auto") ? profile.payRegion || "auto" : "auto";
   const workProfiles = (profile.workProfiles || []).map((job, i) => ({
     ...job,
@@ -185,6 +200,7 @@ export interface Usage {
   month: string;
   uploads: number;
   aiAsks: number;
+  performanceInsights: number;
 }
 
 export type MapsProvider = "auto" | "apple" | "google";
@@ -204,7 +220,14 @@ interface State {
   userProfile: UserProfile;
   goals: Goals;
   events: SchedEvent[];
+  rotationCycles: RotationCycle[];
+  breaks: Break[];
+  pomodoroSettings: PomodoroSettings;
+  pomodoroTimer: PomodoroTimerState;
+  pomodoroSessions: PomodoroSession[];
   sharedEvents: Record<string, SharedSchedEvent>;
+  /** Recipient-only appearance overrides; never sent as shared event mutations. */
+  sharedEventLocalOverrides: Record<string, SharedEventLocalOverride>;
   shareView: ShareViewState;
   /** Private aliases keyed by the other person's stable account uid. */
   contactNicknames: Record<string, string>;
@@ -216,6 +239,8 @@ interface State {
   courses: Course[];
   courseSources: CourseSource[];
   courseItems: CourseItem[];
+  flashcards: Flashcard[];
+  earnedBadges: Badge[];
   courseImports: CourseImportJob[]; // background syllabus reads in progress / recently done
   pendingCalMatches: CalMatch[]; // calendar-sync look-alikes awaiting a merge decision (transient)
   dismissedMatchKeys: string[]; // pairKeys the user chose to keep separate (transient)
@@ -248,13 +273,20 @@ interface State {
   lastOpenedAt: number | null; // last app-open (drives the lapsed win-back notification)
   widgetOrder: string[]; // enabled widget ids, in display order
   todayCards: string[]; // which cards show on the Today tab, in order (customized via Widgets tab)
+  todayCardsVersion: number; // one-time layout migrations without re-adding cards the user deliberately hid
   tourSeen: boolean; // first-run product-tour prompt has been shown/answered once
   seenFlows: Record<string, boolean>; // guided-tour flow ids the user has completed (for Guide badges)
   pendingImportDemo: boolean; // tour deferred the import walkthrough; run it when the import is ready
   bottomTabs: BottomDockTab[]; // user-customized main bottom dock tabs
   peopleDockDefaultApplied: boolean; // one-time migration marker for making People visible on untouched docks
+  bottomDockForcedResetApplied: boolean; // one-time UNCONDITIONAL reset of the dock to the current default layout
+  activeTerm: string; // academic term scoping the workspace/grades/GPA views; "" = all terms
+  activeTermInitialized: boolean; // false until we've defaulted an existing install to its newest term
+  confirmedTerms: string[]; // semesters the user has accepted/corrected, so the import guess is never re-suggested
+  customTerms: string[]; // semesters the user created by hand; kept so a brand-new, empty term stays selectable
   collapsedSettingsSections: string[]; // Settings screen section ids the user has minimized
   settingsSectionDefaultsApplied: boolean; // protects a deliberate expanded/collapsed layout after the compact default ships
+  collapsedMoneyCategories: string[]; // Money screen section ids the user has minimized
   sharingConfig: SharingConfig | null; // remote sharing/chat rollout flags, stale-ok cached
   sharingConfigFetchedAt: number | null;
   mapsSheetLocation: string | null; // transient (not persisted)
@@ -268,6 +300,15 @@ interface State {
   completeOnboarding: (areas: Category[], goals: Partial<Goals>, persona?: Persona, profile?: UserProfile) => void;
   setUserProfile: (profile: Partial<UserProfile>) => void;
   setGoals: (g: Partial<Goals>) => void;
+  addRotationCycle: (cycle: Omit<RotationCycle, "id">) => string;
+  updateRotationCycle: (id: string, patch: Partial<Omit<RotationCycle, "id">>) => void;
+  deleteRotationCycle: (id: string) => void;
+  addBreak: (item: Omit<Break, "id">) => string;
+  updateBreak: (id: string, patch: Partial<Omit<Break, "id">>) => void;
+  deleteBreak: (id: string) => void;
+  setPomodoroSettings: (patch: Partial<PomodoroSettings>) => void;
+  setPomodoroTimer: (timer: PomodoroTimerState) => void;
+  addPomodoroSession: (session: Omit<PomodoroSession, "id">) => string;
   addEvent: (e: Omit<SchedEvent, "id">) => string;
   addEvents: (es: Omit<SchedEvent, "id">[]) => void;
   addImportJob: (meta: ImportJobMeta) => string;
@@ -286,8 +327,11 @@ interface State {
   deleteCourseSource: (id: string) => void;
   addCourseItems: (items: Omit<CourseItem, "id" | "createdAt">[]) => string[];
   updateCourseItem: (id: string, patch: Partial<CourseItem>) => void;
+  recordEarnedBadges: (badges: Badge[]) => void;
   deleteCourseItem: (id: string) => void;
-  addCourseImport: (meta: { courseId: string; courseLabel: string }) => string;
+  addFlashcards: (cards: Flashcard[]) => void;
+  reviewFlashcard: (id: string, correct: boolean, reviewedAt?: number) => void;
+  addCourseImport: (meta: { courseId: string; sourceId?: string; courseLabel: string }) => string;
   updateCourseImport: (id: string, patch: Partial<CourseImportJob>) => void;
   dismissCourseImport: (id: string) => void;
   addCalMatches: (matches: CalMatch[]) => void;
@@ -298,11 +342,14 @@ interface State {
   syncCoursesFromSchedule: () => void; // auto-derive/link courses from school events
 
   updateEvent: (id: string, patch: Partial<SchedEvent>) => void;
+  setSharedEventLocalColor: (shareId: string, eventId: string, color?: string) => void;
   setSharedEvents: (events: SharedSchedEvent[]) => void;
   updateSharedEventDeviceState: (shareId: string, eventId: string, patch: Partial<SchedEvent>) => void;
   queueSharedEventDeviceLinkCleanup: (shareId: string, eventId: string) => void;
   removeSharedEvents: (keys: string[]) => void;
   toggleShareHidden: (scope: "share" | "event", id: string, hidden?: boolean) => void;
+  toggleShareOwnerHidden: (ownerUid: string, hidden?: boolean) => void;
+  setShareCategoryFilter: (categories: Category[]) => void;
   deleteEvent: (id: string, opts?: { localOnly?: boolean }) => void;
   deleteEventsByImportJob: (jobId: string, fallbackLabel?: string) => void;
   deleteEventsByImportLabel: (label: string) => void;
@@ -327,6 +374,7 @@ interface State {
    *  rewards (Pro features only, NEVER admin). Absent kind = review, preserving old behavior. */
   promo: { until: number; priorTier: Tier; kind?: "review" | "referral" | "beta" } | null;
   applyPromoGrant: (days: number, kind?: "review" | "referral" | "beta") => void;
+  applyPromoGrantUntil: (until: number, kind?: "review" | "referral" | "beta") => void;
   applyStoreEntitlement: (entitlement: StoreEntitlement) => void;
   syncStoreEntitlement: (opts?: { force?: boolean }) => Promise<Tier>;
   subscribe: (tier: "plus" | "pro", interval: BillingInterval) => void;
@@ -347,7 +395,11 @@ interface State {
   markFlowSeen: (id: string) => void;
   setPendingImportDemo: (v: boolean) => void;
   setBottomTabs: (ids: BottomDockTab[]) => void;
+  setActiveTerm: (term: string) => void;
+  confirmTermSuggestion: (args: { courseIds: string[]; suggestedTerm: string; chosenTerm: string }) => void;
+  addCustomTerm: (term: string) => void;
   toggleSettingsSection: (id: string) => void;
+  toggleMoneyCategory: (id: string) => void;
   toggleChatMute: (chatId: string) => void;
   setSharingConfig: (config: SharingConfig | null, fetchedAt?: number | null) => void;
   setLanguage: (l: Lang) => void;
@@ -359,6 +411,7 @@ interface State {
   setSoundEffectsEnabled: (enabled: boolean) => void;
   bumpUploads: (n?: number) => void;
   bumpAiAsks: () => void;
+  bumpPerformanceInsights: () => void;
   freshUsage: () => Usage; // month-aware (returns zeroed usage if month rolled over)
   addComment: (text: string, author: "you" | "ai") => void;
   deleteComment: (id: string) => void;
@@ -394,10 +447,11 @@ const DEFAULT_RETENTION: RetentionProgress = {
   completedActionIds: [],
   dismissedActionIds: [],
   streakDates: [],
+  streakFreezeDates: [],
 };
 const DEFAULT_NOTIF_PREFS: NotifPrefs = { enabled: false, eventReminders: true, leadMinutes: 30, dailyCheckin: true, checkinHour: 20, morningSummary: false, summaryHour: 7, predayReminders: true, predayHour: 20 };
 const DEFAULT_CALENDAR_SYNC: CalendarSyncPrefs = { enabled: false, auto: true, lastSync: null };
-const DEFAULT_SHARE_VIEW: ShareViewState = { hiddenShareIds: [], hiddenEventIds: [] };
+const DEFAULT_SHARE_VIEW: ShareViewState = { hiddenShareIds: [], hiddenEventIds: [], hiddenOwnerUids: [], categories: [] };
 // Keep the frequently-needed account, permission, notification, and calendar controls
 // in reach while letting the long tail of Settings start as a calm, scannable list.
 const DEFAULT_COLLAPSED_SETTINGS_SECTIONS = [
@@ -418,11 +472,19 @@ const DEFAULT_COLLAPSED_SETTINGS_SECTIONS = [
 const DEFAULT_WIDGET_ORDER = ["health", "today", "next", "ring", "study", "ask"];
 // Toggleable cards on the Today tab, in display order (structural bits like the header and the
 // event list are always shown and not listed here). Customized from the Widgets tab.
-export const ALL_TODAY_CARDS = ["ring", "upnext", "commute", "money", "weekhealth", "pay", "study", "tips", "goals", "review"] as const;
-const DEFAULT_TODAY_CARDS = ["ring", "upnext", "commute", "tips", "goals"];
+export const ALL_TODAY_CARDS = ["launch", "ring", "upnext", "commute", "money", "weekhealth", "pay", "study", "tips", "goals", "review", "pomodoro"] as const;
+export const TODAY_CARDS_VERSION = 2;
+const DEFAULT_TODAY_CARDS = ["launch", "ring", "upnext", "commute", "tips", "goals"];
 function sanitizeTodayCards(ids?: string[]): string[] {
   if (!Array.isArray(ids)) return DEFAULT_TODAY_CARDS; // absent → default; an empty array is respected
   return uniq(ids.filter((id) => (ALL_TODAY_CARDS as readonly string[]).includes(id)));
+}
+export function migrateTodayCards(ids: string[] | undefined, version = 1): string[] {
+  const cards = sanitizeTodayCards(ids);
+  if (version >= TODAY_CARDS_VERSION) return cards;
+  // Launch Week used to be a structural card that every existing user saw. Put it
+  // into their widget layout once, then let future saves preserve a deliberate hide.
+  return uniq(["launch", ...cards]);
 }
 const VALID_TIERS = new Set<Tier>(["free", "plus", "pro"]);
 let storeEntitlementSyncInFlight: Promise<Tier> | null = null;
@@ -431,12 +493,117 @@ function asArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? value : [];
 }
 
+function normalizeRotationCycle(value: Partial<RotationCycle>, fallbackId = uid()): RotationCycle | null {
+  const id = typeof value.id === "string" && value.id.trim() ? value.id.trim().slice(0, 120) : fallbackId;
+  const name = typeof value.name === "string" ? value.name.trim().replace(/\s+/g, " ").slice(0, 80) : "";
+  const dayLabels = asArray<string>(value.dayLabels)
+    .map((label) => typeof label === "string" ? label.trim().replace(/\s+/g, " ").slice(0, 40) : "")
+    .filter(Boolean)
+    .slice(0, 12);
+  const anchorDate = typeof value.anchorDate === "string" && dayjs(value.anchorDate).isValid()
+    ? dayjs(value.anchorDate).format("YYYY-MM-DD")
+    : "";
+  if (!name || !dayLabels.length || !anchorDate) return null;
+  const skipDates = uniq(asArray<string>(value.skipDates)
+    .filter((date) => typeof date === "string" && dayjs(date).isValid())
+    .map((date) => dayjs(date).format("YYYY-MM-DD")))
+    .slice(0, 500);
+  return { id, name, dayLabels, anchorDate, skipWeekends: value.skipWeekends !== false, ...(skipDates.length ? { skipDates } : {}) };
+}
+
+function normalizeRotationCycles(value: unknown): RotationCycle[] {
+  const ids = new Set<string>();
+  return asArray<Partial<RotationCycle>>(value).flatMap((item) => {
+    const cycle = normalizeRotationCycle(item);
+    if (!cycle || ids.has(cycle.id)) return [];
+    ids.add(cycle.id);
+    return [cycle];
+  }).slice(0, 20);
+}
+
+function normalizeBreak(value: Partial<Break>, fallbackId = uid()): Break | null {
+  const id = typeof value.id === "string" && value.id.trim() ? value.id.trim().slice(0, 120) : fallbackId;
+  const label = typeof value.label === "string" ? value.label.trim().replace(/\s+/g, " ").slice(0, 80) : "";
+  if (!label || typeof value.startDate !== "string" || typeof value.endDate !== "string" || !dayjs(value.startDate).isValid() || !dayjs(value.endDate).isValid()) return null;
+  const left = dayjs(value.startDate).format("YYYY-MM-DD");
+  const right = dayjs(value.endDate).format("YYYY-MM-DD");
+  return { id, label, startDate: left <= right ? left : right, endDate: left <= right ? right : left };
+}
+
+function normalizeBreaks(value: unknown): Break[] {
+  const ids = new Set<string>();
+  return asArray<Partial<Break>>(value).flatMap((item) => {
+    const itemBreak = normalizeBreak(item);
+    if (!itemBreak || ids.has(itemBreak.id)) return [];
+    ids.add(itemBreak.id);
+    return [itemBreak];
+  }).sort((a, b) => a.startDate.localeCompare(b.startDate)).slice(0, 100);
+}
+
+function normalizePomodoroTimerState(value: unknown, settings: PomodoroSettings): PomodoroTimerState {
+  const fallback = createPomodoroTimer(settings);
+  if (!value || typeof value !== "object") return fallback;
+  const raw = value as Partial<PomodoroTimerState>;
+  const status = raw.status === "running" || raw.status === "paused" || raw.status === "idle" ? raw.status : fallback.status;
+  const phase = raw.phase === "work" || raw.phase === "shortBreak" || raw.phase === "longBreak" ? raw.phase : fallback.phase;
+  const durationMs = Number.isFinite(raw.durationMs) ? Math.max(0, Math.min(24 * 60 * 60_000, Math.round(raw.durationMs!))) : fallback.durationMs;
+  const phaseDurationMs = Number.isFinite(raw.phaseDurationMs) ? Math.max(60_000, Math.min(24 * 60 * 60_000, Math.round(raw.phaseDurationMs!))) : durationMs || fallback.phaseDurationMs;
+  return {
+    status,
+    phase,
+    completedWorkCycles: Number.isFinite(raw.completedWorkCycles) ? Math.max(0, Math.floor(raw.completedWorkCycles!)) : 0,
+    durationMs,
+    phaseDurationMs,
+    ...(status === "running" && Number.isFinite(raw.startedAt) ? { startedAt: raw.startedAt } : {}),
+    ...(status === "paused" ? { pausedRemainingMs: Number.isFinite(raw.pausedRemainingMs) ? Math.max(0, raw.pausedRemainingMs!) : durationMs } : {}),
+    ...(typeof raw.linkedEventId === "string" && raw.linkedEventId.trim() ? { linkedEventId: raw.linkedEventId.trim().slice(0, 160) } : {}),
+    ...(typeof raw.courseId === "string" && raw.courseId.trim() ? { courseId: raw.courseId.trim().slice(0, 160) } : {}),
+  };
+}
+
+function normalizePomodoroSessions(value: unknown): PomodoroSession[] {
+  return asArray<Partial<PomodoroSession>>(value).flatMap((raw) => {
+    if (typeof raw.id !== "string" || !raw.id.trim() || !Number.isFinite(raw.completedAt) || !Number.isFinite(raw.durationMinutes)) return [];
+    return [{
+      id: raw.id.trim().slice(0, 160),
+      completedAt: Math.max(0, Math.round(raw.completedAt!)),
+      durationMinutes: Math.max(1, Math.min(180, Math.round(raw.durationMinutes!))),
+      ...(typeof raw.linkedEventId === "string" && raw.linkedEventId.trim() ? { linkedEventId: raw.linkedEventId.trim().slice(0, 160) } : {}),
+      ...(typeof raw.courseId === "string" && raw.courseId.trim() ? { courseId: raw.courseId.trim().slice(0, 160) } : {}),
+    }];
+  }).sort((a, b) => b.completedAt - a.completedAt).slice(0, 500);
+}
+
+function normalizeEarnedBadges(value: unknown): Badge[] {
+  const ids = new Set<string>();
+  return asArray<Partial<Badge>>(value).flatMap((raw) => {
+    const id = typeof raw.id === "string" ? raw.id.trim().slice(0, 180) : "";
+    const kind = typeof raw.kind === "string" ? raw.kind.trim().slice(0, 80) : "";
+    if (!id || !kind || ids.has(id) || !Number.isFinite(raw.earnedAt)) return [];
+    ids.add(id);
+    return [{
+      id,
+      kind,
+      earnedAt: Math.max(0, Math.round(raw.earnedAt!)),
+      ...(typeof raw.courseId === "string" && raw.courseId.trim() ? { courseId: raw.courseId.trim().slice(0, 160) } : {}),
+      ...(typeof raw.month === "string" && /^\d{4}-\d{2}$/.test(raw.month) ? { month: raw.month } : {}),
+    }];
+  }).sort((a, b) => b.earnedAt - a.earnedAt).slice(0, 1000);
+}
+
 export function normalizeRetention(r?: Partial<RetentionProgress> | null): RetentionProgress {
   const base = { ...DEFAULT_RETENTION, ...(r && typeof r === "object" ? r : {}) };
   return {
     completedActionIds: asArray<string>(base.completedActionIds).filter((x) => typeof x === "string"),
     dismissedActionIds: asArray<string>(base.dismissedActionIds).filter((x) => typeof x === "string"),
     streakDates: asArray<string>(base.streakDates).filter((x) => typeof x === "string"),
+    streakFreezeDates: asArray<string>(base.streakFreezeDates).filter((x) => typeof x === "string"),
+    ...(base.lastStreakTick
+      && typeof base.lastStreakTick === "object"
+      && typeof base.lastStreakTick.date === "string"
+      && ["started", "continued", "freeze", "break"].includes(base.lastStreakTick.state)
+      ? { lastStreakTick: base.lastStreakTick }
+      : {}),
     ...(typeof base.lastActionAt === "number" ? { lastActionAt: base.lastActionAt } : {}),
   };
 }
@@ -477,22 +644,43 @@ function tierFromPersistedAccess(p: Partial<State>, _fallback: Tier): Tier {
 }
 
 const REQUIRED_BOTTOM_TABS: BottomDockTab[] = ["home", "calendar", "assistant"];
-const DEFAULT_BOTTOM_TABS: BottomDockTab[] = ["home", "calendar", "people", "assistant"];
-const VALID_BOTTOM_TABS = new Set<BottomDockTab>(["home", "calendar", "courses", "money", "people", "assistant"]);
+const DEFAULT_BOTTOM_TABS: BottomDockTab[] = ["home", "calendar", "courses", "people", "assistant"];
+const VALID_BOTTOM_TABS = new Set<BottomDockTab>(["home", "calendar", "courses", "people", "assistant"]);
 
-function sanitizeBottomTabs(ids?: BottomDockTab[] | string[]): BottomDockTab[] {
+function sanitizeBottomTabs(ids?: readonly string[]): BottomDockTab[] {
   const out = (ids || []).filter((id): id is BottomDockTab => VALID_BOTTOM_TABS.has(id as BottomDockTab));
   const uniqTabs = uniq(out);
   const required = REQUIRED_BOTTOM_TABS.filter((id) => !uniqTabs.includes(id));
   return [...uniqTabs, ...required].slice(0, 5);
 }
 
-export function migrateLegacyBottomTabs(ids: BottomDockTab[] | undefined, migrationApplied: boolean): BottomDockTab[] {
+export function migrateLegacyBottomTabs(ids: readonly string[] | undefined, migrationApplied: boolean): BottomDockTab[] {
   const tabs = sanitizeBottomTabs(ids);
   if (migrationApplied) return tabs;
   const isUntouchedLegacyDock = tabs.length === REQUIRED_BOTTOM_TABS.length
     && REQUIRED_BOTTOM_TABS.every((id) => tabs.includes(id));
   return isUntouchedLegacyDock ? [...DEFAULT_BOTTOM_TABS] : tabs;
+}
+
+/**
+ * Resolve the dock for a profile being hydrated (from local storage or a restored
+ * account).
+ *
+ * `forcedResetApplied === false` performs a ONE-TIME unconditional reset to
+ * DEFAULT_BOTTOM_TABS. Unlike migrateLegacyBottomTabs — which only repairs a dock the
+ * user never touched — this deliberately discards an existing customization so every
+ * install lands on the current default layout exactly once; people re-customize from
+ * Settings afterwards and that choice then sticks forever.
+ *
+ * The flag rides along in synced account preferences, so a restore from the cloud runs
+ * the same one-time reset instead of resurrecting the pre-reset dock on another device.
+ */
+export function migrateBottomTabs(
+  ids: readonly string[] | undefined,
+  opts: { peopleDockDefaultApplied: boolean; forcedResetApplied: boolean },
+): BottomDockTab[] {
+  if (!opts.forcedResetApplied) return [...DEFAULT_BOTTOM_TABS];
+  return migrateLegacyBottomTabs(ids, opts.peopleDockDefaultApplied);
 }
 
 export function visibleBottomTabsForSharing(ids: BottomDockTab[], sharingEnabled: boolean): BottomDockTab[] {
@@ -617,11 +805,15 @@ function enqueueSharedDeviceTombstones(events: SchedEvent[], removed: SharedSche
   return [...next.values()];
 }
 
+const SHARE_VIEW_CATEGORIES = new Set<Category>(["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"]);
+
 function normalizeShareView(value: unknown): ShareViewState {
   const raw = value && typeof value === "object" ? value as Partial<ShareViewState> : {};
   return {
     hiddenShareIds: asArray<string>(raw.hiddenShareIds).filter((id) => typeof id === "string").slice(0, 500),
     hiddenEventIds: asArray<string>(raw.hiddenEventIds).filter((id) => typeof id === "string").slice(0, 1000),
+    hiddenOwnerUids: [...new Set(asArray<string>(raw.hiddenOwnerUids).filter((id) => typeof id === "string" && id.trim()))].slice(0, 500),
+    categories: [...new Set(asArray<string>(raw.categories).filter((c): c is Category => SHARE_VIEW_CATEGORIES.has(c as Category)))].slice(0, 9),
   };
 }
 
@@ -647,9 +839,35 @@ function normalizeSharedEvents(value: unknown): Record<string, SharedSchedEvent>
     const start = typeof e.start === "string" && e.start ? e.start : (allDay || reminder ? "00:00" : "");
     const end = typeof e.end === "string" && e.end ? e.end : (allDay ? "23:59" : reminder ? start : "");
     if (!start || !end) continue;
-    out[key] = { ...(e as SharedSchedEvent), start, end, allDay, reminder };
+    const appearance = normalizeEventAppearance(e.appearance);
+    out[key] = { ...(e as SharedSchedEvent), start, end, allDay, reminder, appearance };
   }
   return out;
+}
+
+export function normalizeSharedEventLocalOverrides(value: unknown): Record<string, SharedEventLocalOverride> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, SharedEventLocalOverride> = {};
+  for (const [rawKey, rawValue] of Object.entries(value as Record<string, unknown>).slice(0, 2000)) {
+    const key = rawKey.trim().slice(0, 360);
+    if (!key || !rawValue || typeof rawValue !== "object" || Array.isArray(rawValue)) continue;
+    const source = rawValue as Record<string, unknown>;
+    const color = normalizeHexColor(source.color);
+    const baseColor = normalizeHexColor(source.baseColor);
+    const hasBaseColor = Object.prototype.hasOwnProperty.call(source, "baseColor");
+    if (color || baseColor || hasBaseColor) {
+      out[key] = {
+        ...(color ? { color } : {}),
+        ...(baseColor ? { baseColor } : hasBaseColor ? { baseColor: null } : {}),
+      };
+    }
+  }
+  return out;
+}
+
+function sharedEventWithLocalOverride(event: SharedSchedEvent, override?: SharedEventLocalOverride): SharedSchedEvent {
+  if (!override?.color) return event;
+  return { ...event, color: override.color };
 }
 
 // Single-entry memoized selector (reselect-style): without this, the array spread
@@ -666,11 +884,15 @@ export function selectVisibleEvents(state: { events: SchedEvent[]; sharedEvents:
   }
   const hiddenShares = new Set(state.shareView.hiddenShareIds);
   const hiddenEvents = new Set(state.shareView.hiddenEventIds);
+  const hiddenOwners = new Set(state.shareView.hiddenOwnerUids);
+  const categoryFilter = state.shareView.categories.length ? new Set(state.shareView.categories) : null;
   const own = state.events.filter((event) => !isReceivedSharedProjection(event) && !event.deviceDeletePending);
   const ownPlanIds = new Set(own.map((event) => event.sharedPlanId).filter(Boolean));
   const bySource = new Map<string, SharedSchedEvent>();
   for (const [key, event] of Object.entries(state.sharedEvents)) {
     if (hiddenShares.has(event.shareId) || hiddenEvents.has(key) || hiddenEvents.has(event.id)) continue;
+    if (hiddenOwners.has(event.shareOwnerUid)) continue;
+    if (categoryFilter && !categoryFilter.has(event.category)) continue;
     if (event.sharedPlanId && ownPlanIds.has(event.sharedPlanId)) continue;
     const sourceKey = sharedProjectionSourceKey(event);
     const existing = bySource.get(sourceKey);
@@ -691,8 +913,9 @@ export function selectVisibleEvents(state: { events: SchedEvent[]; sharedEvents:
 
 const COURSE_PRIORITIES = new Set<CoursePriority>(["low", "normal", "high"]);
 const COURSE_SOURCE_TYPES = new Set<CourseSource["type"]>(["syllabus", "rubric", "schedule", "readingList", "manual"]);
+const GRADING_COURSE_SOURCE_TYPES = new Set<CourseSource["type"]>(["syllabus", "rubric", "manual"]);
 const COURSE_ITEM_TYPES = new Set<CourseItem["type"]>(["deadline", "exam", "quiz", "lecture", "lab", "officeHours", "reading", "topic", "grading"]);
-const COURSE_ITEM_STATUSES = new Set<CourseItemStatus>(["needsReview", "approved", "dismissed"]);
+const COURSE_ITEM_STATUSES = new Set<CourseItemStatus>(["needsReview", "approved", "dismissed", "done"]);
 const SAFE_THEME_MODES = new Set<State["themeMode"]>(["light", "dark", "system"]);
 const SAFE_MAPS_PROVIDERS = new Set<MapsProvider>(["auto", "apple", "google"]);
 const APP_HISTORY_LIMIT = 20;
@@ -848,9 +1071,9 @@ function timeValue(value: unknown): string | undefined {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
 }
 
-function stringArray(value: unknown, max = 20): string[] {
+function stringArray(value: unknown, max = 20, itemMax = 80): string[] {
   return Array.isArray(value)
-    ? value.map((v) => textValue(v, 80)).filter((v): v is string => !!v).slice(0, max)
+    ? value.map((v) => textValue(v, itemMax)).filter((v): v is string => !!v).slice(0, max)
     : [];
 }
 
@@ -877,6 +1100,85 @@ function cleanCourseCodeValue(value: unknown): string {
   return (textValue(value, 32) || "").toUpperCase().replace(/\s+/g, " ");
 }
 
+function sanitizeStoredGradingContract(value: unknown): GradingContract | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const components = asArray<Record<string, unknown>>(raw.components)
+    .map((component) => {
+      const key = (textValue(component.key, 60) || textValue(component.label, 60) || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+      const label = textValue(component.label, 60) || textValue(component.key, 60) || key;
+      const weight = numberValue(component.weight);
+      return key && label && weight != null && weight >= 0 && weight <= 100
+        ? { key, label, weight }
+        : null;
+    })
+    .filter((component): component is NonNullable<typeof component> => !!component);
+  const uniqueComponents = components.filter((component, index) => components.findIndex((candidate) => candidate.key === component.key) === index);
+  if (uniqueComponents.length < 2) return undefined;
+  const validKeys = new Set(uniqueComponents.map((component) => component.key));
+
+  const caps = asArray<Record<string, unknown>>(raw.caps)
+    .map((cap) => {
+      const keys = [...new Set(asArray<unknown>(cap.keys)
+        .map((key) => (textValue(key, 60) || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""))
+        .filter((key) => validKeys.has(key)))];
+      const limit = numberValue(cap.cap);
+      const nominal = keys.reduce((sum, key) => sum + (uniqueComponents.find((component) => component.key === key)?.weight || 0), 0);
+      return keys.length >= 2 && limit != null && limit > 0 && limit < nominal
+        ? { keys, cap: limit, ...(textValue(cap.label, 60) ? { label: textValue(cap.label, 60) } : {}) }
+        : null;
+    })
+    .filter((cap): cap is NonNullable<typeof cap> => !!cap);
+
+  const variants = asArray<Record<string, unknown>>(raw.variants)
+    .map((variant) => {
+      const rawWeights = variant.weights;
+      const entries = Array.isArray(rawWeights)
+        ? rawWeights.map((weight) => {
+            const row = weight && typeof weight === "object" ? weight as Record<string, unknown> : {};
+            return [textValue(row.key, 60), numberValue(row.weight)] as const;
+          })
+        : rawWeights && typeof rawWeights === "object"
+          ? Object.entries(rawWeights as Record<string, unknown>).map(([key, weight]) => [key, numberValue(weight)] as const)
+          : [];
+      const weights: Record<string, number> = {};
+      for (const [rawKey, weight] of entries) {
+        const key = (rawKey || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+        if (validKeys.has(key) && weight != null && weight >= 0 && weight <= 100) weights[key] = weight;
+      }
+      if (!Object.keys(weights).length) return null;
+      const rawEligibility = variant.eligibility && typeof variant.eligibility === "object"
+        ? variant.eligibility as Record<string, unknown>
+        : {};
+      const eligibilityKey = (textValue(rawEligibility.key ?? variant.eligibilityKey, 60) || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+      const minScore = numberValue(rawEligibility.minScore ?? variant.eligibilityMinScore);
+      const eligibility = validKeys.has(eligibilityKey) && minScore != null && minScore >= 0 && minScore <= 150
+        ? { key: eligibilityKey, minScore }
+        : undefined;
+      return {
+        label: textValue(variant.label, 60) || "Alternate scheme",
+        weights,
+        ...(eligibility ? { eligibility } : {}),
+      };
+    })
+    .filter((variant): variant is NonNullable<typeof variant> => !!variant);
+
+  const note = textValue(raw.note, 600);
+  if (!caps.length && !variants.length) return undefined;
+  return {
+    components: uniqueComponents,
+    ...(caps.length ? { caps } : {}),
+    ...(variants.length ? { variants } : {}),
+    ...(note ? { note } : {}),
+  };
+}
+
 function sanitizeCourseDraft(raw: Record<string, unknown>, fallbackColor: string): Omit<Course, "id" | "createdAt" | "updatedAt"> | null {
   const code = cleanCourseCodeValue(raw.code ?? raw.courseCode);
   const explicitName = textValue(raw.name ?? raw.courseName, 120);
@@ -889,10 +1191,18 @@ function sanitizeCourseDraft(raw: Record<string, unknown>, fallbackColor: string
     term: textValue(raw.term, 64) || inferTerm(isoDateValue(raw.date) || dayjs().format("YYYY-MM-DD")),
     color: normalizeHexColor(raw.color) || fallbackColor,
     priority: priorityRaw && COURSE_PRIORITIES.has(priorityRaw) ? priorityRaw : "normal",
-    weeklyStudyHours: Math.max(0, Math.min(80, Math.round(numberValue(raw.weeklyStudyHours) ?? 3))),
+    weeklyStudyHours: Math.max(0, Math.min(80, Math.round((numberValue(raw.weeklyStudyHours) ?? 3) * 2) / 2)),
     ...(textValue(raw.instructor, 120) ? { instructor: textValue(raw.instructor, 120) } : {}),
     ...(textValue(raw.location, 180) ? { location: textValue(raw.location, 180) } : {}),
     ...(boolValue(raw.autoCreated) != null ? { autoCreated: boolValue(raw.autoCreated) } : {}),
+    ...(numberValue(raw.credits) != null && numberValue(raw.credits)! > 0 ? { credits: Math.min(20, Math.round(numberValue(raw.credits)! * 100) / 100) } : {}),
+    ...(weightText(raw.gradeTarget) ? { gradeTarget: weightText(raw.gradeTarget) } : {}),
+    ...(boolValue(raw.honors) ? { honors: true } : {}),
+    ...(sanitizeStoredGradingContract(raw.gradingContract) ? { gradingContract: sanitizeStoredGradingContract(raw.gradingContract) } : {}),
+    ...(validateCourseCategoryResponse(raw.category) ? { category: validateCourseCategoryResponse(raw.category)! } : {}),
+    ...(validateCourseCategoryResponse(raw.category) && (raw.categorySource === "ai" || raw.categorySource === "manual")
+      ? { categorySource: raw.categorySource }
+      : {}),
   };
 }
 
@@ -912,16 +1222,26 @@ function coursePatch(raw: Record<string, unknown>): Partial<Course> {
   if (priority && COURSE_PRIORITIES.has(priority)) patch.priority = priority;
   if (Object.prototype.hasOwnProperty.call(raw, "weeklyStudyHours")) {
     const n = numberValue(raw.weeklyStudyHours);
-    if (n != null) patch.weeklyStudyHours = Math.max(0, Math.min(80, Math.round(n)));
+    if (n != null) patch.weeklyStudyHours = Math.max(0, Math.min(80, Math.round(n * 2) / 2));
   }
   if (Object.prototype.hasOwnProperty.call(raw, "instructor")) patch.instructor = textValue(raw.instructor, 120) || undefined;
   if (Object.prototype.hasOwnProperty.call(raw, "location")) patch.location = textValue(raw.location, 180) || undefined;
+  if (Object.prototype.hasOwnProperty.call(raw, "credits")) { const n = numberValue(raw.credits); patch.credits = n != null && n > 0 ? Math.min(20, Math.round(n * 100) / 100) : undefined; }
+  if (Object.prototype.hasOwnProperty.call(raw, "gradeTarget")) patch.gradeTarget = weightText(raw.gradeTarget) || undefined;
+  if (Object.prototype.hasOwnProperty.call(raw, "honors")) patch.honors = boolValue(raw.honors) || undefined;
+  if (Object.prototype.hasOwnProperty.call(raw, "gradingContract")) patch.gradingContract = sanitizeStoredGradingContract(raw.gradingContract);
+  if (Object.prototype.hasOwnProperty.call(raw, "category")) patch.category = validateCourseCategoryResponse(raw.category) || undefined;
+  if (Object.prototype.hasOwnProperty.call(raw, "categorySource")) {
+    patch.categorySource = raw.categorySource === "ai" || raw.categorySource === "manual" ? raw.categorySource : undefined;
+  }
   return patch;
 }
 
 function courseRefMatches(course: Course, raw: Record<string, unknown>): boolean {
   const id = textValue(raw.courseId ?? raw.id, 80);
   if (id && course.id === id) return true;
+  const requestedTerm = textValue(raw.term, 64)?.toLowerCase();
+  if (requestedTerm && course.term.toLowerCase() !== requestedTerm) return false;
   const code = cleanCourseCodeValue(raw.courseCode ?? raw.code);
   if (code && course.code.toUpperCase() === code) return true;
   const name = textValue(raw.courseName ?? raw.name, 120)?.toLowerCase();
@@ -961,14 +1281,22 @@ function sanitizeCourseItemDraft(courseId: string, raw: Record<string, unknown>)
     ...(end && start && end > start ? { end } : {}),
     ...(recurrenceValue(raw.recurrence) ? { recurrence: recurrenceValue(raw.recurrence) } : {}),
     ...(weightText(raw.weight) ? { weight: weightText(raw.weight) } : {}),
+    ...(textValue(raw.score, 20) ? { score: textValue(raw.score, 20) } : {}),
     ...(multilineValue(raw.notes, 1200) ? { notes: multilineValue(raw.notes, 1200) } : {}),
+    ...(Array.isArray(raw.topics) ? { topics: stringArray(raw.topics, 12, 120) } : {}),
+    ...(numberValue(raw.mastery) != null ? { mastery: Math.max(0, Math.min(100, Math.round(numberValue(raw.mastery)!))) } : {}),
+    ...(numberValue(raw.estimatedMinutes) != null ? { estimatedMinutes: Math.max(25, Math.min(900, Math.round(numberValue(raw.estimatedMinutes)!))) } : {}),
+    ...(Array.isArray(raw.practicePrompts) ? { practicePrompts: stringArray(raw.practicePrompts, 8, 360) } : {}),
+    ...(textValue(raw.milestone, 240) ? { milestone: textValue(raw.milestone, 240) } : {}),
     confidence: Math.max(0, Math.min(1, numberValue(raw.confidence) ?? 0.8)),
-    status: statusRaw && COURSE_ITEM_STATUSES.has(statusRaw) ? statusRaw : date ? "approved" : "needsReview",
+    // New records cannot arrive pre-completed: completion is an explicit owner
+    // transition so XP reporting/idempotency stays on the guarded path.
+    status: statusRaw && statusRaw !== "done" && COURSE_ITEM_STATUSES.has(statusRaw) ? statusRaw : date ? "approved" : "needsReview",
     ...(Array.isArray(raw.createdEventIds) ? { createdEventIds: stringArray(raw.createdEventIds, 20) } : {}),
   };
 }
 
-function courseItemPatch(raw: Record<string, unknown>): Partial<CourseItem> {
+function courseItemPatch(raw: Record<string, unknown>, allowCompletion = false): Partial<CourseItem> {
   const patch: Partial<CourseItem> = {};
   const type = textValue(raw.type, 24) as CourseItem["type"] | undefined;
   if (type && COURSE_ITEM_TYPES.has(type)) patch.type = type;
@@ -980,10 +1308,26 @@ function courseItemPatch(raw: Record<string, unknown>): Partial<CourseItem> {
   if (Object.prototype.hasOwnProperty.call(raw, "start")) patch.start = timeValue(raw.start);
   if (Object.prototype.hasOwnProperty.call(raw, "end")) patch.end = timeValue(raw.end);
   if (Object.prototype.hasOwnProperty.call(raw, "recurrence")) patch.recurrence = recurrenceValue(raw.recurrence);
-  if (Object.prototype.hasOwnProperty.call(raw, "weight")) { const w = weightText(raw.weight); if (w) patch.weight = w; }
+  if (Object.prototype.hasOwnProperty.call(raw, "weight")) patch.weight = weightText(raw.weight) || undefined;
+  if (Object.prototype.hasOwnProperty.call(raw, "score")) patch.score = textValue(raw.score, 20) || undefined;
   if (Object.prototype.hasOwnProperty.call(raw, "notes")) patch.notes = multilineValue(raw.notes, 1200);
+  if (Object.prototype.hasOwnProperty.call(raw, "topics")) patch.topics = stringArray(raw.topics, 12, 120);
+  if (Object.prototype.hasOwnProperty.call(raw, "mastery")) {
+    const value = numberValue(raw.mastery);
+    patch.mastery = value == null ? undefined : Math.max(0, Math.min(100, Math.round(value)));
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, "estimatedMinutes")) {
+    const value = numberValue(raw.estimatedMinutes);
+    patch.estimatedMinutes = value == null ? undefined : Math.max(25, Math.min(900, Math.round(value)));
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, "practicePrompts")) patch.practicePrompts = stringArray(raw.practicePrompts, 8, 360);
+  if (Object.prototype.hasOwnProperty.call(raw, "milestone")) patch.milestone = textValue(raw.milestone, 240) || undefined;
   const status = textValue(raw.status, 24) as CourseItemStatus | undefined;
-  if (status && COURSE_ITEM_STATUSES.has(status)) patch.status = status;
+  if (status && COURSE_ITEM_STATUSES.has(status) && (allowCompletion || status !== "done")) patch.status = status;
+  if (allowCompletion && Object.prototype.hasOwnProperty.call(raw, "completedAt")) {
+    const value = numberValue(raw.completedAt);
+    patch.completedAt = value == null ? undefined : Math.max(0, Math.round(value));
+  }
   const confidence = numberValue(raw.confidence);
   if (confidence != null) patch.confidence = Math.max(0, Math.min(1, confidence));
   return patch;
@@ -1147,7 +1491,10 @@ function settingsPatch(s: State, raw: Record<string, unknown>): Partial<State> {
   if (mapsProvider && SAFE_MAPS_PROVIDERS.has(mapsProvider)) patch.mapsProvider = mapsProvider;
   const sound = boolValue(raw.soundEffectsEnabled);
   if (sound != null) patch.soundEffectsEnabled = sound;
-  if (Array.isArray(raw.todayCards)) patch.todayCards = sanitizeTodayCards(stringArray(raw.todayCards, ALL_TODAY_CARDS.length));
+  if (Array.isArray(raw.todayCards)) {
+    patch.todayCards = sanitizeTodayCards(stringArray(raw.todayCards, ALL_TODAY_CARDS.length));
+    patch.todayCardsVersion = TODAY_CARDS_VERSION;
+  }
   if (Array.isArray(raw.bottomTabs)) patch.bottomTabs = sanitizeBottomTabs(stringArray(raw.bottomTabs, 5));
   const language = textValue(raw.language, 8) as Lang | undefined;
   if (language && (LANGS as readonly string[]).includes(language)) patch.language = language;
@@ -1193,11 +1540,25 @@ function appSnapshotValue(s: State, domain: PlannerAppDomain, id?: string): unkn
       events: s.events.filter((x) => x.courseId === id).map((event) => ({ ...event })),
     };
   }
-  if (domain === "courseItem") return s.courseItems.find((x) => x.id === id);
+  if (domain === "courseItem") {
+    const item = s.courseItems.find((x) => x.id === id);
+    if (!item) return undefined;
+    return {
+      item,
+      events: s.events.filter((event) => event.courseItemId === id).map((event) => ({ ...event })),
+    };
+  }
   if (domain === "courseSource") {
     const source = s.courseSources.find((x) => x.id === id);
     if (!source) return undefined;
-    return { source, items: s.courseItems.filter((x) => x.sourceId === id) };
+    const items = s.courseItems.filter((x) => x.sourceId === id);
+    const itemIds = new Set(items.map((item) => item.id));
+    return {
+      source,
+      items,
+      course: s.courses.find((course) => course.id === source.courseId),
+      events: s.events.filter((event) => event.sourceId === id || (!!event.courseItemId && itemIds.has(event.courseItemId))).map((event) => ({ ...event })),
+    };
   }
   if (domain === "investmentProfile" || domain === "workProfile") return s.investmentProfile;
   return undefined;
@@ -1225,6 +1586,10 @@ function appAfterSnapshots(s: State, before: AppChangeSnapshot[], added: AppChan
   }));
 }
 
+function appSnapshotMatches(current: unknown, expected: unknown): boolean {
+  return JSON.stringify(current) === JSON.stringify(expected);
+}
+
 function removeAddedSnapshot(s: State, snap: AppChangeSnapshot): State {
   const id = snap.id;
   if (!id) return s;
@@ -1237,11 +1602,34 @@ function removeAddedSnapshot(s: State, snap: AppChangeSnapshot): State {
       courses: s.courses.filter((x) => x.id !== id),
       courseSources: s.courseSources.filter((x) => x.courseId !== id),
       courseItems: s.courseItems.filter((x) => x.courseId !== id),
+      courseImports: s.courseImports.map((job) => job.courseId === id ? { ...job, dismissed: true } : job),
       events: s.events.map((e) => e.courseId === id ? { ...e, courseId: undefined, courseItemId: undefined, sourceId: undefined, courseComponent: undefined, courseSection: undefined, courseAutoLinkSuppressed: true } : e),
     };
   }
   if (snap.domain === "courseItem") return { ...s, courseItems: s.courseItems.filter((x) => x.id !== id), events: s.events.map((e) => e.courseItemId === id ? { ...e, courseItemId: undefined } : e) };
-  if (snap.domain === "courseSource") return { ...s, courseSources: s.courseSources.filter((x) => x.id !== id), courseItems: s.courseItems.filter((x) => x.sourceId !== id), events: s.events.map((e) => e.sourceId === id ? { ...e, sourceId: undefined, courseItemId: undefined } : e) };
+  if (snap.domain === "courseSource") {
+    const removedSource = s.courseSources.find((source) => source.id === id);
+    const itemIds = new Set(s.courseItems.filter((item) => item.sourceId === id).map((item) => item.id));
+    const remainingSources = s.courseSources.filter((source) => source.id !== id);
+    const shouldClearContract = !!removedSource
+      && GRADING_COURSE_SOURCE_TYPES.has(removedSource.type)
+      && !remainingSources.some((source) => (
+        source.courseId === removedSource.courseId
+        && GRADING_COURSE_SOURCE_TYPES.has(source.type)
+      ));
+    return {
+      ...s,
+      courseSources: remainingSources,
+      courseItems: s.courseItems.filter((x) => x.sourceId !== id),
+      courseImports: s.courseImports.map((job) => job.sourceId === id ? { ...job, dismissed: true } : job),
+      events: s.events.map((e) => e.sourceId === id || (!!e.courseItemId && itemIds.has(e.courseItemId)) ? { ...e, sourceId: undefined, courseItemId: undefined } : e),
+      ...(shouldClearContract ? {
+        courses: s.courses.map((course) => course.id === removedSource.courseId && course.gradingContract
+          ? { ...course, gradingContract: undefined, updatedAt: nextUpdatedAt(course.updatedAt) }
+          : course),
+      } : {}),
+    };
+  }
   if (snap.domain === "workProfile") {
     return { ...s, investmentProfile: normalizeInvestmentProfile({ ...s.investmentProfile, workProfiles: (s.investmentProfile.workProfiles || []).filter((x) => x.id !== id) }) };
   }
@@ -1278,17 +1666,28 @@ function restoreSnapshot(s: State, snap: AppChangeSnapshot): State {
     };
   }
   if (snap.domain === "courseItem" && snap.value) {
-    const value = snap.value as CourseItem;
-    return { ...s, courseItems: s.courseItems.some((x) => x.id === value.id) ? s.courseItems.map((x) => x.id === value.id ? value : x) : [value, ...s.courseItems] };
+    const composite = snap.value as { item?: CourseItem; events?: SchedEvent[] };
+    const value = composite.item || snap.value as CourseItem;
+    const eventMap = new Map((composite.events || []).map((event) => [event.id, event]));
+    return {
+      ...s,
+      courseItems: s.courseItems.some((x) => x.id === value.id) ? s.courseItems.map((x) => x.id === value.id ? value : x) : [value, ...s.courseItems],
+      events: s.events.map((event) => eventMap.get(event.id) || event),
+    };
   }
   if (snap.domain === "courseSource" && snap.value) {
-    const value = snap.value as { source?: CourseSource; items?: CourseItem[] };
+    const value = snap.value as { source?: CourseSource; items?: CourseItem[]; course?: Course; events?: SchedEvent[] };
     if (!value.source) return s;
     const itemIds = new Set((value.items || []).map((x) => x.id));
+    const eventMap = new Map((value.events || []).map((event) => [event.id, event]));
     return {
       ...s,
       courseSources: s.courseSources.some((x) => x.id === value.source!.id) ? s.courseSources.map((x) => x.id === value.source!.id ? value.source! : x) : [value.source, ...s.courseSources],
       courseItems: [...(value.items || []), ...s.courseItems.filter((x) => !itemIds.has(x.id))],
+      courses: value.course
+        ? s.courses.map((course) => course.id === value.course!.id ? value.course! : course)
+        : s.courses,
+      events: s.events.map((event) => eventMap.get(event.id) || event),
     };
   }
   return s;
@@ -1569,7 +1968,7 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
         : rawDraft;
       const duplicate = duplicateCourseItem(s.courseItems, draft);
       if (duplicate) {
-        before.push({ domain: "courseItem", id: duplicate.id, value: duplicate });
+        before.push({ domain: "courseItem", id: duplicate.id, value: appSnapshotValue(s, "courseItem", duplicate.id) });
         summaries.push(`Updated workspace item: ${duplicate.title}`);
         return {
           ...s,
@@ -1590,7 +1989,7 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
       if (!prev) return s;
       const patch = courseItemPatch(raw);
       if (!Object.keys(patch).length) return s;
-      before.push({ domain: "courseItem", id: prev.id, value: prev });
+      before.push({ domain: "courseItem", id: prev.id, value: appSnapshotValue(s, "courseItem", prev.id) });
       summaries.push(`Updated workspace item: ${prev.title}`);
       return { ...s, courseItems: s.courseItems.map((x) => {
         if (x.id !== prev.id) return x;
@@ -1602,7 +2001,7 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
     if (change.op === "delete" && change.id) {
       const prev = s.courseItems.find((x) => x.id === change.id);
       if (!prev) return s;
-      before.push({ domain: "courseItem", id: prev.id, value: prev });
+      before.push({ domain: "courseItem", id: prev.id, value: appSnapshotValue(s, "courseItem", prev.id) });
       summaries.push(`Deleted workspace item: ${prev.title}`);
       return removeAddedSnapshot(s, { domain: "courseItem", id: prev.id });
     }
@@ -1718,7 +2117,7 @@ function previewPlannerAppChanges(s: State, changes: PlannerAppChange[], label: 
   };
 }
 
-const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "category", "date", "start", "end", "allDay", "reminder", "location", "notes", "cancelled", "done", "doneDates", "undoneDates", "tasks", "priority", "tags", "color", "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates"];
+const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "category", "date", "start", "end", "endDate", "allDay", "reminder", "location", "notes", "cancelled", "done", "doneDates", "undoneDates", "tasks", "priority", "tags", "color", "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates"];
 
 function eventPatchMarksDeviceDirty(event: SchedEvent, patch: Partial<SchedEvent>): boolean {
   if (!(event.extId || Object.keys(event.deviceSyncIds || {}).length)) return false;
@@ -1746,9 +2145,13 @@ function applyEventPatch(event: SchedEvent, patch: Partial<SchedEvent>): SchedEv
       : event.deviceLocalRevision;
   const merged = { ...event, ...patch, deviceDirty, deviceLocalEditAt, deviceLocalRevision };
   const tasks = sanitizeEventTasks(merged.tasks);
-  if (tasks) return { ...merged, tasks };
+  // A patch can move `date` or `allDay` without touching `endDate` (e.g. dragging
+  // an event's start day), which would otherwise leave a multi-day span's endDate
+  // stale/invalid — re-derive it the same way a fresh draft would.
+  const endDate = sanitizeEventEndDate(merged.endDate, merged.date, !!merged.allDay);
+  if (tasks) return { ...merged, tasks, endDate };
   const { tasks: _tasks, ...rest } = merged;
-  return rest as SchedEvent;
+  return { ...rest, endDate } as SchedEvent;
 }
 
 function entitlementPatch(tier: Tier, accent: Accent): Partial<State> {
@@ -1949,8 +2352,16 @@ function normalizeUserProfile(profile?: Partial<UserProfile> | null): UserProfil
   return out;
 }
 
-function rolled(u: Usage): Usage {
-  return u.month === monthKey() ? u : { month: monthKey(), uploads: 0, aiAsks: 0 };
+function rolled(u: Partial<Usage> | null | undefined): Usage {
+  const month = monthKey();
+  if (u?.month !== month) return { month, uploads: 0, aiAsks: 0, performanceInsights: 0 };
+  const count = (value: unknown) => Number.isFinite(value) ? Math.max(0, Math.floor(Number(value))) : 0;
+  return {
+    month,
+    uploads: count(u.uploads),
+    aiAsks: count(u.aiAsks),
+    performanceInsights: count(u.performanceInsights),
+  };
 }
 
 export const useStore = create<State>()(
@@ -1963,7 +2374,13 @@ export const useStore = create<State>()(
       userProfile: {},
       goals: DEFAULT_GOALS,
       events: [],
+      rotationCycles: [],
+      breaks: [],
+      pomodoroSettings: DEFAULT_POMODORO_SETTINGS,
+      pomodoroTimer: createPomodoroTimer(DEFAULT_POMODORO_SETTINGS),
+      pomodoroSessions: [],
       sharedEvents: {},
+      sharedEventLocalOverrides: {},
       shareView: DEFAULT_SHARE_VIEW,
       contactNicknames: {},
       expenses: [],
@@ -1974,6 +2391,8 @@ export const useStore = create<State>()(
       courses: [],
       courseSources: [],
       courseItems: [],
+      flashcards: [],
+      earnedBadges: [],
       courseImports: [],
       pendingCalMatches: [],
       dismissedMatchKeys: [],
@@ -1982,12 +2401,12 @@ export const useStore = create<State>()(
       promo: null,
       language: detectLang(),
       languageAuto: true,
-      themeMode: "dark",
+      themeMode: "system",
       accent: "default",
       mapsProvider: "auto",
       soundEffectsEnabled: true,
       accountPrefsUpdatedAt: 0,
-      usage: { month: monthKey(), uploads: 0, aiAsks: 0 },
+      usage: { month: monthKey(), uploads: 0, aiAsks: 0, performanceInsights: 0 },
       comments: [],
       links: [],
       history: [],
@@ -2004,12 +2423,21 @@ export const useStore = create<State>()(
       lastOpenedAt: null,
       widgetOrder: DEFAULT_WIDGET_ORDER,
       todayCards: DEFAULT_TODAY_CARDS,
+      todayCardsVersion: TODAY_CARDS_VERSION,
       tourSeen: false,
       seenFlows: {},
       pendingImportDemo: false,
       bottomTabs: DEFAULT_BOTTOM_TABS,
       peopleDockDefaultApplied: true,
+      bottomDockForcedResetApplied: true,
+      // A fresh install has no courses yet, so there is no term to prefer — the first
+      // import decides it via the hydration default below.
+      activeTerm: ALL_TERMS,
+      activeTermInitialized: false,
+      confirmedTerms: [],
+      customTerms: [],
       collapsedSettingsSections: [...DEFAULT_COLLAPSED_SETTINGS_SECTIONS],
+      collapsedMoneyCategories: [],
       settingsSectionDefaultsApplied: true,
       sharingConfig: null,
       sharingConfigFetchedAt: null,
@@ -2061,14 +2489,60 @@ export const useStore = create<State>()(
           };
         }),
       setGoals: (g) => set((s) => ({ goals: normalizeGoals({ ...s.goals, ...g }) })),
+      addRotationCycle: (input) => {
+        const id = uid();
+        const cycle = normalizeRotationCycle({ ...input, id }, id);
+        if (cycle) set((s) => ({ rotationCycles: [...s.rotationCycles, cycle], accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) }));
+        return id;
+      },
+      updateRotationCycle: (id, patch) => set((s) => {
+        const currentCycle = s.rotationCycles.find((cycle) => cycle.id === id);
+        if (!currentCycle) return s;
+        const cycle = normalizeRotationCycle({ ...currentCycle, ...patch, id }, id);
+        if (!cycle) return s;
+        return {
+          rotationCycles: s.rotationCycles.map((item) => item.id === id ? cycle : item),
+          events: s.events.map((event) => event.rotationCycleId === id && (event.rotationDayIndex ?? 0) >= cycle.dayLabels.length
+            ? { ...event, rotationDayIndex: Math.max(0, cycle.dayLabels.length - 1), deviceDirty: true }
+            : event),
+          accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
+        };
+      }),
+      deleteRotationCycle: (id) => set((s) => ({
+        rotationCycles: s.rotationCycles.filter((cycle) => cycle.id !== id),
+        events: s.events.map((event) => event.rotationCycleId === id
+          ? { ...event, rotationCycleId: undefined, rotationDayIndex: undefined, recurrence: "none", deviceDirty: true }
+          : event),
+        accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
+      })),
+      addBreak: (input) => {
+        const id = uid();
+        const item = normalizeBreak({ ...input, id }, id);
+        if (item) set((s) => ({ breaks: normalizeBreaks([...s.breaks, item]), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) }));
+        return id;
+      },
+      updateBreak: (id, patch) => set((s) => {
+        const currentBreak = s.breaks.find((item) => item.id === id);
+        if (!currentBreak) return s;
+        const item = normalizeBreak({ ...currentBreak, ...patch, id }, id);
+        return item ? { breaks: normalizeBreaks(s.breaks.map((entry) => entry.id === id ? item : entry)), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) } : s;
+      }),
+      deleteBreak: (id) => set((s) => ({ breaks: s.breaks.filter((item) => item.id !== id), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      setPomodoroSettings: (patch) => set((s) => ({ pomodoroSettings: normalizePomodoroSettings({ ...s.pomodoroSettings, ...patch }), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      setPomodoroTimer: (timer) => set((s) => ({ pomodoroTimer: normalizePomodoroTimerState(timer, s.pomodoroSettings) })),
+      addPomodoroSession: (session) => {
+        const id = uid();
+        set((s) => ({ pomodoroSessions: normalizePomodoroSessions([{ ...session, id }, ...s.pomodoroSessions]) }));
+        return id;
+      },
       addEvent: (e) => {
         const id = uid();
-        set((s) => ({ events: [...s.events, { ...sanitizeEventDraft(e), id }] }));
+        set((s) => ({ events: [...s.events, { ...sanitizeEventDraft({ ...e, createdAt: e.createdAt ?? Date.now() }), id }] }));
         return id;
       },
       addEvents: (es) =>
         set((s) => {
-          const repaired = repairEventCollection([...s.events, ...es.map((e) => ({ ...sanitizeEventDraft(e), id: uid() }))]);
+          const repaired = repairEventCollection([...s.events, ...es.map((e) => ({ ...sanitizeEventDraft({ ...e, createdAt: e.createdAt ?? Date.now() }), id: uid() }))]);
           return { events: repaired.events, links: rewireEventLinks(s.links, repaired) };
         }),
       addImportJob: (meta) => {
@@ -2184,6 +2658,8 @@ export const useStore = create<State>()(
             courses,
             courseSources: s.courseSources.filter((src) => src.courseId !== id),
             courseItems: s.courseItems.filter((item) => item.courseId !== id),
+            flashcards: s.flashcards.filter((card) => card.courseId !== id),
+            courseImports: s.courseImports.map((job) => job.courseId === id ? { ...job, dismissed: true } : job),
             events,
             notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, courses, s.cancelledImportJobIds),
           };
@@ -2216,11 +2692,29 @@ export const useStore = create<State>()(
           return Object.keys(clean).length ? { ...src, ...clean, updatedAt: nextUpdatedAt(src.updatedAt) } : src;
         }) })),
       deleteCourseSource: (id) =>
-        set((s) => ({
-          courseSources: s.courseSources.filter((src) => src.id !== id),
-          courseItems: s.courseItems.filter((item) => item.sourceId !== id),
-          events: s.events.map((e) => (e.sourceId === id ? { ...e, sourceId: undefined, courseItemId: undefined } : e)),
-        })),
+        set((s) => {
+          const removed = s.courseSources.find((source) => source.id === id);
+          if (!removed) return s;
+          const removedItemIds = new Set(s.courseItems.filter((item) => item.sourceId === id).map((item) => item.id));
+          const remainingSources = s.courseSources.filter((source) => source.id !== id);
+          const shouldClearContract = GRADING_COURSE_SOURCE_TYPES.has(removed.type)
+            && !remainingSources.some((source) => (
+              source.courseId === removed.courseId
+              && GRADING_COURSE_SOURCE_TYPES.has(source.type)
+            ));
+          return {
+            courseSources: remainingSources,
+            courseItems: s.courseItems.filter((item) => item.sourceId !== id),
+            flashcards: s.flashcards.filter((card) => card.sourceId !== id),
+            courseImports: s.courseImports.map((job) => job.sourceId === id ? { ...job, dismissed: true } : job),
+            events: s.events.map((e) => (e.sourceId === id || (!!e.courseItemId && removedItemIds.has(e.courseItemId)) ? { ...e, sourceId: undefined, courseItemId: undefined } : e)),
+            ...(shouldClearContract ? {
+              courses: s.courses.map((course) => course.id === removed.courseId && course.gradingContract
+                ? { ...course, gradingContract: undefined, updatedAt: nextUpdatedAt(course.updatedAt) }
+                : course),
+            } : {}),
+          };
+        }),
       addCourseItems: (items) => {
         const ids = items.map(() => uid());
         const now = Date.now();
@@ -2251,11 +2745,13 @@ export const useStore = create<State>()(
       updateCourseItem: (id, patch) =>
         set((s) => ({ courseItems: s.courseItems.map((item) => {
           if (item.id !== id) return item;
-          const clean = courseItemPatch(patch as unknown as Record<string, unknown>);
+          const clean = courseItemPatch(patch as unknown as Record<string, unknown>, true);
           const next = { ...item, ...clean, updatedAt: nextUpdatedAt(item.updatedAt) };
           if (next.start && next.end && next.end <= next.start) next.end = undefined;
           return next;
         }) })),
+      recordEarnedBadges: (badges) =>
+        set((s) => ({ earnedBadges: normalizeEarnedBadges([...s.earnedBadges, ...badges]) })),
       addCourseImport: (meta) => {
         const id = uid();
         const job: CourseImportJob = { ...meta, id, status: "reading", createdAt: Date.now() };
@@ -2310,6 +2806,26 @@ export const useStore = create<State>()(
         set((s) => ({
           courseItems: s.courseItems.filter((item) => item.id !== id),
           events: s.events.map((e) => (e.courseItemId === id ? { ...e, courseItemId: undefined } : e)),
+        })),
+      addFlashcards: (cards) =>
+        set((s) => {
+          const knownIds = new Set(s.flashcards.map((card) => card.id));
+          const accepted = cards.flatMap((raw) => {
+            const card = normalizeFlashcard(raw);
+            if (!card || knownIds.has(card.id) || !s.courses.some((course) => course.id === card.courseId)) return [];
+            const sourceId = card.sourceId && s.courseSources.some((source) => source.id === card.sourceId && source.courseId === card.courseId)
+              ? card.sourceId
+              : undefined;
+            knownIds.add(card.id);
+            return [{ ...card, ...(sourceId ? { sourceId } : { sourceId: undefined }) }];
+          });
+          return accepted.length ? { flashcards: [...accepted, ...s.flashcards] } : s;
+        }),
+      reviewFlashcard: (id, correct, reviewedAt = Date.now()) =>
+        set((s) => ({
+          flashcards: s.flashcards.map((card) => card.id === id
+            ? applyFlashcardReview(card, correct, reviewedAt)
+            : card),
         })),
       markCourseItems: (ids, status) =>
         set((s) => ({ courseItems: s.courseItems.map((item) => (
@@ -2385,15 +2901,64 @@ export const useStore = create<State>()(
             notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
           };
         }),
+      setSharedEventLocalColor: (shareId, eventId, rawColor) =>
+        set((s) => {
+          const key = sharedEventStoreKey(String(shareId || "").trim(), String(eventId || "").trim());
+          const current = s.sharedEvents[key];
+          if (!current || !current.shareId || !current.id) return s;
+          const color = normalizeHexColor(rawColor);
+          if (rawColor !== undefined && !color) return s;
+          const existing = s.sharedEventLocalOverrides[key];
+          const hasBaseColor = !!existing && Object.prototype.hasOwnProperty.call(existing, "baseColor");
+          const baseColor = hasBaseColor ? existing?.baseColor : normalizeHexColor(current.color) ?? null;
+          const nextOverrides = { ...s.sharedEventLocalOverrides };
+          let nextColor: string | undefined;
+          if (color) {
+            nextOverrides[key] = { color, baseColor };
+            nextColor = color;
+          } else {
+            delete nextOverrides[key];
+            nextColor = baseColor || undefined;
+          }
+          const nextEvent = {
+            ...current,
+            ...(nextColor ? { color: nextColor } : { color: undefined }),
+            deviceDirty: true,
+            deviceLocalEditAt: Date.now(),
+            deviceLocalRevision: (current.deviceLocalRevision || 0) + 1,
+          };
+          return {
+            sharedEventLocalOverrides: nextOverrides,
+            sharedEvents: { ...s.sharedEvents, [key]: nextEvent },
+            accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
+          };
+        }),
       setSharedEvents: (events) =>
         set((s) => {
           const next = { ...s.sharedEvents };
+          const nextOverrides = { ...s.sharedEventLocalOverrides };
           for (const event of events) {
             if (!event.shareId || !event.id) continue;
             const key = sharedEventStoreKey(event.shareId, event.id);
-            next[key] = mergeSharedEventDeviceState(event, next[key]);
+            const override = s.sharedEventLocalOverrides[key];
+            const senderColor = normalizeHexColor(event.color);
+            if (override && override.baseColor !== senderColor) {
+              nextOverrides[key] = {
+                ...(override.color ? { color: override.color } : {}),
+                baseColor: senderColor ?? null,
+              };
+            }
+            // Compare sender content against the unstyled local projection. A
+            // sender color change must not overwrite or dirty a recipient's
+            // private color choice.
+            const previous = next[key];
+            const comparablePrevious = override?.color && previous
+              ? { ...previous, color: event.color }
+              : previous;
+            const merged = mergeSharedEventDeviceState(event, comparablePrevious);
+            next[key] = sharedEventWithLocalOverride(merged, nextOverrides[key]);
           }
-          return { sharedEvents: next };
+          return { sharedEvents: next, sharedEventLocalOverrides: nextOverrides };
         }),
       updateSharedEventDeviceState: (shareId, eventId, patch) =>
         set((s) => {
@@ -2487,6 +3052,16 @@ export const useStore = create<State>()(
           else current.delete(id);
           return { shareView: { ...s.shareView, [key]: [...current] } };
         }),
+      toggleShareOwnerHidden: (ownerUid, hidden) =>
+        set((s) => {
+          const current = new Set(s.shareView.hiddenOwnerUids);
+          const nextHidden = hidden ?? !current.has(ownerUid);
+          if (nextHidden) current.add(ownerUid);
+          else current.delete(ownerUid);
+          return { shareView: { ...s.shareView, hiddenOwnerUids: [...current] } };
+        }),
+      setShareCategoryFilter: (categories) =>
+        set((s) => ({ shareView: { ...s.shareView, categories: [...new Set(categories)] } })),
       deleteEvent: (id, opts) =>
         set((s) => {
           const events = s.events.flatMap((e) => {
@@ -2495,6 +3070,9 @@ export const useStore = create<State>()(
           });
           return {
             events,
+            courseItems: s.courseItems.map((item) => (item.createdEventIds || []).includes(id)
+              ? { ...item, createdEventIds: (item.createdEventIds || []).filter((eventId) => eventId !== id), updatedAt: nextUpdatedAt(item.updatedAt) }
+              : item),
             links: s.links.filter((l) => l.dependentId !== id && l.prerequisiteId !== id),
             pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events),
             notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
@@ -2509,6 +3087,9 @@ export const useStore = create<State>()(
           });
           return {
             events,
+            courseItems: s.courseItems.map((item) => (item.createdEventIds || []).some((eventId) => ids.has(eventId))
+              ? { ...item, createdEventIds: (item.createdEventIds || []).filter((eventId) => !ids.has(eventId)), updatedAt: nextUpdatedAt(item.updatedAt) }
+              : item),
             links: s.links.filter((l) => !ids.has(l.dependentId) && !ids.has(l.prerequisiteId)),
             pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events),
             notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
@@ -2523,6 +3104,9 @@ export const useStore = create<State>()(
           });
           return {
             events,
+            courseItems: s.courseItems.map((item) => (item.createdEventIds || []).some((eventId) => ids.has(eventId))
+              ? { ...item, createdEventIds: (item.createdEventIds || []).filter((eventId) => !ids.has(eventId)), updatedAt: nextUpdatedAt(item.updatedAt) }
+              : item),
             links: s.links.filter((l) => !ids.has(l.dependentId) && !ids.has(l.prerequisiteId)),
             pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events),
             notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
@@ -2638,6 +3222,26 @@ export const useStore = create<State>()(
             promo: { until, priorTier, kind },
             tier: "pro",
             subscription: { tier: "pro", interval: s.subscription?.interval || "monthly", startedAt: Date.now(), renewsAt: until, status: "active", source: "promo" },
+            ...tierStatePatch("pro", s),
+          };
+        }),
+      applyPromoGrantUntil: (until, kind = "review") =>
+        set((s) => {
+          const now = Date.now();
+          if (!Number.isFinite(until) || until <= now) return s;
+          const effectiveUntil = s.promo?.kind === kind ? Math.max(s.promo.until, until) : until;
+          const priorTier = s.promo ? s.promo.priorTier : s.tier;
+          return {
+            promo: { until: effectiveUntil, priorTier, kind },
+            tier: "pro",
+            subscription: {
+              tier: "pro",
+              interval: s.subscription?.interval || "monthly",
+              startedAt: s.subscription?.source === "promo" ? s.subscription.startedAt : now,
+              renewsAt: effectiveUntil,
+              status: "active",
+              source: "promo",
+            },
             ...tierStatePatch("pro", s),
           };
         }),
@@ -2796,12 +3400,14 @@ export const useStore = create<State>()(
           if (s.subscription.renewsAt > now) return { subscription };
           return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
         }),
-      reconcileBilling: () =>
+      reconcileBilling: () => {
+        let referralExpiry: ReferralPromoExpiry | null = null;
         set((s) => {
           const now = Date.now();
           // Expire a review/promo grant: fall back to the tier the user had before it,
           // unless a real subscription has since taken over.
           if (s.promo && now > s.promo.until) {
+            referralExpiry = referralPromoExpiry(s.promo, now);
             const promoSub = s.subscription?.source === "promo" ? null : s.subscription;
             const promoSubActive = !!promoSub && (promoSub.status === "active" || promoSub.status === "cancelled") && promoSub.renewsAt > now;
             const fallback: Tier = promoSubActive ? promoSub.tier : s.promo.priorTier;
@@ -2834,7 +3440,9 @@ export const useStore = create<State>()(
           if (sub.source === "store") return s;
           if (now >= sub.renewsAt) return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
           return s;
-        }),
+        });
+        if (referralExpiry) notifyReferralPromoExpired(referralExpiry);
+      },
       setNotifPrefs: (p) =>
         set((s) => ({
           notifPrefs: pruneImportReminderOverrides(
@@ -2863,12 +3471,12 @@ export const useStore = create<State>()(
         set((s) => {
           const today = dayjs().format("YYYY-MM-DD");
           const retention = normalizeRetention(s.retention);
+          const advanced = advanceStreakDay(retention, today, s.breaks);
           return {
             retention: {
-              ...retention,
+              ...advanced,
               completedActionIds: uniq([id, ...retention.completedActionIds]).slice(0, 160),
               dismissedActionIds: retention.dismissedActionIds.filter((x) => x !== id),
-              streakDates: uniq([today, ...retention.streakDates]).slice(0, 90),
               lastActionAt: Date.now(),
             },
           };
@@ -2892,25 +3500,82 @@ export const useStore = create<State>()(
           if (retention.streakDates.includes(today)) return { lastOpenedAt: Date.now() };
           return {
             lastOpenedAt: Date.now(),
-            retention: {
-              ...retention,
-              streakDates: uniq([today, ...retention.streakDates]).slice(0, 90),
-              lastActionAt: Date.now(),
-            },
+            retention: { ...advanceStreakDay(retention, today, s.breaks), lastActionAt: Date.now() },
           };
         }),
       setRetentionLaunchAction: (id) => set({ retentionLaunchActionId: id }),
       setWidgetOrder: (ids) => set((s) => ({ widgetOrder: ids, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
-      setTodayCards: (ids) => set((s) => ({ todayCards: sanitizeTodayCards(ids), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      setTodayCards: (ids) => set((s) => ({ todayCards: sanitizeTodayCards(ids), todayCardsVersion: TODAY_CARDS_VERSION, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       setTourSeen: (v) => set((s) => ({ tourSeen: !!v, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       markFlowSeen: (id) => set((s) => ({ seenFlows: { ...s.seenFlows, [id]: true }, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       setPendingImportDemo: (v) => set((s) => ({ pendingImportDemo: !!v, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       setBottomTabs: (ids) => set((s) => ({ bottomTabs: sanitizeBottomTabs(ids), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      // Switching term is a VIEW change only — it never touches course/grade data, so an old
+      // semester is always intact when the user switches back. `activeTermInitialized` marks
+      // that the choice is now the user's, so the newest-term default never overrides it.
+      setActiveTerm: (term) => set((s) => ({
+        activeTerm: String(term || "").trim().slice(0, 64),
+        activeTermInitialized: true,
+        accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
+      })),
+      /**
+       * Resolve the post-import semester suggestion — whether the user accepted the guess or
+       * corrected it. Both outcomes mark the term settled so it is never suggested again.
+       *
+       * BOTH the suggested and the chosen term are recorded as confirmed. Recording only the
+       * chosen one would let the original guess re-surface the moment another import lands in
+       * it, re-asking a question the user already answered.
+       */
+      // Creating a semester from the picker. It has no courses yet, so it is remembered
+      // explicitly — otherwise resolveActiveTerm would treat it as stale and bounce the user
+      // straight back to "all semesters". Also marked confirmed: the user just named it, so
+      // there is nothing to ask them about later.
+      addCustomTerm: (term) => set((s) => {
+        const clean = String(term || "").trim().slice(0, 64);
+        if (!clean) return s;
+        return {
+          customTerms: uniq([...s.customTerms, clean]).slice(-40),
+          confirmedTerms: uniq([...s.confirmedTerms, clean]).slice(-40),
+          activeTerm: clean,
+          activeTermInitialized: true,
+          accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
+        };
+      }),
+      confirmTermSuggestion: ({ courseIds, suggestedTerm, chosenTerm }) => set((s) => {
+        const target = String(chosenTerm || "").trim().slice(0, 64) || suggestedTerm;
+        const ids = new Set(courseIds || []);
+        const renamed = target !== suggestedTerm;
+        const now = Date.now();
+        const confirmed = uniq([
+          ...s.confirmedTerms,
+          String(suggestedTerm || "").trim(),
+          target,
+        ].filter(Boolean)).slice(-40);
+        return {
+          // Only re-tag when the user actually changed it; accepting the guess must not
+          // churn updatedAt on every course and look like a phantom edit to sync.
+          courses: renamed
+            ? s.courses.map((course) => (ids.has(course.id) ? { ...course, term: target, updatedAt: now } : course))
+            : s.courses,
+          confirmedTerms: confirmed,
+          // Follow the user to the semester they just settled on.
+          activeTerm: target,
+          activeTermInitialized: true,
+          accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
+        };
+      }),
       toggleSettingsSection: (id) =>
         set((s) => ({
           collapsedSettingsSections: s.collapsedSettingsSections.includes(id)
             ? s.collapsedSettingsSections.filter((x) => x !== id)
             : [...s.collapsedSettingsSections, id],
+          accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
+        })),
+      toggleMoneyCategory: (id) =>
+        set((s) => ({
+          collapsedMoneyCategories: s.collapsedMoneyCategories.includes(id)
+            ? s.collapsedMoneyCategories.filter((x) => x !== id)
+            : [...s.collapsedMoneyCategories, id],
           accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
         })),
       toggleChatMute: (chatId) =>
@@ -2932,6 +3597,7 @@ export const useStore = create<State>()(
       setSoundEffectsEnabled: (enabled) => set((s) => ({ soundEffectsEnabled: !!enabled, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       bumpUploads: (n = 1) => set((s) => { const u = rolled(s.usage); return { usage: { ...u, uploads: u.uploads + Math.max(1, n) } }; }),
       bumpAiAsks: () => set((s) => { const u = rolled(s.usage); return { usage: { ...u, aiAsks: u.aiAsks + 1 } }; }),
+      bumpPerformanceInsights: () => set((s) => { const u = rolled(s.usage); return { usage: { ...u, performanceInsights: u.performanceInsights + 1 } }; }),
       freshUsage: () => rolled(get().usage),
       addComment: (text, author) =>
         set((s) => ({ comments: [{ id: uid(), text, author, ts: Date.now() }, ...asArray<Comment>(s.comments)] })),
@@ -2979,7 +3645,7 @@ export const useStore = create<State>()(
           // Crash isolation: a single malformed calendar change can never crash the
           // whole apply / assistant turn — it is skipped, the rest still land.
           try {
-            if (ch.type === "add") { const nid = uid(); events.push({ ...sanitizeEventDraft(ch.event), id: nid }); addedIds.push(nid); aiAddedIds.add(nid); }
+            if (ch.type === "add") { const nid = uid(); events.push({ ...sanitizeEventDraft({ ...ch.event, createdAt: ch.event.createdAt ?? Date.now() }), id: nid }); addedIds.push(nid); aiAddedIds.add(nid); }
             else if (ch.type === "edit") events = events.map((e) => (e.id === ch.id ? applyEventPatch(e, ch.patch) : e));
             else if (ch.type === "delete") {
               const target = events.find((e) => e.id === ch.id);
@@ -3155,8 +3821,28 @@ export const useStore = create<State>()(
           const cs = s.appHistory.find((c) => c.id === id);
           if (!cs || cs.undone) return s;
           let next = s;
-          for (const snap of [...cs.added].reverse()) next = removeAddedSnapshot(next, snap);
-          for (const snap of [...cs.before].reverse()) next = restoreSnapshot(next, snap);
+          const afterByKey = new Map((cs.after || []).map((snap) => [`${snap.domain}:${snap.id || "singleton"}`, snap.value]));
+          // Decide every conflict-safe reversal against the same immutable
+          // post-apply state. Workspace snapshots overlap by design (a course
+          // snapshot includes its sources/items), so checking after removing a
+          // child made the parent look externally edited and left orphaned
+          // auto-created courses/sources behind.
+          const removable = cs.added.filter((snap) => {
+            const expected = afterByKey.get(`${snap.domain}:${snap.id || "singleton"}`);
+            return appSnapshotMatches(appPreviewSnapshotValue(s, snap), expected);
+          });
+          const restorable = cs.before.filter((snap) => {
+            const expected = afterByKey.get(`${snap.domain}:${snap.id || "singleton"}`);
+            return appSnapshotMatches(appPreviewSnapshotValue(s, snap), expected);
+          });
+          // Parent-first removal lets the established cascade paths clean up a
+          // newly created workspace or source and everything it owns.
+          for (const snap of removable) {
+            next = removeAddedSnapshot(next, snap);
+          }
+          for (const snap of [...restorable].reverse()) {
+            next = restoreSnapshot(next, snap);
+          }
           const events = sanitizeReminderImportEvents(next.events, next.importJobs, next.courses, next.cancelledImportJobIds);
           return {
             ...next,
@@ -3183,7 +3869,13 @@ export const useStore = create<State>()(
           userProfile: {},
           goals: DEFAULT_GOALS,
           events: [],
+          rotationCycles: [],
+          breaks: [],
+          pomodoroSettings: DEFAULT_POMODORO_SETTINGS,
+          pomodoroTimer: createPomodoroTimer(DEFAULT_POMODORO_SETTINGS),
+          pomodoroSessions: [],
           sharedEvents: {},
+          sharedEventLocalOverrides: {},
           shareView: DEFAULT_SHARE_VIEW,
           contactNicknames: {},
           expenses: [],
@@ -3194,17 +3886,19 @@ export const useStore = create<State>()(
           courses: [],
           courseSources: [],
           courseItems: [],
+          flashcards: [],
+          earnedBadges: [],
           courseImports: [],
           pendingCalMatches: [],
           dismissedMatchKeys: [],
           tier: "free",
           promo: null,
           accent: "default",
-          themeMode: "dark",
+          themeMode: "system",
           mapsProvider: "auto",
           soundEffectsEnabled: true,
           accountPrefsUpdatedAt: 0,
-          usage: { month: monthKey(), uploads: 0, aiAsks: 0 },
+          usage: { month: monthKey(), uploads: 0, aiAsks: 0, performanceInsights: 0 },
           comments: [],
           links: [],
           history: [],
@@ -3220,6 +3914,7 @@ export const useStore = create<State>()(
           retention: DEFAULT_RETENTION,
           widgetOrder: DEFAULT_WIDGET_ORDER,
           todayCards: DEFAULT_TODAY_CARDS,
+          todayCardsVersion: TODAY_CARDS_VERSION,
           tourSeen: false,
           seenFlows: {},
           pendingImportDemo: false,
@@ -3227,6 +3922,11 @@ export const useStore = create<State>()(
           retentionLaunchActionId: null,
           bottomTabs: DEFAULT_BOTTOM_TABS,
           peopleDockDefaultApplied: true,
+          bottomDockForcedResetApplied: true,
+          activeTerm: ALL_TERMS,
+          activeTermInitialized: false,
+          confirmedTerms: [],
+          customTerms: [],
           sharingConfig: null,
           sharingConfigFetchedAt: null,
         }),
@@ -3252,6 +3952,9 @@ export const useStore = create<State>()(
         const widgetOrder = p.widgetOrder
           ? (p.widgetOrder.includes("health") ? p.widgetOrder : ["health", ...p.widgetOrder])
           : current.widgetOrder;
+        const persistedTodayCardsVersion = typeof p.todayCardsVersion === "number" && Number.isFinite(p.todayCardsVersion)
+          ? Math.max(1, Math.floor(p.todayCardsVersion))
+          : 1;
         // If onboarding finished before persist rehydrated, keep the live session — never revert onboarded.
         const preferLiveOnboarding = current.onboarded && !p.onboarded;
         const tier = tierFromPersistedAccess(p, current.tier);
@@ -3276,6 +3979,11 @@ export const useStore = create<State>()(
         const importJobs = asArray<ImportJob>(p.importJobs ?? current.importJobs);
         const cancelledImportJobIds = asArray<string>(p.cancelledImportJobIds ?? current.cancelledImportJobIds).slice(0, MAX_IMPORT_JOBS * 4);
         const courses = asArray<Course>(p.courses ?? current.courses);
+        const sharedEventLocalOverrides = normalizeSharedEventLocalOverrides(p.sharedEventLocalOverrides ?? current.sharedEventLocalOverrides);
+        const sharedEvents = normalizeSharedEvents(p.sharedEvents ?? current.sharedEvents);
+        for (const [key, event] of Object.entries(sharedEvents)) {
+          sharedEvents[key] = sharedEventWithLocalOverride(event, sharedEventLocalOverrides[key]);
+        }
         events = sanitizeReminderImportEvents(events, importJobs, courses, cancelledImportJobIds);
         const notifPrefs = pruneImportReminderOverrides(
           { ...current.notifPrefs, ...((p.notifPrefs && typeof p.notifPrefs === "object") ? p.notifPrefs : {}) },
@@ -3296,10 +4004,19 @@ export const useStore = create<State>()(
           : persistedCollapsedSettingsSections.length
             ? persistedCollapsedSettingsSections
             : [...DEFAULT_COLLAPSED_SETTINGS_SECTIONS];
-        const bottomTabs = migrateLegacyBottomTabs(
-          p.bottomTabs as BottomDockTab[] | undefined,
-          p.peopleDockDefaultApplied === true,
-        );
+        const bottomTabs = migrateBottomTabs(p.bottomTabs as BottomDockTab[] | undefined, {
+          peopleDockDefaultApplied: p.peopleDockDefaultApplied === true,
+          forcedResetApplied: p.bottomDockForcedResetApplied === true,
+        });
+        // Term scoping: an install that predates this feature opens on its NEWEST term rather
+        // than on every semester at once — that is the state a returning student expects.
+        // Once they pick a term themselves the flag is set and this never overrides it again.
+        // A stored term whose courses are all gone resolves back to "all", never to an empty
+        // screen (see resolveActiveTerm).
+        const hydratedCourses = asArray<Course>(p.courses ?? current.courses);
+        const hydratedActiveTerm = p.activeTermInitialized === true
+          ? resolveActiveTerm(typeof p.activeTerm === "string" ? p.activeTerm : ALL_TERMS, hydratedCourses)
+          : defaultTerm(hydratedCourses);
         // Pre-account-preferences installs did not persist a revision. Seed one
         // only for an already-onboarded local profile so its existing settings
         // are published once after this update. A fresh install stays at zero
@@ -3329,7 +4046,13 @@ export const useStore = create<State>()(
           goals: normalizeGoals(preferLiveOnboarding ? current.goals : { ...current.goals, ...(p.goals || {}) }),
           areas: normalizeAreas(preferLiveOnboarding ? current.areas : p.areas ?? current.areas),
           events,
-          sharedEvents: normalizeSharedEvents(p.sharedEvents ?? current.sharedEvents),
+          rotationCycles: normalizeRotationCycles(p.rotationCycles ?? current.rotationCycles),
+          breaks: normalizeBreaks(p.breaks ?? current.breaks),
+          pomodoroSettings: normalizePomodoroSettings({ ...current.pomodoroSettings, ...(p.pomodoroSettings || {}) }),
+          pomodoroTimer: normalizePomodoroTimerState({ ...current.pomodoroTimer, ...(p.pomodoroTimer || {}) }, normalizePomodoroSettings({ ...current.pomodoroSettings, ...(p.pomodoroSettings || {}) })),
+          pomodoroSessions: normalizePomodoroSessions(p.pomodoroSessions ?? current.pomodoroSessions),
+          sharedEvents,
+          sharedEventLocalOverrides,
           shareView: normalizeShareView(p.shareView ?? current.shareView),
           contactNicknames: normalizeContactNicknames(p.contactNicknames ?? current.contactNicknames),
           // resolved-duplicate decisions persist; pendingCalMatches stays transient (re-derived each sync)
@@ -3349,6 +4072,9 @@ export const useStore = create<State>()(
           courses,
           courseSources: asArray(p.courseSources ?? current.courseSources),
           courseItems: asArray(p.courseItems ?? current.courseItems),
+          flashcards: normalizeFlashcards(p.flashcards ?? current.flashcards),
+          earnedBadges: normalizeEarnedBadges(p.earnedBadges ?? current.earnedBadges),
+          usage: rolled(p.usage ?? current.usage),
           tier,
           languageAuto: typeof p.languageAuto === "boolean" ? p.languageAuto : current.languageAuto,
           userProfile: normalizeUserProfile(preferLiveOnboarding ? current.userProfile : p.userProfile ?? current.userProfile),
@@ -3357,12 +4083,18 @@ export const useStore = create<State>()(
           soundEffectsEnabled: typeof p.soundEffectsEnabled === "boolean" ? p.soundEffectsEnabled : current.soundEffectsEnabled,
           accountPrefsUpdatedAt: persistedAccountPrefsUpdatedAt,
           widgetOrder,
-          todayCards: sanitizeTodayCards(p.todayCards),
+          todayCards: migrateTodayCards(p.todayCards, persistedTodayCardsVersion),
+          todayCardsVersion: TODAY_CARDS_VERSION,
           tourSeen: !!p.tourSeen,
           seenFlows: p.seenFlows && typeof p.seenFlows === "object" ? (p.seenFlows as Record<string, boolean>) : {},
           pendingImportDemo: !!p.pendingImportDemo,
           bottomTabs,
           peopleDockDefaultApplied: true,
+          bottomDockForcedResetApplied: true,
+          activeTerm: hydratedActiveTerm,
+          activeTermInitialized: true,
+          confirmedTerms: Array.isArray(p.confirmedTerms) ? p.confirmedTerms.filter((v): v is string => typeof v === "string").slice(-40) : [],
+          customTerms: Array.isArray(p.customTerms) ? p.customTerms.filter((v): v is string => typeof v === "string").slice(-40) : [],
           collapsedSettingsSections,
           settingsSectionDefaultsApplied: true,
           sharingConfig: normalizeSharingConfigForStore(p.sharingConfig ?? current.sharingConfig),

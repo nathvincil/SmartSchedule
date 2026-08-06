@@ -64,6 +64,24 @@ assert.deepEqual(selectVisibleEvents(useStore.getState()).map((e) => e.id), ["ow
 useStore.getState().toggleShareHidden("event", key, false);
 assert.deepEqual(selectVisibleEvents(useStore.getState()).map((e) => e.id).sort(), ["own", "shared"], "unhiding event restores it");
 
+// Calendar filter drawer: per-owner hide never touches own events, and category
+// restriction only ever narrows shared events (a user's own calendar is theirs
+// regardless of which categories they're filtering friends down to).
+useStore.getState().toggleShareOwnerHidden("owner", true);
+assert.deepEqual(selectVisibleEvents(useStore.getState()).map((e) => e.id), ["own"], "hiding a share owner excludes their shared events");
+useStore.getState().toggleShareOwnerHidden("owner", false);
+assert.deepEqual(selectVisibleEvents(useStore.getState()).map((e) => e.id).sort(), ["own", "shared"], "unhiding the owner restores their shared events");
+useStore.getState().toggleShareOwnerHidden("someone-else", true);
+assert.deepEqual(selectVisibleEvents(useStore.getState()).map((e) => e.id).sort(), ["own", "shared"], "hiding an unrelated owner uid is a no-op");
+
+useStore.getState().setShareCategoryFilter(["fitness"]);
+assert.deepEqual(selectVisibleEvents(useStore.getState()).map((e) => e.id), ["own"], "category filter excludes shared events outside the selected categories");
+assert.equal(useStore.getState().events[0].category, "work", "the user's own work-category event is untouched by the friends-only category filter");
+useStore.getState().setShareCategoryFilter(["work"]);
+assert.deepEqual(selectVisibleEvents(useStore.getState()).map((e) => e.id).sort(), ["own", "shared"], "matching category restores the shared event");
+useStore.getState().setShareCategoryFilter([]);
+assert.deepEqual(selectVisibleEvents(useStore.getState()).map((e) => e.id).sort(), ["own", "shared"], "clearing the category filter shows every category again");
+
 // REGRESSION: selectVisibleEvents must be reference-stable across an UNRELATED
 // store update, or every `useStore(selectVisibleEvents)` subscriber re-renders on
 // every single store change anywhere in the app (this store has no shallow-equality

@@ -4,10 +4,16 @@ import { useStore } from "../lib/store";
 import { fetchChatMessages, fetchChatThreads, getActiveChatId } from "../lib/chat";
 import { watchCloudUser } from "../lib/cloudSync";
 import { authenticatedFirestoreSubscription, db } from "../lib/firebase";
-import { fetchPeopleHubData } from "../lib/peopleHub";
+import { acknowledgeShareActivity, fetchPeopleHubData } from "../lib/peopleHub";
 import { buildChatActivityNotification, sendSharingNotification } from "../lib/notify";
 import { dedupePendingShareOffers } from "../lib/shareOfferDedupe";
-import { PEOPLE_ACTIVITY_REFRESH_EVENT } from "../lib/peopleActivity";
+import {
+  PEOPLE_ACTIVITY_REFRESH_EVENT,
+  legacyReceivedSharesNeedingBaseline,
+  requestPeopleActivityRefresh,
+  unseenReceivedShareUpdates,
+  type PeopleActivityRefreshDetail,
+} from "../lib/peopleActivity";
 import { useT } from "../lib/useT";
 
 const POLL_MS = 45_000;
@@ -19,7 +25,27 @@ type InboxActivity = {
   pendingShareOffers: number;
   pendingProposals: number;
   shareUpdates: number;
+  activityUpdatedAt: number;
+  activitySeenAt: number;
 };
+
+function timestampMs(value: unknown): number {
+  if (typeof value === "string" || typeof value === "number") {
+    const parsed = new Date(value).getTime();
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  if (value && typeof value === "object") {
+    const raw = value as { toDate?: () => Date; seconds?: unknown; nanoseconds?: unknown };
+    if (typeof raw.toDate === "function") {
+      const parsed = raw.toDate().getTime();
+      return Number.isFinite(parsed) ? parsed : 0;
+    }
+    const seconds = Number(raw.seconds);
+    const nanoseconds = Number(raw.nanoseconds);
+    if (Number.isFinite(seconds)) return (seconds * 1_000) + (Number.isFinite(nanoseconds) ? nanoseconds / 1_000_000 : 0);
+  }
+  return 0;
+}
 
 function inboxActivity(value: unknown): InboxActivity {
   const raw = value && typeof value === "object" ? value as Record<string, unknown> : {};
@@ -31,6 +57,8 @@ function inboxActivity(value: unknown): InboxActivity {
     pendingShareOffers: count("pendingShareOffers"),
     pendingProposals: count("pendingProposals"),
     shareUpdates: count("shareUpdates"),
+    activityUpdatedAt: timestampMs(raw.activityUpdatedAt),
+    activitySeenAt: timestampMs(raw.activitySeenAt),
   };
 }
 
@@ -67,8 +95,18 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
   const runningRef = useRef(false);
   const currentUidRef = useRef("");
   const lastActivityCountRef = useRef<number | null>(null);
-  const inboxActivityRef = useRef<InboxActivity>({ pendingShareOffers: 0, pendingProposals: 0, shareUpdates: 0 });
+  // A server read is authoritative, but the UI should behave like a messenger
+  // and clear the matching badge as soon as the conversation is opened.
+  const locallyReadChatsRef = useRef<Map<string, string>>(new Map());
+  const inboxActivityRef = useRef<InboxActivity>({
+    pendingShareOffers: 0,
+    pendingProposals: 0,
+    shareUpdates: 0,
+    activityUpdatedAt: 0,
+    activitySeenAt: 0,
+  });
   const inboxSeededRef = useRef(false);
+  const baselineShareKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!sharingEnabled) {
@@ -79,7 +117,15 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
     let disposed = false;
     seededRef.current = false;
     inboxSeededRef.current = false;
-    inboxActivityRef.current = { pendingShareOffers: 0, pendingProposals: 0, shareUpdates: 0 };
+    baselineShareKeysRef.current.clear();
+    locallyReadChatsRef.current.clear();
+    inboxActivityRef.current = {
+      pendingShareOffers: 0,
+      pendingProposals: 0,
+      shareUpdates: 0,
+      activityUpdatedAt: 0,
+      activitySeenAt: 0,
+    };
 
     const tick = async () => {
       if (disposed || runningRef.current) return;
@@ -93,16 +139,44 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
         if (disposed) return;
         // Drives the People tab dot regardless of notifEnabled — a muted user still
         // wants to see that something's waiting, just without a banner popping up.
-        const unreadChats = threads.reduce((sum, thread) => sum + (thread.unread || 0), 0);
+        const unreadChats = threads.reduce((sum, thread) => {
+          const locallyReadAt = locallyReadChatsRef.current.get(thread.chatId);
+          const lastMessageAt = String(thread.lastMessageAt || "");
+          if (locallyReadAt && (!thread.unread || lastMessageAt > locallyReadAt)) {
+            locallyReadChatsRef.current.delete(thread.chatId);
+          }
+          // Hide only the message that was actually opened. A later message in
+          // the same conversation immediately becomes unread again.
+          if (locallyReadAt && lastMessageAt && lastMessageAt <= locallyReadAt) return sum;
+          return sum + (thread.unread || 0);
+        }, 0);
         const pendingIn = hub?.connections.filter((c) => c.status === "pending_in").length || 0;
         const pendingShareOffers = hub
           ? dedupePendingShareOffers(hub.shares.received).length
           : inboxActivityRef.current.pendingShareOffers;
-        // Pending proposals need an explicit response, so they should make the
-        // People tab visibly active. Share outcomes deliberately do not: those
-        // are delivered as a notification and would otherwise leave a dot that
-        // never clears simply because the sender has seen the result.
-        const nextActivityCount = unreadChats + pendingIn + pendingShareOffers + inboxActivityRef.current.pendingProposals;
+        const legacyShares = hub
+          ? legacyReceivedSharesNeedingBaseline(hub.shares.received)
+            .filter((grant) => !baselineShareKeysRef.current.has(`${grant.shareId}:${grant.rev}`))
+          : [];
+        if (legacyShares.length) {
+          const keys = legacyShares.map((grant) => `${grant.shareId}:${grant.rev}`);
+          keys.forEach((key) => baselineShareKeysRef.current.add(key));
+          void acknowledgeShareActivity(legacyShares)
+            .then(() => requestPeopleActivityRefresh())
+            .catch(() => keys.forEach((key) => baselineShareKeysRef.current.delete(key)));
+        }
+        const unseenShareUpdates = hub ? unseenReceivedShareUpdates(hub.shares.received).length : 0;
+        // Requests remain available until the person resolves them, but the tab
+        // badge reflects unseen activity rather than pinning itself forever.
+        // A legacy inbox without a cursor is treated as unseen until People is
+        // opened once, at which point the server anchors both cursors.
+        const pendingActions = pendingIn + pendingShareOffers + inboxActivityRef.current.pendingProposals;
+        const actionUnseen = pendingActions > 0
+          && (!inboxActivityRef.current.activityUpdatedAt
+            || inboxActivityRef.current.activityUpdatedAt > inboxActivityRef.current.activitySeenAt)
+          ? 1
+          : 0;
+        const nextActivityCount = unreadChats + actionUnseen + unseenShareUpdates;
         if (lastActivityCountRef.current !== nextActivityCount) {
           lastActivityCountRef.current = nextActivityCount;
           setPeopleActivityCount(nextActivityCount);
@@ -145,7 +219,14 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
     // messages/threads land instantly instead of waiting up to POLL_MS.
     const interval = window.setInterval(() => void tick(), POLL_MS);
     const onVisible = () => { if (document.visibilityState === "visible") void tick(); };
-    const onActivityRefresh = () => void tick();
+    const onActivityRefresh = (event: Event) => {
+      const detail = (event as CustomEvent<PeopleActivityRefreshDetail>).detail;
+      if (detail?.chatRead?.chatId) {
+        locallyReadChatsRef.current.set(detail.chatRead.chatId, detail.chatRead.lastMessageAt);
+      }
+      if (detail?.chatReadFailed) locallyReadChatsRef.current.delete(detail.chatReadFailed);
+      void tick();
+    };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener(PEOPLE_ACTIVITY_REFRESH_EVENT, onActivityRefresh);
     let unsubThreads: (() => void) | null = null;
@@ -171,6 +252,14 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
           const firstInboxSnapshot = !inboxSeededRef.current;
           inboxActivityRef.current = next;
           inboxSeededRef.current = true;
+          if (!firstInboxSnapshot && (
+            next.pendingShareOffers !== previous.pendingShareOffers ||
+            next.pendingProposals !== previous.pendingProposals ||
+            next.shareUpdates !== previous.shareUpdates ||
+            next.activityUpdatedAt !== previous.activityUpdatedAt
+          )) {
+            requestPeopleActivityRefresh();
+          }
 
           // Remote delivery covers a backgrounded or killed device. This local
           // notification fills the active-app/resume gap without surfacing an

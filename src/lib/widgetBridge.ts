@@ -1,18 +1,12 @@
-import { registerPlugin, Capacitor } from "@capacitor/core";
-import dayjs from "dayjs";
+import { Capacitor, registerPlugin } from "@capacitor/core";
+import { getLastKnownLocation } from "./permissions";
 import { useStore } from "./store";
-import { expandEvents, fmtTime, todayISO, toMin } from "./date";
-import type { SchedEvent } from "./types";
+import { buildWidgetSnapshot, WIDGET_SNAPSHOT_KEY } from "./widgetSnapshot";
 
 /**
- * Bridge to the iOS home-screen widget.
- *
- * WidgetKit widgets can't read the app's Zustand store, so the app writes a small JSON
- * snapshot into the shared App Group container; the widget's timeline provider reads it.
- * The native side (a tiny Capacitor plugin, see the Xcode guide) just persists the JSON to
- * `UserDefaults(suiteName: APP_GROUP)` and calls `WidgetCenter.reloadAllTimelines()`.
- *
- * No-ops cleanly on web / Android / before the native plugin exists.
+ * Existing cross-process bridge contract. Its native implementation belongs to
+ * the WidgetKit/App Widget IDE pass; this work package intentionally stops at
+ * producing and writing the shared JSON artifact.
  */
 interface WidgetBridgePlugin {
   setSnapshot(options: { group: string; key: string; json: string }): Promise<void>;
@@ -21,111 +15,85 @@ interface WidgetBridgePlugin {
 
 const WidgetBridge = registerPlugin<WidgetBridgePlugin>("WidgetBridge");
 
-// Must match the App Group id you create in Xcode and the widget's UserDefaults suite name.
 export const APP_GROUP = "group.com.getfasti.app";
-export const SNAPSHOT_KEY = "fasti.widget.snapshot";
-const MAX_AGENDA = 5;
+export const SNAPSHOT_KEY = WIDGET_SNAPSHOT_KEY;
+const LOCATION_CACHE_MAX_AGE_MS = 20 * 60_000;
+const WRITE_DEBOUNCE_MS = 1_200;
 
-export interface WidgetAgendaItem {
-  title: string;
-  time: string; // "9:00 AM" or "All day"
-  category: string;
-  done: boolean;
-  past: boolean;
-}
+let lastPayload = "";
 
-export interface WidgetSnapshot {
-  updatedAt: string; // ISO
-  next: { title: string; time: string; location: string; category: string; minutesUntil: number } | null;
-  agenda: WidgetAgendaItem[];
-  remaining: number; // how many timed events are still ahead today
-  insight: string; // one-line, planner-style read on the rest of the day
-}
-
-/** Build today's timed agenda (expanded, recurrence-aware), sorted by start. */
-function todaysTimedEvents(events: SchedEvent[]): SchedEvent[] {
-  const today = dayjs();
-  const occ = expandEvents(events, today.startOf("day"), today.endOf("day"));
-  return occ
-    .filter((e) => !e.cancelled && !e.allDay && !e.reminder && e.date === todayISO())
-    .sort((a, b) => toMin(a.start) - toMin(b.start));
-}
-
-function isDone(e: SchedEvent): boolean {
-  return !!e.done;
-}
-
-/** A short, planner-voice read on the rest of today — the "live insight" line. */
-function buildInsight(timed: SchedEvent[], nowMin: number): string {
-  const ahead = timed.filter((e) => toMin(e.end || e.start) > nowMin && !isDone(e));
-  if (!ahead.length) return timed.length ? "You're all clear for the rest of today." : "Nothing scheduled today — a clean slate.";
-
-  // Find the first gap of >= 90 min between now and the next few events → a focus window.
-  let cursor = Math.max(nowMin, toMin(ahead[0].start) <= nowMin ? toMin(ahead[0].end) : nowMin);
-  for (const e of ahead) {
-    const s = toMin(e.start);
-    if (s - cursor >= 90) {
-      return `~${Math.round((s - cursor) / 60)}h free until ${fmtTime(ahead.find((x) => toMin(x.start) === s)?.start || e.start)} — good for deep work.`;
-    }
-    cursor = Math.max(cursor, toMin(e.end || e.start));
-  }
-  const next = ahead[0];
-  const mins = Math.max(0, toMin(next.start) - nowMin);
-  if (mins <= 0) return `${next.title} is on now. ${ahead.length - 1} more after.`;
-  return `${ahead.length} left today — next in ${mins < 60 ? `${mins} min` : `${Math.round(mins / 60)}h`}. Back-to-back, pace yourself.`;
-}
-
-/** Compute the current widget snapshot from the live store. */
-export function buildWidgetSnapshot(): WidgetSnapshot {
-  const events = useStore.getState().events;
-  const timed = todaysTimedEvents(events);
-  const nowMin = dayjs().hour() * 60 + dayjs().minute();
-
-  const agenda: WidgetAgendaItem[] = timed.slice(0, MAX_AGENDA).map((e) => ({
-    title: e.title,
-    time: fmtTime(e.start),
-    category: e.category,
-    done: isDone(e),
-    past: toMin(e.end || e.start) <= nowMin,
-  }));
-
-  const upNext = timed.find((e) => toMin(e.start) >= nowMin && !isDone(e))
-    || timed.find((e) => toMin(e.end || e.start) > nowMin && !isDone(e));
-
-  const next = upNext
-    ? {
-        title: upNext.title,
-        time: fmtTime(upNext.start),
-        location: upNext.location || "",
-        category: upNext.category,
-        minutesUntil: Math.max(0, toMin(upNext.start) - nowMin),
-      }
-    : null;
-
-  return {
-    updatedAt: new Date().toISOString(),
-    next,
-    agenda,
-    remaining: timed.filter((e) => toMin(e.end || e.start) > nowMin && !isDone(e)).length,
-    insight: buildInsight(timed, nowMin),
-  };
-}
-
-let _lastJson = "";
-
-/**
- * Write the latest snapshot to the shared container and refresh the widget.
- * Skips the native call when the payload hasn't changed, so it's cheap to call often.
- */
-export async function exportWidgetSnapshot(force = false): Promise<void> {
-  if (Capacitor.getPlatform() !== "ios") return; // iOS-only widget for now
+function payloadContent(json: string): string {
   try {
-    const json = JSON.stringify(buildWidgetSnapshot());
-    if (!force && json === _lastJson) return;
-    _lastJson = json;
+    const parsed = JSON.parse(json) as Record<string, unknown>;
+    delete parsed.generatedAt;
+    return JSON.stringify(parsed);
+  } catch {
+    return json;
+  }
+}
+
+/** Build and write the latest small snapshot. Native bridge absence is expected
+ * until the separately-scoped IDE target is installed, so it fails closed. */
+export async function exportWidgetSnapshot(force = false): Promise<void> {
+  const state = useStore.getState();
+  const snapshot = buildWidgetSnapshot({
+    events: state.events,
+    sharedEvents: state.sharedEvents,
+    shareView: state.shareView,
+    goals: state.goals,
+    retention: state.retention,
+    pomodoroSessions: state.pomodoroSessions,
+    rotationCycles: state.rotationCycles,
+    breaks: state.breaks,
+    currentLocation: getLastKnownLocation(LOCATION_CACHE_MAX_AGE_MS),
+  });
+  const json = JSON.stringify(snapshot);
+  const content = payloadContent(json);
+  if (!force && content === lastPayload) return;
+  lastPayload = content;
+
+  if (!Capacitor.isNativePlatform()) {
+    try { localStorage.setItem(SNAPSHOT_KEY, json); } catch { /* storage unavailable */ }
+    return;
+  }
+  try {
     await WidgetBridge.setSnapshot({ group: APP_GROUP, key: SNAPSHOT_KEY, json });
     await WidgetBridge.reload();
   } catch {
-    // Plugin not installed yet (pre-Xcode setup) or unavailable — ignore silently.
+    // Expected until the native widget bridge is added in the IDE-only follow-up.
   }
+}
+
+function meaningfulWidgetStateChanged(
+  state: ReturnType<typeof useStore.getState>,
+  previous: ReturnType<typeof useStore.getState>,
+): boolean {
+  return state.events !== previous.events
+    || state.sharedEvents !== previous.sharedEvents
+    || state.shareView !== previous.shareView
+    || state.goals !== previous.goals
+    || state.retention !== previous.retention
+    || state.pomodoroSessions !== previous.pomodoroSessions
+    || state.rotationCycles !== previous.rotationCycles
+    || state.breaks !== previous.breaks;
+}
+
+/** Subscribe once to the state that contributes to the native widget artifact. */
+export function installWidgetSnapshotSubscriber(): () => void {
+  let timeout: ReturnType<typeof setTimeout> | null = null;
+  const schedule = (force = false) => {
+    if (timeout) clearTimeout(timeout);
+    timeout = setTimeout(() => {
+      timeout = null;
+      void exportWidgetSnapshot(force);
+    }, force ? 0 : WRITE_DEBOUNCE_MS);
+  };
+  const unsubscribe = useStore.subscribe((state, previous) => {
+    if (meaningfulWidgetStateChanged(state, previous)) schedule();
+  });
+  schedule(true);
+  return () => {
+    unsubscribe();
+    if (timeout) clearTimeout(timeout);
+  };
 }

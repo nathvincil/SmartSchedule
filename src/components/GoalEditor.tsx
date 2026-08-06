@@ -32,9 +32,11 @@ export default function GoalEditor({
   const [destination, setDestination] = useState("");
   const [startDate, setStartDate] = useState(todayISO());
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     if (!open) return;
+    setConfirmDelete(false);
     if (initial) {
       setKind(initial.kind);
       setTitle(initial.title);
@@ -49,14 +51,19 @@ export default function GoalEditor({
     }
   }, [open, initial]);
 
-  const valid = title.trim() && (kind === "event" || Number(target) > 0);
+  const targetAmount = Number(target);
+  const savedAmount = saved.trim() ? Number(saved) : 0;
+  const valid = !!title.trim() && (
+    kind === "event"
+    || (Number.isFinite(targetAmount) && targetAmount > 0 && Number.isFinite(savedAmount) && savedAmount >= 0)
+  );
 
   const save = () => {
     if (!valid) return;
     const base = { kind, title: title.trim(), emoji };
     const payload: Omit<Goal, "id" | "createdAt"> =
       kind === "money"
-        ? { ...base, targetAmount: Number(target), savedAmount: Number(saved) || 0, deadline: deadline || undefined, destination: destination.trim() || undefined }
+        ? { ...base, targetAmount, savedAmount, deadline: deadline || undefined, destination: destination.trim() || undefined }
         : { ...base, startDate };
     trackAnalyticsEvent({
       name: "money_goal_saved",
@@ -119,14 +126,30 @@ export default function GoalEditor({
           </Field>
         )}
 
-        <div className="flex gap-3 pt-1">
-          {initial && (
-            <Tap haptic="heavy" onClick={() => { trackAnalyticsEvent({ name: "money_goal_deleted", category: "feature", feature: "money", screen: "money", target: initial.kind }); deleteUserGoal(initial.id); haptics.warning(); onClose(); }} className="px-4 rounded-2xl flex items-center justify-center" style={{ background: "rgba(255,80,80,0.14)", border: "1px solid rgba(255,80,80,0.4)" }}>
-              <Trash2 size={18} color="#ff6b6b" />
-            </Tap>
-          )}
-          <div className="flex-1"><PrimaryButton disabled={!valid} onClick={save}>{initial ? t("common.save") : t("goal.create")}</PrimaryButton></div>
-        </div>
+        {confirmDelete && initial ? (
+          <div className="rounded-2xl p-3 space-y-3" role="alert" style={{ background: "rgba(255,80,80,0.1)", border: "1px solid rgba(255,80,80,0.35)" }}>
+            <p className="text-[13px] font-semibold" style={{ color: "#ff8f8f" }}>
+              Delete “{initial.title}”? This cannot be undone.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <Tap haptic="light" onClick={() => setConfirmDelete(false)} className="py-3 rounded-xl text-[13px] font-semibold" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
+                {t("common.cancel")}
+              </Tap>
+              <Tap haptic="heavy" onClick={() => { trackAnalyticsEvent({ name: "money_goal_deleted", category: "feature", feature: "money", screen: "money", target: initial.kind }); deleteUserGoal(initial.id); haptics.warning(); onClose(); }} className="py-3 rounded-xl text-[13px] font-semibold" style={{ background: "rgba(255,80,80,0.18)", color: "#ff8f8f" }}>
+                Delete goal
+              </Tap>
+            </div>
+          </div>
+        ) : (
+          <div className="flex gap-3 pt-1">
+            {initial && (
+              <Tap aria-label={`Delete ${initial.title}`} haptic="heavy" onClick={() => { setConfirmDelete(true); haptics.warning(); }} className="px-4 rounded-2xl flex items-center justify-center" style={{ background: "rgba(255,80,80,0.14)", border: "1px solid rgba(255,80,80,0.4)" }}>
+                <Trash2 size={18} color="#ff6b6b" />
+              </Tap>
+            )}
+            <div className="flex-1"><PrimaryButton disabled={!valid} onClick={save}>{initial ? t("common.save") : t("goal.create")}</PrimaryButton></div>
+          </div>
+        )}
       </div>
       <EmojiPicker open={emojiOpen} onClose={() => setEmojiOpen(false)} onPick={(e) => setEmoji(e)} />
 

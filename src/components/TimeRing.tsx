@@ -16,6 +16,8 @@ export default function TimeRing({ dateISO }: { dateISO?: string }) {
   const t = useT();
   const events = useStore((s) => s.events);
   const goals = useStore((s) => s.goals);
+  const rotationCycles = useStore((s) => s.rotationCycles);
+  const breaks = useStore((s) => s.breaks);
   const anchorISO = dateISO || dayjs().format("YYYY-MM-DD");
   const [cardMode, setCardMode] = useState<CardMode>(dateISO ? "day" : "week");
   const [sheetMode, setSheetMode] = useState<RingMode>(cardMode);
@@ -23,11 +25,11 @@ export default function TimeRing({ dateISO }: { dateISO?: string }) {
   const anchor = useMemo(() => dayjs(anchorISO), [anchorISO]);
   const budgets = useMemo(
     () => ({
-      day: dayBudget(events, goals, anchorISO),
-      week: timeBudget(events, goals, anchor),
-      month: monthBudget(events, goals, anchor),
+      day: dayBudget(events, goals, anchorISO, { rotationCycles, breaks }),
+      week: timeBudget(events, goals, anchor, { rotationCycles, breaks }),
+      month: monthBudget(events, goals, anchor, { rotationCycles, breaks }),
     }),
-    [events, goals, anchorISO, anchor]
+    [anchor, anchorISO, breaks, events, goals, rotationCycles]
   );
   const budget = budgets[cardMode];
 

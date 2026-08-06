@@ -47,7 +47,7 @@ const INTERNAL_EVENT_FIELDS = new Set([
 ]);
 
 const HANDLED_EVENT_FIELDS = new Set([
-  "title", "date", "start", "end", "allDay", "reminder", "category", "color",
+  "title", "date", "endDate", "start", "end", "allDay", "reminder", "category", "color",
   "location", "notes", "tasks", "done", "cancelled", "priority", "tags",
   "reminderLeadMinutes", "image", "recurrence", "recurrenceEnd", "recurrenceStepDays",
   "courseId", "courseItemId", "sourceId", "courseComponent", "courseSection",
@@ -232,7 +232,10 @@ export function eventPreviewChanges(beforeEvent?: SchedEvent, afterEvent?: Sched
   const out: EventPreviewChange[] = [];
 
   pushChange(out, "title", "Name", "title", before.title, after.title);
-  pushChange(out, "date", "Date", "date", before.date, after.date);
+  // A multi-day span's identity is the (date, endDate) pair, not date alone — so
+  // extending/shortening a trip (endDate-only change) still surfaces as a "Date"
+  // row instead of an unlabeled generic field, and displayValue renders it as a range.
+  pushChange(out, "date", "Date", "date", { date: before.date, endDate: before.endDate }, { date: after.date, endDate: after.endDate });
   pushChange(out, "time", "Start & end", "time", { start: before.start, end: before.end }, { start: after.start, end: after.end });
   pushChange(out, "type", "Type", "type", kindLabel(before), kindLabel(after));
   pushChange(out, "category", "Category", "category", before.category, after.category);

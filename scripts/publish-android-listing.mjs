@@ -24,12 +24,12 @@ const assetDir = path.join(root, "marketing", "playstore-upload");
 const screenshotNames = [
   "01-import-schedule.png",
   "02-today-dashboard.png",
-  "03-money-forecast.png",
-  "04-ai-planner-update.png",
-  "05-courses-syllabi.png",
+  "03-grades-gpa.png",
+  "04-leaderboard.png",
+  "05-flashcards.png",
   "06-week-calendar.png",
-  "07-planner-chat.png",
-  "08-commute-leave-by.png",
+  "07-people-sharing.png",
+  "08-money-forecast.png",
 ];
 
 function fail(message) {

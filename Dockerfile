@@ -15,7 +15,13 @@ ENV NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT=120000
 COPY package*.json ./
 RUN npm ci
 COPY server.ts tsconfig.json ./
-COPY src/lib/date.ts src/lib/eventIdentity.ts src/lib/eventSanitize.ts src/lib/plannerAppRepair.ts src/lib/plannerDateGuard.ts src/lib/plannerRequestBudget.ts src/lib/plannerVision.ts src/lib/recurrenceScope.ts src/lib/sharedEventIdentity.ts src/lib/shareProjection.ts src/lib/types.ts ./src/lib/
+# Copy the whole directory rather than an explicit file list — server.ts's local
+# imports (and their own transitive imports) change over time, and a hand-synced
+# list silently goes stale and breaks the production build (see git history: this
+# list was missing tiers.ts/xp.ts/flashcards.ts/performanceAnalytics.ts/
+# courseCategory.ts/publicStats.ts after they were added, which broke every
+# deploy since without being caught by any test).
+COPY src/lib ./src/lib
 RUN npx esbuild server.ts \
       --bundle --platform=node --format=esm --target=esnext \
       --packages=external --outfile=dist-server/server.js

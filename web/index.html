@@ -39,8 +39,8 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <link rel="manifest" href="/site.webmanifest" />
 
-<link rel="preload" href="/landing-v3.css?v=20260719-finish" as="style" />
-<link rel="stylesheet" href="/landing-v3.css?v=20260719-finish" />
+<link rel="preload" href="/landing-v3.css?v=20260723-mobile-contrast" as="style" />
+<link rel="stylesheet" href="/landing-v3.css?v=20260723-mobile-contrast" />
 <link rel="preload" href="/screenshots/landing/today-dashboard.webp" as="image" />
 <link rel="preload" href="/screenshots/landing/people-sharing-hub.webp" as="image" fetchpriority="low" />
 
@@ -51,6 +51,7 @@
 {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
+  "@id": "https://getfasti.com/#software",
   "name": "Fasti",
   "alternateName": "Fasti Planner",
   "operatingSystem": "Web, iOS, Android",
@@ -92,6 +93,7 @@
 {
   "@context": "https://schema.org",
   "@type": "WebSite",
+  "@id": "https://getfasti.com/#website",
   "name": "Fasti",
   "url": "https://getfasti.com/",
   "description": "AI schedule planner for classes, shifts, commutes, money and everyday planning."
@@ -150,7 +152,7 @@
       <span></span>
       <span></span>
     </button>
-    <nav class="nav-links" id="primary-nav" aria-label="Primary">
+    <nav class="nav-links" id="primary-nav" aria-label="Primary"><a href="/guides">Guides</a>
       <a href="#tour">Features</a>
       <a href="#how">How it works</a>
       <a href="#sharing">Sharing</a>
@@ -333,17 +335,17 @@
       <div class="lv3-plans">
         <article class="lv3-plan">
           <p class="lv3-plan-tag">Free</p><h3>Get organized</h3><p class="lv3-plan-price">CA$0</p><p class="lv3-plan-yearly">Free forever</p>
-          <ul><li>Up to 30 events and recurring blocks</li><li>2 schedule imports each month</li><li>Weather, check-ins, and weekly review</li></ul>
+          <ul><li>Up to 30 events and recurring blocks</li><li>10 schedule imports each month</li><li>Weather, check-ins, and weekly review</li></ul>
           <a class="lv3-btn lv3-btn-secondary" href="https://apps.apple.com/app/id6775917727" target="_blank" rel="noopener" data-analytics="Pricing Free: Download">Start free</a>
         </article>
         <article class="lv3-plan lv3-plan-featured">
           <p class="lv3-plan-tag">Most popular</p><h3>Plus</h3><p class="lv3-plan-price">CA$6.99 <span>/ month</span></p><p class="lv3-plan-yearly">or CA$59.99 / year</p>
-          <ul><li>Unlimited events and 10 imports monthly</li><li>100 Planner requests with AI edits</li><li>Pay forecasts, goals, and commute alerts</li><li>Two-way calendar sync and cloud backup</li></ul>
+          <ul><li>Unlimited events and 60 imports monthly</li><li>100 Planner requests with AI edits</li><li>Pay forecasts, goals, and commute alerts</li><li>Two-way calendar sync and cloud backup</li></ul>
           <a class="lv3-btn lv3-btn-primary" href="https://apps.apple.com/app/id6775917727" target="_blank" rel="noopener" data-analytics="Pricing Plus: Download">Try Plus in the app</a>
         </article>
         <article class="lv3-plan">
           <p class="lv3-plan-tag">Power planning</p><h3>Pro</h3><p class="lv3-plan-price">CA$13.99 <span>/ month</span></p><p class="lv3-plan-yearly">or CA$119.99 / year</p>
-          <ul><li>Everything in Plus</li><li>30 imports each month</li><li>300 Planner requests monthly</li><li>Exam game plans and desktop web access</li></ul>
+          <ul><li>Everything in Plus</li><li>200 imports each month</li><li>300 Planner requests monthly</li><li>Exam game plans and desktop web access</li></ul>
           <a class="lv3-btn lv3-btn-secondary" href="https://apps.apple.com/app/id6775917727" target="_blank" rel="noopener" data-analytics="Pricing Pro: Download">Explore Pro in the app</a>
         </article>
       </div>
@@ -360,6 +362,9 @@
       <div class="lv3-guide-list">
         <a href="/student-planner"><span><strong>AI student planner</strong><span>Bring the whole student week together.</span></span><b aria-hidden="true">→</b></a>
         <a href="/class-schedule-planner"><span><strong>Class schedule planner</strong><span>Build recurring classes and rotating weeks.</span></span><b aria-hidden="true">→</b></a>
+        <a href="/class-timetable-app"><span><strong>Class timetable app</strong><span>Import lectures, labs, and rotating weeks.</span></span><b aria-hidden="true">→</b></a>
+        <a href="/import-class-schedule"><span><strong>Import a class schedule</strong><span>Turn a screenshot or PDF into editable events.</span></span><b aria-hidden="true">→</b></a>
+        <a href="/student-schedule-planner"><span><strong>Student schedule planner</strong><span>See classes, study, work, and travel together.</span></span><b aria-hidden="true">→</b></a>
         <a href="/syllabus-to-calendar"><span><strong>Syllabus to calendar</strong><span>Turn files and assignment lists into dates.</span></span><b aria-hidden="true">→</b></a>
         <a href="/study-planner"><span><strong>Study and exam planner</strong><span>Prepare around classes, shifts, and sleep.</span></span><b aria-hidden="true">→</b></a>
         <a href="/student-budget-planner"><span><strong>Student budget planner</strong><span>Connect pay cycles and expenses to time.</span></span><b aria-hidden="true">→</b></a>
@@ -416,6 +421,9 @@
           <h2>Student guides</h2>
           <a href="/student-planner">AI student planner</a>
           <a href="/class-schedule-planner">Class schedule planner</a>
+          <a href="/class-timetable-app">Class timetable app</a>
+          <a href="/import-class-schedule">Import a class schedule</a>
+          <a href="/student-schedule-planner">Student schedule planner</a>
           <a href="/syllabus-to-calendar">Syllabus to calendar</a>
           <a href="/study-planner">Study planner</a>
           <a href="/student-budget-planner">Student budget planner</a>

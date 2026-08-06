@@ -143,6 +143,10 @@ function accountPrefs(updatedAt: number, patch: Record<string, unknown> = {}) {
     pendingImportDemo: false,
     bottomTabs: ["home", "calendar", "assistant"],
     peopleDockDefaultApplied: true,
+    // Default these fixtures to a POST-migration account so existing cases keep
+    // exercising dock sanitization/merging rather than the one-time forced reset.
+    // The reset itself is covered explicitly below.
+    bottomDockForcedResetApplied: true,
     collapsedSettingsSections: ["feedback"],
     settingsSectionDefaultsApplied: true,
     ...patch,
@@ -183,9 +187,27 @@ async function testEventMoneyAndWorkspacePayloadCoverage() {
     expenses: [expense("expense-1")],
     debts: [debt("debt-1")],
     userGoals: [goal("goal-1")],
-    courses: [{ id: "course-1", code: "COEN 311", name: "Algorithms", term: "Summer", color: "#5b8cff", priority: "normal", weeklyStudyHours: 3, createdAt: 1, updatedAt: 2 }],
+    courses: [{ id: "course-1", code: "COEN 311", name: "Algorithms", term: "Summer", color: "#5b8cff", priority: "normal", weeklyStudyHours: 3, gradeTarget: "B+", createdAt: 1, updatedAt: 2 }],
     courseSources: [{ id: "source-1", courseId: "course-1", type: "syllabus", title: "Syllabus", rawText: "Week 1", createdAt: 1 }],
-    courseItems: [{ id: "item-1", courseId: "course-1", sourceId: "source-1", type: "deadline", title: "Assignment 1", date: "2026-06-21", confidence: 0.9, status: "approved", createdEventIds: ["event-rich"], createdAt: 1 }],
+    courseItems: [{
+      id: "item-1",
+      courseId: "course-1",
+      sourceId: "source-1",
+      type: "deadline",
+      title: "Assignment 1",
+      date: "2026-06-21",
+      weight: "25%",
+      score: "82%",
+      topics: ["Graphs", "Dynamic programming"],
+      mastery: 42,
+      estimatedMinutes: 240,
+      practicePrompts: ["Trace one graph algorithm by hand."],
+      milestone: "Problems 1-6",
+      confidence: 0.9,
+      status: "approved",
+      createdEventIds: ["event-rich"],
+      createdAt: 1,
+    }],
     syllabi: { "coen 311": "grading scheme" },
     investmentProfile: {
       currentWealth: 250,
@@ -212,6 +234,12 @@ async function testEventMoneyAndWorkspacePayloadCoverage() {
   assert.equal((parsed.state.courses as any[]).length, 1, "courses/workspace records should sync");
   assert.equal((parsed.state.courseSources as any[]).length, 1, "workspace sources should sync");
   assert.equal((parsed.state.courseItems as any[]).length, 1, "workspace items should sync");
+  assert.equal((parsed.state.courses as any[])[0].gradeTarget, "B+", "course grade target should sync");
+  assert.deepEqual((parsed.state.courseItems as any[])[0].topics, ["Graphs", "Dynamic programming"], "study topics should sync");
+  assert.equal((parsed.state.courseItems as any[])[0].mastery, 42, "study mastery should sync");
+  assert.equal((parsed.state.courseItems as any[])[0].estimatedMinutes, 240, "study effort should sync");
+  assert.deepEqual((parsed.state.courseItems as any[])[0].practicePrompts, ["Trace one graph algorithm by hand."], "practice prompts should sync");
+  assert.equal((parsed.state.courseItems as any[])[0].milestone, "Problems 1-6", "study milestone should sync");
   assert.equal((parsed.state.syllabi as Record<string, string>)["coen 311"], "grading scheme", "syllabus text should sync");
   assert.equal((parsed.state.investmentProfile as any).workProfiles[0].id, "job-1", "work profiles should sync inside the money profile");
   assert.equal((parsed.state.featurePrompts as Record<string, boolean>)["money-tour"], true, "feature prompt state should sync");
@@ -641,6 +669,34 @@ async function testFreshInstallMergeKeepsRemoteCustomGoals() {
   );
 }
 
+async function testFreshInstallKeepsRemoteOnboardingCompletion() {
+  const remote = payload({
+    onboarded: true,
+    events: [event("returning-event", { title: "Existing calendar event" })],
+  });
+  const freshLocal = payload({
+    onboarded: false,
+    events: [],
+  });
+
+  const merged = sync.parsePayload(sync.mergePayloads(freshLocal, remote));
+  assert.equal(merged.state.onboarded, true, "fresh reinstall must preserve remote onboarding completion");
+  assert.equal(
+    (merged.state.events as SchedEvent[]).some((item) => item.id === "returning-event"),
+    true,
+    "fresh reinstall must preserve the returning user's events",
+  );
+
+  const staleRemote = payload({ onboarded: false });
+  const completedLocal = payload({ onboarded: true });
+  const localMerge = sync.parsePayload(sync.mergePayloads(completedLocal, staleRemote));
+  assert.equal(localMerge.state.onboarded, true, "completed local onboarding must not regress during merge");
+
+  const legacyRemote = payload({ events: [event("legacy-event")], onboarded: false });
+  const legacyMerge = sync.parsePayload(sync.mergePayloads(freshLocal, legacyRemote));
+  assert.equal(legacyMerge.state.onboarded, true, "legacy cloud data with events should skip onboarding after reinstall");
+}
+
 async function testAccountPreferencesFollowTheAccountButNativePermissionsStayLocal() {
   resetStore({
     themeMode: "dark",
@@ -650,6 +706,21 @@ async function testAccountPreferencesFollowTheAccountButNativePermissionsStayLoc
     languageAuto: false,
     accountPrefsUpdatedAt: 12,
     calendarSync: { enabled: true, auto: false, lastSync: 777, nudgeCount: 2 },
+    sharedEvents: {
+      "share-1__event-1": {
+        id: "event-1",
+        title: "Dinner",
+        category: "social",
+        date: "2026-06-20",
+        start: "18:00",
+        end: "19:00",
+        color: "#007aff",
+        shareId: "share-1",
+        shareOwnerUid: "owner-1",
+        shareOwnerName: "Owner",
+        sharePermissions: { edit: false, del: false },
+      },
+    },
   });
   const saved = sync.parsePayload(sync.currentSyncPayload());
   const prefs = saved.state.accountPrefs as any;
@@ -670,7 +741,10 @@ async function testAccountPreferencesFollowTheAccountButNativePermissionsStayLoc
     calendarAutoSync: true,
     widgetOrder: ["today", "ask"],
     todayCards: ["money", "pay"],
-    bottomTabs: ["home", "calendar", "people", "assistant"],
+    bottomTabs: ["home", "calendar", "money", "people", "assistant"],
+    sharedEventLocalOverrides: {
+      "share-1__event-1": { color: "#ff2d55", baseColor: "#007aff" },
+    },
   });
   sync.applyPayloadUnsafe(payload({ accountPrefs: remotePrefs }), "remote-preferences", "remote-preferences-hash");
 
@@ -685,6 +759,43 @@ async function testAccountPreferencesFollowTheAccountButNativePermissionsStayLoc
   assert.equal(restored.calendarSync.enabled, true, "native calendar permission/link state remains local");
   assert.equal(restored.calendarSync.lastSync, 777, "a remote restore never fakes a local calendar sync");
   assert.equal(restored.calendarSync.nudgeCount, 2, "device-local calendar nudge state remains untouched");
+  assert.deepEqual(restored.bottomTabs, ["home", "calendar", "people", "assistant"], "legacy cloud preferences drop Money without rejecting the remaining dock layout");
+  assert.equal(restored.sharedEvents["share-1__event-1"]?.color, "#ff2d55", "recipient-only color follows the account without changing canonical share permissions");
+  assert.equal(restored.sharedEvents["share-1__event-1"]?.sharePermissions?.edit, false, "recipient-only color restore cannot grant edit permission");
+}
+
+// The dock was reset to the current default layout once for everyone. A restore of an
+// account written BEFORE that migration must run the same reset, otherwise signing in
+// on a second device resurrects the pre-reset dock the user was meant to move off.
+async function testForcedBottomDockResetAppliesOnceToPreMigrationAccounts() {
+  resetStore({});
+  const legacyAccount = accountPrefs(900, {
+    bottomTabs: ["home", "calendar", "assistant"],
+    bottomDockForcedResetApplied: false,
+  });
+  sync.applyPayloadUnsafe(payload({ accountPrefs: legacyAccount }), "legacy-dock", "legacy-dock-hash");
+
+  const afterReset = useStore.getState();
+  assert.deepEqual(
+    afterReset.bottomTabs,
+    ["home", "calendar", "courses", "people", "assistant"],
+    "a pre-migration account restore is forced onto the current default dock",
+  );
+  assert.equal(afterReset.bottomDockForcedResetApplied, true, "the forced reset marks itself applied so it never repeats");
+
+  // Once applied, a deliberate re-customization must survive — the reset is one-time,
+  // not a permanent override that keeps stomping the user's choice.
+  useStore.getState().setBottomTabs(["home", "calendar", "assistant"]);
+  const customized = accountPrefs(950, {
+    bottomTabs: ["home", "calendar", "assistant"],
+    bottomDockForcedResetApplied: true,
+  });
+  sync.applyPayloadUnsafe(payload({ accountPrefs: customized }), "post-reset-dock", "post-reset-dock-hash");
+  assert.deepEqual(
+    useStore.getState().bottomTabs,
+    ["home", "calendar", "assistant"],
+    "after the one-time reset the user's own dock choice is preserved, never re-reset",
+  );
 }
 
 async function testNewestAccountPreferencesWinWithoutFreshDefaultsErasingThem() {
@@ -747,7 +858,9 @@ await testDistinctUserTimedEventsDoNotMergeAway();
 await testInvestmentProfileMergeUnionsJobsAndKeepsNewerFields();
 await testUserGoalMergePreservesSavedProgress();
 await testFreshInstallMergeKeepsRemoteCustomGoals();
+await testFreshInstallKeepsRemoteOnboardingCompletion();
 await testAccountPreferencesFollowTheAccountButNativePermissionsStayLocal();
+await testForcedBottomDockResetAppliesOnceToPreMigrationAccounts();
 await testNewestAccountPreferencesWinWithoutFreshDefaultsErasingThem();
 await testLocalSettingsChangesAdvanceTheAccountPreferenceRevision();
 await testLegacySettingsMigrateWithoutFreshDeviceDefaultsOverwritingThem();

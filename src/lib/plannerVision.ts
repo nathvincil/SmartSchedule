@@ -15,6 +15,32 @@ export type PlannerVisionFileKind = "image" | "pdf" | "text";
 
 const TEXT_EXTENSIONS = new Set(["txt", "csv", "ics", "md", "markdown"]);
 
+/**
+ * Prior uploads stay available as hidden conversational context, but ordinary
+ * calendar follow-ups must not silently resend them. Reuse the bytes only when
+ * the user clearly refers to the visual source.
+ */
+export function shouldReusePlannerVisionContext(message: unknown): boolean {
+  const text = String(message || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[’']/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return false;
+  if (/\b(image|photo|picture|screenshot|attachment|attached file|file|pdf|document|upload|scan)\b/.test(text)) {
+    return true;
+  }
+  if (/\b(?:add|import|use|read|analy[sz]e|extract|check|compare|look at)\s+(?:that|this|those|these|them)\b/.test(text)) {
+    return true;
+  }
+  if (/\bwhat\s+(?:does|do)\s+(?:that|this|those|these|they)\s+(?:say|show|mean|contain)\b/.test(text)) {
+    return true;
+  }
+  return /\b(?:first|second|third|last|previous)\s+(?:one|source)\b/.test(text);
+}
+
 export function plannerVisionFileKind(file: PlannerVisionFileLike): PlannerVisionFileKind | null {
   const type = String(file.type || "").toLowerCase().trim();
   const name = String(file.name || "").toLowerCase().trim();

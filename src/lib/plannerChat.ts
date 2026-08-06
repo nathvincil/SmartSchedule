@@ -28,7 +28,7 @@ export type PlannerChatSelfAction = PlannerEventAction & {
 };
 
 type PlannerChatEventContext = Pick<SchedEvent,
-  "id" | "title" | "category" | "date" | "start" | "end" | "allDay" | "reminder"
+  "id" | "title" | "category" | "date" | "start" | "end" | "allDay" | "reminder" | "endDate"
   | "location" | "notes" | "recurrence" | "recurrenceEnd" | "recurrenceStepDays"
   | "reminderLeadMinutes" | "priority" | "tags" | "tasks" | "done" | "cancelled"
   | "commuteMethod" | "color" | "exDates" | "doneDates" | "undoneDates"
@@ -130,6 +130,7 @@ function plannerChatEventContext(event: SchedEvent): PlannerChatEventContext {
     end: event.end,
     allDay: !!event.allDay,
     reminder: !!event.reminder,
+    ...(event.endDate ? { endDate: event.endDate } : {}),
     location: event.location || "",
     notes: event.notes || "",
     recurrence: event.recurrence || "none",
@@ -138,7 +139,10 @@ function plannerChatEventContext(event: SchedEvent): PlannerChatEventContext {
     reminderLeadMinutes: event.reminderLeadMinutes ?? undefined,
     priority: event.priority || "normal",
     tags: (event.tags || []).slice(0, 20),
-    tasks: (event.tasks || []).slice(0, 20).map((task) => ({ id: task.id, text: task.text, done: !!task.done })),
+    tasks: (event.tasks || []).slice(0, 20).map((task) => ({
+      ...task,
+      subtasks: task.subtasks?.map((subtask) => ({ ...subtask, subtasks: undefined })).slice(0, 20),
+    })),
     done: !!event.done,
     cancelled: !!event.cancelled,
     ...(event.commuteMethod ? { commuteMethod: event.commuteMethod } : {}),

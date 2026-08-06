@@ -49,6 +49,12 @@ assert.equal(applyChatDeleteInMemory(chat, { uid: "b", tier: "plus" }, { message
 assert.ok(chat.messages.get(sent.body.message.id)?.deletedForUids?.includes("b"), "delete-for-me is per-user");
 assert.equal(applyChatDeleteInMemory(chat, { uid: "a", tier: "plus" }, { messageId: sent.body.message.id, scope: "everyone" }).status, 200);
 assert.equal(chat.messages.get(sent.body.message.id)?.deletedAt != null, true, "delete-for-everyone tombstones own message");
+assert.equal(chat.messages.get(reply.body.message.id)?.replyPreview?.text, "Message deleted", "delete-for-everyone redacts copied reply preview text");
+
+const latestSecret = applyChatSendInMemory(social, chat, groups, { uid: "a", tier: "plus" }, { toUid: "b", text: "secret latest", clientMsgId: "c3" }, { now: new Date(Date.now() + 1_000).toISOString() });
+assert.equal(chat.threads.get("a_b")?.lastMessagePreview, "secret latest", "latest secret is visible before deletion");
+assert.equal(applyChatDeleteInMemory(chat, { uid: "a", tier: "plus" }, { messageId: latestSecret.body.message.id, scope: "everyone" }).status, 200);
+assert.notEqual(chat.threads.get("a_b")?.lastMessagePreview, "secret latest", "deleting the latest message redacts the thread preview");
 
 assert.equal(applyChatReadInMemory(social, chat, { uid: "b", tier: "plus" }, { chatId: "a_b" }).status, 200);
 assert.equal(social.inbox.get("b")?.unreadByChat?.a_b, undefined, "read clears unread counter");

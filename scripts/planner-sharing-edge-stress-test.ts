@@ -12,6 +12,7 @@ process.env.PORT = "0";
 process.env.ALLOW_UNAUTHENTICATED_API = "1";
 
 const {
+  addDaysToISODate,
   applyChatPlannerResultInMemory,
   applyChatSendInMemory,
   applyGroupAddMemberInMemory,
@@ -80,8 +81,16 @@ function expectStatus(result: any, status: number, label: string): any {
   return result;
 }
 
+// Anchored to the real current UTC date (captured once) rather than a hard-coded
+// 2026-07-12 base. The suite creates group invites / proposals at iso(...) offsets and
+// then previews, joins, or accepts them against the real clock (invite and proposal
+// expiry both use Date.now()); a fixed base silently expired the 7-day group-invite TTL
+// once wall-clock passed it. Floating the base keeps every offset fresh and drift-proof;
+// dayOffset/hour/minute keep their original relative meaning, so cross-call ordering is
+// unchanged.
+const ISO_BASE_MS = (() => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime(); })();
 function iso(dayOffset = 0, hour = 12, minute = 0): string {
-  return `2026-07-${String(12 + dayOffset).padStart(2, "0")}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00.000Z`;
+  return new Date(ISO_BASE_MS + dayOffset * 86_400_000 + hour * 3_600_000 + minute * 60_000).toISOString();
 }
 
 function time(hour: number, minute = 0): string {
@@ -645,6 +654,8 @@ function runInviteLink300(): void {
 
 function runGroupInviteLink300(): void {
   for (let i = 0; i < 300; i++) {
+    const scenarioStartedAt = Date.now();
+    const scenarioTime = (minuteOffset: number) => new Date(scenarioStartedAt + minuteOffset * 60_000).toISOString();
     const social = createSocialMemoryState();
     const shares = createShareMemoryState();
     const groups = createGroupMemoryState();
@@ -652,14 +663,14 @@ function runGroupInviteLink300(): void {
     const joiner = `gil_joiner_${i}`;
     upsertSocialProfileInMemory(social, owner, profile(owner));
     upsertSocialProfileInMemory(social, joiner, profile(joiner));
-    const created = expectStatus(applyGroupCreateInMemory(groups, user(owner, "plus"), { name: `Invite ${i}` }, iso(6, 8)), 200, "group invite group create");
-    const invite = expectStatus(applyGroupInviteInMemory(groups, user(owner, "plus"), { groupId: created.body.group.groupId, maxUses: i % 2 === 0 ? 1 : 3 }, iso(6, 8, 1)), 200, "group invite create");
+    const created = expectStatus(applyGroupCreateInMemory(groups, user(owner, "plus"), { name: `Invite ${i}` }, scenarioTime(0)), 200, "group invite group create");
+    const invite = expectStatus(applyGroupInviteInMemory(groups, user(owner, "plus"), { groupId: created.body.group.groupId, maxUses: i % 2 === 0 ? 1 : 3 }, scenarioTime(1)), 200, "group invite create");
     assert.equal(groupInviteTokenFromUrl(invite.body.url), invite.body.invite.token, "group invite web URL parses");
     assert.equal(groupInviteTokenFromUrl(`fasti://group/${invite.body.invite.token}`), invite.body.invite.token, "group invite deep link parses");
-    expectStatus(previewGroupInviteInMemory(groups, social, invite.body.url), 200, "group invite preview");
-    expectStatus(applyGroupJoinInMemory(groups, shares, social, user(joiner, "free"), { token: invite.body.invite.token }, iso(6, 8, 2)), 200, "group invite join");
+    expectStatus(previewGroupInviteInMemory(groups, social, invite.body.url, { now: scenarioTime(1) }), 200, "group invite preview");
+    expectStatus(applyGroupJoinInMemory(groups, shares, social, user(joiner, "free"), { token: invite.body.invite.token }, scenarioTime(2)), 200, "group invite join");
     if (i % 2 === 0) {
-      assert.equal(applyGroupJoinInMemory(groups, shares, social, user(`late_${i}`, "free"), { token: invite.body.invite.token }, iso(6, 8, 3)).status, 410, "max-use group invite closes");
+      assert.equal(applyGroupJoinInMemory(groups, shares, social, user(`late_${i}`, "free"), { token: invite.body.invite.token }, scenarioTime(3)).status, 410, "max-use group invite closes");
     }
     assert.equal(shareLinkTokenFromUrl(invite.body.url), null, "group invite is not share link");
     count("group_invite_link");
@@ -676,6 +687,67 @@ function runCopyEventLink300(): void {
     assert.equal(groupInviteTokenFromUrl(link), null, "copy event link is not a group invite");
     assert.equal(socialProfileInviteFromUrl(link), null, "copy event link is not a people invite");
     count("copy_event_link");
+  }
+}
+
+// Multi-day spans through the shared/group overlap surface. A span is a single
+// allDay event whose date range covers several days, but every conflict/free-busy
+// path in this file (findPlannerOverlapConflict, eventBusyIntervals,
+// findCommonFreeSlots) filters on allDay alone, never on endDate — so a trip
+// spanning a week must never look like it blocks a normal timed request landing
+// on one of its interior days, in either a DM share or a group's shared plan.
+function runMultiDaySharedNoOverlap200(): void {
+  for (let i = 0; i < 200; i++) {
+    const spanDays = 2 + (i % 6); // 2..7 day trips
+    const startDate = date(13 + (i % 10));
+    const endDateVal = addDaysToISODate(startDate, spanDays);
+    const middleDate = addDaysToISODate(startDate, Math.min(1, spanDays - 1));
+    const owner = `md_owner_${i}`;
+    const friend = `md_friend_${i}`;
+    const span: SchedEvent = {
+      id: `md_span_${i}`, title: "Trip to Miami", category: "personal",
+      date: startDate, endDate: endDateVal, start: "00:00", end: "23:59", allDay: true,
+    };
+
+    // A brand-new timed proposal landing on a day inside the trip's range must
+    // never be rejected as overlapping the trip itself.
+    const dmConflict = findPlannerOverlapConflict({
+      message: "add a dentist appointment",
+      userUid: friend,
+      selfActions: [],
+      proposals: [{ kind: "create", shareId: `md_share_${i}`, toUid: owner, event: { title: "Dentist", category: "health", date: middleDate, start: "14:00", end: "15:00" } }],
+      myEvents: [],
+      sharedEvents: [{ shareId: `md_share_${i}`, eventId: span.id, ownerUid: owner, ownerName: "Owner", title: span.title, date: span.date, start: span.start, end: span.end, allDay: true }],
+      defaultCreateToUid: owner,
+    });
+    assert.equal(dmConflict, null, `multi-day span must never block a timed create landing inside its date range (i=${i})`);
+
+    // Reschedule proposals get the same treatment: moving an unrelated timed
+    // event onto a day the span covers is not a conflict with the span.
+    const rescheduleConflict = findPlannerOverlapConflict({
+      message: "move it to that day instead",
+      userUid: friend,
+      selfActions: [],
+      proposals: [{ kind: "reschedule", shareId: `md_share_${i}`, eventId: "unrelated", proposed: { date: middleDate, start: "10:00", end: "11:00" } }],
+      myEvents: [],
+      sharedEvents: [{ shareId: `md_share_${i}`, eventId: span.id, ownerUid: owner, ownerName: "Owner", title: span.title, date: span.date, start: span.start, end: span.end, allDay: true }],
+    });
+    assert.equal(rescheduleConflict, null, `rescheduling onto a day the span covers is not a conflict with the span (i=${i})`);
+
+    // Free/busy engine (group "when are we free"): the span contributes zero
+    // busy minutes on any of its days, even though it's a multi-day event.
+    const busy = eventBusyIntervals([span, { date: middleDate, start: "09:00", end: "10:00", allDay: false }]);
+    assert.equal(busy.length, 1, `the all-day span itself contributes no busy interval (i=${i})`);
+    assert.equal(busy[0].date, middleDate);
+
+    const slots = findCommonFreeSlots(busy, { fromDate: startDate, days: spanDays + 1, workStart: "07:00", workEnd: "22:00", minDurationMin: 30, maxSlots: 20 });
+    const middleDaySlots = slots.filter((slot: any) => slot.date === middleDate);
+    assert.ok(middleDaySlots.some((slot: any) => slot.start === "07:00"), `a day inside the trip still opens free at the work day start, proving the span itself isn't read as busy (i=${i})`);
+    assert.ok(middleDaySlots.every((slot: any) => !(slot.start < "10:00" && slot.end > "09:00")), `free slots still correctly route around the one real timed event, proving the engine isn't just ignoring the whole day (i=${i})`);
+    const firstAndLastDaySlots = slots.filter((slot: any) => slot.date === startDate || slot.date === endDateVal);
+    assert.ok(firstAndLastDaySlots.some((slot: any) => slot.start === "07:00" && slot.end === "22:00"), `the span's own start/end days are fully free — the span never marks them busy (i=${i})`);
+
+    count("multi_day_shared_no_overlap");
   }
 }
 
@@ -713,6 +785,7 @@ runGroupLink300();
 runShareLink300();
 runInviteLink300();
 runGroupInviteLink300();
+runMultiDaySharedNoOverlap200();
 
 const expected: Record<string, number> = {
   normal_ai_planner_awareness: 1500,
@@ -726,6 +799,7 @@ const expected: Record<string, number> = {
   share_link: 300,
   invite_link: 300,
   group_invite_link: 300,
+  multi_day_shared_no_overlap: 200,
 };
 
 for (const [bucket, amount] of Object.entries(expected)) {
@@ -733,7 +807,7 @@ for (const [bucket, amount] of Object.entries(expected)) {
 }
 
 const total = [...counts.values()].reduce((sum, value) => sum + value, 0);
-assert.equal(total, 13_000, "total scenario count");
+assert.equal(total, 13_200, "total scenario count");
 
 console.log("planner/share/link edge stress passed");
 console.log(JSON.stringify({ total, counts: Object.fromEntries([...counts.entries()].sort()) }, null, 2));

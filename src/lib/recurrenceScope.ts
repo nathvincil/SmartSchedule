@@ -25,11 +25,11 @@ function uniqueDates(dates: (string | undefined)[]): string[] {
   return [...new Set(dates.filter(Boolean) as string[])].sort();
 }
 
-export function isRecurringEvent(event?: Pick<SchedEvent, "recurrence"> | null): boolean {
-  return !!event?.recurrence && event.recurrence !== "none";
+export function isRecurringEvent(event?: Pick<SchedEvent, "recurrence" | "rotationCycleId" | "rotationDayIndex"> | null): boolean {
+  return (!!event?.recurrence && event.recurrence !== "none") || (!!event?.rotationCycleId && Number.isInteger(event.rotationDayIndex));
 }
 
-export function recurringOccurrenceDone(event: Pick<SchedEvent, "recurrence" | "done" | "doneDates" | "undoneDates">, date: string): boolean {
+export function recurringOccurrenceDone(event: Pick<SchedEvent, "recurrence" | "rotationCycleId" | "rotationDayIndex" | "done" | "doneDates" | "undoneDates">, date: string): boolean {
   if (!isRecurringEvent(event)) return !!event.done;
   if (event.done) return !(event.undoneDates || []).includes(date);
   return (event.doneDates || []).includes(date);
@@ -104,7 +104,7 @@ function nextRecurrenceAnchorDate(
 }
 
 export function detachRecurringOccurrencePatch(
-  series: Pick<SchedEvent, "exDates" | "doneDates" | "undoneDates" | "date" | "recurrence" | "recurrenceStepDays">,
+  series: Pick<SchedEvent, "exDates" | "doneDates" | "undoneDates" | "date" | "recurrence" | "recurrenceStepDays" | "rotationCycleId" | "rotationDayIndex">,
   date: string,
 ): Partial<SchedEvent> {
   // Advancing a fixed-cadence series when its anchor is detached keeps the
@@ -130,6 +130,8 @@ export function detachedRecurringOccurrenceDraft(
     recurrence: _recurrence,
     recurrenceEnd: _recurrenceEnd,
     recurrenceStepDays: _recurrenceStepDays,
+    rotationCycleId: _rotationCycleId,
+    rotationDayIndex: _rotationDayIndex,
     exDates: _exDates,
     doneDates: _doneDates,
     undoneDates: _undoneDates,

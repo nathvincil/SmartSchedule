@@ -1,6 +1,12 @@
 import dayjs from "dayjs";
-import type { SchedEvent } from "./types";
+import type { Break, RotationCycle, SchedEvent } from "./types";
 import { recurringOccurrenceDone } from "./recurrenceScope";
+import { datesForRotationDay, rotationCycleWithBreaks } from "./rotation";
+
+export interface EventExpansionOptions {
+  rotationCycles?: readonly RotationCycle[];
+  breaks?: readonly Break[];
+}
 
 export const todayISO = () => dayjs().format("YYYY-MM-DD");
 
@@ -129,12 +135,25 @@ export function overlapMinutes(aStart: string, aEnd: string, bStart: string, bEn
   return Math.max(0, e - s);
 }
 
+/** How much of the shorter event's own duration is consumed by the overlap —
+ * the ratio the "graceful blend" layout scales on, not just raw minutes. A
+ * 5-minute overlap on two 1-hour events should look minor; a 45-minute
+ * overlap on the same events should look substantially concurrent. */
+export function overlapRatio(aStart: string, aEnd: string, bStart: string, bEnd: string): number {
+  const minutes = overlapMinutes(aStart, aEnd, bStart, bEnd);
+  if (minutes <= 0) return 0;
+  const aDur = Math.max(1, toMin(aEnd) - toMin(aStart));
+  const bDur = Math.max(1, toMin(bEnd) - toMin(bStart));
+  return Math.min(1, minutes / Math.min(aDur, bDur));
+}
+
 /** Events that collide in time with `cand` on its own date — recurring events are
  * expanded for that day, the candidate itself is excluded, and all-day / cancelled
  * events are ignored. Returns the clashing occurrences, earliest first. */
 export function conflictsFor(
   cand: { id?: string; date: string; start: string; end: string; allDay?: boolean; reminder?: boolean },
   all: SchedEvent[],
+  options: EventExpansionOptions = {},
 ): SchedEvent[] {
   // An all-day event or reminder owns no slice of the clock — it can't clash with
   // anything (not with timed events, and not with another all-day event). Bailing here
@@ -142,7 +161,7 @@ export function conflictsFor(
   if (cand.allDay || cand.reminder) return [];
   if (!cand.date || !cand.start || !cand.end) return [];
   const day = dayjs(cand.date);
-  return expandEvents(all, day.startOf("day"), day.endOf("day")).filter(
+  return expandEvents(all, day.startOf("day"), day.endOf("day"), options).filter(
     (x) =>
       x.id !== cand.id &&
       x.date === cand.date &&
@@ -154,14 +173,45 @@ export function conflictsFor(
   );
 }
 
-export function expandEvents(events: SchedEvent[], from: dayjs.Dayjs, to: dayjs.Dayjs): SchedEvent[] {
+export function dateFallsInBreak(date: string, breaks: readonly Break[] = []): boolean {
+  return breaks.some((item) => {
+    if (!item?.startDate || !item?.endDate) return false;
+    const start = item.startDate <= item.endDate ? item.startDate : item.endDate;
+    const end = item.startDate <= item.endDate ? item.endDate : item.startDate;
+    return date >= start && date <= end;
+  });
+}
+
+/** One exclusion path for per-series detached dates and global school breaks. */
+export function isOccurrenceExcluded(
+  event: Pick<SchedEvent, "exDates">,
+  date: string,
+  breaks: readonly Break[] = [],
+): boolean {
+  return (event.exDates || []).includes(date) || dateFallsInBreak(date, breaks);
+}
+
+export function expandEvents(events: SchedEvent[], from: dayjs.Dayjs, to: dayjs.Dayjs, options: EventExpansionOptions = {}): SchedEvent[] {
   const out: SchedEvent[] = [];
   const occurrenceDone = (e: SchedEvent, iso: string): boolean => recurringOccurrenceDone(e, iso);
+  const cycles = new Map((options.rotationCycles || []).map((cycle) => [cycle.id, cycle]));
+  const breaks = options.breaks || [];
   for (const e of events) {
     if (!e?.date) continue;
     const base = dayjs(e.date);
     if (!base.isValid()) continue;
     const seriesEnd = e.recurrenceEnd ? dayjs(e.recurrenceEnd).endOf("day") : null;
+    if (e.rotationCycleId && Number.isInteger(e.rotationDayIndex)) {
+      const storedCycle = cycles.get(e.rotationCycleId);
+      const cycle = storedCycle ? rotationCycleWithBreaks(storedCycle, breaks) : undefined;
+      if (!cycle) continue;
+      const start = from.isAfter(base, "day") ? from : base;
+      const end = seriesEnd && seriesEnd.isBefore(to, "day") ? seriesEnd : to;
+      for (const iso of datesForRotationDay(cycle, e.rotationDayIndex as number, start.format("YYYY-MM-DD"), end.format("YYYY-MM-DD"))) {
+        if (!isOccurrenceExcluded(e, iso, breaks)) out.push({ ...e, date: iso, done: occurrenceDone(e, iso) });
+      }
+      continue;
+    }
     // An explicit step (set by A/B(/C) rotating imports) wins over the recurrence enum
     // so a 14- or 21-day cycle can be expressed without inventing new recurrence values.
     const defaultStep = e.recurrence === "daily" ? 1 : e.recurrence === "weekly" ? 7 : e.recurrence === "biweekly" ? 14 : 0;
@@ -171,7 +221,6 @@ export function expandEvents(events: SchedEvent[], from: dayjs.Dayjs, to: dayjs.
       ? e.recurrenceStepDays
       : defaultStep;
     if (calUnit) {
-      const ex = new Set(e.exDates || []);
       let offset = 0;
       let cur = calendarOccurrence(base, offset, calUnit);
       while (cur.isBefore(from) && (!seriesEnd || cur.isBefore(seriesEnd))) {
@@ -181,7 +230,7 @@ export function expandEvents(events: SchedEvent[], from: dayjs.Dayjs, to: dayjs.
       while (cur.isBefore(to.add(1, "day"))) {
         const iso = cur.format("YYYY-MM-DD");
         if (seriesEnd && cur.isAfter(seriesEnd)) break;
-        if (cur.isAfter(from.subtract(1, "day")) && !ex.has(iso)) out.push({ ...e, date: iso, done: occurrenceDone(e, iso) });
+        if (cur.isAfter(from.subtract(1, "day")) && !isOccurrenceExcluded(e, iso, breaks)) out.push({ ...e, date: iso, done: occurrenceDone(e, iso) });
         offset++;
         cur = calendarOccurrence(base, offset, calUnit);
       }
@@ -194,13 +243,12 @@ export function expandEvents(events: SchedEvent[], from: dayjs.Dayjs, to: dayjs.
     // Walk forward from the series anchor to fill the window. The event date is the
     // start of the series; generating dates before it invents occurrences that never
     // existed and can leak into sync, pay, and load calculations.
-    const ex = new Set(e.exDates || []);
     let cur = base;
     while (cur.isBefore(from) && (!seriesEnd || cur.isBefore(seriesEnd))) cur = cur.add(step, "day");
     while (cur.isBefore(to.add(1, "day"))) {
       const iso = cur.format("YYYY-MM-DD");
       if (seriesEnd && cur.isAfter(seriesEnd)) break;
-      if (cur.isAfter(from.subtract(1, "day")) && !ex.has(iso)) {
+      if (cur.isAfter(from.subtract(1, "day")) && !isOccurrenceExcluded(e, iso, breaks)) {
         out.push({ ...e, date: iso, done: occurrenceDone(e, iso) });
       }
       cur = cur.add(step, "day");

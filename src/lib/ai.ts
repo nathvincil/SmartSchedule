@@ -1,9 +1,12 @@
-import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers, CalendarSyncPrefs, PlannerAppChange, PlannerAppDomain, PlannerAppOperation, CommuteMethod, EventPriority, EventTask, Recurrence, PlannerReply, PlannerReplyKind, PlannerReplyOption, PlannerReplyStep, PlannerReplyChip } from "./types";
+import { Capacitor } from "@capacitor/core";
+import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers, CalendarSyncPrefs, PlannerAppChange, PlannerAppDomain, PlannerAppOperation, CommuteMethod, EventPriority, EventTask, Recurrence, PlannerReply, PlannerReplyKind, PlannerReplyOption, PlannerReplyStep, PlannerReplyChip, Flashcard } from "./types";
 import { API_BASE, fetchWithTimeout } from "./apiBase";
 import { getNativeBackgroundUpload, NATIVE_UPLOAD_PREFIX } from "./backgroundUpload";
 import { compressImageForUpload } from "./imageCompress";
 import { mergePlannerAppChangesFromText } from "./plannerAppRepair";
 import { normalizePlannerCalendarChanges, repairCalendarChangesFromMessage } from "./plannerDateGuard";
+import { sanitizeEventTasks } from "./eventSanitize";
+import type { PerformanceInsightsPayload } from "./performanceAnalytics";
 
 const VALID_CATS = new Set<Category>(["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"]);
 const VALID_RECURRENCES = new Set<Recurrence>(["none", "daily", "weekly", "biweekly", "monthly", "yearly"]);
@@ -125,10 +128,17 @@ function sanitizePlannerTasks(value: unknown): EventTask[] | undefined {
     let suffix = 2;
     while (seen.has(id)) id = `${baseId}-${suffix++}`;
     seen.add(id);
-    tasks.push({ id, text: text.slice(0, 180), done: !!bag.done });
+    tasks.push({
+      id,
+      text: text.slice(0, 180),
+      done: !!bag.done,
+      ...(typeof bag.type === "string" ? { type: bag.type as EventTask["type"] } : {}),
+      ...(typeof bag.progress === "number" ? { progress: bag.progress } : {}),
+      ...(Array.isArray(bag.subtasks) ? { subtasks: bag.subtasks as EventTask[] } : {}),
+    });
     if (tasks.length >= 20) break;
   }
-  return tasks.length ? tasks : undefined;
+  return sanitizeEventTasks(tasks)?.slice(0, 20);
 }
 
 function applyRichEventFields(target: Record<string, unknown>, source: Record<string, unknown>, mode: "add" | "patch") {
@@ -304,6 +314,7 @@ export function plannerEventSummary(e: SchedEvent) {
     end: e.end,
     allDay: !!e.allDay,
     reminder: !!e.reminder,
+    endDate: e.endDate || "",
     recurrence: e.recurrence || "none",
     recurrenceEnd: e.recurrenceEnd || "",
     recurrenceStepDays: e.recurrenceStepDays || null,
@@ -311,7 +322,10 @@ export function plannerEventSummary(e: SchedEvent) {
     done: !!e.done,
     doneDates: e.doneDates || [],
     undoneDates: e.undoneDates || [],
-    tasks: (e.tasks || []).map((task) => ({ id: task.id, text: task.text, done: !!task.done })).slice(0, 20),
+    tasks: (e.tasks || []).map((task) => ({
+      ...task,
+      subtasks: task.subtasks?.map((subtask) => ({ ...subtask, subtasks: undefined })).slice(0, 20),
+    })).slice(0, 20),
     location: e.location || "",
     notes: e.notes || "",
     importLabel: e.importLabel || "",
@@ -397,7 +411,7 @@ let memoryInstallId = "";
 export class ApiError extends Error {
   status: number;
   code?: string;
-  quota?: "uploads" | "planner" | "auto";
+  quota?: "uploads" | "planner" | "performanceInsights" | "auto";
   tier?: string;
   limit?: number;
 
@@ -479,6 +493,7 @@ export function apiHeaders(extra?: Record<string, string>): Record<string, strin
     "X-SS-Install": installId(),
     "X-SS-Tier": storedTier(),
     "X-SS-Persona": storedPersona(),
+    "X-SS-Platform": Capacitor.getPlatform?.() || "web",
   };
 }
 
@@ -644,13 +659,35 @@ export async function extractFromText(text: string, today: string, opts?: { mode
   });
 }
 
+export function shouldFallbackToDirectExtractJob(error: unknown): error is ApiError {
+  return error instanceof ApiError
+    && error.status === 503
+    && error.code === "extract_queue_unavailable";
+}
+
 async function startExtractJob(clientJobKey: string, build: () => FormData): Promise<ExtractJob> {
   const res = await fetchWithTimeout(`${API_BASE}/api/extract/jobs`, {
     method: "POST",
     headers: await apiHeadersAsync({ "X-SS-Job-Key": clientJobKey }),
     body: build(),
   }, 45_000);
-  if (!res.ok) throw await responseError(res, "extract job");
+  if (!res.ok) {
+    const error = await responseError(res, "extract job");
+    // The durable queue is the preferred mobile path, but it is intentionally absent
+    // in local development and can be temporarily unavailable in production. The job
+    // route cleans up/refunds before returning this exact error, so a direct extraction
+    // is safe and does not race a queued worker or double-charge the upload.
+    if (shouldFallbackToDirectExtractJob(error)) {
+      const result = await postExtract(build);
+      return {
+        id: `direct_${clientJobKey}`,
+        status: "done",
+        updatedAt: Date.now(),
+        result,
+      };
+    }
+    throw error;
+  }
   const job = toExtractJob(await res.json());
   if (!job.id) throw new Error("extract job missing id");
   return job;
@@ -747,6 +784,11 @@ export interface SyllabusItem {
   end?: string;
   recurrence?: "none" | "daily" | "weekly" | "biweekly";
   weight?: string;
+  topics?: string[];
+  mastery?: number;
+  estimatedMinutes?: number;
+  practicePrompts?: string[];
+  milestone?: string;
   notes?: string;
   confidence: number;
 }
@@ -759,6 +801,14 @@ export interface SyllabusContext {
   suggestedStudyHours?: number;
   gradingSummary?: string;
   summary?: string;
+  // Raw non-standard grade rules (capped groups / best-of schemes). Schema-friendly shape
+  // from the extractor; normalizeGradingContract() validates it into a GradingContract.
+  gradingContract?: {
+    components?: Array<{ key?: string; label?: string; weight?: number }>;
+    caps?: Array<{ keys?: string[]; cap?: number; label?: string }>;
+    variants?: Array<{ label?: string; weights?: Array<{ key?: string; weight?: number }>; eligibilityKey?: string; eligibilityMinScore?: number }>;
+    note?: string;
+  };
 }
 
 /** AI syllabus intelligence: parse a file or pasted text into typed course items + course context. */
@@ -776,6 +826,39 @@ export async function extractSyllabus(
   if (!res.ok) throw await responseError(res, "syllabus");
   const data = await res.json();
   return { items: (data.items || []) as SyllabusItem[], context: (data.context || {}) as SyllabusContext };
+}
+
+/** Generate a bounded set of study cards from course content already stored by the app. */
+export async function generateFlashcards(
+  input: { courseId: string; sourceText?: string; topics?: string[]; count?: number },
+  today: string,
+): Promise<Flashcard[]> {
+  const res = await fetch(`${API_BASE}/api/course/flashcards`, {
+    method: "POST",
+    headers: await apiHeadersAsync({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ ...input, today }),
+  });
+  if (!res.ok) throw await responseError(res, "flashcards");
+  const data = await res.json();
+  return (data.flashcards || []) as Flashcard[];
+}
+
+/** Analyze only the compact numeric snapshot computed on-device. */
+export async function generatePerformanceInsights(input: PerformanceInsightsPayload): Promise<string[]> {
+  const res = await fetch(`${API_BASE}/api/course/insights`, {
+    method: "POST",
+    headers: await apiHeadersAsync({ "Content-Type": "application/json" }),
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw await responseError(res, "performance insights");
+  const data = await res.json();
+  return Array.isArray(data.insights) ? data.insights.map(String).filter(Boolean).slice(0, 4) : [];
+}
+
+/** Classify a course through the server-side syllabus AI infrastructure. */
+export async function classifyCourse(input: { code?: string; name?: string; topics?: string[] }): Promise<{ subject: string; level: string }> {
+  const data = await postJSON<{ category: { subject: string; level: string } }>("/api/course/classify", input);
+  return data.category;
 }
 
 const PLANNER_REPLY_KINDS = new Set<PlannerReplyKind>(["answer", "clarify", "confirm", "notice", "suggestions"]);

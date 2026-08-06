@@ -18,14 +18,96 @@ export type CommuteMethod = "walk" | "bike" | "transit" | "car" | "uber" | "lyft
 // Android CalendarContract expose a real event-priority field).
 export type EventPriority = "urgent" | "important" | "normal";
 
+export type EventAppearancePattern =
+  | "solid"
+  | "stripes"
+  | "dots"
+  | "waves"
+  | "confetti"
+  | "stars"
+  | "leaves"
+  | "grid"
+  | "diamonds"
+  | "spring"
+  | "summer"
+  | "autumn"
+  | "winter"
+  | "sunny"
+  | "cloudy"
+  | "rain"
+  | "snow";
+
+export type EventAppearanceAngle = 0 | 30 | 45 | 60 | 90 | 135;
+export type EventAppearanceScale = "small" | "medium" | "large";
+
+/** Presentation-only styling. Native calendar sync intentionally carries only `color`. */
+export interface EventAppearance {
+  pattern?: EventAppearancePattern;
+  angle?: EventAppearanceAngle;
+  patternColor?: string;
+  scale?: EventAppearanceScale;
+}
+
 // A few first-class tag presets shown as quick chips; users can also add free-form tags.
 export const TAG_PRESETS = ["work", "project", "study", "personal", "health", "errand"] as const;
-export type BottomDockTab = "home" | "calendar" | "courses" | "money" | "people" | "assistant";
+export type BottomDockTab = "home" | "calendar" | "courses" | "people" | "assistant";
+
+export type TaskType = "todo" | "reading" | "essay" | "project" | "revision";
 
 export interface EventTask {
   id: string;
   text: string;
   done: boolean;
+  type?: TaskType;
+  progress?: number;
+  subtasks?: EventTask[];
+}
+
+/** A named school timetable cycle. `anchorDate` is always `dayLabels[0]`. */
+export interface RotationCycle {
+  id: string;
+  name: string;
+  dayLabels: string[];
+  anchorDate: string;
+  skipWeekends: boolean;
+  skipDates?: string[];
+}
+
+/** A global date range during which recurring schedule occurrences are suppressed. */
+export interface Break {
+  id: string;
+  label: string;
+  startDate: string;
+  endDate: string;
+}
+
+export type PomodoroPhase = "work" | "shortBreak" | "longBreak";
+
+export interface PomodoroSettings {
+  workMinutes: number;
+  shortBreakMinutes: number;
+  longBreakMinutes: number;
+  cyclesBeforeLongBreak: number;
+}
+
+export interface PomodoroTimerState {
+  status: "idle" | "running" | "paused";
+  phase: PomodoroPhase;
+  completedWorkCycles: number;
+  startedAt?: number;
+  durationMs: number;
+  phaseDurationMs: number;
+  pausedRemainingMs?: number;
+  linkedEventId?: string;
+  courseId?: string;
+}
+
+export interface PomodoroSession {
+  id: string;
+  completedAt: number;
+  durationMinutes: number;
+  linkedEventId?: string;
+  courseId?: string;
 }
 
 /** A suggested reconciliation between an event the user already had in Fasti and a
@@ -52,15 +134,23 @@ export interface SchedEvent {
   location?: string;
   notes?: string;
   color?: string; // optional per-event accent color, independent from category
+  appearance?: EventAppearance; // Fasti presentation metadata; not a device-calendar field
   // ── Item kind. A normal event spans start→end and competes for time (overlap, load).
   // An all-day event belongs to the whole day and must NOT be treated as a midnight–
   // 23:59 block (so it never reads as "overlapping" everything). A reminder is a
   // point-in-time nudge with no duration. Both are surfaced in the all-day/reminder
   // bar at the top of Today and the calendar, the way Apple/Google calendars do it.
   allDay?: boolean;
+  // Multi-day span (a trip, a conference): the LAST day, inclusive. Only meaningful
+  // alongside allDay:true; every day from `date` through `endDate` is themed with
+  // `color` and excluded from overlap/conflict checks the same way a single all-day
+  // item already is — see src/lib/multiDay.ts for the day-range helpers.
+  endDate?: string; // YYYY-MM-DD
   reminder?: boolean; // a to-do/reminder rather than a scheduled block
   origin?: "device"; // pulled from a synced OS calendar (vs created in Fasti). absent = user's own
   done?: boolean; // completion state for check-ins / task-style events
+  createdAt?: number; // needed to enforce that XP-earning work existed before its own due date
+  completedAt?: number;
   // Per-occurrence "done" flags for a recurring series, keyed by YYYY-MM-DD. Marking
   // a single day done writes to this set rather than the series-wide `done` field, so
   // every other occurrence stays open.
@@ -85,6 +175,10 @@ export interface SchedEvent {
   // `recurrence` — used by A/B(/C) alternating imports so each variation can skip
   // the other schedules' weeks (e.g. 2 schedules × 1-week rotation → 14-day step).
   recurrenceStepDays?: number;
+  // Rotation events use a named cycle instead of weekday recurrence. The id is
+  // required to disambiguate the index when more than one cycle exists.
+  rotationCycleId?: string;
+  rotationDayIndex?: number;
   confidence?: number;
   payRate?: number; // overrides job wage for work events if set
   workProfileId?: string; // optional job profile used for pay forecasting
@@ -217,6 +311,10 @@ export interface LifeArea {
 export type GoalKind = "money" | "event";
 
 export type CoursePriority = "low" | "normal" | "high";
+export interface CourseCategory {
+  subject: string;
+  level: string;
+}
 export type CourseSourceType = "syllabus" | "rubric" | "schedule" | "readingList" | "manual";
 export type CourseItemType =
   | "deadline"
@@ -228,7 +326,42 @@ export type CourseItemType =
   | "reading"
   | "topic"
   | "grading";
-export type CourseItemStatus = "needsReview" | "approved" | "dismissed";
+export type CourseItemStatus = "needsReview" | "approved" | "dismissed" | "done";
+
+/**
+ * Non-standard grading contracts a syllabus can define on top of flat per-item weights.
+ * Kept structured (not free text) so the grade engine computes them exactly and the same
+ * way every time, regardless of how the extractor phrased them.
+ *
+ * Two real contracts this models:
+ *  - Capped group (ENGR 213): {Project 6, Quizzes 9, WebWork 10} nominally sum to 25% but
+ *    "the maximum combined mark for the three components is 20%" → their combined
+ *    contribution is capped at 20, so the listed 105% total effectively becomes 100%.
+ *  - Best-of variants (PHYS 204): the Midterm+Final portion uses whichever weighting is
+ *    most advantageous — Scheme A {Midterm 31, Final 50} vs Scheme B {Midterm 0, Final 81},
+ *    with B available only when the Midterm score is ≥ 35%.
+ */
+export interface GradeComponent {
+  key: string;   // stable identifier, e.g. "midterm", "final", "webwork"
+  label: string; // human label, e.g. "Midterm"
+  weight: number; // base weight as a percent of the final grade
+}
+export interface GradeCap {
+  keys: string[]; // component keys whose COMBINED weighted contribution is capped
+  cap: number;    // maximum combined contribution, in grade percentage points
+  label?: string;
+}
+export interface GradeVariant {
+  label: string;                     // "Scheme A"
+  weights: Record<string, number>;   // component key → weight override for this variant
+  eligibility?: { key: string; minScore: number }; // variant usable only if this component ≥ minScore
+}
+export interface GradingContract {
+  components: GradeComponent[];  // base weights (a variant may override some)
+  caps?: GradeCap[];             // capped component groups
+  variants?: GradeVariant[];     // choose the most advantageous ELIGIBLE variant
+  note?: string;                 // human explanation, shown in review UI
+}
 
 /** Role a recurring class meeting plays within a course. lab/tutorial/etc. are
  * subsets of the same course, never separate courses. */
@@ -253,6 +386,12 @@ export interface Course {
   instructor?: string;
   location?: string;
   autoCreated?: boolean; // derived from an imported schedule (vs. hand-created)
+  credits?: number; // credit hours / units — GPA weighting (defaults to 1 when unset)
+  gradeTarget?: string; // target grade for this course, e.g. "90%" or "A-" (what-if goal)
+  honors?: boolean; // honors/AP course — +1.0 on the weighted GPA scale
+  gradingContract?: GradingContract; // non-standard grade rules (capped groups / best-of schemes)
+  category?: CourseCategory; // coarse subject + level cohort; never contains a raw school identity
+  categorySource?: "ai" | "manual"; // manual classifications are never overwritten automatically
   createdAt: number;
   updatedAt: number;
 }
@@ -279,12 +418,44 @@ export interface CourseItem {
   end?: string;
   recurrence?: Recurrence;
   weight?: string; // grade weight if known, e.g. "20%"
+  score?: string; // grade received on this item, e.g. "85%" or "17/20"
+  topics?: string[]; // syllabus topics or skills this item assesses
+  mastery?: number; // student's confidence/mastery from 0-100; lower means more study pressure
+  estimatedMinutes?: number; // total preparation effort, not the event duration
+  practicePrompts?: string[]; // lightweight recall/exercise prompts that accompany scheduled study
+  milestone?: string; // reading/project milestone, e.g. "Chapters 4-6"
   notes?: string;
   confidence: number;
   status: CourseItemStatus;
+  completedAt?: number;
   createdEventIds?: string[];
   createdAt: number;
   updatedAt?: number;
+}
+
+export type FlashcardType = "flashcard" | "multipleChoice" | "shortAnswer";
+
+export interface Flashcard {
+  id: string;
+  courseId: string;
+  sourceId?: string;
+  type: FlashcardType;
+  prompt: string;
+  answer: string;
+  choices?: string[];
+  topic?: string;
+  lastReviewedAt?: number;
+  timesCorrect: number;
+  timesSeen: number;
+  createdAt: number;
+}
+
+export interface Badge {
+  id: string;
+  kind: string;
+  courseId?: string;
+  month?: string;
+  earnedAt: number;
 }
 
 export interface Goal {
@@ -309,6 +480,21 @@ export type MoneyPeriod = "weekly" | "biweekly" | "semimonthly" | "monthly";
 export interface ExtractedEvent extends Omit<SchedEvent, "id"> {
   _selected?: boolean;
 }
+
+export type ChallengeStatus = "pending" | "active" | "completed" | "declined" | "cancelled" | "expired";
+export type ChallengeCard = {
+  id: string;
+  fromUid: string;
+  toUid: string;
+  categoryKey?: string;
+  windowDays: number;
+  startedAt?: string;
+  endsAt?: string;
+  status: ChallengeStatus;
+  fromStartXp?: number;
+  toStartXp?: number;
+  winnerUid?: string;
+};
 
 // ── Person-to-person chat (sharing feature) — distinct from the planner's
 // own ChatMessage below, which is a single-user assistant transcript.
@@ -631,6 +817,9 @@ export interface ShareGrantSummary {
   /** Human-readable audience label for group shares. */
   groupName?: string;
   offerStatus?: "pending" | "accepted" | "declined";
+  /** The latest share revision this recipient has actually opened. `null`
+   * identifies a legacy share that still needs a migration baseline. */
+  seenRev?: number | null;
 }
 
 /** Safe, read-only fields shown before a recipient accepts a calendar share.
@@ -676,9 +865,23 @@ export interface SharedSchedEvent extends SchedEvent {
   };
 }
 
+/** Recipient-only presentation preferences for a shared event. These never
+ * participate in share permissions or the owner's canonical event payload. */
+export interface SharedEventLocalOverride {
+  color?: string;
+  /** Latest sender-provided color, used when the recipient resets their color. */
+  baseColor?: string | null;
+}
+
 export interface ShareViewState {
   hiddenShareIds: string[];
   hiddenEventIds: string[];
+  /** Calendar filter drawer: shared events from these owners are hidden (opt-out —
+   *  empty means every connection's shared events show, including future ones). */
+  hiddenOwnerUids: string[];
+  /** Calendar filter drawer: when non-empty, only shared events in these categories
+   *  show (own events are never restricted by this). Empty means no category filter. */
+  categories: Category[];
 }
 
 export interface SharingConfig {

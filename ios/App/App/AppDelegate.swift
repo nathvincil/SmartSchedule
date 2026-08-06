@@ -20,12 +20,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate, MessagingDelegate {
         return true
     }
 
-    // Map Apple's device token into FCM. Publishing the APNs token directly
-    // would register a token FCM cannot target, so only emit the FCM token
-    // from the delegate below once the mapping is complete.
+    // Map Apple's device token into FCM. The FastiPushBridgePlugin reads the
+    // resulting FCM token after this callback; the Capacitor push plugin's
+    // registration event is intentionally left for the APNs token only.
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         Messaging.messaging().apnsToken = deviceToken
-        publishCurrentFcmToken()
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
@@ -33,27 +32,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate, MessagingDelegate {
     }
 
     func messaging(_ messaging: Messaging, didReceiveRegistrationToken fcmToken: String?) {
-        publishFcmToken(fcmToken)
-    }
-
-    private func publishCurrentFcmToken() {
-        Messaging.messaging().token { [weak self] token, _ in
-            self?.publishFcmToken(token)
-        }
-    }
-
-    private func publishFcmToken(_ token: String?) {
-        guard let token, !token.isEmpty else { return }
-        // Re-publish on every registration callback. Firebase can resolve a
-        // token before the Capacitor JavaScript listener has attached; the
-        // subsequent APNs callback is the safe opportunity to deliver the
-        // same value to JavaScript. The API de-duplicates token upserts.
-        // The Capacitor plugin accepts a String token as well as Data. This is
-        // what lets the existing JavaScript registration flow remain the one
-        // source of truth for both iOS and Android.
-        DispatchQueue.main.async {
-            NotificationCenter.default.post(name: .capacitorDidRegisterForRemoteNotifications, object: token)
-        }
+        // The native bridge fetches the current token on demand. This callback
+        // exists so Firebase can refresh it without making app launch depend on
+        // the timing of the JavaScript listener.
     }
 
     func applicationWillResignActive(_ application: UIApplication) {
@@ -101,6 +82,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, MessagingDelegate {
 class FastiBridgeViewController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         bridge?.registerPluginInstance(BackgroundUploadPlugin())
+        bridge?.registerPluginInstance(FastiPushBridgePlugin())
     }
 }
 

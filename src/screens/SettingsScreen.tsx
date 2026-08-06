@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { User } from "firebase/auth";
 import { AnimatePresence, motion } from "motion/react";
 import dayjs from "dayjs";
-import { Sun, Moon, Smartphone, Check, Lock, ChevronRight, ChevronDown, RefreshCw, XCircle, Shield, FileText, Info, LifeBuoy, UserX, GraduationCap, WalletCards, UsersRound, Cake, Globe2, ThumbsUp, AlertTriangle, Trash2, Volume2, type LucideIcon } from "lucide-react";
+import { Sun, Moon, Smartphone, Check, Lock, ChevronRight, ChevronDown, RefreshCw, XCircle, Shield, FileText, Info, LifeBuoy, UserX, GraduationCap, UsersRound, Cake, Globe2, ThumbsUp, AlertTriangle, Trash2, Volume2, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
 import { useT } from "../lib/useT";
 import { LANGS, LANG_META, type Lang } from "../lib/i18n";
@@ -15,6 +15,8 @@ import PermissionsSettings from "../components/PermissionsSettings";
 import CalendarSyncSettings from "../components/CalendarSyncSettings";
 import AccountSyncSettings from "../components/AccountSyncSettings";
 import SocialProfileSettings from "../components/SocialProfileSettings";
+import ClassScheduleSettings from "../components/ClassScheduleSettings";
+import PomodoroSettings from "../components/PomodoroSettings";
 import GuideCenter from "../components/tour/GuideCenter";
 import { useTour } from "../lib/tour/controller";
 import { settingsSectionForTourAnchor } from "../lib/tour/flows";
@@ -32,7 +34,7 @@ import type { PaywallContext } from "../lib/paywallContext";
 // Leave it unset for App Store / Play release builds.
 const META_ENV = (import.meta as unknown as { env?: Record<string, string | undefined> & { DEV?: boolean } }).env || {};
 const DEBUG_TIERS = !!META_ENV.DEV || META_ENV.VITE_DEBUG_TIERS === "true";
-const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.6.6";
+const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.7.3";
 const SHOW_BILLING_DIAGNOSTICS = DEBUG_TIERS || META_ENV.VITE_DEBUG_BILLING === "true";
 const VISIBLE_ACCENT_COUNT = 6;
 export default function SettingsScreen() {
@@ -161,7 +163,7 @@ export default function SettingsScreen() {
   };
 
   const planPrice = tier === "free" ? null : (subscription?.interval === "yearly" ? TIERS[tier].priceYearly : TIERS[tier].priceMonthly);
-  const toggleDockTab = (id: "courses" | "money" | "people") => {
+  const toggleDockTab = (id: "courses" | "people") => {
     const next = bottomTabs.includes(id) ? bottomTabs.filter((tab) => tab !== id) : [...bottomTabs, id];
     setBottomTabs(next);
     haptics.selection();
@@ -305,7 +307,7 @@ export default function SettingsScreen() {
 
       {/* Invite & earn (referral) */}
       <Section id="referral" title="Invite & earn">
-        <ReferralCard compact />
+        <ReferralCard />
       </Section>
 
       {/* Access / permissions */}
@@ -334,15 +336,6 @@ export default function SettingsScreen() {
               active={bottomTabs.includes("courses")}
               onClick={() => toggleDockTab("courses")}
             />
-            <RowDivider />
-            <DockToggleRow
-              icon={WalletCards}
-              color="#34d399"
-              label={t("money.title")}
-              sub="Show money as a main tab instead of inside +."
-              active={bottomTabs.includes("money")}
-              onClick={() => toggleDockTab("money")}
-            />
             {sharingConfig?.sharing.enabled && (
               <>
                 <RowDivider />
@@ -368,6 +361,15 @@ export default function SettingsScreen() {
           <SocialProfileSettings user={cloudUser} />
         </Section>
       )}
+
+      {/* Presets */}
+      <Section id="classSchedules" title={t("schedule.title")}>
+        <ClassScheduleSettings />
+      </Section>
+
+      <Section id="focusTimer" title={t("pomodoro.settingsSection")}>
+        <PomodoroSettings />
+      </Section>
 
       {/* Presets */}
       <Section id="presets" title={t("settings.presets")}>

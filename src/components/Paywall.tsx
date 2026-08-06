@@ -8,10 +8,11 @@ import { PAYWALL_CONTEXT_TIER, type PaywallContext } from "../lib/paywallContext
 import { useStore } from "../lib/store";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
-import { billingMode, getStorePlanPrices, purchaseTier, restorePurchases, manageSubscription, trialDaysForPaywall, type StorePlanPrices } from "../lib/billing";
+import { billingMode, eligibleTrialDaysForPaywall, getStorePlanPrices, purchaseTier, restorePurchases, manageSubscription, trialDaysForPaywall, type StorePlanPrices } from "../lib/billing";
 import { storeSettingsLabel } from "../lib/platformStore";
 import type { BillingInterval } from "../lib/types";
 import { trackAnalyticsEvent } from "../lib/analytics";
+import { getTrustStats, visibleScheduleImportCount } from "../lib/trustStats";
 
 const ORDER: Tier[] = ["plus", "pro"];
 // Shuffling "it's cheaper than…" anchors — reframe the price against trivial daily spends.
@@ -33,11 +34,13 @@ export default function Paywall({
   highlight,
   source = "other",
   context,
+  initialInterval = "yearly",
 }: {
   open: boolean;
   onClose: () => void;
   highlight?: Tier;
   source?: string;
+  initialInterval?: BillingInterval;
   /** The specific feature the user just tried to use — drives contextual copy that
    *  explains what's locked and what unlocking it gives, plus auto-selects the tier. */
   context?: PaywallContext;
@@ -58,13 +61,14 @@ export default function Paywall({
   // and annual lock-in is the single biggest fix for student-semester churn.
   // NB: setter is NOT named setInterval — that shadows the global timer and was the
   // historical cause of the toggle silently failing to update the price.
-  const [interval, setBilling] = useState<BillingInterval>("yearly");
+  const [interval, setBilling] = useState<BillingInterval>(initialInterval);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [buying, setBuying] = useState(false);
   const [billMsg, setBillMsg] = useState("");
   const [storePrices, setStorePrices] = useState<StorePlanPrices | null>(null);
   const [cmpIdx, setCmpIdx] = useState(0);
+  const [trustImportCount, setTrustImportCount] = useState<number | null>(null);
   const mode = billingMode();
   const storeManagedSubscription = subscription?.source === "store" || mode === "revenuecat";
   const wasOpenRef = useRef(false);
@@ -111,6 +115,10 @@ export default function Paywall({
   }, [effectiveHighlight, open]);
 
   useEffect(() => {
+    if (open) setBilling(initialInterval);
+  }, [initialInterval, open]);
+
+  useEffect(() => {
     let cancelled = false;
     if (!open || billingMode() !== "revenuecat") return;
     getStorePlanPrices()
@@ -118,6 +126,15 @@ export default function Paywall({
         if (!cancelled && prices) setStorePrices(prices);
       })
       .catch(() => {});
+    return () => { cancelled = true; };
+  }, [open]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!open) return;
+    getTrustStats().then((stats) => {
+      if (!cancelled) setTrustImportCount(visibleScheduleImportCount(stats));
+    }).catch(() => { /* trust stats never block the paywall */ });
     return () => { cancelled = true; };
   }, [open]);
 
@@ -235,9 +252,10 @@ export default function Paywall({
   const selectedPlan = storePriceFor(picked);
   const freeTrialDays = selectedPlan?.introPrice?.freeTrialDays || null;
   const freeTrialLabel = freeTrialDays ? t("billing.freeTrialDays", { days: freeTrialDays }) : "";
+  const displayTrialDays = source === "referral_expired" ? eligibleTrialDaysForPaywall : trialDaysForPaywall;
   const displayedTrialDays = picked === "free"
     ? null
-    : trialDaysForPaywall(Capacitor.getPlatform(), interval, freeTrialDays);
+    : displayTrialDays(Capacitor.getPlatform(), interval, freeTrialDays);
   const displayedTrialLabel = displayedTrialDays ? t("billing.freeTrialDays", { days: displayedTrialDays }) : "";
   const hasFreeTrial = picked !== "free" && !!freeTrialDays;
   const storeSettings = storeSettingsLabel();
@@ -307,6 +325,13 @@ export default function Paywall({
         </motion.div>
       )}
 
+      {trustImportCount != null && (
+        <motion.div variants={paywallItem} transition={playfulSpring} className="flex items-center justify-center gap-2 -mt-1 mb-4 text-[12.5px] font-semibold" style={{ color: "var(--accent-soft)" }}>
+          <BadgeCheck size={15} aria-hidden="true" />
+          <span>{t("trust.importedThisMonth", { n: trustImportCount.toLocaleString() })}</span>
+        </motion.div>
+      )}
+
       {/* Proactive annual-upgrade nudge for active monthly subscribers — lifts LTV and cuts
           churn (annual retains far better than monthly). One tap switches the plan. */}
       {subscription?.status === "active" && subscription.interval === "monthly" && yearlySavingsPct(subscription.tier) > 0 && (
@@ -365,7 +390,7 @@ export default function Paywall({
           const eligiblePlanTrialDays = key === "free" ? null : storePriceFor(key)?.introPrice?.freeTrialDays || null;
           const planTrialDays = key === "free"
             ? null
-            : trialDaysForPaywall(Capacitor.getPlatform(), interval, eligiblePlanTrialDays);
+            : displayTrialDays(Capacitor.getPlatform(), interval, eligiblePlanTrialDays);
           const planTrialLabel = planTrialDays ? t("billing.freeTrialDays", { days: planTrialDays }) : "";
           return (
             <motion.div key={key} variants={paywallItem} transition={playfulSpring} whileTap={{ scale: 0.975 }}>

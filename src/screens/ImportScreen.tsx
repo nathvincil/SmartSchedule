@@ -5,7 +5,7 @@ import { ImagePlus, FileText, Check, X, Lock, Tag, Trash2, BellOff, CheckCircle2
 import { useStore } from "../lib/store";
 import { CATEGORY_META } from "../lib/theme";
 import { fmtTime } from "../lib/date";
-import { TIERS } from "../lib/tiers";
+import { TIERS, tierAllowsImportKind } from "../lib/tiers";
 import { PrimaryButton, Tap, spring, Spinner, Sheet } from "../components/ui";
 import Paywall from "../components/Paywall";
 import EventEditor from "../components/EventEditor";
@@ -16,6 +16,7 @@ import { alignImportDateToPeriod, defaultImportPeriod, defaultImportRecurrence, 
 import { deleteImportPayload } from "../lib/importPayloadStore";
 import ShareScheduleFlow from "../components/ShareScheduleFlow";
 import { shareScopeForImport } from "../lib/shareScope";
+import type { PaywallContext } from "../lib/paywallContext";
 import type { Category, Recurrence, SchedEvent } from "../lib/types";
 
 const IMPORT_CATS = Object.keys(CATEGORY_META) as Category[];
@@ -61,7 +62,7 @@ export default function ImportScreen({
       { source: "file"; file: File } |
       { source: "text"; text: string }
     ) & { label: string; category: Category; recurrence: Recurrence; startDate?: string; endDate?: string; indefinite?: boolean; kind: ImportKind; variation: ImportVariation; reminderLeadMinutes?: number | null; parentImportId?: string; rotationCount?: 2 | 3; rotationWeeks?: 1 | 2 }
-  ) => void;
+  ) => string | Promise<string | void> | void;
   onDone: () => void;
 }) {
   const t = useT();
@@ -101,6 +102,7 @@ export default function ImportScreen({
   const [reminderLeadMinutes, setReminderLeadMinutes] = useState<number | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [paywall, setPaywall] = useState(false);
+  const [paywallContext, setPaywallContext] = useState<PaywallContext>("import");
   const [reviewId, setReviewId] = useState<string | null>(null);
   const [editingExtractedIndex, setEditingExtractedIndex] = useState<number | null>(null);
   const [editingAddedId, setEditingAddedId] = useState<string | null>(null);
@@ -118,6 +120,16 @@ export default function ImportScreen({
     if (!uploadBlockedFor(freshLimits)) return false;
     haptics.warning();
     setError(t("limit.uploadsBody", { n: freshLimits.uploadsPerMonth, tier: TIERS[freshTier].name }));
+    setPaywallContext("import");
+    setPaywall(true);
+    return true;
+  };
+  const blockIfSyllabusAiStillLocked = async (candidateKind: ImportKind = kind): Promise<boolean> => {
+    if (tierAllowsImportKind(tier, candidateKind)) return false;
+    const freshTier = await syncStoreEntitlement({ force: true });
+    if (tierAllowsImportKind(freshTier, candidateKind)) return false;
+    haptics.warning();
+    setPaywallContext("syllabusAi");
     setPaywall(true);
     return true;
   };
@@ -142,9 +154,9 @@ export default function ImportScreen({
   }, [importHistoryExpanded, importSearch]);
 
   useEffect(() => {
-    if (category !== "school" && kind === "syllabus") setKind("schedule");
+    if ((category !== "school" || !tierAllowsImportKind(tier, kind)) && kind === "syllabus") setKind("schedule");
     if (!recurrenceTouched) setRecurrence(defaultImportRecurrence(category, category === "school" ? kind : "schedule"));
-  }, [category, kind, recurrenceTouched]);
+  }, [category, kind, recurrenceTouched, tier]);
 
   // if the reviewed job vanished (deleted elsewhere), drop back to the list
   useEffect(() => {
@@ -182,6 +194,7 @@ export default function ImportScreen({
       setError(t("import.errLabel"));
       return false;
     }
+    if (await blockIfSyllabusAiStillLocked()) return false;
     if (await blockIfUploadLimitStillApplies()) return false;
     const rangeError = importPeriodError({ recurrence, startDate, endDate, indefinite });
     if (rangeError) {
@@ -225,11 +238,18 @@ export default function ImportScreen({
   const onFile = async (file: File) => {
     if (!(await guardUpload())) return;
     setError(null);
-    onStartImport({
-      source: "file", file, label: cleanLabel(label), category, recurrence,
-      ...(recurrence !== "none" ? { startDate, endDate: indefinite ? undefined : endDate, indefinite } : {}),
-      kind, variation, reminderLeadMinutes,
-    });
+    try {
+      await onStartImport({
+        source: "file", file, label: cleanLabel(label), category, recurrence,
+        ...(recurrence !== "none" ? { startDate, endDate: indefinite ? undefined : endDate, indefinite } : {}),
+        kind, variation, reminderLeadMinutes,
+      });
+    } catch (caught) {
+      if (caught instanceof Error && caught.message === "syllabus_ai_upgrade_required") {
+        setError(t("import.errSyllabusUpgrade"));
+      }
+      return;
+    }
     if (fileRef.current) fileRef.current.value = "";
     resetWizard();
   };
@@ -238,11 +258,18 @@ export default function ImportScreen({
     if (!text.trim()) return;
     if (!(await guardUpload())) return;
     setError(null);
-    onStartImport({
-      source: "text", text, label: cleanLabel(label), category, recurrence,
-      ...(recurrence !== "none" ? { startDate, endDate: indefinite ? undefined : endDate, indefinite } : {}),
-      kind, variation, reminderLeadMinutes,
-    });
+    try {
+      await onStartImport({
+        source: "text", text, label: cleanLabel(label), category, recurrence,
+        ...(recurrence !== "none" ? { startDate, endDate: indefinite ? undefined : endDate, indefinite } : {}),
+        kind, variation, reminderLeadMinutes,
+      });
+    } catch (caught) {
+      if (caught instanceof Error && caught.message === "syllabus_ai_upgrade_required") {
+        setError(t("import.errSyllabusUpgrade"));
+      }
+      return;
+    }
     resetWizard();
   };
 
@@ -352,6 +379,7 @@ export default function ImportScreen({
       const room = Math.max(0, planLimits.activeEvents - activeEventCount);
       if (chosen.length > room) {
         haptics.warning();
+        setPaywallContext("import");
         setPaywall(true);
         setError(t("limit.eventsBody", { n: planLimits.activeEvents, tier: TIERS[planTier].name }));
         return;
@@ -363,20 +391,15 @@ export default function ImportScreen({
     markRetentionAction(`ret:import:${jb.id}`);
     setReviewId(null);
     haptics.success();
-    void import("../lib/review").then((m) => m.maybeRequestReviewAfterPositiveOutcome("import_accepted"));
+    if (chosen.length > 0) {
+      void import("../lib/referralPrompt").then((m) => m.maybeShowReferralPrompt("import_accepted"));
+    }
     onDone();
   };
 
   const requestDeleteImport = (job: ImportJob) => {
-    const relatedCount = events.filter((e) => e.importJobId === job.id || (!e.importJobId && e.importLabel === job.label)).length;
-    if (relatedCount > 0) {
-      haptics.warning();
-      setDeletePromptJobId(job.id);
-      return;
-    }
     haptics.warning();
-    void deleteImportPayload(job.id).catch(() => {});
-    removeImportJob(job.id);
+    setDeletePromptJobId(job.id);
   };
 
   const deleteImportOnly = () => {
@@ -526,7 +549,16 @@ export default function ImportScreen({
                   <ImportOptions
                     category={category}
                     kind={kind}
-                    setKind={setKind}
+                    setKind={(nextKind) => {
+                      if (!tierAllowsImportKind(tier, nextKind)) {
+                        haptics.warning();
+                        setPaywallContext("syllabusAi");
+                        setPaywall(true);
+                        return;
+                      }
+                      setKind(nextKind);
+                    }}
+                    syllabusAi={limits.syllabusAi}
                     recurrence={recurrence}
                     setRecurrence={(next) => { setRecurrenceTouched(true); setRecurrence(next); }}
                     startDate={startDate}
@@ -572,17 +604,21 @@ export default function ImportScreen({
         </>
       )}
 
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="import" context="import" />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="import" context={paywallContext} />
       <Sheet open={!!deletePromptJob} onClose={() => setDeletePromptJobId(null)} title={t("import.deletePromptTitle")}>
         {deletePromptJob && (
           <div className="pb-1">
             <p className="text-[14px] leading-relaxed mb-4" style={{ color: "var(--text-dim)" }}>
-              {t("import.deletePromptBody", { label: deletePromptJob.label, n: deletePromptEvents.length })}
+              {deletePromptEvents.length
+                ? t("import.deletePromptBody", { label: deletePromptJob.label, n: deletePromptEvents.length })
+                : `Delete “${deletePromptJob.label}”? This cannot be undone.`}
             </p>
             <div className="space-y-2">
-              <Tap haptic="heavy" onClick={deleteImportAndEvents} className="w-full py-3.5 rounded-2xl text-[14px] font-bold flex items-center justify-center gap-2" style={{ background: "rgba(255,80,80,0.14)", color: "#ff6b6b", border: "1px solid rgba(255,80,80,0.36)" }}>
-                <Trash2 size={16} /> {t("import.deleteWithEvents", { n: deletePromptEvents.length })}
-              </Tap>
+              {deletePromptEvents.length > 0 && (
+                <Tap haptic="heavy" onClick={deleteImportAndEvents} className="w-full py-3.5 rounded-2xl text-[14px] font-bold flex items-center justify-center gap-2" style={{ background: "rgba(255,80,80,0.14)", color: "#ff6b6b", border: "1px solid rgba(255,80,80,0.36)" }}>
+                  <Trash2 size={16} /> {t("import.deleteWithEvents", { n: deletePromptEvents.length })}
+                </Tap>
+              )}
               <Tap haptic="selection" onClick={deleteImportOnly} className="w-full py-3.5 rounded-2xl text-[14px] font-semibold flex items-center justify-center gap-2" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }}>
                 {t("import.deleteImportOnly")}
               </Tap>
@@ -603,7 +639,8 @@ export default function ImportScreen({
         context={alternateContext}
         onClose={() => setAlternateContext(null)}
         importJobs={importJobs}
-        onStart={(parent, variation, rotationWeeks, source) => {
+        onStart={async (parent, variation, rotationWeeks, source) => {
+          if (await blockIfSyllabusAiStillLocked(parent.kind)) return;
           // Determine new total count (parent + the existing children + this new one).
           // We pessimistically use the highest variation as the count: adding C → 3.
           const rotationCount: 2 | 3 = variation === "c" ? 3 : 2;
@@ -616,22 +653,28 @@ export default function ImportScreen({
             updateImportJob(sib.id, { rotationCount, rotationWeeks });
           }
           const baseLabel = parent.label.replace(/\s+\((A|B|C)\)$/, "");
-          onStartImport({
-            ...source,
-            label: `${baseLabel} (${variation.toUpperCase()})`,
-            category: parent.category,
-            recurrence: parent.recurrence,
-            startDate: parent.startDate,
-            endDate: parent.endDate,
-            indefinite: parent.indefinite,
-            kind: parent.kind,
-            variation,
-            parentImportId: parent.id,
-            rotationCount,
-            rotationWeeks,
-            reminderLeadMinutes: parent.reminderLeadMinutes,
-          });
-          setAlternateContext(null);
+          try {
+            await onStartImport({
+              ...source,
+              label: `${baseLabel} (${variation.toUpperCase()})`,
+              category: parent.category,
+              recurrence: parent.recurrence,
+              startDate: parent.startDate,
+              endDate: parent.endDate,
+              indefinite: parent.indefinite,
+              kind: parent.kind,
+              variation,
+              parentImportId: parent.id,
+              rotationCount,
+              rotationWeeks,
+              reminderLeadMinutes: parent.reminderLeadMinutes,
+            });
+            setAlternateContext(null);
+          } catch (caught) {
+            if (caught instanceof Error && caught.message === "syllabus_ai_upgrade_required") {
+              setError(t("import.errSyllabusUpgrade"));
+            }
+          }
         }}
       />
       <ShareScheduleFlow
@@ -669,7 +712,7 @@ function AlternateScheduleSheet({
   context: { parent: ImportJob; variation: "b" | "c" } | null;
   onClose: () => void;
   importJobs: ImportJob[];
-  onStart: (parent: ImportJob, variation: "b" | "c", rotationWeeks: 1 | 2, source: { source: "file"; file: File } | { source: "text"; text: string }) => void;
+  onStart: (parent: ImportJob, variation: "b" | "c", rotationWeeks: 1 | 2, source: { source: "file"; file: File } | { source: "text"; text: string }) => void | Promise<void>;
 }) {
   // The cadence the user picked when adding the FIRST alternate sticks for the
   // whole set (mixing 1- and 2-week rotations would be incoherent), so reuse the
@@ -751,8 +794,8 @@ function AlternateScheduleSheet({
         <PrimaryButton
           disabled={!canSubmit}
           onClick={() => {
-            if (file) onStart(parent, variation, rotationWeeks, { source: "file", file });
-            else if (text.trim()) onStart(parent, variation, rotationWeeks, { source: "text", text: text.trim() });
+            if (file) void onStart(parent, variation, rotationWeeks, { source: "file", file });
+            else if (text.trim()) void onStart(parent, variation, rotationWeeks, { source: "text", text: text.trim() });
           }}
         >
           <span className="inline-flex items-center gap-2"><Plus size={15} strokeWidth={3} /> Start {variation.toUpperCase()} import</span>
@@ -1109,6 +1152,7 @@ function ImportOptions({
   category,
   kind,
   setKind,
+  syllabusAi,
   recurrence,
   setRecurrence,
   startDate,
@@ -1126,6 +1170,7 @@ function ImportOptions({
   category: Category;
   kind: ImportKind;
   setKind: (v: ImportKind) => void;
+  syllabusAi: boolean;
   recurrence: Recurrence;
   setRecurrence: (v: Recurrence) => void;
   startDate: string;
@@ -1145,12 +1190,15 @@ function ImportOptions({
     <div className="space-y-2.5">
       {category === "school" ? (
         <div className="grid grid-cols-2 gap-2">
-          {(["schedule", "syllabus"] as ImportKind[]).map((k) => (
-            <Tap key={k} haptic="selection" onClick={() => setKind(k)} className="py-2.5 rounded-xl text-[12px] font-semibold"
+          {(["schedule", "syllabus"] as ImportKind[]).map((k) => {
+            const locked = k === "syllabus" && !syllabusAi;
+            return (
+            <Tap key={k} haptic="selection" onClick={() => setKind(k)} className="py-2.5 rounded-xl text-[12px] font-semibold flex items-center justify-center gap-1.5"
               style={{ background: kind === k ? "var(--grad)" : "var(--fill)", color: kind === k ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
-              {t(`import.kind.${k}`)}
+              {locked && <Lock size={12} />} {t(`import.kind.${k}`)}
             </Tap>
-          ))}
+            );
+          })}
         </div>
       ) : (
         <div className="rounded-2xl p-3 text-[12px]" style={{ background: "var(--fill)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}>

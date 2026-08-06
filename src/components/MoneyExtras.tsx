@@ -212,6 +212,7 @@ export function DebtsCard({ debts, summary }: { debts: Debt[]; summary: DebtSumm
   const deleteDebt = useStore((s) => s.deleteDebt);
   const [editing, setEditing] = useState<Debt | null>(null);
   const [adding, setAdding] = useState(false);
+  const [pendingDeleteDebtId, setPendingDeleteDebtId] = useState<string | null>(null);
 
   return (
     <div className="glass rounded-3xl p-4">
@@ -252,7 +253,14 @@ export function DebtsCard({ debts, summary }: { debts: Debt[]; summary: DebtSumm
                     </div>
                   </Tap>
                   <div className="text-[13px] font-bold tabular-nums" style={{ color: "#ff6b6b" }}>${Math.round(d.balance).toLocaleString()}</div>
-                  <Tap haptic="heavy" onClick={() => { deleteDebt(d.id); haptics.warning(); }} className="p-1 shrink-0"><Trash2 size={14} color="#ff6b6b" /></Tap>
+                  {pendingDeleteDebtId === d.id ? (
+                    <div role="alert" className="flex items-center gap-1 shrink-0">
+                      <Tap haptic="light" aria-label={`Cancel deleting ${d.name}`} onClick={() => setPendingDeleteDebtId(null)} className="px-2 py-1.5 rounded-lg text-[10.5px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>Cancel</Tap>
+                      <Tap haptic="heavy" aria-label={`Confirm delete ${d.name}`} onClick={() => { deleteDebt(d.id); setPendingDeleteDebtId(null); haptics.warning(); }} className="px-2 py-1.5 rounded-lg text-[10.5px] font-semibold" style={{ background: "rgba(255,107,107,0.14)", color: "#ff8f8f" }}>Delete</Tap>
+                    </div>
+                  ) : (
+                    <Tap haptic="heavy" aria-label={`Delete ${d.name}`} onClick={() => { setPendingDeleteDebtId(d.id); haptics.warning(); }} className="p-1 shrink-0"><Trash2 size={14} color="#ff6b6b" /></Tap>
+                  )}
                 </div>
               );
             })}

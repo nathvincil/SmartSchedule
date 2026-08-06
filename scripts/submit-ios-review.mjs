@@ -30,11 +30,11 @@ const keyId = process.env.APP_STORE_CONNECT_API_KEY || "L6DVJ52H7T";
 const issuerId = process.env.APP_STORE_CONNECT_ISSUER_ID || "";
 const p8Path = process.env.APP_STORE_CONNECT_P8_PATH || path.join(root, ".secrets", "app-store-connect", `AuthKey_${keyId}.p8`);
 const bundleId = args.get("bundle-id") || process.env.IOS_BUNDLE_ID || "com.getfasti.app";
-const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.6.6";
-const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "49";
+const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.7.3";
+const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "56";
 const whatsNew = args.get("whats-new")
   || process.env.IOS_WHATS_NEW
-  || "Improved onboarding and in-app guides, clearer group sender names, reliable shared-event proposals with participant decisions and requester finalization, richer planner previews, recurring-event controls, sync deduplication, and safety and account-deletion improvements.";
+  || "Updated Free, Plus, and Pro plan limits for consistency across the app and website, plus reliability improvements to usage tracking.";
 const pollMinutes = Number(args.get("poll-minutes") || 35);
 const pollMs = 30_000;
 
@@ -163,7 +163,7 @@ async function createVersion(appId) {
         attributes: {
           platform: "IOS",
           versionString,
-          releaseType: "MANUAL",
+          releaseType: "AFTER_APPROVAL",
         },
         relationships: {
           app: { data: { type: "apps", id: appId } },
@@ -204,11 +204,23 @@ async function findBuild(appId) {
   const preReleaseVersions = new Map((result.included || [])
     .filter((item) => item.type === "preReleaseVersions")
     .map((item) => [item.id, item.attributes?.version]));
-  return (result.data || []).find((build) => {
+  const direct = (result.data || []).find((build) => {
     const preReleaseId = build.relationships?.preReleaseVersion?.data?.id;
     const preReleaseVersion = preReleaseVersions.get(preReleaseId);
     return build.attributes?.version === buildNumber && preReleaseVersion === versionString;
-  }) || null;
+  });
+  if (direct) return direct;
+
+  // App Store Connect can briefly omit a freshly uploaded build from the
+  // filtered /v1/builds collection while exposing it through its pre-release
+  // version relationship. Use that authoritative relationship as a fallback.
+  const preReleaseResult = await asc(`/v1/apps/${appId}/preReleaseVersions?limit=50`);
+  const preRelease = (preReleaseResult.data || []).find((item) =>
+    item.attributes?.platform === "IOS" && item.attributes?.version === versionString,
+  );
+  if (!preRelease?.id) return null;
+  const relatedBuilds = await asc(`/v1/preReleaseVersions/${preRelease.id}/builds?limit=50`);
+  return (relatedBuilds.data || []).find((build) => build.attributes?.version === buildNumber) || null;
 }
 
 async function waitForValidBuild(appId) {

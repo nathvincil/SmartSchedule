@@ -92,6 +92,40 @@ function testEventReminderOverrides() {
   );
 }
 
+// A reminder's "start time" is normalized to 00:00 for any all-day item, so showing
+// it verbatim ("in 30 minutes · 12:00 AM") would misrepresent both a plain all-day
+// header item and a multi-day span. A span should instead name its length; a plain
+// all-day item should just drop the fake time rather than show a wrong one.
+function testAllDayAndMultiDayReminderCopy() {
+  const date = dayjs().add(1, "day").format("YYYY-MM-DD");
+  const endDate = dayjs().add(5, "day").format("YYYY-MM-DD");
+  const plan = buildPlan(
+    [
+      event("timed", { date, title: "Timed class", start: "09:00", end: "10:00" }),
+      event("allday", { date, title: "Public holiday", allDay: true, start: "00:00", end: "23:59" }),
+      event("trip", { date, title: "Trip to Miami", allDay: true, start: "00:00", end: "23:59", endDate }),
+      event("trip-with-location", { date, title: "Conference", allDay: true, start: "00:00", end: "23:59", endDate, location: "Austin" }),
+    ],
+    goals,
+    prefs,
+  );
+
+  const timed = plan.find((n) => n.title === "Timed class");
+  assert.ok(timed?.body.includes("9 AM"), "a normal timed event still shows its real clock time");
+
+  const allday = plan.find((n) => n.title === "Public holiday");
+  assert.equal(allday?.body.includes("12 AM"), false, "a plain all-day item never shows the normalized 00:00 as if it were a real time");
+  assert.match(allday!.body, /^in /i, "a plain all-day item with nothing else to say still gets a clean 'in N minutes' body");
+
+  const trip = plan.find((n) => n.title === "Trip to Miami");
+  assert.equal(trip?.body.includes("12 AM"), false, "a multi-day span never shows the normalized 00:00 as if it were a real time");
+  assert.match(trip!.body, /5-day trip/, "a multi-day span names its length instead of a fake clock time");
+
+  const tripWithLocation = plan.find((n) => n.title === "Conference");
+  assert.match(tripWithLocation!.body, /5-day trip/, "a multi-day span still names its length alongside other details");
+  assert.match(tripWithLocation!.body, /Austin/, "other details (location) still appear next to the span length");
+}
+
 function testDailyAndMorningSchedules() {
   const tomorrow = dayjs().add(1, "day").format("YYYY-MM-DD");
   const plan = buildPlan(
@@ -222,6 +256,7 @@ function testChatIdentityAndNotificationPrivacy() {
   };
 
   assert.equal(notificationPersonLabel(handleFallback, "Someone"), "@mayac", "a safe handle replaces an opaque display value");
+  assert.equal(notificationPersonLabel({ uid: "sender-opaque", displayName: "opaque_uid_123456789", handle: "opaque_uid_987654321" }, "Someone"), "Someone", "opaque handle-shaped identifiers never reach notifications");
   assert.equal(notificationPersonLabel({ uid: "opaque_only_123456789" }, "Someone"), "Someone", "a missing/deleted profile never exposes its uid");
   assert.equal(chatMessageSenderLabel("dm", maya.uid, [maya], "Someone"), undefined, "1:1 messages do not get redundant sender labels");
   assert.equal(chatMessageSenderLabel("group", maya.uid, [maya], "Someone"), "Maya Chen", "group messages show the sender display name");
@@ -264,6 +299,7 @@ function testChatIdentityAndNotificationPrivacy() {
 }
 
 testEventReminderOverrides();
+testAllDayAndMultiDayReminderCopy();
 testDailyAndMorningSchedules();
 testPredayPlan();
 testStreakPlan();

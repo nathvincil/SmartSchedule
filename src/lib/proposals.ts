@@ -6,10 +6,10 @@ import { SHARE_BASE_FIELDS, SHARE_TOGGLE_FIELDS } from "./shareProjection";
 import { sharedPlanIdForPlannerMessage, sharedPlanIdForProposal } from "./sharedEventIdentity";
 import type { SchedEvent } from "./types";
 
-export type ProposalTime = { date: string; start: string; end: string; allDay?: boolean; reminder?: boolean };
+export type ProposalTime = { date: string; start: string; end: string; allDay?: boolean; reminder?: boolean; endDate?: string };
 export type ProposalStatus = "pending" | "accepted" | "declined" | "countered" | "expired" | "void";
 export type ProposalDecision = "pending" | "accepted" | "declined";
-export type ProposalAction = "accept" | "decline" | "finalize";
+export type ProposalAction = "accept" | "decline" | "finalize" | "cancel";
 export type ProposalKind = "reschedule" | "delete" | "create" | "edit";
 export type ProposalCard = {
   proposalId: string;
@@ -139,12 +139,13 @@ function safeProposalTitle(value: unknown): string {
   return opaqueIdLike ? "" : title;
 }
 
-function sameProposalTime(event: Pick<SchedEvent, "date" | "start" | "end" | "allDay" | "reminder">, time: ProposalTime): boolean {
+function sameProposalTime(event: Pick<SchedEvent, "date" | "start" | "end" | "allDay" | "reminder" | "endDate">, time: ProposalTime): boolean {
   return event.date === time.date
     && event.start === time.start
     && event.end === time.end
     && !!event.allDay === !!time.allDay
-    && !!event.reminder === !!time.reminder;
+    && !!event.reminder === !!time.reminder
+    && (event.endDate || "") === (time.endDate || "");
 }
 
 function findProposalTargetEvent(events: SchedEvent[], eventId: string, current: ProposalTime, title?: string, sharedPlanId?: string): SchedEvent | undefined {
@@ -213,6 +214,7 @@ function applyAcceptedProposalLocally(data: Record<string, unknown>): void {
       end: current.end,
       allDay: current.allDay === true,
       reminder: current.reminder === true,
+      endDate: current.endDate,
       sharedPlanId,
       ...(proposalId ? { sourceProposalId: proposalId } : {}),
     });
@@ -249,6 +251,7 @@ function applyAcceptedProposalLocally(data: Record<string, unknown>): void {
     end: proposed.end,
     allDay: proposed.allDay === true,
     reminder: proposed.reminder === true,
+    endDate: proposed.endDate,
   });
   queueAcceptedProposalSync();
 }

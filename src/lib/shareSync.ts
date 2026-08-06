@@ -255,6 +255,13 @@ export function isSharedEvent(event: Partial<SchedEvent> | null | undefined): ev
   return !!bag?.id && !!bag.shareId && !!bag.shareOwnerUid;
 }
 
+/** True when either side of an overlapping pair is a shared event — this pair
+ * gets the graceful proportional blend instead of the "Fix" warning, since the
+ * user can't unilaterally move an event they don't own. */
+export function overlapInvolvesShared(a: Partial<SchedEvent> | null | undefined, b: Partial<SchedEvent> | null | undefined): boolean {
+  return isSharedEvent(a) || isSharedEvent(b);
+}
+
 export function canEditShared(event: Partial<SchedEvent> | null | undefined): event is SharedSchedEvent {
   return isSharedEvent(event) && event.sharePermissions?.edit === true;
 }

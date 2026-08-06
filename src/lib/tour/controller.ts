@@ -10,6 +10,31 @@ function emitStep(step: TourStep | undefined) {
   if (step.tab !== "none") {
     window.dispatchEvent(new CustomEvent("fasti-tour-nav", { detail: { tab: step.tab } }));
   }
+  if (step.homeView) {
+    const view = step.homeView;
+    // Navigation can mount Home on the next React turn, so send once now for an
+    // already-mounted screen and once just after navigation for a newly-mounted one.
+    window.dispatchEvent(new CustomEvent("fasti-tour-home-view", { detail: { view } }));
+    window.setTimeout(() => {
+      window.dispatchEvent(new CustomEvent("fasti-tour-home-view", { detail: { view } }));
+    }, 60);
+  }
+  if (step.workspaceSurface) {
+    const surface = step.workspaceSurface;
+    // Workspace may mount after the tab event. Replay the requested surface so
+    // sheets/views are present before TourOverlay begins its anchor retries.
+    window.dispatchEvent(new CustomEvent("fasti-tour-workspace-surface", { detail: { surface, anchor: step.anchor } }));
+    window.setTimeout(() => {
+      window.dispatchEvent(new CustomEvent("fasti-tour-workspace-surface", { detail: { surface, anchor: step.anchor } }));
+    }, 60);
+  }
+  // Components with nested UI (for example the GPA tab inside Grades) use the
+  // active anchor to reveal the exact control. Replays cover a newly opened sheet.
+  const anchor = step.anchor;
+  window.dispatchEvent(new CustomEvent("fasti-tour-anchor", { detail: { anchor } }));
+  window.setTimeout(() => {
+    window.dispatchEvent(new CustomEvent("fasti-tour-anchor", { detail: { anchor } }));
+  }, 120);
   // Open or close the + action menu so action-* anchors exist when needed.
   window.dispatchEvent(new CustomEvent("fasti-tour-action-menu", { detail: { open: !!step.openActionMenu } }));
 }

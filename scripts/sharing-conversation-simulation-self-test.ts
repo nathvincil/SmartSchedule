@@ -94,7 +94,16 @@ assert.equal(proposalCard.card.proposalId, proposalId);
 assert.equal(proposalCard.card.proposed.start, "12:00", "the card carries the full proposed time inline — no extra round trip needed to render it");
 assert.equal(proposalCard.card.status, "pending");
 
-const accepted = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "maya", tier: "plus" }, { pid: proposalId, action: "accept" }, config);
+const accepted = applyShareProposalRespondInMemory(
+  shares,
+  social,
+  proposals,
+  chat,
+  { uid: "maya", tier: "plus" },
+  { pid: proposalId, action: "accept" },
+  config,
+  { now: "2026-07-11T09:03:00.000Z" },
+);
 assert.equal(accepted.status, 200, "Maya accepts Jordan's proposed time");
 assert.equal(shares.ownerEvents.get("maya")?.[0].start, "12:00", "the canonical event actually moved");
 const cardAfterAccept = listChatMessagesInMemory(chat, { uid: "jordan", tier: "plus" }, { chatId: threadId }).body.messages.find((m: any) => m.type === "proposal");
@@ -115,7 +124,16 @@ const plannerProposalId = plannerRun.body.proposals[0].id;
 assert.equal(proposals.proposals.get(plannerProposalId)?.status, "pending", "the planner-generated proposal awaits the other side's confirm — no silent write");
 assert.equal(shares.ownerEvents.get("maya")?.[0].start, "12:00", "Maya's calendar is unchanged until Jordan accepts");
 // Jordan confirms it, and only THEN does the event move.
-const plannerAccept = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "jordan", tier: "plus" }, { pid: plannerProposalId, action: "accept" }, config);
+const plannerAccept = applyShareProposalRespondInMemory(
+  shares,
+  social,
+  proposals,
+  chat,
+  { uid: "jordan", tier: "plus" },
+  { pid: plannerProposalId, action: "accept" },
+  config,
+  { now: "2026-07-11T09:06:00.000Z" },
+);
 assert.equal(plannerAccept.status, 200, "Jordan accepts the planner's proposal");
 assert.equal(shares.ownerEvents.get("maya")?.[0].start, "08:00", "planner-in-chat → proposal → accept moves the real event, dual-confirmed");
 

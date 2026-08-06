@@ -3,11 +3,46 @@ import assert from "node:assert/strict";
 process.env.PORT = "0";
 process.env.ALLOW_UNAUTHENTICATED_API = "1";
 
-const { registerPushToken, unregisterPushToken, pushTokenRecordsForUid, pushTokensForUid, sendPushToUid, shouldDeliverPush } = await import("../server.ts");
+const { registerPushToken, unregisterPushToken, pushTokenRecordsForUid, pushTokensForUid, sendPushToUid, syncBadgeForUid, shouldDeliverPush, __buildFcmMessageForTests } = await import("../server.ts");
 const { buildChatActivityNotification } = await import("../src/lib/pushNotify.ts");
 
 const uid = `test-uid-${Date.now()}`;
 const token = `test-token-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+{
+  const payload = __buildFcmMessageForTests("device-token", { title: "Fasti", body: "New message" }, { kind: "sharing:chat_message", chatId: "chat-1" });
+  assert.equal(payload.message.android.priority, "HIGH", "Android pushes use high priority for Doze/locked delivery");
+  assert.equal(payload.message.android.notification.channel_id, "fasti_messages", "Android pushes target the visible Fasti channel");
+  assert.equal(payload.message.apns.headers["apns-push-type"], "alert", "iOS pushes are alert notifications, not silent data pushes");
+  assert.equal(payload.message.apns.headers["apns-priority"], "10", "iOS alerts use immediate APNs priority");
+  assert.equal(payload.message.apns.payload.aps.sound, "default", "iOS alerts include a sound for lock-screen delivery");
+}
+
+// The OS badge must reflect the real pending/unread total, not a hard-coded 1 — a stuck
+// wrong number was the actual reported bug. Every alert push now carries the caller's
+// current count.
+{
+  const payload = __buildFcmMessageForTests("device-token", { title: "Fasti", body: "New message" }, undefined, { badge: 7 });
+  assert.equal(payload.message.apns.payload.aps.badge, 7, "the badge on an alert push reflects the real count, not a hard-coded value");
+  const noOpts = __buildFcmMessageForTests("device-token", { title: "Fasti", body: "New message" });
+  assert.equal(noOpts.message.apns.payload.aps.badge, 1, "omitting an explicit badge keeps a sane default");
+  const negative = __buildFcmMessageForTests("device-token", { title: "Fasti", body: "New message" }, undefined, { badge: -4 });
+  assert.equal(negative.message.apns.payload.aps.badge, 0, "a badge count is never negative");
+}
+
+// A silent badge-only sync (notification=null) must carry no visible alert content — this
+// is what corrects a stuck badge after a read/decline action that shouldn't itself notify
+// anyone, without popping a banner or playing a sound.
+{
+  const payload = __buildFcmMessageForTests("device-token", null, undefined, { badge: 0 });
+  assert.equal("notification" in payload.message, false, "a silent badge sync carries no visible notification block");
+  assert.equal("android" in payload.message, false, "a silent badge sync has no Android alert channel (badge-only is an iOS/APNs concept)");
+  assert.equal(payload.message.apns.headers["apns-push-type"], "background", "a silent badge sync is a background push, not an alert");
+  assert.equal(payload.message.apns.headers["apns-priority"], "5", "background pushes use APNs' background priority, not immediate delivery");
+  assert.equal(payload.message.apns.payload.aps["content-available"], 1, "background pushes must set content-available for iOS to accept them silently");
+  assert.equal(payload.message.apns.payload.aps.badge, 0, "the silent sync carries the freshly computed (here: zero) badge count");
+  assert.equal("sound" in payload.message.apns.payload.aps, false, "a silent sync never plays a sound");
+}
 
 // Register, then look it up.
 {
@@ -102,6 +137,17 @@ const token = `test-token-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   await assert.doesNotReject(async () => {
     await sendPushToUid(`no-such-uid-${Date.now()}`, { title: "Test", body: "hello" });
   });
+}
+
+// The badge-only sync used after read/decline actions degrades gracefully too — a "mark
+// read" endpoint must never 500 because the badge correction failed.
+{
+  await assert.doesNotReject(async () => {
+    await syncBadgeForUid(uid);
+  }, "syncBadgeForUid degrades gracefully instead of throwing when FCM isn't reachable/configured");
+  await assert.doesNotReject(async () => {
+    await syncBadgeForUid(`no-such-uid-${Date.now()}`);
+  }, "syncBadgeForUid on a uid with no tokens is a silent no-op");
 }
 
 // Unregister removes it.

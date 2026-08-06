@@ -1,4 +1,5 @@
 import { sanitizeEventDraft } from "./eventSanitize";
+import { minutes } from "./date";
 import type { ChangeSet, EventChange, SchedEvent } from "./types";
 
 /**
@@ -53,7 +54,10 @@ function cloneEvent(event: SchedEvent): SchedEvent {
   return {
     ...event,
     ...(event.tags ? { tags: [...event.tags] } : {}),
-    ...(event.tasks ? { tasks: event.tasks.map((task) => ({ ...task })) } : {}),
+    ...(event.tasks ? { tasks: event.tasks.map((task) => ({
+      ...task,
+      ...(task.subtasks ? { subtasks: task.subtasks.map((subtask) => ({ ...subtask })) } : {}),
+    })) } : {}),
     ...(event.exDates ? { exDates: [...event.exDates] } : {}),
     ...(event.doneDates ? { doneDates: [...event.doneDates] } : {}),
     ...(event.undoneDates ? { undoneDates: [...event.undoneDates] } : {}),
@@ -85,7 +89,10 @@ export function plannerActionDraft(action: PlannerEventAction, id?: string): Sch
   const start = typeof desired.start === "string" ? desired.start.trim() : "";
   const end = typeof desired.end === "string" ? desired.end.trim() : "";
   if (!title || !date || !start || !end) return null;
-  if (end <= start && !desired.allDay && !desired.reminder) return null;
+  if (end <= start && !desired.allDay && !desired.reminder) {
+    const duration = minutes(start, end);
+    if (duration <= 0 || duration > 16 * 60) return null;
+  }
   const draft = sanitizeEventDraft({ ...desired, title, date, start, end });
   return id ? { ...draft, id } : { ...draft, id: "" };
 }

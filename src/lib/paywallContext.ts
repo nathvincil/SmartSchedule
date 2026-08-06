@@ -16,9 +16,12 @@ export type PaywallContext =
   | "commute"
   | "import"
   | "syllabusAi"
+  | "grades"
+  | "studyTools"
   | "accents"
   | "aiAsks"
   | "aiAsksPro"
+  | "performanceInsights"
   | "appEdits"
   | "gamePlan";
 
@@ -34,9 +37,12 @@ export const PAYWALL_CONTEXT_TIER: Record<PaywallContext, Tier> = {
   commute: "plus",
   import: "plus",
   syllabusAi: "plus",
+  grades: "plus",
+  studyTools: "plus",
   accents: "plus",
   aiAsks: "plus",
   aiAsksPro: "pro",
+  performanceInsights: "pro",
   appEdits: "pro",
   gamePlan: "pro",
 };

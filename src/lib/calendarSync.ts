@@ -576,10 +576,15 @@ function looksLikeSame(local: SchedEvent, d: { date: string; start: string; end:
   });
 }
 
-function timeBounds(e: Pick<SchedEvent, "date" | "start" | "end" | "allDay">): { startMs: number; endMs: number } {
+export function timeBounds(e: Pick<SchedEvent, "date" | "start" | "end" | "allDay" | "endDate">): { startMs: number; endMs: number } {
   if (e.allDay) {
     const start = dayjs(e.date).startOf("day");
-    return { startMs: start.valueOf(), endMs: start.add(1, "day").valueOf() };
+    // A multi-day span (endDate set, past the start date) pushes as one native all-day
+    // event covering every day in the range — EventKit/CalendarContract both expect an
+    // EXCLUSIVE end (start of the day AFTER the last day), same as a single all-day item
+    // is already "start of tomorrow", just further out.
+    const lastDay = e.endDate && e.endDate > e.date ? dayjs(e.endDate).startOf("day") : start;
+    return { startMs: start.valueOf(), endMs: lastDay.add(1, "day").valueOf() };
   }
   const startMs = dayjs(`${e.date}T${e.start || "00:00"}`).valueOf();
   let endMs = dayjs(`${e.date}T${e.end || e.start || "00:00"}`).valueOf();

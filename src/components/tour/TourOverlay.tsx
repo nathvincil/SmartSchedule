@@ -5,6 +5,7 @@ import { ChevronLeft, X } from "lucide-react";
 import { Tap, PrimaryButton, spring } from "../ui";
 import { useTour } from "../../lib/tour/controller";
 import { useBackHandler } from "../../lib/backButton";
+import { useT } from "../../lib/useT";
 
 type Rect = { top: number; left: number; width: number; height: number };
 
@@ -13,6 +14,7 @@ const PAD = 8; // spotlight breathing room around the target
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 export default function TourOverlay() {
+  const t = useT();
   const flowId = useTour((s) => s.flowId);
   const stepIndex = useTour((s) => s.stepIndex);
   const steps = useTour((s) => s.steps);
@@ -115,11 +117,13 @@ export default function TourOverlay() {
   let cardPos: CSSProperties = {};
   if (hasSpot && rect) {
     const left = clamp(rect.left + rect.width / 2 - CARD_W / 2, 16, Math.max(16, vw - CARD_W - 16));
-    if (compactHeight) {
+    const targetExtendsBeyondViewport = rect.top < 0 || rect.top + rect.height > vh;
+    if (compactHeight || targetExtendsBeyondViewport) {
       // Landscape phones have too little vertical room to safely infer the
-      // card height from a fixed constant. Pinning it inside the viewport keeps
-      // every line and control reachable while the spotlight remains visible.
-      cardPos = { left, top: 16 };
+      // card height from a fixed constant. Oversized targets can likewise make
+      // above/below placement land off-screen. Pinning the card keeps every
+      // line and control reachable while the spotlight remains visible.
+      cardPos = { left, bottom: 16 };
     } else {
       const placeBelow = step.placement === "bottom" ? true : step.placement === "top" ? false : rect.top + rect.height < vh * 0.5;
       cardPos = placeBelow
@@ -167,8 +171,8 @@ export default function TourOverlay() {
         </Tap>
       </div>
 
-      {step.title && <h3 className="text-[16px] font-bold leading-tight mb-1">{step.title}</h3>}
-      <p className="text-[13.5px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{step.body}</p>
+      {step.title && <h3 className="text-[16px] font-bold leading-tight mb-1">{t(step.title)}</h3>}
+      <p className="text-[13.5px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t(step.body)}</p>
 
       <div className="flex items-center gap-2 mt-4">
         {stepIndex > 0 ? (
@@ -188,7 +192,7 @@ export default function TourOverlay() {
   );
 
   const tree = (
-    <div className="fixed inset-0 z-[95]" aria-live="polite">
+    <div className="fixed inset-0 z-[200]" aria-live="polite">
       {/* Dim layer — captures taps so the app underneath isn't accidentally hit.
           Tapping the backdrop is a no-op (explicit Skip/Next only). */}
       <motion.div

@@ -1,33 +1,39 @@
 # Keep the Cloud Build upload tiny — only what the Dockerfile needs.
 .git
+.firebase
+.secrets
+.github
+.claude
+.vscode
 node_modules
 dist
 dist-server
+dist 2
 ios
 android
+web
+public
+branding
+build
+BUSINESS_gov
+docs
+legal
+marketing
+performance
+test-fixtures
+# Everything under src/ is excluded except src/lib (the whole directory, not a
+# hand-maintained file list — that list went stale after tiers.ts/xp.ts/
+# flashcards.ts/performanceAnalytics.ts/courseCategory.ts/publicStats.ts were
+# added, silently breaking every backend deploy since without any test catching
+# it, since these files never reached the Cloud Build upload in the first place).
 src/*
 !src/lib
-src/lib/*
-!src/lib/date.ts
-!src/lib/eventIdentity.ts
-!src/lib/eventSanitize.ts
-!src/lib/plannerAppRepair.ts
-!src/lib/plannerDateGuard.ts
-!src/lib/plannerRequestBudget.ts
-!src/lib/plannerVision.ts
-!src/lib/recurrenceScope.ts
-!src/lib/sharedEventIdentity.ts
-!src/lib/shareProjection.ts
-!src/lib/types.ts
-public
 *.png
 *.jpg
 *.jpeg
 .env
 .env.*
 vibecheck_global
-.claude
-.vscode
 vite.config.ts
 index.html
 capacitor.config.ts

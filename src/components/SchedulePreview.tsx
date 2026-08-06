@@ -12,12 +12,14 @@ import {
   eventPreviewPairs, previewValue, taskPreviewDelta, taskPreviewSummary,
   type EventPreviewChange, type EventPreviewPair,
 } from "../lib/eventPreview";
+import { isExplicitMultiDaySpan } from "../lib/multiDay";
 import { CATEGORY_META } from "../lib/theme";
 import { fmtTime, toMin } from "../lib/date";
 import { Tap, spring } from "./ui";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
 import { useStore } from "../lib/store";
+import { selectSchedulePreviewWorkProfiles } from "../lib/storeSelectors";
 
 const MiniMap = lazy(() => import("./MiniMap"));
 
@@ -30,7 +32,7 @@ export default function SchedulePreview({ changeSet, onRewind, onRestore }: { ch
   const courses = useStore((state) => state.courses);
   const courseItems = useStore((state) => state.courseItems);
   const courseSources = useStore((state) => state.courseSources);
-  const workProfiles = useStore((state) => state.investmentProfile.workProfiles || []);
+  const workProfiles = useStore(selectSchedulePreviewWorkProfiles);
   const [view, setView] = useState<"before" | "after">("before");
   const rewound = changeSet.undone;
   const pairs = useMemo(() => eventPreviewPairs(changeSet, { courses, courseItems, courseSources, workProfiles }), [changeSet, courses, courseItems, courseSources, workProfiles]);
@@ -205,6 +207,7 @@ function MiniEvent({ event, changed, top, height }: { event: SchedEvent; changed
 }
 
 function EventChangeCard({ pair, activeView }: { pair: EventPreviewPair; activeView: "before" | "after" }) {
+  const t = useT();
   const before = pair.before;
   const after = pair.after;
   const display = activeView === "before" ? before : after;
@@ -213,13 +216,20 @@ function EventChangeCard({ pair, activeView }: { pair: EventPreviewPair; activeV
   if (!event) return null;
   const meta = CATEGORY_META[event.category] || CATEGORY_META.other;
   const state = !before ? "Added" : !after ? "Removed" : "Updated";
+  const isSpan = isExplicitMultiDaySpan(event);
+  const dateLabel = isSpan
+    ? `${dayjs(event.date).format("MMM D")}–${dayjs(event.endDate).format("MMM D")}`
+    : dayjs(event.date).format("MMM D");
+  const durationLabel = isSpan
+    ? t("preview.multiDay", { n: dayjs(event.endDate).diff(dayjs(event.date), "day") + 1 })
+    : event.allDay ? "All day" : event.reminder ? `Reminder · ${fmtTime(event.start)}` : `${fmtTime(event.start)}–${fmtTime(event.end)}`;
   return (
     <motion.div layout className="rounded-xl overflow-hidden" style={{ background: "color-mix(in srgb, var(--fill) 82%, transparent)", border: "1px solid var(--card-border)" }}>
       <div className="flex items-center gap-2 px-2.5 py-2" style={{ borderLeft: `3px solid ${event.color || meta.color}` }}>
         <span className="text-[16px]">{meta.emoji}</span>
         <div className="min-w-0 flex-1">
           <div className="text-[12.5px] font-semibold break-words leading-snug" style={{ textDecoration: !after ? "line-through" : "none", opacity: !after ? 0.72 : 1 }}>{event.title || "Untitled event"}</div>
-          <div className="text-[10.5px] break-words leading-snug" style={{ color: "var(--text-dim)" }}>{dayjs(event.date).format("MMM D")} · {event.allDay ? "All day" : event.reminder ? `Reminder · ${fmtTime(event.start)}` : `${fmtTime(event.start)}–${fmtTime(event.end)}`}</div>
+          <div className="text-[10.5px] break-words leading-snug" style={{ color: "var(--text-dim)" }}>{dateLabel} · {durationLabel}</div>
         </div>
         <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full" style={{ background: state === "Added" ? "color-mix(in srgb, #4ade80 18%, transparent)" : state === "Removed" ? "color-mix(in srgb, #fb7185 16%, transparent)" : "color-mix(in srgb, var(--accent) 15%, transparent)", color: state === "Added" ? "#22a65a" : state === "Removed" ? "#e45c74" : "var(--accent-soft)" }}>{state}</span>
       </div>
@@ -252,6 +262,7 @@ function PreviewFieldRow({ change }: { change: EventPreviewChange }) {
 }
 
 function TaskChange({ change }: { change: EventPreviewChange }) {
+  const t = useT();
   const beforeTasks = Array.isArray(change.before) ? change.before as SchedEvent["tasks"] : [];
   const afterTasks = Array.isArray(change.after) ? change.after as SchedEvent["tasks"] : [];
   const delta = taskPreviewDelta(beforeTasks, afterTasks);
@@ -262,21 +273,26 @@ function TaskChange({ change }: { change: EventPreviewChange }) {
         <span className="ml-auto normal-case font-medium" style={{ color: "var(--accent-soft)" }}>{taskPreviewSummary(delta)}</span>
       </div>
       <div className="grid grid-cols-2 gap-1.5 mt-1.5">
-        <TaskColumn title="Before" tasks={beforeTasks || []} muted />
-        <TaskColumn title="After" tasks={afterTasks || []} />
+        <TaskColumn title="Before" tasks={beforeTasks || []} muted typeLabel={(type) => t(`task.type.${type}`)} />
+        <TaskColumn title="After" tasks={afterTasks || []} typeLabel={(type) => t(`task.type.${type}`)} />
       </div>
     </motion.div>
   );
 }
 
-function TaskColumn({ title, tasks, muted = false }: { title: string; tasks: NonNullable<SchedEvent["tasks"]>; muted?: boolean }) {
+function TaskColumn({ title, tasks, muted = false, typeLabel }: { title: string; tasks: NonNullable<SchedEvent["tasks"]>; muted?: boolean; typeLabel: (type: NonNullable<NonNullable<SchedEvent["tasks"]>[number]["type"]>) => string }) {
   return (
     <div className="rounded-md p-1.5 min-w-0 max-h-44 overflow-y-auto" style={{ background: muted ? "color-mix(in srgb, var(--fill) 72%, transparent)" : "color-mix(in srgb, var(--accent) 8%, var(--fill))" }}>
       <div className="text-[9px] uppercase tracking-[0.06em] font-semibold mb-1" style={{ color: "var(--text-dim)" }}>{title}</div>
       {tasks.length ? tasks.map((task) => (
-        <div key={task.id} className="flex gap-1 items-start text-[10.5px] leading-snug py-0.5" style={{ color: muted ? "var(--text-dim)" : "var(--text)" }}>
-          {task.done ? <CheckCircle2 size={11} className="shrink-0 mt-px" color={muted ? "var(--text-dim)" : "#36c574"} /> : <Circle size={11} className="shrink-0 mt-px" />}
-          <span className="break-words" style={{ textDecoration: task.done ? "line-through" : "none" }}>{task.text}</span>
+        <div key={task.id} className="text-[10.5px] leading-snug py-0.5" style={{ color: muted ? "var(--text-dim)" : "var(--text)" }}>
+          <div className="flex gap-1 items-start">
+            {task.progress !== undefined ? <span className="text-[8px] font-bold shrink-0 mt-px">{task.progress}%</span> : task.done ? <CheckCircle2 size={11} className="shrink-0 mt-px" color={muted ? "var(--text-dim)" : "#36c574"} /> : <Circle size={11} className="shrink-0 mt-px" />}
+            <span className="break-words" style={{ textDecoration: task.done ? "line-through" : "none" }}>{task.text}</span>
+            {task.type && <span className="ml-auto text-[7.5px] font-bold uppercase" style={{ color: "var(--accent-soft)" }}>{typeLabel(task.type)}</span>}
+          </div>
+          {task.progress !== undefined && <div className="mt-1 h-1 rounded-full overflow-hidden" style={{ background: "var(--fill-2)" }}><div className="h-full" style={{ width: `${task.progress}%`, background: "var(--grad)" }} /></div>}
+          {!!task.subtasks?.length && <div className="pl-3 mt-1 space-y-0.5">{task.subtasks.map((subtask) => <div key={subtask.id} className="truncate" style={{ textDecoration: subtask.done ? "line-through" : "none" }}>· {subtask.text}</div>)}</div>}
         </div>
       )) : <div className="text-[10.5px] italic" style={{ color: "var(--text-dim)" }}>No tasks</div>}
     </div>
@@ -342,7 +358,14 @@ function PreviewValue({ value, muted = false, color }: { value: string; muted?: 
 }
 
 function displayValue(change: EventPreviewChange, value: unknown): string {
-  if (change.kind === "date" && typeof value === "string" && value) return dayjs(value).format("ddd, MMM D");
+  if (change.kind === "date" && value && typeof value === "object") {
+    const range = value as { date?: string; endDate?: string };
+    if (!range.date) return "";
+    const start = dayjs(range.date).format("ddd, MMM D");
+    return typeof range.endDate === "string" && range.endDate > range.date
+      ? `${start} – ${dayjs(range.endDate).format("MMM D")}`
+      : start;
+  }
   if (change.kind === "time" && value && typeof value === "object") {
     const time = value as { start?: string; end?: string };
     return `${fmtTime(time.start || "")}–${fmtTime(time.end || "")}`;

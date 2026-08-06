@@ -2,7 +2,7 @@ import type { User } from "firebase/auth";
 import { billingMode, currentStoreEntitlement, syncRevenueCatIdentity, type BillingMode, type RevenueCatIdentitySyncResult } from "./billing";
 import { useStore } from "./store";
 import type { Tier } from "./tiers";
-import { fetchWebBillingStatus } from "./webAccess";
+import { fetchWebBillingStatus, type WebBillingStatus } from "./webAccess";
 
 type AccountBillingUser = Pick<User, "uid" | "email" | "getIdToken">;
 
@@ -23,13 +23,26 @@ export function higherAccountTier(first: Tier, second: Tier): Tier {
   return TIER_RANK[second] > TIER_RANK[first] ? second : first;
 }
 
-async function verifiedAccountTier(user: AccountBillingUser): Promise<Tier | null> {
+async function verifiedAccountStatus(user: AccountBillingUser): Promise<WebBillingStatus | null> {
   try {
     const status = await fetchWebBillingStatus(user, { forceRefresh: true });
-    return status.authenticated ? status.tier : null;
+    return status.authenticated ? status : null;
   } catch {
     return null;
   }
+}
+
+function applyVerifiedAccountStatus(status: WebBillingStatus | null): Tier | null {
+  if (!status) return null;
+  const referralUntil = status.entitlementSource === "referral"
+    ? Date.parse(status.entitlementExpiresAt || "")
+    : Number.NaN;
+  if (Number.isFinite(referralUntil) && referralUntil > Date.now()) {
+    useStore.getState().applyPromoGrantUntil(referralUntil, "referral");
+    return "pro";
+  }
+  useStore.getState().applyAccountEntitlement(status.tier);
+  return status.tier;
 }
 
 export function shouldFailClosedForAccountBilling(_mode: BillingMode, _identity: RevenueCatIdentitySyncResult): boolean {
@@ -57,10 +70,11 @@ export async function syncAccountBillingIdentity(user: AccountBillingUser): Prom
   // These are independent trusted sources. Read them together so native and web
   // cannot disagree merely because RevenueCat has no purchase for an account-level
   // grant (owner access, support grant, web subscription, or fresh custom claim).
-  const [identity, accountTier] = await Promise.all([
+  const [identity, accountStatus] = await Promise.all([
     syncRevenueCatIdentity(user.uid),
-    verifiedAccountTier(user),
+    verifiedAccountStatus(user),
   ]);
+  const accountTier = accountStatus?.tier ?? null;
 
   if (shouldFailClosedForAccountBilling(mode, identity)) {
     const store = useStore.getState();
@@ -71,7 +85,7 @@ export async function syncAccountBillingIdentity(user: AccountBillingUser): Prom
 
   if (shouldPreserveLocalEntitlementWhileIdentityPending(mode, identity)) {
     const store = useStore.getState();
-    if (accountTier !== null) store.applyAccountEntitlement(accountTier);
+    if (accountStatus) applyVerifiedAccountStatus(accountStatus);
     else store.applyStoreEntitlement({ tier: "free", transientEmpty: true });
     store.reconcileBilling();
     return { ok: false, mode, identity, tier: useStore.getState().tier };
@@ -84,13 +98,13 @@ export async function syncAccountBillingIdentity(user: AccountBillingUser): Prom
       // Do not authoritatively apply "free" when RevenueCat has not returned a
       // readable customer record yet. This is the exact launch/account-switch
       // window that used to leave a paid user stuck on the old device tier.
-      if (accountTier !== null) store.applyAccountEntitlement(accountTier);
+      if (accountStatus) applyVerifiedAccountStatus(accountStatus);
       else store.applyStoreEntitlement({ tier: "free", transientEmpty: true });
       store.reconcileBilling();
       return { ok: accountTier === "plus" || accountTier === "pro", mode, identity, tier: useStore.getState().tier };
     }
     if (accountTier !== null && TIER_RANK[accountTier] > TIER_RANK[entitlement.tier]) {
-      store.applyAccountEntitlement(accountTier);
+      applyVerifiedAccountStatus(accountStatus);
     } else {
       // A successful account lookup tells us an older account grant can be
       // discarded before the equal-or-stronger store entitlement is applied.
@@ -102,7 +116,7 @@ export async function syncAccountBillingIdentity(user: AccountBillingUser): Prom
   }
 
   if (accountTier !== null) {
-    useStore.getState().applyAccountEntitlement(accountTier);
+    applyVerifiedAccountStatus(accountStatus);
     useStore.getState().reconcileBilling();
     return { ok: true, mode, identity, tier: useStore.getState().tier };
   }

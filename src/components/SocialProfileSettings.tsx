@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { User } from "firebase/auth";
-import { AtSign, Check, Copy, ImagePlus, Mail, Share2, Trash2, UserRound } from "lucide-react";
+import { AtSign, Check, Copy, Eye, ImagePlus, Mail, Share2, Trash2, Trophy, UserRound } from "lucide-react";
 import { PrimaryButton, Spinner, Tap } from "./ui";
 import { bootstrapSocialProfile, saveSocialProfile, socialHandleErrorMessage } from "../lib/peopleHub";
 import { socialProfileInviteUrl } from "../lib/socialProfileInvite";
@@ -9,6 +9,8 @@ import { copyTextToClipboard } from "../lib/clipboard";
 import { useT } from "../lib/useT";
 import { useStore } from "../lib/store";
 import type { SocialProfile } from "../lib/types";
+import { fetchLeaderboardProfile, saveLeaderboardProfile, type LeaderboardProfilePreferences } from "../lib/leaderboard";
+import XpLevelSummary from "./XpLevelSummary";
 
 const HANDLE_RE = /^[a-z0-9_]{3,20}$/;
 
@@ -84,6 +86,8 @@ export default function SocialProfileSettings({ user }: { user: User | null }) {
   const [discoverableByHandle, setDiscoverableByHandle] = useState(true);
   const [copied, setCopied] = useState(false);
   const [shareToast, setShareToast] = useState("");
+  const [leaderboardPrefs, setLeaderboardPrefs] = useState<LeaderboardProfilePreferences | null>(null);
+  const [leaderboardSaving, setLeaderboardSaving] = useState(false);
 
   const signedInEmail = user?.email?.trim().toLowerCase() || "";
   const canUseEmailDiscovery = !!signedInEmail;
@@ -114,6 +118,31 @@ export default function SocialProfileSettings({ user }: { user: User | null }) {
       });
     return () => { alive = false; };
   }, [user?.uid, onboardingName, t]);
+
+  useEffect(() => {
+    if (!user?.uid) { setLeaderboardPrefs(null); return; }
+    let alive = true;
+    void fetchLeaderboardProfile().then((prefs) => { if (alive) setLeaderboardPrefs(prefs); }).catch(() => {});
+    return () => { alive = false; };
+  }, [user?.uid]);
+
+  const updateLeaderboardPreference = async (patch: Partial<LeaderboardProfilePreferences>) => {
+    if (!leaderboardPrefs || leaderboardSaving) return;
+    const previous = leaderboardPrefs;
+    const optimistic = { ...previous, ...patch };
+    setLeaderboardPrefs(optimistic);
+    setLeaderboardSaving(true);
+    try {
+      setLeaderboardPrefs(await saveLeaderboardProfile(patch));
+      haptics.success();
+    } catch {
+      setLeaderboardPrefs(previous);
+      setMessage("Could not update leaderboard privacy. Try again.");
+      haptics.error();
+    } finally {
+      setLeaderboardSaving(false);
+    }
+  };
 
   const handleValid = useMemo(() => !handle || HANDLE_RE.test(normalizeHandleInput(handle)), [handle]);
   const dirty = useMemo(() => {
@@ -373,6 +402,30 @@ export default function SocialProfileSettings({ user }: { user: User | null }) {
               haptics.selection();
             }}
           />
+
+          {user?.uid && <XpLevelSummary className="mt-2" />}
+
+          {leaderboardPrefs && (
+            <div className="space-y-2 pt-2" style={{ borderTop: "1px solid var(--card-border)" }} data-tour="tour-leaderboard-privacy">
+              <div className="text-[12px] font-semibold px-1">Leaderboard privacy</div>
+              <ToggleRow
+                icon={Eye}
+                label="Show my academic detail on the leaderboard"
+                sub="Off by default. When on, average grade, GPA, top category, and your full earned-badge list are visible from your leaderboard profile."
+                active={leaderboardPrefs.revealAcademicDetail}
+                disabled={leaderboardSaving}
+                onClick={() => void updateLeaderboardPreference({ revealAcademicDetail: !leaderboardPrefs.revealAcademicDetail })}
+              />
+              <ToggleRow
+                icon={Trophy}
+                label="Leave the leaderboard"
+                sub="When on, your row and all of its detail are excluded server-side from every course-category leaderboard."
+                active={leaderboardPrefs.optedOutOfLeaderboard}
+                disabled={leaderboardSaving}
+                onClick={() => void updateLeaderboardPreference({ optedOutOfLeaderboard: !leaderboardPrefs.optedOutOfLeaderboard })}
+              />
+            </div>
+          )}
 
           {message && (
             <div className="text-[12px] font-semibold px-1" style={{ color: message === t("people.profile.saved") ? "var(--accent-soft)" : "#ff8f9b" }}>

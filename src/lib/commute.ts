@@ -45,6 +45,18 @@ export interface CommuteEstimate {
   byMethod: Record<CommuteMethod, number>; // minutes
 }
 
+/** The same route-distance and per-method estimate used by the async geocoder,
+ * exposed for callers that already have coordinates (for example a widget snapshot). */
+export function estimateCommuteBetweenPoints(
+  from: { lat: number; lon: number },
+  to: { lat: number; lon: number },
+): CommuteEstimate {
+  const routeKm = haversineKm(from, to) * ROUTE_FACTOR;
+  const byMethod = {} as Record<CommuteMethod, number>;
+  for (const method of METHOD_ORDER) byMethod[method] = travelMinutes(routeKm, method);
+  return { km: Math.round(routeKm * 10) / 10, byMethod };
+}
+
 // A successful estimate is a haversine distance — it effectively never changes, so it can be
 // cached for a long time. A failure (geocode/network blip) MUST NOT be cached permanently, or a
 // single transient error would pin a route to "unavailable" until the app restarts. We keep
@@ -72,10 +84,7 @@ export async function estimateCommute(from: string, to: string): Promise<Commute
     cache.set(key, { est: null, ts: Date.now() }); // short-lived negative cache → retryable
     return null;
   }
-  const km = haversineKm(a, b) * ROUTE_FACTOR;
-  const byMethod = {} as Record<CommuteMethod, number>;
-  for (const m of METHOD_ORDER) byMethod[m] = travelMinutes(km, m);
-  const est: CommuteEstimate = { km: Math.round(km * 10) / 10, byMethod };
+  const est = estimateCommuteBetweenPoints(a, b);
   cache.set(key, { est, ts: Date.now() });
   return est;
 }

@@ -38,6 +38,15 @@ const config: CapacitorConfig = {
   android: {
     allowMixedContent: false,
     captureInput: true,
+    // Android 15+ enforces edge-to-edge and no longer honors styles.xml's
+    // statusBarColor reserving native space for the status bar — the WebView
+    // draws full-screen regardless of that setting. Without this, Android 16
+    // (API 36) showed header content (e.g. Calendar's title/icon row) drawing
+    // directly under the status bar icons. "force" is Capacitor's own margin
+    // adjustment for this (added 7.1.0) — it insets the WebView natively, so
+    // it doesn't depend on the app's CSS handling anything extra. Android-only
+    // by construction (nested under `android`); iOS config is untouched.
+    adjustMarginsForEdgeToEdge: "force",
   },
 };
 

@@ -4,17 +4,18 @@ import { Trash2, Lock, Link2, ArrowRight, X, Plus, Ban, GraduationCap, Repeat, L
 import { AnimatePresence, motion } from "motion/react";
 import { Sheet, PrimaryButton, Tap } from "./ui";
 import { CATEGORY_META } from "../lib/theme";
-import type { SchedEvent, Category, Recurrence, EventTask, EventPriority } from "../lib/types";
+import type { SchedEvent, Category, Recurrence, EventTask, EventPriority, EventAppearance, TaskType } from "../lib/types";
 import { TAG_PRESETS } from "../lib/types";
 import { haptics } from "../lib/haptics";
 import { todayISO, conflictsFor, fmtTime, toMin, fromMin } from "../lib/date";
+import { MULTI_DAY_MAX_SPAN_DAYS } from "../lib/eventSanitize";
 import { useStore } from "../lib/store";
-import { TIERS } from "../lib/tiers";
 import { inferCategory, linksFor, otherId } from "../lib/links";
 import { useT } from "../lib/useT";
 import { CommuteMethodMark, RIDESHARE_METHODS, STANDARD_COMMUTE_METHODS } from "./CommuteMethodMark";
 import { isPayEvent } from "../lib/finance";
-import { IOS_CALENDAR_COLOR_PALETTE } from "../lib/calendarColors";
+import { IOS_CALENDAR_COLOR_PALETTE, normalizeHexColor } from "../lib/calendarColors";
+import { EVENT_APPEARANCE_ANGLES, EVENT_APPEARANCE_GROUPS, EVENT_APPEARANCE_SCALES, EXTENDED_EVENT_COLORS, appearancePatternLabel, eventAppearanceStyle, normalizeEventAppearance } from "../lib/eventAppearance";
 import { matchingMeetingGroupSiblings, recurringDonePatchForScope, scopedEventDeletePlan, scopedEventMutationPlan } from "../lib/recurrenceScope";
 import { trackAnalyticsEvent } from "../lib/analytics";
 
@@ -28,6 +29,13 @@ const PRIORITIES: { value: EventPriority; key: string; tone: string }[] = [
 ];
 const EVENT_COLORS = IOS_CALENDAR_COLOR_PALETTE.map((entry) => entry.color);
 const taskId = () => Math.random().toString(36).slice(2, 9);
+const TASK_TYPES: TaskType[] = ["todo", "reading", "essay", "project", "revision"];
+
+const clampSpanDays = (days: number) => Math.min(MULTI_DAY_MAX_SPAN_DAYS, Math.max(1, Math.round(days || 1)));
+const addDaysISO = (date: string, days: number) => {
+  const start = dayjs(date || todayISO());
+  return (start.isValid() ? start : dayjs(todayISO())).add(clampSpanDays(days), "day").format("YYYY-MM-DD");
+};
 
 export default function EventEditor({
   open,
@@ -43,16 +51,17 @@ export default function EventEditor({
   onDelete?: () => void;
 }) {
   const t = useT();
-  const tier = useStore((s) => s.tier);
   const investmentProfile = useStore((s) => s.investmentProfile);
   const courses = useStore((s) => s.courses);
   const allEvents = useStore((s) => s.events);
+  const rotationCycles = useStore((s) => s.rotationCycles);
+  const breaks = useStore((s) => s.breaks);
   const links = useStore((s) => s.links);
   const addLink = useStore((s) => s.addLink);
   const removeLink = useStore((s) => s.removeLink);
   const updateEvent = useStore((s) => s.updateEvent);
   const addEvent = useStore((s) => s.addEvent);
-  const canRecur = TIERS[tier].limits.recurring;
+  const canRecur = true;
   const [catTouched, setCatTouched] = useState(false);
   const [linkPicker, setLinkPicker] = useState(false);
   const [reschedule, setReschedule] = useState<{ deltaMs: number; targets: SchedEvent[] } | null>(null);
@@ -60,8 +69,14 @@ export default function EventEditor({
   const [locationPrompt, setLocationPrompt] = useState(false);
   const [titlePrompt, setTitlePrompt] = useState(false);
   const [colorPrompt, setColorPrompt] = useState(false);
+  const [appearanceMoreOpen, setAppearanceMoreOpen] = useState(false);
+  const [appearanceDrawer, setAppearanceDrawer] = useState<"colors" | "patterns" | null>(null);
+  const [hexColorDraft, setHexColorDraft] = useState("");
+  const [patternHexDraft, setPatternHexDraft] = useState("");
   const [conflictPrompt, setConflictPrompt] = useState(false);
   const [deleteScopePrompt, setDeleteScopePrompt] = useState(false);
+  const [pendingPushFollowing, setPendingPushFollowing] = useState(false);
+  const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const [e, setE] = useState<Omit<SchedEvent, "id">>(blank());
   const initialResetKey = useMemo(() => editorInitialKey(initial), [initial]);
   useEffect(() => {
@@ -76,13 +91,33 @@ export default function EventEditor({
       setTitlePrompt(false);
       setLocationPrompt(false);
       setColorPrompt(false);
+      setAppearanceMoreOpen(false);
+      setAppearanceDrawer(null);
+      setHexColorDraft(initial?.color || "");
+      setPatternHexDraft(initial?.appearance?.patternColor || "");
       setScopePrompt(false);
       setConflictPrompt(false);
       setDeleteScopePrompt(false);
+      setPendingPushFollowing(false);
+      setOpenTaskId(null);
     }
   }, [open, initialResetKey]);
 
   const set = <K extends keyof SchedEvent>(k: K, v: SchedEvent[K]) => setE((p) => ({ ...p, [k]: v }));
+  const setEventColor = (color?: string) => {
+    set("color", color);
+    setHexColorDraft(color || "");
+  };
+  const patchAppearance = (patch: Partial<EventAppearance>) => {
+    set("appearance", normalizeEventAppearance({ ...(e.appearance || {}), ...patch }));
+  };
+  const choosePattern = (pattern: NonNullable<EventAppearance["pattern"]>) => {
+    if (pattern === "solid") {
+      set("appearance", undefined);
+      return;
+    }
+    patchAppearance({ pattern });
+  };
 
   // auto-categorize while typing the title (until the user picks a category)
   const onTitle = (title: string) => {
@@ -93,6 +128,14 @@ export default function EventEditor({
     });
   };
   const pickCategory = (c: Category) => { setCatTouched(true); set("category", c); };
+  const setDateKeepingSpan = (date: string) => setE((p) => {
+    const nextDate = date || p.date || todayISO();
+    if (p.allDay && p.endDate && p.endDate > p.date) {
+      const spanDays = clampSpanDays(dayjs(p.endDate).diff(dayjs(p.date), "day"));
+      return { ...p, date: nextDate, endDate: addDaysISO(nextDate, spanDays) };
+    }
+    return { ...p, date: nextDate };
+  });
 
   const myId = initial?.id;
   const myLinks = myId ? linksFor(myId, links) : [];
@@ -100,8 +143,9 @@ export default function EventEditor({
   const linkedCourse = e.courseId ? courses.find((course) => course.id === e.courseId) : null;
 
   const seriesBase = myId ? allEvents.find((x) => x.id === myId) : null;
-  const wasRecurringEvent = !!(seriesBase?.recurrence && seriesBase.recurrence !== "none") || !!(initial?.recurrence && initial.recurrence !== "none");
-  const isRecurringEvent = wasRecurringEvent || (!!e.recurrence && e.recurrence !== "none");
+  const hasRotation = (event?: Partial<SchedEvent> | null) => !!event?.rotationCycleId && Number.isInteger(event.rotationDayIndex);
+  const wasRecurringEvent = !!(seriesBase?.recurrence && seriesBase.recurrence !== "none") || !!(initial?.recurrence && initial.recurrence !== "none") || hasRotation(seriesBase) || hasRotation(initial);
+  const isRecurringEvent = wasRecurringEvent || (!!e.recurrence && e.recurrence !== "none") || hasRotation(e);
   const savePayload = (draft: Omit<SchedEvent, "id">): Omit<SchedEvent, "id"> => {
     const {
       deviceDirty: _deviceDirty,
@@ -118,6 +162,7 @@ export default function EventEditor({
     return editableDraft;
   };
   const occurrenceDate = initial?.date || e.date;
+  const invalidTimedRange = !e.allDay && !e.reminder && !!e.start && !!e.end && toMin(e.end) <= toMin(e.start);
 
   // "Same meeting" matching for the scope prompt. Sharing a course/import is NOT enough —
   // ENGR LEC and ENGR TUT live under the same course but are different meetings, and a 9am
@@ -160,7 +205,7 @@ export default function EventEditor({
     end: e.end,
     allDay: e.allDay,
     reminder: e.reminder,
-  }, allEvents);
+  }, allEvents, { rotationCycles, breaks });
 
   // changing a title → offer to rename the same-named siblings too. This is
   // intentionally based on the original title, so typing the new name does not
@@ -190,7 +235,8 @@ export default function EventEditor({
       )
     : [];
 
-  const colorChanged = !!myId && (initial?.color || "") !== (e.color || "");
+  const appearanceChanged = !!myId && JSON.stringify(initial?.appearance || {}) !== JSON.stringify(e.appearance || {});
+  const colorChanged = !!myId && ((initial?.color || "") !== (e.color || "") || appearanceChanged);
   const colorSiblings = colorChanged
     ? (groupSiblings.length ? groupSiblings : allEvents.filter((x) => x.id !== myId && !x.cancelled && norm(x.title) === initialTitleNorm && sameFamily(x)))
     : [];
@@ -198,6 +244,7 @@ export default function EventEditor({
     initial!.date !== e.date ||
     initial!.start !== e.start ||
     initial!.end !== e.end ||
+    (initial!.endDate || "") !== (e.endDate || "") ||
     !!initial!.allDay !== !!e.allDay ||
     !!initial!.reminder !== !!e.reminder
   );
@@ -209,13 +256,22 @@ export default function EventEditor({
     (initial.location || "") !== (e.location || "") ||
     (initial.notes || "") !== (e.notes || "") ||
     (initial.color || "") !== (e.color || "") ||
+    JSON.stringify(initial.appearance || {}) !== JSON.stringify(e.appearance || {}) ||
     !!initial.cancelled !== !!e.cancelled ||
     (initial.recurrence || "none") !== (e.recurrence || "none") ||
     (initial.recurrenceEnd || "") !== (e.recurrenceEnd || "") ||
     (initial.recurrenceStepDays || 0) !== (e.recurrenceStepDays || 0) ||
+    (initial.rotationCycleId || "") !== (e.rotationCycleId || "") ||
+    (initial.rotationDayIndex ?? -1) !== (e.rotationDayIndex ?? -1) ||
     initial.reminderLeadMinutes !== e.reminderLeadMinutes ||
     (initial.commuteMethod || "") !== (e.commuteMethod || "") ||
     (initial.image || "") !== (e.image || "") ||
+    (initial.priority || "normal") !== (e.priority || "normal") ||
+    JSON.stringify(initial.tags || []) !== JSON.stringify(e.tags || []) ||
+    (initial.payRate ?? null) !== (e.payRate ?? null) ||
+    (initial.commission ?? null) !== (e.commission ?? null) ||
+    (initial.actualPayReceived ?? null) !== (e.actualPayReceived ?? null) ||
+    (initial.workProfileId || "") !== (e.workProfileId || "") ||
     JSON.stringify(initial.tasks || []) !== JSON.stringify(e.tasks || [])
   );
   const onlyRecurringDoneChanged = doneChanged && !recurringScopedChanged;
@@ -293,7 +349,12 @@ export default function EventEditor({
     }
   };
 
-  const handleSave = (forced = false) => {
+  const handleSave = (forced = false, pushAfterConfirm = false) => {
+    if (invalidTimedRange) {
+      haptics.warning();
+      return;
+    }
+    const shouldPushFollowing = pendingPushFollowing || pushAfterConfirm;
     // a clash with another event → offer to push the later events or keep the overlap
     if (!forced && conflicts.length > 0) {
       haptics.warning();
@@ -302,9 +363,14 @@ export default function EventEditor({
     }
     // recurring / grouped edits need a scope, including completion changes.
     if (recurringScopedChanged || groupScopeAvailable || onlyRecurringDoneChanged) {
+      if (shouldPushFollowing) setPendingPushFollowing(true);
       haptics.warning();
       setScopePrompt(true);
       return;
+    }
+    if (shouldPushFollowing) {
+      pushFollowing();
+      setPendingPushFollowing(false);
     }
     // renaming an event that shares its original title → ask whether to rename
     // all matching siblings, too.
@@ -323,10 +389,10 @@ export default function EventEditor({
       setLocationPrompt(true); // …then ask about the similar events
       return;
     }
-    // custom color → offer to color matching events in the same group/title too.
+    // Color/pattern edits → offer to apply the full appearance to matching events too.
     if (colorChanged && colorSiblings.length > 0) {
       updateEvent(myId, savePayload(e));
-      trackEventSave("color_prompt");
+      trackEventSave("appearance_prompt");
       haptics.warning();
       setColorPrompt(true);
       return;
@@ -353,7 +419,7 @@ export default function EventEditor({
   };
 
   const applyColorToSiblings = () => {
-    for (const sib of colorSiblings) updateEvent(sib.id, { color: e.color });
+    for (const sib of colorSiblings) updateEvent(sib.id, { color: e.color, appearance: e.appearance });
     haptics.success();
     setColorPrompt(false);
     onClose();
@@ -370,6 +436,12 @@ export default function EventEditor({
       .filter((task) => task.text.trim() || !Object.prototype.hasOwnProperty.call(patch, "text")),
   }));
   const removeTask = (id: string) => setE((p) => ({ ...p, tasks: (p.tasks || []).filter((task) => task.id !== id) }));
+  const addSubtask = (parentId: string) => setE((p) => ({ ...p, tasks: (p.tasks || []).map((task) => task.id === parentId ? { ...task, subtasks: [...(task.subtasks || []), { id: taskId(), text: "", done: false }] } : task) }));
+  const patchSubtask = (parentId: string, subtaskId: string, patch: Partial<EventTask>) => setE((p) => ({
+    ...p,
+    tasks: (p.tasks || []).map((task) => task.id === parentId ? { ...task, subtasks: (task.subtasks || []).map((subtask) => subtask.id === subtaskId ? { ...subtask, ...patch, subtasks: undefined } : subtask) } : task),
+  }));
+  const removeSubtask = (parentId: string, subtaskId: string) => setE((p) => ({ ...p, tasks: (p.tasks || []).map((task) => task.id === parentId ? { ...task, subtasks: (task.subtasks || []).filter((subtask) => subtask.id !== subtaskId) } : task) }));
 
   /** Apply the edit at the chosen scope: just this date, the whole series, or every meeting in the group. */
   const applyScope = (scope: "this" | "series" | "group") => {
@@ -407,6 +479,10 @@ export default function EventEditor({
         ? { ...savePayload(e), ...recurringDonePatchForScope(seriesBase || e, occurrenceDate, !!e.done, "series") }
         : savePayload(e);
       onSave(payload); // "series" (recurring) or "only this event" (non-recurring)
+    }
+    if (pendingPushFollowing) {
+      pushFollowing();
+      setPendingPushFollowing(false);
     }
     haptics.success();
     setScopePrompt(false);
@@ -472,16 +548,16 @@ export default function EventEditor({
           <EventCategoryDropdown value={e.category} onChange={pickCategory} autoGuess={!catTouched} />
         </Field>
 
-        <Field label="Color">
+        <Field label="Appearance">
           <div className="grid grid-cols-[repeat(5,minmax(0,1fr))] gap-2">
-            <Tap haptic="selection" onClick={() => set("color", undefined)} className="min-h-[42px] rounded-xl text-[11.5px] font-semibold"
+            <Tap haptic="selection" onClick={() => setEventColor()} className="min-h-[42px] rounded-xl text-[11.5px] font-semibold"
               style={{ background: !e.color ? "var(--grad)" : "var(--fill)", color: !e.color ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
               Auto
             </Tap>
             {EVENT_COLORS.map((color) => {
               const active = e.color === color;
               return (
-                <Tap key={color} ariaLabel={`Use color ${color}`} haptic="selection" onClick={() => set("color", color)}
+                <Tap key={color} ariaLabel={`Use color ${color}`} haptic="selection" onClick={() => setEventColor(color)}
                   className="min-h-[42px] rounded-xl flex items-center justify-center"
                   style={{ background: color, boxShadow: active ? `0 0 0 3px ${color}55` : "none", border: active ? "2px solid #fff" : "1px solid rgba(255,255,255,0.25)" }}>
                   {active && <Check size={15} color="#fff" strokeWidth={3} />}
@@ -489,6 +565,143 @@ export default function EventEditor({
               );
             })}
           </div>
+          <Tap
+            haptic="selection"
+            onClick={() => setAppearanceMoreOpen((open) => !open)}
+            className="w-full mt-2.5 rounded-2xl px-3.5 py-3 flex items-center gap-2.5 text-left"
+            style={{ background: appearanceMoreOpen ? "color-mix(in srgb, var(--accent) 10%, var(--fill))" : "var(--fill)", border: "1px solid var(--card-border)" }}
+          >
+            <Palette size={16} color="var(--accent-soft)" />
+            <span className="flex-1 min-w-0">
+              <span className="block text-[13px] font-semibold">More appearance</span>
+              <span className="block text-[11px] truncate" style={{ color: "var(--text-dim)" }}>
+                {e.appearance ? appearancePatternLabel(e.appearance.pattern) : e.color ? "More colors and exact color" : "More colors, exact color, and patterns"}
+              </span>
+            </span>
+            <ChevronDown size={16} color="var(--text-dim)" style={{ transform: appearanceMoreOpen ? "rotate(180deg)" : undefined, transition: "transform 160ms ease" }} />
+          </Tap>
+          <AnimatePresence initial={false}>
+            {appearanceMoreOpen && (
+              <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
+                <div className="pt-2.5 space-y-2">
+                  <Tap haptic="selection" onClick={() => setAppearanceDrawer((open) => open === "colors" ? null : "colors")} className="w-full rounded-2xl px-3.5 py-3 flex items-center gap-2.5 text-left" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                    <span className="w-6 h-6 rounded-full shrink-0" style={{ background: e.color || "var(--grad)", border: "1px solid var(--card-border)" }} />
+                    <span className="flex-1 text-[12.5px] font-semibold">More colors</span>
+                    <ChevronDown size={15} color="var(--text-dim)" style={{ transform: appearanceDrawer === "colors" ? "rotate(180deg)" : undefined, transition: "transform 160ms ease" }} />
+                  </Tap>
+                  <AnimatePresence initial={false}>
+                    {appearanceDrawer === "colors" && (
+                      <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="rounded-2xl p-3 space-y-3 overflow-hidden" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                        <div className="grid grid-cols-6 gap-2">
+                          {EXTENDED_EVENT_COLORS.map(({ color, label }) => {
+                            const active = e.color === color;
+                            return (
+                              <Tap key={color} haptic="selection" onClick={() => setEventColor(color)} ariaLabel={`Use ${label.toLowerCase()} color`} className="h-8 rounded-lg flex items-center justify-center" style={{ background: color, border: active ? "2px solid #fff" : "1px solid rgba(255,255,255,0.2)", boxShadow: active ? `0 0 0 2px ${color}66` : "none" }}>
+                                {active && <Check size={13} color="#fff" strokeWidth={3} />}
+                              </Tap>
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-10 h-10 rounded-full shrink-0" style={{ background: e.color || "var(--grad)", border: "2px solid var(--card-border)" }} aria-hidden="true" />
+                          <div className="flex-1 min-w-0">
+                            <div className="text-[11px] font-semibold mb-1" style={{ color: "var(--text-dim)" }}>Exact color</div>
+                            <input
+                              value={hexColorDraft}
+                              onChange={(ev) => {
+                                const raw = ev.target.value;
+                                setHexColorDraft(raw);
+                                if (!raw.trim()) setEventColor();
+                                else {
+                                  const normalized = normalizeHexColor(raw);
+                                  if (normalized) setEventColor(normalized);
+                                }
+                              }}
+                              placeholder="#RRGGBB"
+                              inputMode="text"
+                              spellCheck={false}
+                              className="input h-9 text-[12px]"
+                              aria-label="Exact event color hex value"
+                            />
+                          </div>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  <Tap haptic="selection" onClick={() => setAppearanceDrawer((open) => open === "patterns" ? null : "patterns")} className="w-full rounded-2xl px-3.5 py-3 flex items-center gap-2.5 text-left" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                    <span className="w-6 h-6 rounded-lg shrink-0" style={eventAppearanceStyle(e, e.color || CATEGORY_META[e.category].color)} />
+                    <span className="flex-1 text-[12.5px] font-semibold">Patterns and themes</span>
+                    <ChevronDown size={15} color="var(--text-dim)" style={{ transform: appearanceDrawer === "patterns" ? "rotate(180deg)" : undefined, transition: "transform 160ms ease" }} />
+                  </Tap>
+                  <AnimatePresence initial={false}>
+                    {appearanceDrawer === "patterns" && (
+                      <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="rounded-2xl p-3 space-y-3 overflow-hidden" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                        <div className="flex items-center gap-2">
+                          <Tap haptic="selection" onClick={() => choosePattern("solid")} className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold" style={{ background: !e.appearance ? "var(--grad)" : "var(--fill-2)", color: !e.appearance ? "#fff" : "var(--text-dim)" }}>None</Tap>
+                          <span className="text-[11px]" style={{ color: "var(--text-dim)" }}>{e.appearance ? appearancePatternLabel(e.appearance.pattern) : "No pattern"}</span>
+                        </div>
+                        {EVENT_APPEARANCE_GROUPS.map((group) => (
+                          <div key={group.key}>
+                            <div className="text-[10px] font-bold uppercase tracking-[0.14em] mb-1.5" style={{ color: "var(--text-dim)" }}>{group.label}</div>
+                            <div className="grid grid-cols-2 gap-2">
+                              {group.items.map((item) => {
+                                const active = e.appearance?.pattern === item.key;
+                                const preview = eventAppearanceStyle({ color: e.color, appearance: { ...(e.appearance || {}), pattern: item.key } }, e.color || (CATEGORY_META[e.category] || CATEGORY_META.other).color);
+                                return (
+                                  <Tap key={item.key} haptic="selection" onClick={() => choosePattern(item.key)} className="min-w-0 rounded-xl px-2.5 py-2 flex items-center gap-2 text-left" style={{ ...preview, border: active ? "1.5px solid var(--accent)" : "1px solid var(--card-border)", boxShadow: active ? "0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent)" : "none" }}>
+                                    <span className="w-6 h-6 rounded-lg shrink-0" style={preview} />
+                                    <span className="truncate text-[11px] font-semibold">{item.label}</span>
+                                  </Tap>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                        {e.appearance?.pattern === "stripes" && (
+                          <div>
+                            <div className="text-[10px] font-bold uppercase tracking-[0.14em] mb-1.5" style={{ color: "var(--text-dim)" }}>Stripe angle</div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {EVENT_APPEARANCE_ANGLES.map((angle) => <Tap key={angle} haptic="selection" onClick={() => patchAppearance({ angle })} className="px-2 py-1.5 rounded-lg text-[10.5px] font-semibold" style={{ background: (e.appearance?.angle ?? 45) === angle ? "var(--grad)" : "var(--fill-2)", color: (e.appearance?.angle ?? 45) === angle ? "#fff" : "var(--text-dim)" }}>{angle}°</Tap>)}
+                            </div>
+                          </div>
+                        )}
+                        <div>
+                          <div className="text-[10px] font-bold uppercase tracking-[0.14em] mb-1.5" style={{ color: "var(--text-dim)" }}>Pattern scale</div>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {EVENT_APPEARANCE_SCALES.map((scale) => <Tap key={scale} haptic="selection" onClick={() => patchAppearance({ scale })} className="py-1.5 rounded-lg text-[10.5px] font-semibold capitalize" style={{ background: (e.appearance?.scale ?? "medium") === scale ? "var(--grad)" : "var(--fill-2)", color: (e.appearance?.scale ?? "medium") === scale ? "#fff" : "var(--text-dim)" }}>{scale}</Tap>)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-8 h-8 rounded-full shrink-0" style={{ background: e.appearance?.patternColor || "#ffffff", border: "1px solid var(--card-border)" }} aria-hidden="true" />
+                          <div className="flex-1 min-w-0">
+                            <div className="text-[11px] font-semibold mb-1" style={{ color: "var(--text-dim)" }}>Pattern ink color</div>
+                            <input
+                              value={patternHexDraft}
+                              onChange={(ev) => {
+                                const raw = ev.target.value;
+                                setPatternHexDraft(raw);
+                                if (!raw.trim()) patchAppearance({ patternColor: undefined });
+                                else {
+                                  const normalized = normalizeHexColor(raw);
+                                  if (normalized) patchAppearance({ patternColor: normalized });
+                                }
+                              }}
+                              placeholder="#RRGGBB"
+                              inputMode="text"
+                              spellCheck={false}
+                              className="input h-9 text-[12px]"
+                              aria-label="Pattern ink color hex value"
+                            />
+                          </div>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </Field>
 
         <Tap haptic="selection" onClick={() => set("done", !e.done)}
@@ -500,20 +713,26 @@ export default function EventEditor({
           <span className="text-[13.5px] font-semibold">{e.done ? "Event marked done" : "Mark event as done"}</span>
         </Tap>
 
-        <Field label="Type" className="col-span-full">
-          <div className="grid grid-cols-3 gap-2">
+        <Field label={t("editor.type")} className="col-span-full">
+          <div className="grid grid-cols-2 min-[430px]:grid-cols-4 gap-2">
             {([
-              { key: "event", label: "Event", on: !e.allDay && !e.reminder },
-              { key: "allday", label: "All-day", on: !!e.allDay && !e.reminder },
-              { key: "reminder", label: "Reminder", on: !!e.reminder },
+              { key: "event", label: t("editor.typeEvent"), on: !e.allDay && !e.reminder },
+              { key: "allday", label: t("editor.typeAllDay"), on: !!e.allDay && !e.reminder && !(e.endDate && e.endDate > e.date) },
+              { key: "multiday", label: t("editor.typeMultiDay"), on: !!e.allDay && !e.reminder && !!e.endDate && e.endDate > e.date },
+              { key: "reminder", label: t("editor.typeReminder"), on: !!e.reminder },
             ] as const).map((opt) => (
               <Tap
                 key={opt.key}
                 haptic="selection"
                 onClick={() => setE((p) => {
-                  if (opt.key === "event") return { ...p, allDay: undefined, reminder: undefined };
-                  if (opt.key === "allday") return { ...p, allDay: true, reminder: undefined, start: "00:00", end: "23:59" };
-                  return { ...p, reminder: true, allDay: undefined, end: p.start || "09:00" };
+                  if (opt.key === "event") return { ...p, allDay: undefined, reminder: undefined, endDate: undefined };
+                  if (opt.key === "allday") return { ...p, allDay: true, reminder: undefined, endDate: undefined, start: "00:00", end: "23:59" };
+                  if (opt.key === "multiday") {
+                    const date = p.date || todayISO();
+                    const spanDays = p.endDate && p.endDate > date ? dayjs(p.endDate).diff(dayjs(date), "day") : 1;
+                    return { ...p, date, allDay: true, reminder: undefined, start: "00:00", end: "23:59", endDate: addDaysISO(date, spanDays) };
+                  }
+                  return { ...p, reminder: true, allDay: undefined, endDate: undefined, end: p.start || "09:00" };
                 })}
                 className="min-w-0 px-1.5 py-2.5 rounded-xl text-[13px] font-semibold text-center"
                 style={{ background: opt.on ? "var(--grad)" : "var(--fill)", color: opt.on ? "#fff" : "var(--text-dim)", border: `1px solid ${opt.on ? "transparent" : "var(--card-border)"}` }}
@@ -525,9 +744,21 @@ export default function EventEditor({
         </Field>
 
         <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3">
-          <Field label={t("editor.date")} className={e.allDay || e.reminder ? "col-span-full" : "col-span-full"}>
-            <input type="date" value={e.date} onChange={(ev) => set("date", ev.target.value)} className="input" />
+          <Field label={t("editor.date")} className={e.allDay ? undefined : "col-span-full"}>
+            <input type="date" value={e.date} onChange={(ev) => setDateKeepingSpan(ev.target.value)} className="input" />
           </Field>
+          {e.allDay && (
+            <Field label={t("editor.endDate")}>
+              <input
+                type="date"
+                value={e.endDate || e.date}
+                min={e.date}
+                max={addDaysISO(e.date, MULTI_DAY_MAX_SPAN_DAYS)}
+                onChange={(ev) => set("endDate", ev.target.value === e.date ? undefined : ev.target.value)}
+                className="input"
+              />
+            </Field>
+          )}
           {!e.allDay && (
             <Field label={e.reminder ? "Time" : t("editor.start")} className={e.reminder ? "col-span-full" : undefined}>
               <input type="time" value={e.start} onChange={(ev) => setE((p) => p.reminder ? { ...p, start: ev.target.value, end: ev.target.value } : { ...p, start: ev.target.value })} className="input" />
@@ -539,6 +770,20 @@ export default function EventEditor({
             </Field>
           )}
         </div>
+        {e.allDay && e.endDate && e.endDate > e.date && (
+          <div className="-mt-1.5 text-[11.5px] font-medium" style={{ color: "var(--text-dim)" }}>
+            {t("editor.multiDayHint", { n: dayjs(e.endDate).diff(dayjs(e.date), "day") + 1 })}
+          </div>
+        )}
+        {invalidTimedRange && (
+          <div
+            role="alert"
+            className="-mt-1.5 rounded-xl px-3 py-2 text-[12px] font-medium"
+            style={{ color: "#ffb454", background: "rgba(255,180,84,0.1)", border: "1px solid rgba(255,180,84,0.3)" }}
+          >
+            End time must be after start time. Split an overnight plan into two events.
+          </div>
+        )}
 
         {conflicts.length > 0 && (
           <motion.div
@@ -684,6 +929,34 @@ export default function EventEditor({
         </Field>
 
         <Field label={t("editor.repeats")}>
+          {rotationCycles.length > 0 && (
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl mb-2.5" style={{ background: "var(--fill)" }}>
+              <Tap haptic="selection" onClick={() => setE((draft) => ({ ...draft, rotationCycleId: undefined, rotationDayIndex: undefined }))} className="py-2 rounded-xl text-[12px] font-semibold" style={{ background: !e.rotationCycleId ? "var(--grad)" : "transparent", color: !e.rotationCycleId ? "#fff" : "var(--text-dim)" }}>{t("schedule.weekdayMode")}</Tap>
+              <Tap haptic="selection" onClick={() => {
+                if (!canRecur) { haptics.warning(); return; }
+                const cycle = rotationCycles.find((item) => item.id === e.rotationCycleId) || rotationCycles[0];
+                setE((draft) => ({ ...draft, recurrence: "none", recurrenceStepDays: undefined, rotationCycleId: cycle.id, rotationDayIndex: Math.min(draft.rotationDayIndex ?? 0, cycle.dayLabels.length - 1) }));
+              }} className="py-2 rounded-xl text-[12px] font-semibold" style={{ background: e.rotationCycleId ? "var(--grad)" : "transparent", color: e.rotationCycleId ? "#fff" : "var(--text-dim)", opacity: canRecur ? 1 : 0.5 }}>{t("schedule.cycleMode")}</Tap>
+            </div>
+          )}
+          {e.rotationCycleId ? (
+            <div className="space-y-2.5">
+              {rotationCycles.length > 1 && (
+                <select value={e.rotationCycleId} onChange={(event) => {
+                  const cycle = rotationCycles.find((item) => item.id === event.target.value);
+                  if (cycle) setE((draft) => ({ ...draft, rotationCycleId: cycle.id, rotationDayIndex: Math.min(draft.rotationDayIndex ?? 0, cycle.dayLabels.length - 1) }));
+                }} aria-label={t("schedule.cycles")} className="input">
+                  {rotationCycles.map((cycle) => <option key={cycle.id} value={cycle.id}>{cycle.name}</option>)}
+                </select>
+              )}
+              <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(88px, 1fr))" }}>
+                {(rotationCycles.find((cycle) => cycle.id === e.rotationCycleId)?.dayLabels || []).map((label, index) => {
+                  const active = e.rotationDayIndex === index;
+                  return <Tap key={`${label}-${index}`} haptic="selection" onClick={() => set("rotationDayIndex", index)} className="min-w-0 px-2 py-2.5 rounded-xl text-[12.5px] font-semibold truncate" style={{ background: active ? "color-mix(in srgb, var(--accent) 18%, transparent)" : "var(--fill)", border: `1px solid ${active ? "color-mix(in srgb, var(--accent) 55%, transparent)" : "var(--card-border)"}` }}>{label}</Tap>;
+                })}
+              </div>
+            </div>
+          ) : (
           <div className="grid grid-cols-[repeat(3,minmax(0,1fr))] gap-2">
             {RECUR.map((r) => {
               const locked = r !== "none" && !canRecur;
@@ -692,7 +965,7 @@ export default function EventEditor({
                 <Tap
                   key={r}
                   haptic="selection"
-                  onClick={() => { if (locked) { haptics.warning(); return; } set("recurrence", r); }}
+                  onClick={() => { if (locked) { haptics.warning(); return; } setE((draft) => ({ ...draft, recurrence: r, rotationCycleId: undefined, rotationDayIndex: undefined })); }}
                   className="min-w-0 px-1.5 py-2.5 rounded-xl text-[13px] font-medium flex items-center justify-center gap-1 text-center leading-tight"
                   style={{
                     background: active ? "color-mix(in srgb, var(--accent) 18%, transparent)" : "var(--fill)",
@@ -706,6 +979,7 @@ export default function EventEditor({
               );
             })}
           </div>
+          )}
         </Field>
 
         <Field label={t("editor.notes")}>
@@ -718,21 +992,50 @@ export default function EventEditor({
           />
         </Field>
 
-        <Field label="Tasks">
+        <Field label={t("task.label")}>
           <div className="space-y-2">
             {(e.tasks || []).map((task) => (
-              <div key={task.id} className="flex items-center gap-2 rounded-2xl p-2" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
-                <Tap haptic="selection" onClick={() => patchTask(task.id, { done: !task.done })} className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: task.done ? "var(--grad)" : "var(--fill-2)" }}>
-                  {task.done && <Check size={15} color="#fff" strokeWidth={3} />}
-                </Tap>
-                <input value={task.text} onChange={(ev) => patchTask(task.id, { text: ev.target.value })} placeholder="Task inside this event" className="flex-1 bg-transparent outline-none text-[14px]" style={{ color: "var(--text)", textDecoration: task.done ? "line-through" : "none" }} />
-                <Tap haptic="light" onClick={() => removeTask(task.id)} className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}>
-                  <X size={14} color="var(--text-dim)" />
-                </Tap>
+              <div key={task.id} className="rounded-2xl p-2" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                <div className="flex items-center gap-2">
+                  <Tap haptic="selection" onClick={() => patchTask(task.id, task.progress !== undefined ? { progress: task.progress >= 100 ? 0 : 100, done: task.progress < 100 } : { done: !task.done })} className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 text-[10px] font-bold" style={{ background: task.done ? "var(--grad)" : "var(--fill-2)", color: task.done ? "#fff" : "var(--accent-soft)" }}>
+                    {task.progress !== undefined ? `${task.progress}%` : task.done ? <Check size={15} color="#fff" strokeWidth={3} /> : null}
+                  </Tap>
+                  <div className="flex-1 min-w-0">
+                    <input value={task.text} onChange={(ev) => patchTask(task.id, { text: ev.target.value })} placeholder={t("task.placeholder")} className="w-full bg-transparent outline-none text-[14px]" style={{ color: "var(--text)", textDecoration: task.done ? "line-through" : "none" }} />
+                    {task.type && <span className="inline-block mt-1 px-1.5 py-0.5 rounded-md text-[9.5px] font-bold uppercase tracking-wide" style={{ background: "color-mix(in srgb, var(--accent) 14%, transparent)", color: "var(--accent-soft)" }}>{t(`task.type.${task.type}`)}</span>}
+                  </div>
+                  <Tap ariaLabel={t("task.options")} haptic="light" onClick={() => setOpenTaskId((id) => id === task.id ? null : task.id)} className="px-2 h-8 rounded-xl text-[11px] font-semibold shrink-0" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>{t("task.options")}</Tap>
+                  <Tap ariaLabel={t("task.remove")} haptic="light" onClick={() => removeTask(task.id)} className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}><X size={14} color="var(--text-dim)" /></Tap>
+                </div>
+                {task.progress !== undefined && <div className="mt-2 h-1.5 rounded-full overflow-hidden" style={{ background: "var(--fill-2)" }}><div className="h-full rounded-full" style={{ width: `${task.progress}%`, background: "var(--grad)" }} /></div>}
+                {openTaskId === task.id && (
+                  <div className="mt-2.5 pt-2.5 space-y-2.5" style={{ borderTop: "1px solid var(--card-border)" }}>
+                    <select value={task.type || "todo"} onChange={(event) => patchTask(task.id, { type: event.target.value === "todo" ? undefined : event.target.value as TaskType })} aria-label={t("task.type")} className="input">
+                      {TASK_TYPES.map((type) => <option key={type} value={type}>{t(`task.type.${type}`)}</option>)}
+                    </select>
+                    {task.progress === undefined ? (
+                      <Tap haptic="light" onClick={() => patchTask(task.id, { progress: task.done ? 100 : 0 })} className="w-full py-2 rounded-xl text-[12px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--accent-soft)" }}>{t("task.addProgress")}</Tap>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <input type="range" min="0" max="100" step="5" value={task.progress} onChange={(event) => { const progress = Number(event.target.value); patchTask(task.id, { progress, done: progress >= 100 }); }} className="flex-1" aria-label={t("task.progress")} />
+                        <span className="text-[11px] tabular-nums w-9">{task.progress}%</span>
+                        <Tap haptic="light" onClick={() => patchTask(task.id, { progress: undefined })} className="px-2 py-1.5 rounded-lg text-[10.5px]" style={{ background: "var(--fill-2)" }}>{t("task.binary")}</Tap>
+                      </div>
+                    )}
+                    {(task.subtasks || []).map((subtask) => (
+                      <div key={subtask.id} className="ml-4 flex items-center gap-2">
+                        <Tap haptic="selection" onClick={() => patchSubtask(task.id, subtask.id, { done: !subtask.done })} className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0" style={{ background: subtask.done ? "var(--grad)" : "var(--fill-2)" }}>{subtask.done && <Check size={12} color="#fff" />}</Tap>
+                        <input value={subtask.text} onChange={(event) => patchSubtask(task.id, subtask.id, { text: event.target.value })} placeholder={t("task.subtaskPlaceholder")} className="flex-1 min-w-0 bg-transparent outline-none text-[12.5px]" />
+                        <Tap ariaLabel={t("task.removeSubtask")} haptic="light" onClick={() => removeSubtask(task.id, subtask.id)} className="w-7 h-7 rounded-lg flex items-center justify-center" style={{ background: "var(--fill-2)" }}><X size={12} /></Tap>
+                      </div>
+                    ))}
+                    <Tap haptic="light" onClick={() => addSubtask(task.id)} className="ml-4 px-3 py-2 rounded-xl text-[11.5px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--accent-soft)" }}><Plus size={12} className="inline mr-1" />{t("task.addSubtask")}</Tap>
+                  </div>
+                )}
               </div>
             ))}
             <Tap haptic="light" onClick={addTask} className="w-full py-2.5 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px dashed var(--card-border)", color: "var(--accent-soft)" }}>
-              <ListChecks size={15} /> Add task
+              <ListChecks size={15} /> {t("task.add")}
             </Tap>
           </div>
         </Field>
@@ -801,12 +1104,8 @@ export default function EventEditor({
               aria-label={t("editor.delete")}
               haptic="heavy"
               onClick={() => {
-                if (wasRecurringEvent) {
-                  haptics.warning();
-                  setDeleteScopePrompt(true);
-                  return;
-                }
-                deleteAllOccurrences();
+                haptics.warning();
+                setDeleteScopePrompt(true);
               }}
               className="px-4 rounded-2xl flex items-center justify-center"
               style={{ background: "rgba(255,80,80,0.14)", border: "1px solid rgba(255,80,80,0.4)" }}
@@ -815,7 +1114,7 @@ export default function EventEditor({
             </Tap>
           )}
           <div className="flex-1 min-w-0">
-            <PrimaryButton disabled={!e.title.trim()} onClick={handleSave}>
+            <PrimaryButton disabled={!e.title.trim() || invalidTimedRange} onClick={() => handleSave()}>
               {initial?.id ? t("common.save") : t("editor.addEvent")}
             </PrimaryButton>
           </div>
@@ -842,14 +1141,14 @@ export default function EventEditor({
       <Sheet open={conflictPrompt} onClose={() => setConflictPrompt(false)} title={t("conflictPrompt.title")}>
         <p className="text-[13px] mb-4" style={{ color: "var(--text-dim)" }}>{t("conflictPrompt.sub", { title: conflicts[0]?.title || "" })}</p>
         <div className="space-y-2.5 pb-1">
-          <ScopeOption icon={ArrowRight} title={t("conflictPrompt.push")} sub={t("conflictPrompt.pushSub")} grad onClick={() => { setConflictPrompt(false); pushFollowing(); handleSave(true); }} />
+          <ScopeOption icon={ArrowRight} title={t("conflictPrompt.push")} sub={t("conflictPrompt.pushSub")} grad onClick={() => { setConflictPrompt(false); handleSave(true, true); }} />
           <ScopeOption icon={Layers} title={t("conflictPrompt.keep")} sub={t("conflictPrompt.keepSub")} onClick={() => { setConflictPrompt(false); handleSave(true); }} />
           <Tap haptic="light" onClick={() => setConflictPrompt(false)} className="w-full py-3 rounded-2xl text-[13px] font-semibold text-center" style={{ color: "var(--text-dim)" }}>{t("common.cancel")}</Tap>
         </div>
       </Sheet>
 
       {/* Group / recurring scope prompt — "apply this time change to…" */}
-      <Sheet open={scopePrompt} onClose={() => setScopePrompt(false)} title={t("recur.title")}>
+      <Sheet open={scopePrompt} onClose={() => { setScopePrompt(false); setPendingPushFollowing(false); }} title={t("recur.title")}>
         <p className="text-[13px] mb-4" style={{ color: "var(--text-dim)" }}>{t("recur.sub")}</p>
         <div className="space-y-2.5 pb-1">
           {isRecurringEvent && (
@@ -871,18 +1170,26 @@ export default function EventEditor({
               onClick={() => applyScope("group")}
             />
           )}
-          <Tap haptic="light" onClick={() => setScopePrompt(false)} className="w-full py-3 rounded-2xl text-[13px] font-semibold text-center" style={{ color: "var(--text-dim)" }}>
+          <Tap haptic="light" onClick={() => { setScopePrompt(false); setPendingPushFollowing(false); }} className="w-full py-3 rounded-2xl text-[13px] font-semibold text-center" style={{ color: "var(--text-dim)" }}>
             {t("common.cancel")}
           </Tap>
         </div>
       </Sheet>
 
-      {/* Delete recurring occurrence prompt */}
-      <Sheet open={deleteScopePrompt} onClose={() => setDeleteScopePrompt(false)} title={t("recur.title")}>
-        <p className="text-[13px] mb-4" style={{ color: "var(--text-dim)" }}>{t("recur.sub")}</p>
+      {/* Delete confirmation / recurring occurrence scope */}
+      <Sheet open={deleteScopePrompt} onClose={() => setDeleteScopePrompt(false)} title={wasRecurringEvent ? t("recur.title") : "Delete event?"}>
+        <p className="text-[13px] mb-4" style={{ color: "var(--text-dim)" }}>
+          {wasRecurringEvent ? t("recur.sub") : `Delete “${e.title}”? This cannot be undone.`}
+        </p>
         <div className="space-y-2.5 pb-1">
-          <ScopeOption icon={CalendarClock} title={t("recur.thisOnly")} sub={t("recur.thisSub")} onClick={deleteThisOccurrence} />
-          <ScopeOption icon={Trash2} title={t("recur.all")} sub={t("recur.allSub")} onClick={deleteAllOccurrences} />
+          {wasRecurringEvent ? (
+            <>
+              <ScopeOption icon={CalendarClock} title={t("recur.thisOnly")} sub={t("recur.thisSub")} onClick={deleteThisOccurrence} />
+              <ScopeOption icon={Trash2} title={t("recur.all")} sub={t("recur.allSub")} onClick={deleteAllOccurrences} />
+            </>
+          ) : (
+            <ScopeOption icon={Trash2} title={t("editor.delete")} sub="Remove it from your calendar." onClick={deleteAllOccurrences} />
+          )}
           <Tap haptic="light" onClick={() => setDeleteScopePrompt(false)} className="w-full py-3 rounded-2xl text-[13px] font-semibold text-center" style={{ color: "var(--text-dim)" }}>
             {t("common.cancel")}
           </Tap>
@@ -977,14 +1284,14 @@ export default function EventEditor({
       </Sheet>
 
       {/* Apply color to similar events */}
-      <Sheet open={colorPrompt} onClose={() => { setColorPrompt(false); onClose(); }} title="Apply this color?">
+      <Sheet open={colorPrompt} onClose={() => { setColorPrompt(false); onClose(); }} title="Apply this appearance?">
         <p className="text-[13px] mb-3" style={{ color: "var(--text-dim)" }}>
-          {colorSiblings.length} matching event{colorSiblings.length === 1 ? "" : "s"} share this schedule. Apply the color there too?
+          {colorSiblings.length} matching event{colorSiblings.length === 1 ? "" : "s"} share this schedule. Apply the color and pattern there too?
         </p>
         <div className="flex items-center gap-2 rounded-2xl p-3 mb-4" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
           <Palette size={15} color="var(--accent-soft)" />
-          <span className="w-7 h-7 rounded-xl" style={{ background: e.color || CATEGORY_META[e.category].color }} />
-          <span className="text-[13px] font-semibold">{e.color ? "Custom color" : "Category color"}</span>
+          <span className="w-7 h-7 rounded-xl" style={eventAppearanceStyle(e, (CATEGORY_META[e.category] || CATEGORY_META.other).color)} />
+          <span className="text-[13px] font-semibold">{e.appearance ? appearancePatternLabel(e.appearance.pattern) : e.color ? "Custom color" : "Category color"}</span>
         </div>
         <div className="flex flex-col min-[390px]:flex-row gap-3 pb-1">
           <Tap haptic="light" onClick={() => { setColorPrompt(false); onClose(); }} className="min-w-0 flex-1 py-3.5 rounded-2xl text-[14px] font-semibold text-center glass">
@@ -1201,13 +1508,18 @@ function editorInitialKey(initial?: Partial<SchedEvent> | null): string {
     initial.date || "",
     initial.start || "",
     initial.end || "",
+    initial.endDate || "",
     initial.allDay ? "allDay" : "",
     initial.reminder ? "reminder" : "",
     initial.location || "",
     initial.notes || "",
+    initial.color || "",
+    JSON.stringify(initial.appearance || {}),
     initial.recurrence || "",
     initial.recurrenceEnd || "",
     initial.recurrenceStepDays || "",
+    initial.rotationCycleId || "",
+    initial.rotationDayIndex ?? "",
     initial.seriesKey || "",
     initial.importLabel || "",
     initial.courseId || "",
