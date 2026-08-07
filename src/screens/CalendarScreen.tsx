@@ -26,7 +26,7 @@ import { haptics } from "../lib/haptics";
 import { specialDayLabel } from "../lib/launchGreeting";
 import { completionXp, xpForCourseItemCompletion } from "../lib/xp";
 import { courseCategoryKey } from "../lib/courseCategory";
-import { reportXpEvent, semesterBoundsForItems } from "../lib/leaderboard";
+import { reportXpEvent, semesterBoundsForItems, semesterKeyForCourse } from "../lib/leaderboard";
 import { eventTimeSwapPatches, recurringDonePatchForScope, scopedEventDeletePlan, scopedEventMutationPlan } from "../lib/recurrenceScope";
 import { canDeleteShared, canEditShared, isSharedEvent, mutateSharedEvent, overlapInvolvesShared } from "../lib/shareSync";
 import { shareOwnerAccent } from "../lib/shareScope";
@@ -117,11 +117,15 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
   const pickedRef = useRef<Set<string>>(picked);
   const dayEventsRef = useRef<SchedEvent[]>([]);
 
-  const selectedDay = dayjs(selected);
-  const weekStart = selectedDay.startOf("week");
+  // Keep the Day.js range objects stable between unrelated UI updates. The month
+  // grid and its recurrence expansion depend on these values; recreating them on
+  // every render defeated the memoization and made month navigation re-run the
+  // expensive range work even when the selected date had not changed.
+  const selectedDay = useMemo(() => dayjs(selected), [selected]);
+  const weekStart = useMemo(() => selectedDay.startOf("week"), [selectedDay]);
   const days = useMemo(() => Array.from({ length: 7 }, (_, i) => weekStart.add(i, "day")), [weekStart]);
-  const monthStart = selectedDay.startOf("month").startOf("week");
-  const monthEnd = selectedDay.endOf("month").endOf("week");
+  const monthStart = useMemo(() => selectedDay.startOf("month").startOf("week"), [selectedDay]);
+  const monthEnd = useMemo(() => selectedDay.endOf("month").endOf("week"), [selectedDay]);
   const monthDays = useMemo(() => {
     const count = monthEnd.diff(monthStart, "day") + 1;
     return Array.from({ length: count }, (_, i) => monthStart.add(i, "day"));
@@ -1252,6 +1256,7 @@ function CalendarEventCard({
       timestamp: completedAt,
       amount,
       ...(courseCategoryKey(course?.category) ? { categoryKey: courseCategoryKey(course?.category)! } : {}),
+      ...(course ? { semesterKey: semesterKeyForCourse(course) } : {}),
       ...(course?.id ? semesterBoundsForItems(course.id, courseItems) : {}),
     }).then(({ grantedXp }) => {
       if (grantedXp <= 0) return;
@@ -1592,18 +1597,26 @@ function MonthOverview({
 }) {
   const t = useT();
   const gridId = "calendar-month-grid";
-  // PERF NOTE (measured, not theorised): changing month here costs ~55-60ms of blocking time
-  // per change. It is NOT the data — the same benchmark measured 363ms of blocking with 4
-  // events and 358ms with 132, so expandEvents and the day grouping are not the bottleneck.
-  // The cost is this grid re-rendering all 42 MonthDayCells plus the `layout` measurements
-  // Framer performs on the shell, header, weekday row and each week row.
+  // PERF NOTE — measured, and the conclusion is narrower than it looks.
   //
-  // Two attempted fixes were measured and REJECTED: de-duplicating the month expansion
-  // (358ms -> 364ms, i.e. no effect) and gating these `layout` props to only the
-  // expand/collapse transition (~9%, within noise, and it changes animation behaviour).
-  // A real fix means memoising MonthDayCell together with useCallback'ing onCellTap, and
-  // trimming per-cell motion work — that is a rendering refactor with its own verification,
-  // not a one-liner. Do not "optimise" the memos above again; they are not the problem.
+  // Every interaction on this SCREEN costs ~55-60ms of blocking time, not just changing
+  // month. Re-clicking the already-selected "Month" toggle (a no-op that changes nothing)
+  // measured 281ms over 6 clicks; real month navigation measured 233-358ms over 6. Idle
+  // measured 0ms. So the cost is a whole-subtree re-render on any state update here, and
+  // "month navigation is slow" was the wrong frame.
+  //
+  // What it is NOT (each bisected):
+  //   - the data: 363ms with 4 events vs 358ms with 132 events
+  //   - MonthDayCell's contents: rendering a bare <div> per cell only saved ~7%
+  //   - the memoised month expansion: de-duplicating it changed 358ms -> 364ms
+  //   - Framer `layout` on the grid: gating it to expand/collapse only saved ~9%
+  //   - memo() on MonthOverview/WeekOverview + useCallback'd handlers: no improvement
+  //
+  // The cost is DISTRIBUTED across the render, not concentrated in one child, which is why
+  // every targeted fix landed inside noise. Note the benchmark's own variance is +/-30%
+  // (233/281/316ms for the identical no-op run), so it cannot validate a small win — any
+  // real attempt needs a React DevTools Profiler flamegraph for component-level timings,
+  // not longtask totals. Please do not re-try the five approaches above without that.
   const totalMonthEvents = days.reduce((sum, d) => {
     if (d.month() !== currentMonth) return sum;
     return sum + (eventsByDay[d.format("YYYY-MM-DD")]?.length || 0);

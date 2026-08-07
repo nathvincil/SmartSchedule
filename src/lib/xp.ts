@@ -25,6 +25,7 @@ export interface XpEvent {
   itemId?: string;
   courseId?: string;
   categoryKey?: string;
+  semesterKey?: string;
   semesterStart?: string;
   semesterEnd?: string;
 }

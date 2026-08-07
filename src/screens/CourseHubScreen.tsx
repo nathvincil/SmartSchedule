@@ -60,7 +60,7 @@ import { buildCourseStudyBrief, buildWorkspaceStudyQueue, type CourseStudyBrief,
 import { xpForCourseItemCompletion } from "../lib/xp";
 import { deriveMilestones, reconcileEarnedBadges, type MilestoneSummary } from "../lib/milestones";
 import { currentStreak } from "../lib/retention";
-import { fetchLeaderboard, reportXpEvent, semesterBoundsForItems, syncLeaderboardAcademicProfile, type LeaderboardEntry } from "../lib/leaderboard";
+import { fetchLeaderboard, reportXpEvent, semesterBoundsForItems, semesterKeyForCourse, syncLeaderboardAcademicProfile, type LeaderboardEntry } from "../lib/leaderboard";
 import { ALL_TERMS, coursesForTerm, knownTerms, pendingTermSuggestion, resolveActiveTerm, suggestedTerms } from "../lib/terms";
 import { inferTerm } from "../lib/courseSync";
 import { courseCategoryKey } from "../lib/courseCategory";
@@ -506,6 +506,14 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
   // Everything below this line sees only the selected semester's courses. Past terms are
   // never deleted — switching back restores them untouched.
   const courses = useMemo(() => coursesForTerm(allCourses, scopedTerm, customTerms), [allCourses, scopedTerm, customTerms]);
+  // A leaderboard is always a semester cohort, even when the workspace list is intentionally
+  // showing every term. In that case use the newest known term, which is also the fresh-install
+  // default, rather than mixing historical semesters into one ranking.
+  const leaderboardTerm = scopedTerm || termOptions[0] || "";
+  const leaderboardCourses = useMemo(
+    () => leaderboardTerm ? coursesForTerm(allCourses, leaderboardTerm, customTerms) : courses,
+    [allCourses, courses, customTerms, leaderboardTerm],
+  );
   const confirmedTerms = useStore((s) => s.confirmedTerms);
   const confirmTermSuggestion = useStore((s) => s.confirmTermSuggestion);
   const termSuggestion = useMemo(
@@ -663,8 +671,11 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
   }, [courseItems, courses, earnedBadges, recordEarnedBadges, streak]);
 
   useEffect(() => {
-    void syncLeaderboardAcademicProfile(courses, courseItems, earnedBadges).catch(() => {});
-  }, [courseItems, courses, earnedBadges]);
+    // Keep every enrollment in the account's cohort set. The visible workspace may be
+    // narrowed to one term, but switching terms must not erase the user's membership in
+    // the other semester's leaderboard.
+    void syncLeaderboardAcademicProfile(allCourses, courseItems, earnedBadges).catch(() => {});
+  }, [allCourses, courseItems, earnedBadges]);
 
   useEffect(() => {
     for (const course of courses) {
@@ -889,6 +900,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
         timestamp: completedAt,
         amount,
         ...(courseCategoryKey(course?.category) ? { categoryKey: courseCategoryKey(course?.category)! } : {}),
+        ...(course ? { semesterKey: semesterKeyForCourse(course) } : {}),
         ...semesterBoundsForItems(item.courseId, courseItems),
       }).then(({ grantedXp }) => {
         if (grantedXp <= 0) return;
@@ -1347,7 +1359,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
             <div className="text-[12.5px]" style={{ color: "var(--text-dim)" }}>{t("workspace.leaderboard.subtitle")}</div>
           </div>
         </div>
-        <LeaderboardPanel courses={courses} />
+        <LeaderboardPanel courses={leaderboardCourses} semesterKey={leaderboardTerm} />
         <GradesSheet open={gradesOpen} onClose={() => setGradesOpen(false)} initialCourseId={gradesCourseId} />
         <PomodoroTimer open={pomodoroOpen} onClose={() => setPomodoroOpen(false)} />
         </motion.div>
@@ -1640,7 +1652,7 @@ function MilestonesPanel({ summary, badges, courses, hideHeader }: { summary: Mi
   );
 }
 
-function LeaderboardPanel({ courses }: { courses: Course[] }) {
+function LeaderboardPanel({ courses, semesterKey }: { courses: Course[]; semesterKey: string }) {
   const t = useT();
   const categories = useMemo(() => [...new Map(courses.flatMap((course) => {
     const key = courseCategoryKey(course.category);
@@ -1679,10 +1691,11 @@ function LeaderboardPanel({ courses }: { courses: Course[] }) {
     let alive = true;
     setLoading(true);
     setError("");
-    void fetchLeaderboard(categoryKey, xpWindow)
+    if (!semesterKey) { setEntries([]); setLoading(false); return; }
+    void fetchLeaderboard(categoryKey, xpWindow, semesterKey)
       .then((next) => {
         if (!alive) return;
-        const storageKey = `fasti.leaderboard.rank:${myUid}:${categoryKey}:${xpWindow}`;
+        const storageKey = `fasti.leaderboard.rank:${myUid}:${categoryKey}:${semesterKey}:${xpWindow}`;
         const stored = typeof localStorage !== "undefined" ? Number(localStorage.getItem(storageKey)) : 0;
         setPreviousOwnRank(Number.isFinite(stored) && stored > 0 ? stored : null);
         setEntries(next);
@@ -1692,7 +1705,7 @@ function LeaderboardPanel({ courses }: { courses: Course[] }) {
       .catch(() => { if (alive) setError(t("workspace.leaderboard.unavailable")); })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [categoryKey, myUid, xpWindow]);
+  }, [categoryKey, myUid, semesterKey, xpWindow]);
 
   if (!categories.length) {
     return (

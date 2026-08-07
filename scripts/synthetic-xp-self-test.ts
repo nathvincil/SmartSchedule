@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { DAILY_XP_CAP, grantsForCategoryDay, grantsForDay, syntheticUidFor } from "../src/lib/syntheticXp";
 
-const base = { categoryKey: "Computer Science|Intermediate", semesterStart: "2026-06-01", semesterEnd: "2026-10-31" };
+const base = { categoryKey: "Computer Science|Intermediate", semesterKey: "summer 2026", semesterStart: "2026-05-01", semesterEnd: "2026-08-31" };
 
 // ── Determinism / retry-safety.
 const first = grantsForDay({ ...base, index: 3, dayISO: "2026-08-06" });
@@ -45,15 +45,27 @@ const cohort = grantsForCategoryDay({ ...base, dayISO: "2026-08-06", profiles: 1
 const active = new Set(cohort.map((g) => g.uid)).size;
 assert.ok(active > 25 && active < 90, `roughly half the cohort is active on a given day (got ${active}/100)`);
 assert.ok(cohort.length > 0, "a day produces some activity");
+assert.ok(active < 100, "the minimum daily XP is represented by idle synthetic accounts");
+
+const sevenDayTotals = Array.from({ length: 7 }, (_, offset) => {
+  const day = `2026-08-${String(6 + offset).padStart(2, "0")}`;
+  return Array.from({ length: 100 }, (_, index) => grantsForDay({ ...base, index, dayISO: day })
+    .reduce((sum, grant) => sum + grant.amount, 0));
+}).flat();
+assert.ok(sevenDayTotals.some((total) => total === 0), "idle days produce the real minimum of 0 XP");
+assert.ok(sevenDayTotals.some((total) => total > 0), "active days produce positive XP");
+assert.ok(new Set(sevenDayTotals).size > 1, "synthetic activity changes naturally across days");
+assert.ok(Math.max(...sevenDayTotals) <= DAILY_XP_CAP, "synthetic activity never exceeds the server daily ceiling");
 
 for (let index = 0; index < 100; index++) {
   const day = grantsForDay({ ...base, index, dayISO: "2026-08-06" });
   const total = day.reduce((sum, g) => sum + g.amount, 0);
-  assert.ok(total <= DAILY_XP_CAP, `profile ${index} stays within the same daily cap a real account has`);
+  assert.ok(total >= 0 && total <= DAILY_XP_CAP, `profile ${index} stays within the real 0-${DAILY_XP_CAP} daily XP range`);
   assert.ok(day.length <= 2, "a synthetic profile never posts an implausible burst of events in one day");
   for (const grant of day) {
     assert.ok(grant.amount > 0, "no zero/negative XP grants");
     assert.equal(grant.date, "2026-08-06", "grant date matches the generated day");
+    assert.equal(grant.semesterKey, base.semesterKey, "every grant carries the same academic cohort identity");
     assert.ok(grant.occurredAt.startsWith("2026-08-06T"), "occurredAt agrees with the grant date");
     assert.equal(grant.synthetic, true, "every generated grant is tagged synthetic so it stays purgeable");
   }

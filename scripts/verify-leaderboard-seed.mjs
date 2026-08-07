@@ -40,6 +40,7 @@ async function main() {
       optedOutOfLeaderboard: !!data.optedOutOfLeaderboard,
       revealAcademicDetail: !!data.revealAcademicDetail,
       categoryKeys: data.categoryKeys || [],
+      cohortKeys: data.cohortKeys || [],
       gpa: data.gpa ?? null,
       avgGrade: data.avgGrade ?? null,
       badges: data.badges || [],

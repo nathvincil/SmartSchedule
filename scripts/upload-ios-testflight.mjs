@@ -12,7 +12,11 @@ for (const file of [".env", ".env.local", ".env.production", ".env.production.lo
   if (existsSync(fullPath)) dotenv.config({ path: fullPath, override: false });
 }
 
-const ipaPath = process.env.IOS_IPA_PATH || path.join(root, "ios", "build", "export", "App.ipa");
+const version = process.env.IOS_VERSION_STRING || "1.7.3";
+const build = process.env.IOS_BUILD_NUMBER || "57";
+const releaseIpaPath = path.join(root, "ios", "build", `export-${version}-build${build}`, "App.ipa");
+const legacyIpaPath = path.join(root, "ios", "build", "export", "App.ipa");
+const ipaPath = process.env.IOS_IPA_PATH || (existsSync(releaseIpaPath) ? releaseIpaPath : legacyIpaPath);
 const apiKey = process.env.APP_STORE_CONNECT_API_KEY || "L6DVJ52H7T";
 const apiIssuer = process.env.APP_STORE_CONNECT_ISSUER_ID || "";
 const p8Path = process.env.APP_STORE_CONNECT_P8_PATH || path.join(root, ".secrets", "app-store-connect", `AuthKey_${apiKey}.p8`);

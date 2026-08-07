@@ -31,7 +31,8 @@ import { diffProjection, projectEventsForShare, SHARE_BASE_FIELDS, SHARE_TOGGLE_
 import { sharedPlanIdForPlannerMessage, sharedPlanIdForProposal } from "./src/lib/sharedEventIdentity";
 import { sanitizeStoredEvent } from "./src/lib/eventSanitize";
 import { COURSE_LEVELS, COURSE_SUBJECTS, courseClassificationPrompt, parseCourseCategoryKey, validateCourseCategoryResponse } from "./src/lib/courseCategory";
-import { grantsForCategoryDay } from "./src/lib/syntheticXp";
+import { grantsForCategoryDay, PROFILES_PER_CATEGORY, syntheticUidFor } from "./src/lib/syntheticXp";
+import { academicSemesterBoundsForKey, academicSemesterForDate, leaderboardCohortKey, normalizeSemesterKey } from "./src/lib/leaderboardCohort";
 import { XP_DAILY_CAP, XP_MANUAL_MULTIPLIER, XP_POMODORO, XP_POMODORO_DAILY_SESSION_CAP, XP_STREAK_DAY, type XpSource, type XpWindow } from "./src/lib/xp";
 import { publicTrustStatsResponse, type PublicTrustStats } from "./src/lib/publicStats";
 import { buildFlashcardGenerationPrompt, flashcardGenerationMaterial, normalizeFlashcard, type FlashcardGenerationInput } from "./src/lib/flashcards";
@@ -2397,6 +2398,7 @@ export type XpServerProfile = {
   optedOutOfLeaderboard: boolean;
   revealAcademicDetail: boolean;
   categoryKeys: string[];
+  cohortKeys: string[];
   gpa: number | null;
   avgGrade: number | null;
   badges: Badge[];
@@ -2412,6 +2414,7 @@ export type XpServerGrant = {
   date: string;
   amount: number;
   categoryKey?: string;
+  semesterKey?: string;
   semesterStart?: string;
   semesterEnd?: string;
 };
@@ -2846,6 +2849,19 @@ function normalizeXpCategoryKeys(value: unknown): string[] {
   }))];
 }
 
+function normalizeXpCohortKeys(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.slice(0, 80).flatMap((raw) => {
+    const candidate = cleanPortalText(raw, 180);
+    const separator = candidate.indexOf("::");
+    if (separator <= 0) return [];
+    const categoryKey = candidate.slice(0, separator);
+    const semesterKey = normalizeSemesterKey(candidate.slice(separator + 2));
+    const normalized = leaderboardCohortKey(categoryKey, semesterKey);
+    return normalized && normalized === `${categoryKey}::${semesterKey}` && parseCourseCategoryKey(categoryKey) ? [normalized] : [];
+  }))];
+}
+
 function nullableAcademicNumber(value: unknown, max: number): number | null {
   if (value == null || value === "") return null;
   const number = Number(value);
@@ -2868,6 +2884,7 @@ export function applyXpProfileInMemory(
     optedOutOfLeaderboard: typeof input?.optedOutOfLeaderboard === "boolean" ? input.optedOutOfLeaderboard : previous?.optedOutOfLeaderboard ?? false,
     revealAcademicDetail: typeof input?.revealAcademicDetail === "boolean" ? input.revealAcademicDetail : previous?.revealAcademicDetail ?? false,
     categoryKeys: Object.prototype.hasOwnProperty.call(input || {}, "categoryKeys") ? normalizeXpCategoryKeys(input.categoryKeys) : previous?.categoryKeys || [],
+    cohortKeys: Object.prototype.hasOwnProperty.call(input || {}, "cohortKeys") ? normalizeXpCohortKeys(input.cohortKeys) : previous?.cohortKeys || [],
     gpa: detail ? nullableAcademicNumber(detail.gpa, 5.3) : previous?.gpa ?? null,
     avgGrade: detail ? nullableAcademicNumber(detail.avgGrade, 150) : previous?.avgGrade ?? null,
     badges: detail && Object.prototype.hasOwnProperty.call(detail, "badges") ? normalizeXpBadges(detail.badges) : previous?.badges || [],
@@ -2901,6 +2918,8 @@ function validateXpEventInput(uid: string, input: any, now: Date): { grant?: XpS
   const rawCategoryKey = cleanPortalText(input?.categoryKey, 100);
   const categoryKey = rawCategoryKey && parseCourseCategoryKey(rawCategoryKey) ? rawCategoryKey : undefined;
   if (rawCategoryKey && !categoryKey) return { error: "invalid_category_key" };
+  const rawSemesterKey = cleanPortalText(input?.semesterKey, 64);
+  const semesterKey = categoryKey && rawSemesterKey ? normalizeSemesterKey(rawSemesterKey) : undefined;
   const semesterStart = cleanPortalText(input?.semesterStart, 10);
   const semesterEnd = cleanPortalText(input?.semesterEnd, 10);
   const validSemester = !!semesterStart && !!semesterEnd && /^\d{4}-\d{2}-\d{2}$/.test(semesterStart) && /^\d{4}-\d{2}-\d{2}$/.test(semesterEnd) && semesterStart <= semesterEnd;
@@ -2916,6 +2935,7 @@ function validateXpEventInput(uid: string, input: any, now: Date): { grant?: XpS
       date: occurred.toISOString().slice(0, 10),
       amount,
       ...(categoryKey ? { categoryKey } : {}),
+      ...(semesterKey ? { semesterKey } : {}),
       ...(validSemester ? { semesterStart, semesterEnd } : {}),
     },
   };
@@ -2990,12 +3010,27 @@ function activeXpSemesterBounds(grants: XpServerGrant[], anchor: Date): { start:
   };
 }
 
-function totalXpForGrants(grants: XpServerGrant[], window: XpWindow, anchor: Date): number {
-  const semester = window === "semester" ? activeXpSemesterBounds(grants, anchor) : null;
+function totalXpForGrants(grants: XpServerGrant[], window: XpWindow, anchor: Date, semesterKey = ""): number {
+  const normalizedSemesterKey = normalizeSemesterKey(semesterKey);
+  const semester = window === "semester"
+    ? (normalizedSemesterKey ? academicSemesterBoundsForKey(normalizedSemesterKey) : activeXpSemesterBounds(grants, anchor))
+    : null;
   const visibleGrants = grants.filter((grant) => window === "semester"
-    ? !!semester && grant.date >= semester.start && grant.date <= semester.end
+    ? normalizedSemesterKey
+      ? (!semester || (grant.date >= semester.start && grant.date <= semester.end))
+      : !!semester && grant.date >= semester.start && grant.date <= semester.end
     : xpGrantInWindow(grant, window, anchor));
   return Math.round(visibleGrants.reduce((sum, grant) => sum + grant.amount, 0) * 1000) / 1000;
+}
+
+function grantBelongsToLeaderboardCohort(grant: XpServerGrant, categoryKey: string, semesterKey: string): boolean {
+  if (grant.categoryKey !== categoryKey) return false;
+  if (grant.semesterKey) return grant.semesterKey === semesterKey;
+  // Older grants did not persist semesterKey. For standard academic terms, their
+  // date is a safe migration signal; custom/free-form terms must stay excluded
+  // until new activity writes an explicit cohort identity.
+  const bounds = academicSemesterBoundsForKey(semesterKey);
+  return !!bounds && grant.date >= bounds.start && grant.date <= bounds.end;
 }
 
 export function xpTotalForUserInMemory(
@@ -3021,13 +3056,27 @@ export function listXpLeaderboardInMemory(
   categoryKey: string,
   window: XpWindow,
   anchor = new Date(),
+  semesterKey = "",
 ) {
-  if (!parseCourseCategoryKey(categoryKey) || !["week", "month", "semester", "allTime"].includes(window)) return [];
+  const normalizedSemesterKey = normalizeSemesterKey(semesterKey);
+  const cohortKey = normalizedSemesterKey ? leaderboardCohortKey(categoryKey, normalizedSemesterKey) : "";
+  if (!parseCourseCategoryKey(categoryKey) || !["week", "month", "semester", "allTime"].includes(window) || (normalizedSemesterKey && !cohortKey)) return [];
   return [...state.profiles.values()]
-    .filter((profile) => profile.categoryKeys.includes(categoryKey) && !profile.optedOutOfLeaderboard)
+    .filter((profile) => (
+      profile.categoryKeys.includes(categoryKey)
+      && (!cohortKey || profile.cohortKeys.includes(cohortKey))
+      && !profile.optedOutOfLeaderboard
+    ))
     .map((profile) => {
-      const allGrants = [...state.grants.values()].filter((grant) => grant.uid === profile.uid);
-      const totalXp = totalXpForGrants(allGrants, window, anchor);
+      const allGrants = [...state.grants.values()]
+        .filter((grant) => grant.uid === profile.uid)
+        // A legacy grant may predate semesterKey. Keep it visible only when its category
+        // and date prove that it belongs to this exact academic cohort. This prevents a
+        // same-semester grant from another subject, or an old grant from another term,
+        // from inflating the selected subject's ranking.
+        .filter((grant) => !normalizedSemesterKey
+          || grantBelongsToLeaderboardCohort(grant, categoryKey, normalizedSemesterKey));
+      const totalXp = totalXpForGrants(allGrants, window, anchor, normalizedSemesterKey);
       return {
         uid: profile.uid,
         displayName: profile.displayName,
@@ -3054,6 +3103,7 @@ function xpProfileFromData(uid: string, raw: any): XpServerProfile {
     optedOutOfLeaderboard: raw?.optedOutOfLeaderboard === true,
     revealAcademicDetail: raw?.revealAcademicDetail === true,
     categoryKeys: normalizeXpCategoryKeys(raw?.categoryKeys),
+    cohortKeys: normalizeXpCohortKeys(raw?.cohortKeys),
     gpa: nullableAcademicNumber(raw?.gpa, 5.3),
     avgGrade: nullableAcademicNumber(raw?.avgGrade, 150),
     badges: normalizeXpBadges(raw?.badges),
@@ -3078,6 +3128,7 @@ function xpGrantFromData(raw: any): XpServerGrant | null {
     date: cleanPortalText(raw.date, 10),
     amount,
     ...(cleanPortalText(raw.categoryKey, 100) ? { categoryKey: cleanPortalText(raw.categoryKey, 100) } : {}),
+    ...(cleanPortalText(raw.semesterKey, 64) ? { semesterKey: normalizeSemesterKey(raw.semesterKey) } : {}),
     ...(cleanPortalText(raw.semesterStart, 10) ? { semesterStart: cleanPortalText(raw.semesterStart, 10) } : {}),
     ...(cleanPortalText(raw.semesterEnd, 10) ? { semesterEnd: cleanPortalText(raw.semesterEnd, 10) } : {}),
   };
@@ -3165,11 +3216,15 @@ async function grantXpServerEvent(user: AppUser, input: any): Promise<{ status: 
   }
 }
 
-async function listXpLeaderboard(categoryKey: string, window: XpWindow, anchor = new Date()) {
+async function listXpLeaderboard(categoryKey: string, window: XpWindow, semesterKey = "", anchor = new Date()) {
+  const normalizedSemesterKey = normalizeSemesterKey(semesterKey);
+  const cohortKey = normalizedSemesterKey ? leaderboardCohortKey(categoryKey, normalizedSemesterKey) : "";
   const fs = quotaStore();
-  if (!fs) return listXpLeaderboardInMemory(xpMemory, categoryKey, window, anchor);
+  if (!fs) return listXpLeaderboardInMemory(xpMemory, categoryKey, window, anchor, normalizedSemesterKey);
   try {
-    const profilesSnap = await fs.collection("xp_profiles").where("categoryKeys", "array-contains", categoryKey).get();
+    const profilesSnap = await fs.collection("xp_profiles")
+      .where(cohortKey ? "cohortKeys" : "categoryKeys", "array-contains", cohortKey || categoryKey)
+      .get();
     const temporary = createXpServerMemoryState();
     await Promise.all(profilesSnap.docs.map(async (doc) => {
       const profile = xpProfileFromData(doc.id, doc.data());
@@ -3180,10 +3235,10 @@ async function listXpLeaderboard(categoryKey: string, window: XpWindow, anchor =
         if (grant) temporary.grants.set(grant.guardKey, grant);
       }
     }));
-    return listXpLeaderboardInMemory(temporary, categoryKey, window, anchor);
+    return listXpLeaderboardInMemory(temporary, categoryKey, window, anchor, normalizedSemesterKey);
   } catch (error: any) {
     console.warn("[xp] leaderboard Firestore unavailable, using memory:", error?.message || error);
-    return listXpLeaderboardInMemory(xpMemory, categoryKey, window, anchor);
+    return listXpLeaderboardInMemory(xpMemory, categoryKey, window, anchor, normalizedSemesterKey);
   }
 }
 
@@ -14741,10 +14796,12 @@ app.get("/api/xp/leaderboard/:categoryKey", socialLimit, requireAppUser, async (
   try {
     const categoryKey = cleanPortalText(req.params.categoryKey, 100);
     const window = cleanPortalText(req.query.window, 20) as XpWindow;
+    const semesterKey = normalizeSemesterKey(cleanPortalText(req.query.semester, 64));
     if (!parseCourseCategoryKey(categoryKey) || !["week", "month", "semester", "allTime"].includes(window)) {
       return res.status(400).json({ ok: false, error: "invalid_leaderboard_window" });
     }
-    const entries = await listXpLeaderboard(categoryKey, window);
+    if (!semesterKey) return res.status(400).json({ ok: false, error: "semester_required" });
+    const entries = await listXpLeaderboard(categoryKey, window, semesterKey);
     return res.json({ ok: true, entries });
   } catch (error: any) {
     console.error("[xp] leaderboard error:", error?.message || error);
@@ -14769,6 +14826,7 @@ function xpPreferenceResponse(profile: XpServerProfile) {
     optedOutOfLeaderboard: profile.optedOutOfLeaderboard,
     revealAcademicDetail: profile.revealAcademicDetail,
     categoryKeys: [...profile.categoryKeys],
+    cohortKeys: [...profile.cohortKeys],
   };
 }
 
@@ -14838,25 +14896,46 @@ app.post("/api/internal/xp/topup", async (req, res) => {
     d.setUTCDate(d.getUTCDate() - offsetDays);
     return d.toISOString().slice(0, 10);
   };
-  const monthsFromNow = (months: number): string => {
-    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + months, 1));
-    return d.toISOString().slice(0, 10);
-  };
   // Default to yesterday+today so a single missed run still self-heals on the next one.
   const days = Math.max(1, Math.min(7, Number(req.body?.days) || 2));
-  const semesterStart = monthsFromNow(-2);
-  const semesterEnd = monthsFromNow(3);
+  const academicSemester = academicSemesterForDate(now);
+  const semesterKey = academicSemester.key;
+  const semesterStart = academicSemester.start;
+  const semesterEnd = academicSemester.end;
+  const eligibleDays = Array.from({ length: days }, (_, offset) => dayISOAt(offset))
+    .filter((dayISO) => dayISO >= semesterStart && dayISO <= semesterEnd);
 
   try {
     let written = 0;
+    let profilesTouched = 0;
     for (const subject of COURSE_SUBJECTS) {
       for (const level of COURSE_LEVELS) {
         const categoryKey = `${subject}|${level}`;
+        const cohortKey = leaderboardCohortKey(categoryKey, semesterKey);
+        const profilePatches = Array.from({ length: PROFILES_PER_CATEGORY }, (_, index) => ({
+          ref: fs.collection("xp_profiles").doc(syntheticUidFor(categoryKey, index)),
+          data: {
+            // Synthetic profiles are deliberately enrolled in one current academic cohort.
+            // Replacing this array, rather than arrayUnion-ing, prevents last semester's fake
+            // rows from leaking into a historical semester after the term rolls over.
+            categoryKeys: [categoryKey],
+            cohortKeys: [cohortKey],
+            synthetic: true,
+            updatedAt: now.toISOString(),
+          },
+        }));
+        for (let i = 0; i < profilePatches.length; i += 400) {
+          const batch = fs.batch();
+          for (const patch of profilePatches.slice(i, i + 400)) batch.set(patch.ref, patch.data, { merge: true });
+          await batch.commit();
+          profilesTouched += Math.min(400, profilePatches.length - i);
+        }
         const grants: ReturnType<typeof grantsForCategoryDay> = [];
-        for (let offset = 0; offset < days; offset++) {
+        for (const dayISO of eligibleDays) {
           grants.push(...grantsForCategoryDay({
             categoryKey,
-            dayISO: dayISOAt(offset),
+            dayISO,
+            semesterKey,
             semesterStart,
             semesterEnd,
           }));
@@ -14872,8 +14951,8 @@ app.post("/api/internal/xp/topup", async (req, res) => {
         }
       }
     }
-    console.log(`[xp] synthetic top-up wrote ${written} grants across ${days} day(s)`);
-    return res.json({ ok: true, written, days });
+    console.log(`[xp] synthetic top-up touched ${profilesTouched} profiles and wrote ${written} grants across ${eligibleDays.length} eligible day(s) for ${semesterKey}`);
+    return res.json({ ok: true, profilesTouched, written, days: eligibleDays.length, semesterKey });
   } catch (error: any) {
     console.error("[xp] synthetic top-up failed:", error?.message || error);
     return res.status(500).json({ ok: false, error: "topup_failed" });

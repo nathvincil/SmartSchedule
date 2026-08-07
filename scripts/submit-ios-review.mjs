@@ -31,7 +31,7 @@ const issuerId = process.env.APP_STORE_CONNECT_ISSUER_ID || "";
 const p8Path = process.env.APP_STORE_CONNECT_P8_PATH || path.join(root, ".secrets", "app-store-connect", `AuthKey_${keyId}.p8`);
 const bundleId = args.get("bundle-id") || process.env.IOS_BUNDLE_ID || "com.getfasti.app";
 const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.7.3";
-const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "56";
+const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "57";
 const whatsNew = args.get("whats-new")
   || process.env.IOS_WHATS_NEW
   || "Updated Free, Plus, and Pro plan limits for consistency across the app and website, plus reliability improvements to usage tracking.";

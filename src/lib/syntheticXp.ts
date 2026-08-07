@@ -16,11 +16,12 @@
 // out to scripts/seed-leaderboard-demo.mjs.
 
 import { createHash } from "node:crypto";
+import { XP_DAILY_CAP, XP_POMODORO, XP_STREAK_DAY } from "./xp";
 
 export const PROFILES_PER_CATEGORY = 100;
 /** Ceiling the real /api/xp/event route enforces per user per day. Mirrored so synthetic
  *  activity can never exceed what a real account could legitimately earn. */
-export const DAILY_XP_CAP = 150;
+export const DAILY_XP_CAP = XP_DAILY_CAP;
 
 export type SyntheticGrant = {
   id: string;
@@ -33,6 +34,7 @@ export type SyntheticGrant = {
   date: string;
   amount: number;
   categoryKey: string;
+  semesterKey: string;
   semesterStart: string;
   semesterEnd: string;
   synthetic: true;
@@ -71,10 +73,11 @@ export function grantsForDay(args: {
   categoryKey: string;
   index: number;
   dayISO: string;
+  semesterKey: string;
   semesterStart: string;
   semesterEnd: string;
 }): SyntheticGrant[] {
-  const { categoryKey, index, dayISO, semesterStart, semesterEnd } = args;
+  const { categoryKey, index, dayISO, semesterKey, semesterStart, semesterEnd } = args;
   const uid = syntheticUidFor(categoryKey, index);
   // Seeded by DAY: today's activity must not change when tomorrow's run happens.
   const rng = mulberry32(seedFrom(`${categoryKey}:${index}:topup:${dayISO}`));
@@ -86,7 +89,7 @@ export function grantsForDay(args: {
   for (let i = 0; i < eventCount; i++) {
     const roll = rng();
     const source: SyntheticGrant["source"] = roll < 0.55 ? "courseItem" : roll < 0.8 ? "pomodoro" : "streak";
-    let amount = source === "pomodoro" ? 5 : source === "streak" ? 3 : Math.round((2 + rng() * 26) * 10) / 10;
+    let amount = source === "pomodoro" ? XP_POMODORO : source === "streak" ? XP_STREAK_DAY : Math.round((2 + rng() * 26) * 10) / 10;
     amount = Math.min(amount, DAILY_XP_CAP - dayTotal);
     if (amount <= 0) continue;
     dayTotal += amount;
@@ -106,6 +109,7 @@ export function grantsForDay(args: {
       date: dayISO,
       amount,
       categoryKey,
+      semesterKey,
       semesterStart,
       semesterEnd,
       synthetic: true,
@@ -118,6 +122,7 @@ export function grantsForDay(args: {
 export function grantsForCategoryDay(args: {
   categoryKey: string;
   dayISO: string;
+  semesterKey: string;
   semesterStart: string;
   semesterEnd: string;
   profiles?: number;

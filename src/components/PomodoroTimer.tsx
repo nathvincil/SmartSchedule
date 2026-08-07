@@ -11,7 +11,7 @@ import { haptics } from "../lib/haptics";
 import { PrimaryButton, Sheet, Tap, spring } from "./ui";
 import { POMODORO_SETTINGS_FIELDS } from "./PomodoroSettings";
 import { XP_POMODORO } from "../lib/xp";
-import { reportXpEvent, semesterBoundsForItems } from "../lib/leaderboard";
+import { reportXpEvent, semesterBoundsForItems, semesterKeyForCourse } from "../lib/leaderboard";
 import { courseCategoryKey } from "../lib/courseCategory";
 
 /** Small live ring around the launcher button so a running/paused session stays visible
@@ -93,6 +93,7 @@ export default function PomodoroTimer({ open, onClose, linkedEventId, courseId }
           timestamp: completed.completedAt,
           amount: XP_POMODORO,
           ...(courseCategoryKey(course?.category) ? { categoryKey: courseCategoryKey(course?.category)! } : {}),
+          ...(course ? { semesterKey: semesterKeyForCourse(course) } : {}),
           ...(course ? semesterBoundsForItems(course.id, state.courseItems) : {}),
         }).then(({ grantedXp }) => {
           if (grantedXp <= 0) return;

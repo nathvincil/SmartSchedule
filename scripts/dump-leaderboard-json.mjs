@@ -27,7 +27,7 @@ for (const doc of profilesSnap.docs) {
   state.profiles.set(doc.id, {
     uid: doc.id, displayName: data.displayName, handle: data.handle,
     optedOutOfLeaderboard: !!data.optedOutOfLeaderboard, revealAcademicDetail: !!data.revealAcademicDetail,
-    categoryKeys: data.categoryKeys || [], gpa: data.gpa ?? null, avgGrade: data.avgGrade ?? null,
+    categoryKeys: data.categoryKeys || [], cohortKeys: data.cohortKeys || [], gpa: data.gpa ?? null, avgGrade: data.avgGrade ?? null,
     badges: data.badges || [], updatedAt: data.updatedAt,
   });
   const grantsSnap = await db.collection("xp_grants").where("uid", "==", doc.id).get();

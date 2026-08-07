@@ -84,7 +84,7 @@ function pick(arr, rng) {
   return arr[Math.floor(rng() * arr.length)];
 }
 
-function buildProfile(categoryKey, index) {
+function buildProfile(categoryKey, index, cohortKey) {
   const rng = mulberry32(seedFrom(`${categoryKey}:${index}:profile`));
   const uid = `synth_${sha256(`${categoryKey}:${index}`).slice(0, 24)}`;
   const displayName = `${pick(FIRST_NAMES, rng)} ${pick(LAST_INITIALS, rng)}`;
@@ -98,6 +98,7 @@ function buildProfile(categoryKey, index) {
       optedOutOfLeaderboard: false,
       revealAcademicDetail: revealDetail,
       categoryKeys: [categoryKey],
+      cohortKeys: [cohortKey],
       gpa: revealDetail ? Math.round((2.5 + rng() * 1.5) * 100) / 100 : null,
       avgGrade: revealDetail ? Math.round(62 + rng() * 35) : null,
       badges: [],
@@ -120,7 +121,7 @@ function buildProfile(categoryKey, index) {
  *  The RNG is seeded per (profile, day) so a given day's activity is stable across re-runs
  *  and the guardKey/doc id stays deterministic — re-running the same day overwrites rather
  *  than duplicating, preserving the script's idempotence. */
-function buildGrants(categoryKey, uid, index, now, semesterStart, semesterEnd, opts = {}) {
+function buildGrants(categoryKey, uid, index, now, semesterKey, semesterStart, semesterEnd, opts = {}) {
   const windowDays = opts.topUp ? opts.windowDays : ACTIVE_DAYS_WINDOW;
   const rng = opts.topUp
     // Per-day seed: today's events must not change when tomorrow's run happens.
@@ -137,6 +138,7 @@ function buildGrants(categoryKey, uid, index, now, semesterStart, semesterEnd, o
     const dayOffset = Math.floor(rng() * windowDays);
     const date = now.subtract(dayOffset, "day");
     const dateKey = date.format("YYYY-MM-DD");
+    if (dateKey < semesterStart || dateKey > semesterEnd) continue;
     const already = dailyTotals.get(dateKey) || 0;
     if (already >= 150) continue;
     const sourceRoll = rng();
@@ -154,7 +156,7 @@ function buildGrants(categoryKey, uid, index, now, semesterStart, semesterEnd, o
       doc: {
         uid, guardKey, source, action, itemId,
         occurredAt, date: dateKey, amount,
-        categoryKey, semesterStart, semesterEnd,
+        categoryKey, semesterKey, semesterStart, semesterEnd,
       },
     });
   }
@@ -183,8 +185,15 @@ async function main() {
   const db = new Firestore({ projectId, databaseId: "smartschedule" });
 
   const now = dayjs();
-  const semesterStart = now.startOf("month").subtract(2, "month").format("YYYY-MM-DD");
-  const semesterEnd = now.add(2, "month").endOf("month").format("YYYY-MM-DD");
+  const month = now.month();
+  const semester = month <= 3
+    ? { key: `winter ${now.year()}`, start: `${now.year()}-01-01`, end: `${now.year()}-04-30` }
+    : month <= 7
+      ? { key: `summer ${now.year()}`, start: `${now.year()}-05-01`, end: `${now.year()}-08-31` }
+      : { key: `fall ${now.year()}`, start: `${now.year()}-09-01`, end: `${now.year()}-12-31` };
+  const semesterKey = semester.key;
+  const semesterStart = semester.start;
+  const semesterEnd = semester.end;
 
   const categories = [];
   for (const subject of SUBJECTS) for (const level of LEVELS) categories.push(`${subject}|${level}`);
@@ -198,10 +207,11 @@ async function main() {
   for (const categoryKey of targetCategories) {
     const profileOps = [];
     const grantOps = [];
+    const cohortKey = `${categoryKey}::${semesterKey}`;
     for (let i = 0; i < PROFILES_PER_CATEGORY; i++) {
-      const { uid, doc } = buildProfile(categoryKey, i);
+      const { uid, doc } = buildProfile(categoryKey, i, cohortKey);
       profileOps.push({ ref: db.collection("xp_profiles").doc(uid), data: doc });
-      for (const grant of buildGrants(categoryKey, uid, i, now, semesterStart, semesterEnd, { topUp, windowDays: TOP_UP_WINDOW_DAYS })) {
+      for (const grant of buildGrants(categoryKey, uid, i, now, semesterKey, semesterStart, semesterEnd, { topUp, windowDays: TOP_UP_WINDOW_DAYS })) {
         grantOps.push({ ref: db.collection("xp_grants").doc(grant.id), data: grant.doc });
       }
     }

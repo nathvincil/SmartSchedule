@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { readFile, readdir } from "node:fs/promises";
+import { access, readFile, readdir } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,7 @@ const EXPECTED_APP_ID = "com.getfasti.app";
 const EXPECTED_APP_GROUP = "group.com.getfasti.app";
 const EXPECTED_URL_SCHEME = "fasti";
 const EXPECTED_MARKETING_VERSION = "1.7.3";
-const EXPECTED_IOS_BUILD_NUMBER = "56";
+const EXPECTED_IOS_BUILD_NUMBER = "57";
 const EXPECTED_ANDROID_BUILD_NUMBER = "54";
 const EXPECTED_PLAY_SIGNING_SHA256 = "11:9C:ED:FE:38:6E:E8:F7:D4:D7:F7:63:F1:22:EA:98:83:F3:8C:F0:40:96:55:4E:54:6F:80:13:FD:82:9E:83";
 const EXPECTED_APP_LINK_HOSTS = ["getfasti.com", "www.getfasti.com"];
@@ -25,7 +25,7 @@ const REQUIRED_IOS_PRIVACY_STRINGS = {
 
 async function exists(target) {
   try {
-    await readFile(target);
+    await access(target);
     return true;
   } catch {
     return false;
@@ -468,6 +468,11 @@ async function main() {
   if (!iosSubmitScript.includes(`IOS_VERSION_STRING || "${EXPECTED_MARKETING_VERSION}"`)
       || !iosSubmitScript.includes(`IOS_BUILD_NUMBER || "${EXPECTED_IOS_BUILD_NUMBER}"`)) {
     errors.push(`iOS review submission defaults must be \`${EXPECTED_MARKETING_VERSION} (${EXPECTED_IOS_BUILD_NUMBER})\`.`);
+  }
+  if (!(await exists(path.join(root, "scripts", "archive-ios.mjs")))
+      || !(await exists(path.join(root, "ios", "ExportOptions-AppStore.plist")))
+      || !(await exists(path.join(root, "ios", "App", "App.xcworkspace")))) {
+    errors.push("iOS release preparation must include the archive/export script, App Store export options, and the CocoaPods workspace.");
   }
 
   const feedbackAdminKey = envValue(env, "FEEDBACK_ADMIN_KEY") || envValue(env, "ADMIN_VIEW_KEY");
