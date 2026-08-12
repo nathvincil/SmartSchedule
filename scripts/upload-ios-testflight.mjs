@@ -12,8 +12,8 @@ for (const file of [".env", ".env.local", ".env.production", ".env.production.lo
   if (existsSync(fullPath)) dotenv.config({ path: fullPath, override: false });
 }
 
-const version = process.env.IOS_VERSION_STRING || "1.7.3";
-const build = process.env.IOS_BUILD_NUMBER || "57";
+const version = process.env.IOS_VERSION_STRING || "1.7.4";
+const build = process.env.IOS_BUILD_NUMBER || "58";
 const releaseIpaPath = path.join(root, "ios", "build", `export-${version}-build${build}`, "App.ipa");
 const legacyIpaPath = path.join(root, "ios", "build", "export", "App.ipa");
 const ipaPath = process.env.IOS_IPA_PATH || (existsSync(releaseIpaPath) ? releaseIpaPath : legacyIpaPath);
