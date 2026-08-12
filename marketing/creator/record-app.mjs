@@ -110,6 +110,20 @@ const FLOWS = [
     { tap: ["event(s)"] }, { hold: 1500 },
     { tap: ["Calendar"] }, { hold: 900 }, { tap: ["Week"] }, { hold: 1500 }, { scroll: 320 }, { hold: 1200 },
   ] },
+  // Beat 1: the current semester's courses (Fall 2026) — open the picker, switch to last
+  // term (Winter 2026) — STAT 250 is still there, untouched, exactly as left ("your whole
+  // degree, not just this term"). Beat 2: switch back to Fall 2026 — the current semester
+  // reappears unchanged ("switch back anytime").
+  // Targets the picker by its aria-label (not the visible term text alone), because a course
+  // card's own text also contains the term name — see CourseHubScreen.tsx's TermPicker for
+  // why the label was added.
+  { id: "multi-semester", scene: "workspace-semesters", actions: [
+    { hold: 500 }, { tap: ["Workspace", "Courses"] }, { hold: 1200 },
+    { tap: ["Semester: Fall 2026"] }, { hold: 900 },
+    { tap: ["Winter 2026"] }, { hold: 1700 }, { scroll: 200 }, { hold: 1500 },
+    { tap: ["Semester: Winter 2026"] }, { hold: 900 },
+    { tap: ["Fall 2026"] }, { hold: 1600 }, { scroll: 200 }, { hold: 1400 },
+  ] },
 ];
 
 function shell(command, commandArgs, { capture = false } = {}) {

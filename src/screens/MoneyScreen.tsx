@@ -124,7 +124,7 @@ export default function MoneyScreen({ onBack }: { onBack: () => void }) {
         }}
       />
 
-      <Section id="pay-setup" title="Pay setup" icon={Settings2}>
+      <Section id="pay-setup" title={t("money.paySetup")} icon={Settings2}>
         <div className="glass rounded-3xl p-4 space-y-4">
           <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
             <NumberField label={t("onboard.wage")} value={goals.wage} prefix="$" step={0.5} onChange={(wage) => setGoals({ wage })} />
@@ -272,7 +272,7 @@ function PayImportSources() {
         <div className="flex items-center justify-between gap-3 mb-2">
           <div className="min-w-0">
             <div className="text-[13px] font-medium">Jobs & work schedules</div>
-            <div className="text-[11.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>Add multiple jobs, wages, and imported shift sources.</div>
+            <div className="text-[11.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("money.multipleJobs")}</div>
           </div>
           <Tap haptic="light" onClick={addJob} className="shrink-0 inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-[12px] font-bold" style={{ background: "var(--grad)", color: "#fff" }}>
             <Plus size={13} /> Job
@@ -281,7 +281,7 @@ function PayImportSources() {
         {jobs.length === 0 ? (
           <div className="rounded-2xl p-3 text-[12px] flex items-start gap-2" style={{ background: "var(--fill)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}>
             <BriefcaseBusiness size={15} className="shrink-0 mt-0.5" />
-            <span>Your default wage still works. Add jobs when shifts come from more than one place.</span>
+            <span>{t("money.defaultWageNote")}</span>
           </div>
         ) : (
           <div className="space-y-2">
@@ -323,13 +323,13 @@ function PayImportSources() {
                 </div>
                 {pendingDeleteJobId === job.id && (
                   <div role="alert" className="rounded-xl p-2.5 flex items-center gap-2" style={{ background: "rgba(255,107,107,0.08)", border: "1px solid rgba(255,107,107,0.22)" }}>
-                    <span className="text-[11.5px] font-semibold flex-1">Delete this job? Linked shifts will keep their times but lose this job assignment.</span>
+                    <span className="text-[11.5px] font-semibold flex-1">{t("money.deleteJobConfirm")}</span>
                     <Tap haptic="light" onClick={() => setPendingDeleteJobId(null)} className="px-2.5 py-2 rounded-lg text-[11px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>Cancel</Tap>
-                    <Tap haptic="heavy" onClick={() => deleteJob(job.id)} className="px-2.5 py-2 rounded-lg text-[11px] font-semibold" style={{ background: "rgba(255,107,107,0.16)", color: "#ff8f8f" }}>Delete job</Tap>
+                    <Tap haptic="heavy" onClick={() => deleteJob(job.id)} className="px-2.5 py-2 rounded-lg text-[11px] font-semibold" style={{ background: "rgba(255,107,107,0.16)", color: "#ff8f8f" }}>{t("money.deleteJob")}</Tap>
                   </div>
                 )}
                 <div className="grid gap-2" style={{ gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)" }}>
-                  <NumberField label="Hourly wage" value={job.wage ?? goals.wage} prefix="$" step={0.5} onChange={(wage) => updateJob(job.id, { wage })} />
+                  <NumberField label={t("money.hourlyWage")} value={job.wage ?? goals.wage} prefix="$" step={0.5} onChange={(wage) => updateJob(job.id, { wage })} />
                   <div>
                     <div className="min-w-0 text-[13px] font-medium leading-snug mb-2">Sources</div>
                     <div className="rounded-xl px-3 py-2 min-h-[42px] text-[12px] flex flex-wrap gap-1.5" style={{ background: "var(--fill-2)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>

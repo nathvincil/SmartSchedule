@@ -251,8 +251,7 @@ export function removeSharedEventsForTombstones(docs: ShareEventDocInput[]): str
 }
 
 export function isSharedEvent(event: Partial<SchedEvent> | null | undefined): event is SharedSchedEvent {
-  const bag = event as Partial<SharedSchedEvent> | null | undefined;
-  return !!bag?.id && !!bag.shareId && !!bag.shareOwnerUid;
+  return isReceivedSharedProjection(event);
 }
 
 /** True when either side of an overlapping pair is a shared event — this pair

@@ -4,6 +4,12 @@
     {
       "name": "smartschedule-web",
       "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev:preview"],
+      "port": 5173
+    },
+    {
+      "name": "smartschedule-web-only",
+      "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev:web"],
       "port": 5173,
       "autoPort": true

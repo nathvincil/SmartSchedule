@@ -424,15 +424,15 @@ export default function GroupsSection({
                             <div className="flex items-start gap-2">
                               <Flag size={15} color="#ff8f9b" className="mt-0.5 shrink-0" />
                               <div className="min-w-0 flex-1">
-                                <div className="text-[13.5px] font-semibold">Report this group</div>
-                                <div className="text-[11.5px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>Members are not notified. Safety staff receive the group ID, your reason, and optional notes, and can review the group's content.</div>
+                                <div className="text-[13.5px] font-semibold">{t("groups.report")}</div>
+                                <div className="text-[11.5px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>{t("groups.reportNote")}</div>
                               </div>
                               <Tap haptic="light" onClick={() => setReportGroupId(null)} ariaLabel="Close report" className="w-7 h-7 rounded-full flex items-center justify-center shrink-0"><X size={14} /></Tap>
                             </div>
-                            <select value={reportReason} onChange={(event) => setReportReason(event.target.value as ModerationReportReason)} aria-label="Report reason" className="w-full rounded-[12px] px-3 py-2.5 text-[13px] outline-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }}>
+                            <select value={reportReason} onChange={(event) => setReportReason(event.target.value as ModerationReportReason)} aria-label={t("safety.reasonAria")} className="w-full rounded-[12px] px-3 py-2.5 text-[13px] outline-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }}>
                               {REPORT_REASON_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                             </select>
-                            <textarea value={reportDetails} onChange={(event) => setReportDetails(event.target.value)} maxLength={MAX_REPORT_DETAILS_LENGTH} rows={3} aria-label="Optional report details" placeholder="Optional context. Do not include passwords or unrelated private information." className="w-full rounded-[12px] px-3 py-2.5 text-[13px] outline-none resize-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }} />
+                            <textarea value={reportDetails} onChange={(event) => setReportDetails(event.target.value)} maxLength={MAX_REPORT_DETAILS_LENGTH} rows={3} aria-label={t("safety.detailsAria")} placeholder={t("safety.optionalContextPh")} className="w-full rounded-[12px] px-3 py-2.5 text-[13px] outline-none resize-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }} />
                             {reportResult && <div className="text-[11.5px] font-semibold" style={{ color: reportResult.startsWith("Report sent") ? "var(--accent-soft)" : "#ff8f9b" }}>{reportResult}</div>}
                             <div className="flex items-center justify-between gap-2">
                               <a href={moderationContactHref()} className="min-h-9 flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: "var(--accent-soft)" }}><Mail size={13} /> Safety Support</a>
@@ -587,7 +587,7 @@ export default function GroupsSection({
       )}
       {pendingDestructiveAction && (
         <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="group-delete-title">
-          <button type="button" className="absolute inset-0" aria-label="Cancel group action" style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => setPendingDestructiveAction(null)} />
+          <button type="button" className="absolute inset-0" aria-label={t("groups.cancelActionAria")} style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => setPendingDestructiveAction(null)} />
           <div className="relative w-full max-w-[420px] rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
             <h2 id="group-delete-title" className="text-[17px] font-semibold">
               {pendingDestructiveAction.kind === "kick" ? `Remove ${pendingDestructiveAction.label}?` : pendingDestructiveAction.kind === "disband" ? `Delete ${pendingDestructiveAction.label}?` : `Leave ${pendingDestructiveAction.label}?`}
@@ -610,20 +610,20 @@ export default function GroupsSection({
       )}
       {conductOpen && (
         <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="group-conduct-title">
-          <button type="button" className="absolute inset-0" aria-label="Close" style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} />
+          <button type="button" className="absolute inset-0" aria-label={t("common.close")} style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} />
           <div className="relative w-full max-w-[420px] rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
             <div className="flex items-start gap-3">
               <div className="w-9 h-9 rounded-full flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 13%, transparent)" }}><ShieldCheck size={18} color="var(--accent-soft)" /></div>
               <div className="min-w-0 flex-1">
-                <h2 id="group-conduct-title" className="text-[17px] font-semibold">Before you post</h2>
-                <p className="text-[12.5px] mt-1 leading-relaxed" style={{ color: "var(--text-dim)" }}>Do not post harassment, threats, hate, exploitative sexual content, spam, impersonation, or someone else's private information. Violating content may be removed and accounts may be restricted.</p>
+                <h2 id="group-conduct-title" className="text-[17px] font-semibold">{t("safety.beforePost")}</h2>
+                <p className="text-[12.5px] mt-1 leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("safety.rules")}</p>
               </div>
             </div>
             <label className="flex items-start gap-2.5 rounded-[13px] p-3 text-[12.5px] leading-snug" style={{ background: "var(--fill)" }}>
               <input type="checkbox" checked={conductChecked} onChange={(event) => setConductChecked(event.target.checked)} className="mt-0.5 w-4 h-4 accent-[var(--accent)]" />
-              <span>I agree to the <a href="https://getfasti.com/terms" target="_blank" rel="noreferrer" className="font-semibold" style={{ color: "var(--accent-soft)" }}>Terms and Community Rules</a>. Fasti records this policy version with my account.</span>
+              <span>{t("safety.agreeTo")} <a href="https://getfasti.com/terms" target="_blank" rel="noreferrer" className="font-semibold" style={{ color: "var(--accent-soft)" }}>{t("safety.termsLink")}</a>{t("safety.agreeAfter")}</span>
             </label>
-            <div className="text-[11.5px] leading-snug" style={{ color: "var(--text-dim)" }}>See the <a href="https://getfasti.com/privacy" target="_blank" rel="noreferrer" className="font-semibold" style={{ color: "var(--accent-soft)" }}>Privacy Policy</a> for how safety records are handled.</div>
+            <div className="text-[11.5px] leading-snug" style={{ color: "var(--text-dim)" }}>{t("safety.seeThe")} <a href="https://getfasti.com/privacy" target="_blank" rel="noreferrer" className="font-semibold" style={{ color: "var(--accent-soft)" }}>{t("safety.privacyPolicy")}</a> {t("safety.recordsNote")}</div>
             {conductError && <div className="text-[12px] font-semibold" style={{ color: "#ff8f9b" }}>{conductError}</div>}
             <div className="grid grid-cols-2 gap-2">
               <Tap haptic="light" onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ border: "1px solid var(--card-border)" }}>Cancel</Tap>

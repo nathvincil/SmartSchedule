@@ -409,7 +409,7 @@ export default function PersonSheet({
               <div className="flex items-center gap-2">
                 <GraduationCap size={17} color="var(--accent-soft)" />
                 <div className="text-[14px] font-semibold">Academic detail</div>
-                <span className="ml-auto text-[10px] font-bold" style={{ color: "var(--text-dim)" }}>Shared by this user</span>
+                <span className="ml-auto text-[10px] font-bold" style={{ color: "var(--text-dim)" }}>{t("person.sharedByUser")}</span>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <div className="rounded-xl p-2 text-center" style={{ background: "var(--fill)" }}><div className="text-[17px] font-bold tabular-nums">{leaderboardDetail.avgGrade ?? "—"}{leaderboardDetail.avgGrade != null ? "%" : ""}</div><div className="text-[9.5px]" style={{ color: "var(--text-dim)" }}>Average</div></div>
@@ -428,7 +428,7 @@ export default function PersonSheet({
                       </div>
                     ))}
                   </div>
-                ) : <div className="text-[11.5px]" style={{ color: "var(--text-dim)" }}>No badges earned yet.</div>}
+                ) : <div className="text-[11.5px]" style={{ color: "var(--text-dim)" }}>{t("person.noBadges")}</div>}
               </div>
             </div>
           )}
@@ -483,15 +483,15 @@ export default function PersonSheet({
               <div className="flex items-start gap-2.5">
                 <Flag size={16} color="#ff8f9b" className="mt-0.5 shrink-0" />
                 <div className="min-w-0 flex-1">
-                  <div className="text-[14px] font-semibold">Report this person</div>
-                  <div className="text-[11.5px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>They are not notified. Safety staff receive the account ID, your reason, and optional notes, and can review relevant account activity.</div>
+                  <div className="text-[14px] font-semibold">{t("person.report")}</div>
+                  <div className="text-[11.5px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>{t("person.reportNote")}</div>
                 </div>
                 <Tap haptic="light" onClick={() => setReporting(false)} ariaLabel="Close report" className="w-7 h-7 rounded-full flex items-center justify-center shrink-0"><X size={14} /></Tap>
               </div>
-              <select value={reportReason} onChange={(event) => setReportReason(event.target.value as ModerationReportReason)} aria-label="Report reason" className="w-full rounded-[13px] px-3 py-2.5 text-[13px] outline-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }}>
+              <select value={reportReason} onChange={(event) => setReportReason(event.target.value as ModerationReportReason)} aria-label={t("safety.reasonAria")} className="w-full rounded-[13px] px-3 py-2.5 text-[13px] outline-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }}>
                 {REPORT_REASON_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select>
-              <textarea value={reportDetails} onChange={(event) => setReportDetails(event.target.value)} maxLength={MAX_REPORT_DETAILS_LENGTH} rows={3} aria-label="Optional report details" placeholder="Optional context. Do not include passwords or unrelated private information." className="w-full rounded-[13px] px-3 py-2.5 text-[13px] outline-none resize-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }} />
+              <textarea value={reportDetails} onChange={(event) => setReportDetails(event.target.value)} maxLength={MAX_REPORT_DETAILS_LENGTH} rows={3} aria-label={t("safety.detailsAria")} placeholder={t("safety.optionalContextPh")} className="w-full rounded-[13px] px-3 py-2.5 text-[13px] outline-none resize-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }} />
               {reportResult && <div className="text-[12px] font-semibold" style={{ color: reportResult.startsWith("Report sent") ? "var(--accent-soft)" : "#ff8f9b" }}>{reportResult}</div>}
               <div className="flex items-center justify-between gap-2">
                 <a href={moderationContactHref()} className="min-h-9 flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: "var(--accent-soft)" }}><Mail size={13} /> Safety Support</a>

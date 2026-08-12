@@ -1,12 +1,13 @@
 {
   "name": "fasti",
   "private": true,
-  "version": "1.7.3",
+  "version": "1.7.4",
   "type": "module",
   "scripts": {
     "dev": "concurrently -n web,api -c cyan,magenta \"vite\" \"tsx watch server.ts\"",
     "dev:web": "vite",
     "dev:api": "tsx watch server.ts",
+    "dev:preview": "concurrently -n web,api -c cyan,magenta \"vite\" \"PORT=8787 tsx watch server.ts\"",
     "release:check": "node scripts/release-preflight.mjs",
     "release:check:ios": "node scripts/release-preflight.mjs --platform=ios && npm run app-review-ui:test",
     "release:check:android": "node scripts/release-preflight.mjs --platform=android",

@@ -600,6 +600,9 @@ export default function Onboarding({
     }
     enterApp();
     import("../lib/review").then((m) => m.noteOnboardingCompleteForReview()).catch(() => {});
+    // Fire-and-forget: exchange the AdServices token once this install has actually done
+    // something (finished onboarding), not on cold app_open. iOS-native only; no-ops elsewhere.
+    import("../lib/attribution").then((m) => m.reportAppleAttributionOnce()).catch(() => {});
     window.setTimeout(() => tryApplyFirstImport(), 0);
   };
 
@@ -678,7 +681,7 @@ export default function Onboarding({
       <div
         className="relative z-10 flex gap-2 mb-10"
         role="progressbar"
-        aria-label="Onboarding progress"
+        aria-label={t("onboard.progressAria")}
         aria-valuemin={1}
         aria-valuemax={STEPS}
         aria-valuenow={step + 1}
@@ -725,7 +728,7 @@ export default function Onboarding({
               <div className="text-[11px] font-bold uppercase tracking-[0.2em] mb-3" style={{ color: "var(--accent-soft)" }}>
                 Fasti
               </div>
-              <h1 className="max-w-[20rem] text-[34px] font-bold leading-[1.06] tracking-tight text-balance break-words">Your whole week, in one calm place.</h1>
+              <h1 className="max-w-[20rem] text-[34px] font-bold leading-[1.06] tracking-tight text-balance break-words">{t("onboard.hero.title")}</h1>
               <p className="mt-4 text-[15.5px] leading-relaxed max-w-[19rem]" style={{ color: "var(--text-dim)" }}>
                 Bring in the schedule you already have. Fasti turns it into a day that's planned before you wake up — classes, shifts, money, and the moment to leave.
               </p>
@@ -743,9 +746,9 @@ export default function Onboarding({
         {step === STEP.storyImport && (
           <Step key="storyImport">
             <StoryPage
-              eyebrow="Bring it in"
-              title="A photo becomes your week."
-              body="Snap your timetable or a shift screenshot — Fasti reads every class, lab, and block to the exact minute and lays the week out for you. No typing it in twice."
+              eyebrow={t("onboard.slide1.eyebrow")}
+              title={t("onboard.slide1.title")}
+              body={t("onboard.slide1.body")}
             >
               <StoryImportVisual />
             </StoryPage>
@@ -755,9 +758,9 @@ export default function Onboarding({
         {step === STEP.storyToday && (
           <Step key="storyToday">
             <StoryPage
-              eyebrow="Every morning"
-              title="Today, already handled."
-              body="Open Fasti and the day is set: what's next, when to leave, what to bring. The plan keeps itself current as things move."
+              eyebrow={t("onboard.slide2.eyebrow")}
+              title={t("onboard.slide2.title")}
+              body={t("onboard.slide2.body")}
             >
               <StoryTodayVisual />
             </StoryPage>
@@ -767,9 +770,9 @@ export default function Onboarding({
         {step === STEP.storyAhead && (
           <Step key="storyAhead">
             <StoryPage
-              eyebrow="A step ahead"
-              title="It sees the week coming."
-              body="A quiet heads-up when a day's too full. Your pay forecast before payday lands. The forecast for the minute you step outside."
+              eyebrow={t("onboard.slide3.eyebrow")}
+              title={t("onboard.slide3.title")}
+              body={t("onboard.slide3.body")}
             >
               <StoryAheadVisual />
             </StoryPage>
@@ -778,7 +781,7 @@ export default function Onboarding({
 
         {step === STEP.role && (
           <Step key="role">
-            <Headline title="Which sounds most like you?" sub="Fasti shapes itself around your answer. Nothing's locked — you can change all of it later." />
+            <Headline title={t("onboard.role.title")} sub={t("onboard.role.sub")} />
             <div className="mt-6 space-y-3">
               {ROLES.map((r, i) => (
                 <ChoiceCard key={r.key} emoji={r.emoji} label={t(r.labelKey)} active={role === r.key} delay={i * 0.04} onClick={() => applyRole(r.key)} />
@@ -789,7 +792,7 @@ export default function Onboarding({
 
         {step === STEP.areas && (
           <Step key="areas">
-            <Headline title="What should Fasti keep an eye on?" sub="Pick the parts of life worth planning. These become your color-coded areas — add or drop any later." />
+            <Headline title={t("onboard.areas.title")} sub={t("onboard.areas.sub")} />
             <div className="mt-6 grid grid-cols-2 gap-2.5">
               {LIFE_AREAS.map((a, i) => {
                 const active = areas.includes(a.key);
@@ -820,7 +823,7 @@ export default function Onboarding({
 
         {step === STEP.features && (
           <Step key="features">
-            <Headline title="Here's what Fasti will do for you." sub="Picked for how you answered — each one is already on, ready the moment your week lands." />
+            <Headline title={t("onboard.features.title")} sub={t("onboard.features.sub")} />
             <div className="mt-6 space-y-3">
               {featurePicks.map((feature, i) => (
                 <FeatureCard key={feature.key} feature={feature} delay={i * 0.06} />
@@ -831,15 +834,15 @@ export default function Onboarding({
 
         {step === STEP.profile && (
           <Step key="profile">
-            <Headline title="A few details about you." sub="All optional — they just help Fasti greet you and time things like holidays right." />
+            <Headline title={t("onboard.profile.title")} sub={t("onboard.profile.sub")} />
             <div className="mt-6 space-y-5">
               <div>
-                <label htmlFor="onboard-name" className="block text-[12px] font-bold mb-2" style={{ color: "var(--text-dim)" }}>Your name</label>
+                <label htmlFor="onboard-name" className="block text-[12px] font-bold mb-2" style={{ color: "var(--text-dim)" }}>{t("onboard.profile.nameLabel")}</label>
                 <input
                   id="onboard-name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Alex"
+                  placeholder={t("onboard.profile.namePh")}
                   autoComplete="given-name"
                   maxLength={40}
                   className="w-full rounded-2xl px-4 py-3.5 text-[15px] outline-none"
@@ -865,7 +868,7 @@ export default function Onboarding({
 
         {step === STEP.import && (
           <Step key="import">
-            <Headline title="Bring in your schedule." sub="A screenshot, PDF, or pasted text — whatever you already have. Fasti reads it in the background while you finish up." />
+            <Headline title={t("onboard.import.title")} sub={t("onboard.import.sub")} />
             <input
               ref={fileRef}
               type="file"
@@ -876,7 +879,7 @@ export default function Onboarding({
               style={{ width: 1, height: 1, left: -1, top: -1 }}
               onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])}
             />
-            <div className="mt-6 text-[11px] font-bold uppercase tracking-[0.14em]" style={{ color: "var(--text-dim)" }}>What is it?</div>
+            <div className="mt-6 text-[11px] font-bold uppercase tracking-[0.14em]" style={{ color: "var(--text-dim)" }}>{t("onboard.import.whatIsIt")}</div>
             <div className="mt-2.5 space-y-2.5">
               {IMPORT_OPTIONS.map((option, i) => {
                 const Icon = option.icon;
@@ -927,7 +930,7 @@ export default function Onboarding({
                   id="onboarding-paste-schedule"
                   value={pasteText}
                   onChange={(e) => setPasteText(e.target.value)}
-                  placeholder="Paste shifts, class blocks, or syllabus deadlines…"
+                  placeholder={t("onboard.import.pastePh")}
                   className="w-full min-h-[108px] rounded-2xl p-4 text-[14px] outline-none resize-none"
                   style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
                 />
@@ -983,16 +986,16 @@ export default function Onboarding({
               {!firstImportJob && (
                 <div className="rounded-3xl p-5 text-center" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
                   <CalendarDays className="mx-auto mb-3" size={30} />
-                  <div className="text-[15px] font-bold">No import yet</div>
-                  <p className="text-[13px] mt-2" style={{ color: "var(--text-dim)" }}>You can still enter Fasti and import from the Upload tab.</p>
+                  <div className="text-[15px] font-bold">{t("onboard.import.noneTitle")}</div>
+                  <p className="text-[13px] mt-2" style={{ color: "var(--text-dim)" }}>{t("onboard.import.noneBody")}</p>
                 </div>
               )}
               {firstImportJob?.status === "uploading" && (
                 <div className="rounded-3xl p-5 text-center" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
                   <Spinner />
-                  <div className="text-[15px] font-bold mt-4">Still reading your schedule...</div>
+                  <div className="text-[15px] font-bold mt-4">{t("onboard.import.working")}</div>
                   <p className="text-[13px] mt-2" style={{ color: "var(--text-dim)" }}>{LOADING_FACTS[factIndex]}</p>
-                  <p className="text-[12px] mt-3" style={{ color: "var(--text-dim)" }}>Tap below to enter Fasti — we'll notify you when the import is ready.</p>
+                  <p className="text-[12px] mt-3" style={{ color: "var(--text-dim)" }}>{t("onboard.import.workingBody")}</p>
                 </div>
               )}
               {firstImportJob?.status === "error" && (
@@ -1000,8 +1003,8 @@ export default function Onboarding({
                   <div className="flex gap-3">
                     <AlertCircle size={22} color="#ff9b9b" />
                     <div>
-                      <div className="text-[15px] font-bold">Import did not finish</div>
-                      <p className="text-[13px] mt-1" style={{ color: "var(--text-dim)" }}>Try a clearer screenshot, PDF, or paste the text after onboarding.</p>
+                      <div className="text-[15px] font-bold">{t("onboard.import.failedTitle")}</div>
+                      <p className="text-[13px] mt-1" style={{ color: "var(--text-dim)" }}>{t("onboard.import.failedBody")}</p>
                     </div>
                   </div>
                 </div>
@@ -1009,8 +1012,8 @@ export default function Onboarding({
               {firstImportJob?.status === "ready" && (
                 <div className="space-y-4">
                   <div className="grid grid-cols-2 gap-3">
-                    <Metric label="Found" value={`${readyResults.length}`} />
-                    <Metric label="Selected" value={`${selectedCount}`} />
+                    <Metric label={t("onboard.import.found")} value={`${readyResults.length}`} />
+                    <Metric label={t("onboard.import.selected")} value={`${selectedCount}`} />
                   </div>
                   {selectedOverCap && (
                     <div className="rounded-2xl p-3 flex gap-2 text-[12.5px] leading-snug" style={{ background: "rgba(255,180,80,0.12)", border: "1px solid rgba(255,180,80,0.32)", color: "var(--text)" }}>
@@ -1221,6 +1224,7 @@ function RegionSelector({ value, source, onDetect }: { value: string; source: Re
 }
 
 function TrialOfferCard() {
+  const t = useT();
   return (
     <div className="mt-6 rounded-3xl p-5" style={{ background: "color-mix(in srgb, var(--accent) 10%, var(--card))", border: "1px solid color-mix(in srgb, var(--accent) 34%, transparent)" }}>
       <div className="flex items-start gap-3">
@@ -1228,16 +1232,16 @@ function TrialOfferCard() {
           <ShieldCheck size={20} color="#fff" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-[15px] font-bold">Unlock Plus when you're ready</span>
+          <span className="block text-[15px] font-bold">{t("onboard.plus.title")}</span>
           <span className="block text-[12.5px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>
             Upgrade any time to unlock more imports, planner help, sync, and money tools. Your saved data stays visible either way.
           </span>
         </span>
       </div>
       <div className="mt-4 grid grid-cols-3 gap-2">
-        <MiniTrialPoint label="Keep data" />
-        <MiniTrialPoint label="Cancel anytime" />
-        <MiniTrialPoint label="Locks softly" />
+        <MiniTrialPoint label={t("onboard.plus.keepData")} />
+        <MiniTrialPoint label={t("onboard.plus.cancelAnytime")} />
+        <MiniTrialPoint label={t("onboard.plus.locksSoftly")} />
       </div>
     </div>
   );
@@ -1299,13 +1303,14 @@ function FeatureDemo({ kind }: { kind: FeatureRecommendation["demo"] }) {
 }
 
 function WidgetFeatureDemo() {
+  const t = useT();
   const rows = [
     { label: "Launch Week", icon: GripVertical, action: ChevronDown },
     { label: "Up Next", icon: GripVertical, action: EyeOff },
     { label: "Hidden cards", icon: EyeOff, action: Plus },
   ];
   return (
-    <div className="mt-3 grid gap-1.5" aria-label="Example customizable Today widgets">
+    <div className="mt-3 grid gap-1.5" aria-label={t("onboard.widgetsAria")}>
       {rows.map(({ label, icon: Icon, action: Action }, i) => (
         <motion.div
           key={label}
@@ -1450,6 +1455,7 @@ function SevenDayLoopPreview({ compact = false }: { compact?: boolean }) {
 }
 
 function TransparencyCard() {
+  const t = useT();
   const items = [
     { icon: FileCheck2, title: "Imports", body: "Files or pasted text are used to extract your events, then discarded after processing." },
     { icon: MapPinned, title: "Location", body: "Only used when you allow commute, maps, or leave-by help. Fasti does not build a location history." },
@@ -1468,7 +1474,7 @@ function TransparencyCard() {
           <ShieldCheck size={19} color="var(--accent-soft)" />
         </span>
         <div className="min-w-0">
-          <div className="text-[15px] font-bold">We value transparency</div>
+          <div className="text-[15px] font-bold">{t("onboard.trust.title")}</div>
           <p className="text-[12px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>
             By entering Fasti you agree to our{" "}
             <a className="font-semibold" style={{ color: "var(--accent-soft)" }} href="https://getfasti.com/terms" target="_blank" rel="noreferrer">
@@ -1693,6 +1699,7 @@ function PermissionsStep({
   onDone: () => void;
   importing?: boolean;
 }) {
+  const t = useT();
   const [states, setStates] = useState<Record<PermKey, PermState>>({ notifications: "prompt", calendar: "prompt", location: "prompt" });
   const [busy, setBusy] = useState<PermKey | null>(null);
 
@@ -1732,7 +1739,7 @@ function PermissionsStep({
         className="w-20 h-20 rounded-[24px] flex items-center justify-center mb-6" style={{ background: "var(--grad)", boxShadow: "0 18px 44px -18px color-mix(in srgb, var(--accent) 70%, transparent)" }}>
         <ShieldCheck size={32} color="#fff" />
       </motion.div>
-      <h1 className="text-[27px] font-bold leading-[1.1] tracking-tight max-w-[18rem] text-balance">Set up access for Fasti.</h1>
+      <h1 className="text-[27px] font-bold leading-[1.1] tracking-tight max-w-[18rem] text-balance">{t("onboard.perm.title")}</h1>
       <p className="mt-3 text-[15px] leading-relaxed max-w-[19.5rem]" style={{ color: "var(--text-dim)" }}>
         These help reminders, calendar sync, maps, and commute checks work from day one. You can change any of them later in Settings.
       </p>

@@ -111,7 +111,7 @@ assert.equal(overlapHealth.score, 68, "a single overlap remains visible without 
 // A shared event overlapping the user's own isn't a "fix it yourself" conflict —
 // the weekly review must not escalate it, unlike two of the user's own events.
 const sharedOverlapEvent: SharedSchedEvent = {
-  ...event({ id: "shared-shift", title: "Friend's shift", date: "2026-06-29", start: "10:00", end: "20:00" }),
+  ...event({ id: "shared-shift", title: "Friend's shift", category: "work", date: "2026-06-29", start: "10:00", end: "20:00" }),
   shareId: "share-1",
   shareOwnerUid: "friend-uid",
   shareOwnerName: "Friend",
@@ -127,9 +127,57 @@ const sharedOverlapReview = buildWeeklyReviewDiagnosis({
   anchor: dayjs("2026-06-29"),
   now: dayjs("2026-06-29T10:00:00"),
 });
+const sharedOverlapLoop = buildFirstWeekLoop({
+  events: sharedOverlapEvents,
+  goals,
+  persona: "student",
+  areas: [],
+  metrics: computeWeek(sharedOverlapEvents, goals, dayjs("2026-06-29")),
+  checkIns: [],
+  importJobs: [],
+  onboardedAt: dayjs("2026-06-29").valueOf(),
+  now: dayjs("2026-06-29T08:00:00"),
+});
+const sharedOverlapHealth = computeWeekHealth(
+  computeWeek(sharedOverlapEvents, goals, dayjs("2026-06-29")),
+  goals,
+  sharedOverlapEvents,
+  { completedActionIds: [], dismissedActionIds: [], streakDates: [] },
+);
 assert.ok(
   !sharedOverlapReview.insights.some((insight) => /overlap/i.test(insight.text)),
   "a shared-vs-own overlap must not be escalated as a scheduling problem to fix",
+);
+assert.equal(
+  sharedOverlapLoop.actions.some((action) => action.intent === "fixConflict"),
+  false,
+  "the home retention loop must not show a Fix conflict action for a received shared event",
+);
+assert.equal(
+  sharedOverlapHealth.conflicts,
+  0,
+  "week health must not count a received shared event as an actionable conflict",
+);
+assert.equal(
+  sharedOverlapHealth.score,
+  overlapHealth.score + 5,
+  "removing the shared-only conflict should remove exactly the conflict penalty",
+);
+const sharedInterleavedOwnEvents: SchedEvent[] = [
+  event({ id: "own-long", title: "Lab", date: "2026-06-29", start: "09:00", end: "15:22" }),
+  sharedOverlapEvent,
+  event({ id: "own-short", title: "Appointment", category: "work", date: "2026-06-29", start: "11:00", end: "12:00" }),
+];
+const sharedInterleavedHealth = computeWeekHealth(
+  computeWeek(sharedInterleavedOwnEvents, goals, dayjs("2026-06-29")),
+  goals,
+  sharedInterleavedOwnEvents,
+  { completedActionIds: [], dismissedActionIds: [], streakDates: [] },
+);
+assert.equal(
+  sharedInterleavedHealth.conflicts,
+  1,
+  "a shared event must not hide a real own-vs-own overlap between it and another event",
 );
 assert.ok(
   overlapInvolvesShared(sharedOverlapEvents[0], sharedOverlapEvent),

@@ -255,7 +255,7 @@ export default function SettingsScreen() {
               <Shield size={16} color="var(--accent-soft)" />
             </div>
             <div className="min-w-0">
-              <div className="text-[13.5px] font-bold">Your saved schedule stays here</div>
+              <div className="text-[13.5px] font-bold">{t("settings.scheduleStays")}</div>
               <div className="text-[12px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>
                 Downgrading only locks Plus/Pro-only actions. Existing events, imports, course links, and notes remain saved on this device.
               </div>
@@ -306,7 +306,7 @@ export default function SettingsScreen() {
       )}
 
       {/* Invite & earn (referral) */}
-      <Section id="referral" title="Invite & earn">
+      <Section id="referral" title={t("settings.inviteEarn")}>
         <ReferralCard />
       </Section>
 
@@ -325,14 +325,14 @@ export default function SettingsScreen() {
       </Section>
 
       {/* Bottom bar */}
-      <Section id="bottomBar" title="Bottom bar">
+      <Section id="bottomBar" title={t("settings.bottomBar")}>
         <div data-tour="tour-settings-bottom-bar-toggle">
           <Group>
             <DockToggleRow
               icon={GraduationCap}
               color="#5b8cff"
-              label="Course Hub"
-              sub="Show it as a main tab instead of inside +."
+              label={t("settings.courseHub")}
+              sub={t("settings.courseHubSub")}
               active={bottomTabs.includes("courses")}
               onClick={() => toggleDockTab("courses")}
             />
@@ -343,7 +343,7 @@ export default function SettingsScreen() {
                   icon={UsersRound}
                   color="#a78bfa"
                   label={t("nav.people")}
-                  sub="Show People as a main tab instead of inside +."
+                  sub={t("settings.peopleTabSub")}
                   active={bottomTabs.includes("people")}
                   onClick={() => toggleDockTab("people")}
                 />
@@ -389,7 +389,7 @@ export default function SettingsScreen() {
       <Section id="personalization" title="Personalization">
         <div className="glass rounded-3xl p-4 space-y-4">
           <div>
-            <div className="text-[14px] font-semibold">Birthday and region</div>
+            <div className="text-[14px] font-semibold">{t("settings.birthdayRegion")}</div>
             <div className="text-[12px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>
               Optional, used only for birthday and regional holiday greetings.
             </div>
@@ -527,7 +527,7 @@ export default function SettingsScreen() {
 
       {/* About */}
       {SHOW_BILLING_DIAGNOSTICS && (
-        <Section id="devBilling" title="Developer · Billing">
+        <Section id="devBilling" title={t("settings.devBilling")}>
           <BillingDiagnosticsCard />
         </Section>
       )}

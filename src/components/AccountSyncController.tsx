@@ -17,8 +17,10 @@ import { useStore } from "../lib/store";
 import { TIERS } from "../lib/tiers";
 import { haptics } from "../lib/haptics";
 import { isOwnerDebugEmail } from "../lib/debugEntitlement";
+import { useT } from "../lib/useT";
 
 export default function AccountSyncController({ onOpenCalendar }: { onOpenCalendar: () => void }) {
+  const t = useT();
   const [user, setUser] = useState<User | null>(null);
   const [conflict, setConflict] = useState<SyncConflict | null>(null);
   const [busy, setBusy] = useState<"local" | "remote" | "merge" | null>(null);
@@ -124,13 +126,13 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
 
   return (
     <>
-      <Sheet open={!!conflict} onClose={() => {}} title="Sync conflict">
+      <Sheet open={!!conflict} onClose={() => {}} title={t("syncConflict.title")}>
         {conflict && (
           <div className="space-y-4 pb-2">
             <div className="rounded-2xl p-3 flex items-start gap-3" style={{ background: "rgba(255,180,84,0.12)", border: "1px solid rgba(255,180,84,0.35)" }}>
               <AlertTriangle size={18} color="#ffb454" className="shrink-0 mt-0.5" />
               <div>
-                <div className="text-[14px] font-semibold" style={{ color: "#ffb454" }}>Two devices changed your account data</div>
+                <div className="text-[14px] font-semibold" style={{ color: "#ffb454" }}>{t("syncConflict.twoDevices")}</div>
                 <div className="text-[12.5px] mt-1 leading-relaxed" style={{ color: "var(--text-dim)" }}>
                   Choose one version to keep, or merge both together. This can include schedules, courses, money data, notes, and history.
                 </div>
@@ -145,8 +147,8 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
             )}
 
             <div className="grid grid-cols-2 gap-2">
-              <ChoiceCard icon={Smartphone} title="This device" sub="Keep what's here." onClick={() => resolve("local")} loading={busy === "local"} />
-              <ChoiceCard icon={Cloud} title="Cloud" sub="Keep the synced version." onClick={() => resolve("remote")} loading={busy === "remote"} />
+              <ChoiceCard icon={Smartphone} title={t("syncConflict.thisDevice")} sub={t("syncConflict.keepHere")} onClick={() => resolve("local")} loading={busy === "local"} />
+              <ChoiceCard icon={Cloud} title="Cloud" sub={t("syncConflict.keepSynced")} onClick={() => resolve("remote")} loading={busy === "remote"} />
             </div>
             <PrimaryButton loading={busy === "merge"} onClick={() => resolve("merge")}>
               <span className="inline-flex items-center gap-2"><GitMerge size={16} /> Merge both</span>
@@ -161,7 +163,7 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
         )}
       </Sheet>
 
-      <Sheet open={liveScheduleConflicts.length > 0 && !conflict} onClose={() => setScheduleConflicts([])} title="Schedule conflicts">
+      <Sheet open={liveScheduleConflicts.length > 0 && !conflict} onClose={() => setScheduleConflicts([])} title={t("syncConflict.scheduleTitle")}>
         <div className="space-y-4 pb-2">
           <div className="text-[13px] leading-relaxed" style={{ color: "var(--text-dim)" }}>
             These events overlap after sync. Remove what you do not want, or open Calendar to adjust the timing.

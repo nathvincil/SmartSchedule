@@ -2,6 +2,7 @@ import { Capacitor } from "@capacitor/core";
 import type { Tier } from "./tiers";
 import type { BillingInterval } from "./types";
 import { API_BASE } from "./apiBase";
+import { trackAnalyticsEvent } from "./analytics";
 
 /**
  * Unified subscription layer.
@@ -960,6 +961,11 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
       if (!priced) {
         return { tier: null, error: unavailablePlanMessage(), errorCode: "plan_unavailable" };
       }
+      // The revenue-side half of the attribution join: /api/attribution/apple already knows
+      // which install came from which keyword. RevenueCat's own server webhook confirms actual
+      // payment. This client-side event is the middle step — did an install with attribution
+      // data even reach the store sheet — which the webhook alone cannot show.
+      trackAnalyticsEvent({ name: "purchase_started", category: "growth", feature: "billing", meta: { tier, interval } });
       const googleTrialOption = Capacitor.getPlatform() === "android"
         ? pickGoogleTrialOption(pkg.product, interval)
         : null;
@@ -989,6 +995,7 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
           },
         };
       }
+      trackAnalyticsEvent({ name: "purchase_completed", category: "growth", feature: "billing", meta: { tier: entitlement.tier, interval, productId: purchasedProductIdentifier } });
       return { tier: entitlement.tier, entitlement };
     } catch (e: any) {
       if (isPurchaseCancelledError(e)) return { tier: null, cancelled: true };

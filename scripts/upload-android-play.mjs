@@ -33,8 +33,12 @@ for (let index = 2; index < process.argv.length; index += 1) {
 clearInterval(keepAlive);
 
 const packageName = args.get("package") || process.env.ANDROID_PACKAGE_NAME || "com.getfasti.app";
-const versionName = args.get("version") || process.env.ANDROID_VERSION_NAME || "1.7.2";
-const versionCode = args.get("version-code") || process.env.ANDROID_VERSION_CODE || "53";
+const androidBuildGradle = fs.readFileSync(path.join(root, "android", "app", "build.gradle"), "utf8");
+const sourceVersionName = androidBuildGradle.match(/\bversionName\s+["']([^"']+)["']/)?.[1];
+const sourceVersionCode = androidBuildGradle.match(/\bversionCode\s+(\d+)/)?.[1];
+const versionName = args.get("version") || process.env.ANDROID_VERSION_NAME || sourceVersionName;
+const versionCode = args.get("version-code") || process.env.ANDROID_VERSION_CODE || sourceVersionCode;
+if (!versionName || !versionCode) throw new Error("Android versionName/versionCode are missing from android/app/build.gradle.");
 const track = args.get("track") || process.env.GOOGLE_PLAY_TRACK || "internal";
 const status = args.get("status") || process.env.GOOGLE_PLAY_RELEASE_STATUS || "completed";
 const skipUpload = args.get("skip-upload") === "true";

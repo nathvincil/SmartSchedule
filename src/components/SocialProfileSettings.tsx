@@ -410,16 +410,16 @@ export default function SocialProfileSettings({ user }: { user: User | null }) {
               <div className="text-[12px] font-semibold px-1">Leaderboard privacy</div>
               <ToggleRow
                 icon={Eye}
-                label="Show my academic detail on the leaderboard"
-                sub="Off by default. When on, average grade, GPA, top category, and your full earned-badge list are visible from your leaderboard profile."
+                label={t("social.showAcademic")}
+                sub={t("social.showAcademicSub")}
                 active={leaderboardPrefs.revealAcademicDetail}
                 disabled={leaderboardSaving}
                 onClick={() => void updateLeaderboardPreference({ revealAcademicDetail: !leaderboardPrefs.revealAcademicDetail })}
               />
               <ToggleRow
                 icon={Trophy}
-                label="Leave the leaderboard"
-                sub="When on, your row and all of its detail are excluded server-side from every course-category leaderboard."
+                label={t("social.leaveLeaderboard")}
+                sub={t("social.leaveLeaderboardSub")}
                 active={leaderboardPrefs.optedOutOfLeaderboard}
                 disabled={leaderboardSaving}
                 onClick={() => void updateLeaderboardPreference({ optedOutOfLeaderboard: !leaderboardPrefs.optedOutOfLeaderboard })}

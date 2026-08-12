@@ -573,7 +573,7 @@ export default function EventEditor({
           >
             <Palette size={16} color="var(--accent-soft)" />
             <span className="flex-1 min-w-0">
-              <span className="block text-[13px] font-semibold">More appearance</span>
+              <span className="block text-[13px] font-semibold">{t("editor.moreAppearance")}</span>
               <span className="block text-[11px] truncate" style={{ color: "var(--text-dim)" }}>
                 {e.appearance ? appearancePatternLabel(e.appearance.pattern) : e.color ? "More colors and exact color" : "More colors, exact color, and patterns"}
               </span>
@@ -586,7 +586,7 @@ export default function EventEditor({
                 <div className="pt-2.5 space-y-2">
                   <Tap haptic="selection" onClick={() => setAppearanceDrawer((open) => open === "colors" ? null : "colors")} className="w-full rounded-2xl px-3.5 py-3 flex items-center gap-2.5 text-left" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
                     <span className="w-6 h-6 rounded-full shrink-0" style={{ background: e.color || "var(--grad)", border: "1px solid var(--card-border)" }} />
-                    <span className="flex-1 text-[12.5px] font-semibold">More colors</span>
+                    <span className="flex-1 text-[12.5px] font-semibold">{t("editor.moreColors")}</span>
                     <ChevronDown size={15} color="var(--text-dim)" style={{ transform: appearanceDrawer === "colors" ? "rotate(180deg)" : undefined, transition: "transform 160ms ease" }} />
                   </Tap>
                   <AnimatePresence initial={false}>
@@ -621,7 +621,7 @@ export default function EventEditor({
                               inputMode="text"
                               spellCheck={false}
                               className="input h-9 text-[12px]"
-                              aria-label="Exact event color hex value"
+                              aria-label={t("editor.exactHexAria")}
                             />
                           </div>
                         </div>
@@ -631,7 +631,7 @@ export default function EventEditor({
 
                   <Tap haptic="selection" onClick={() => setAppearanceDrawer((open) => open === "patterns" ? null : "patterns")} className="w-full rounded-2xl px-3.5 py-3 flex items-center gap-2.5 text-left" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
                     <span className="w-6 h-6 rounded-lg shrink-0" style={eventAppearanceStyle(e, e.color || CATEGORY_META[e.category].color)} />
-                    <span className="flex-1 text-[12.5px] font-semibold">Patterns and themes</span>
+                    <span className="flex-1 text-[12.5px] font-semibold">{t("editor.patternsThemes")}</span>
                     <ChevronDown size={15} color="var(--text-dim)" style={{ transform: appearanceDrawer === "patterns" ? "rotate(180deg)" : undefined, transition: "transform 160ms ease" }} />
                   </Tap>
                   <AnimatePresence initial={false}>
@@ -691,7 +691,7 @@ export default function EventEditor({
                               inputMode="text"
                               spellCheck={false}
                               className="input h-9 text-[12px]"
-                              aria-label="Pattern ink color hex value"
+                              aria-label={t("editor.patternInkAria")}
                             />
                           </div>
                         </div>
@@ -1188,7 +1188,7 @@ export default function EventEditor({
               <ScopeOption icon={Trash2} title={t("recur.all")} sub={t("recur.allSub")} onClick={deleteAllOccurrences} />
             </>
           ) : (
-            <ScopeOption icon={Trash2} title={t("editor.delete")} sub="Remove it from your calendar." onClick={deleteAllOccurrences} />
+            <ScopeOption icon={Trash2} title={t("editor.delete")} sub={t("editor.removeFromCalendar")} onClick={deleteAllOccurrences} />
           )}
           <Tap haptic="light" onClick={() => setDeleteScopePrompt(false)} className="w-full py-3 rounded-2xl text-[13px] font-semibold text-center" style={{ color: "var(--text-dim)" }}>
             {t("common.cancel")}
@@ -1284,7 +1284,7 @@ export default function EventEditor({
       </Sheet>
 
       {/* Apply color to similar events */}
-      <Sheet open={colorPrompt} onClose={() => { setColorPrompt(false); onClose(); }} title="Apply this appearance?">
+      <Sheet open={colorPrompt} onClose={() => { setColorPrompt(false); onClose(); }} title={t("editor.applyAppearance")}>
         <p className="text-[13px] mb-3" style={{ color: "var(--text-dim)" }}>
           {colorSiblings.length} matching event{colorSiblings.length === 1 ? "" : "s"} share this schedule. Apply the color and pattern there too?
         </p>
@@ -1298,7 +1298,7 @@ export default function EventEditor({
             This event only
           </Tap>
           <div className="flex-1 min-w-0">
-            <PrimaryButton onClick={applyColorToSiblings}>All matching events</PrimaryButton>
+            <PrimaryButton onClick={applyColorToSiblings}>{t("editor.allMatching")}</PrimaryButton>
           </div>
         </div>
       </Sheet>

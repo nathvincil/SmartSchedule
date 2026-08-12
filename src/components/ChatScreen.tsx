@@ -981,9 +981,9 @@ export default function ChatScreen(props: ChatScreenProps) {
       <Paywall open={!!paywall} onClose={() => setPaywall(null)} highlight={paywall || "pro"} source="people_planner_chat" context="plannerChat" />
       {pendingDelete && (
         <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="delete-message-title">
-          <button type="button" className="absolute inset-0" aria-label="Cancel deleting message" style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => setPendingDelete(null)} />
+          <button type="button" className="absolute inset-0" aria-label={t("chat.cancelDeleteAria")} style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => setPendingDelete(null)} />
           <div className="relative w-full max-w-[420px] rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
-            <h2 id="delete-message-title" className="text-[17px] font-semibold">Delete message?</h2>
+            <h2 id="delete-message-title" className="text-[17px] font-semibold">{t("chat.deleteMessageQ")}</h2>
             <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--text-dim)" }}>
               {pendingDelete.scope === "everyone"
                 ? "This removes the message for everyone and redacts it from replies."
@@ -998,20 +998,20 @@ export default function ChatScreen(props: ChatScreenProps) {
       )}
       {conductOpen && (
         <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="conduct-title">
-          <button type="button" className="absolute inset-0" aria-label="Close" style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} />
+          <button type="button" className="absolute inset-0" aria-label={t("common.close")} style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} />
           <div className="relative w-full max-w-[420px] rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
             <div className="flex items-start gap-3">
               <div className="w-9 h-9 rounded-full flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 13%, transparent)" }}><ShieldCheck size={18} color="var(--accent-soft)" /></div>
               <div className="min-w-0 flex-1">
-                <h2 id="conduct-title" className="text-[17px] font-semibold">Before you post</h2>
-                <p className="text-[12.5px] mt-1 leading-relaxed" style={{ color: "var(--text-dim)" }}>Do not post harassment, threats, hate, exploitative sexual content, spam, impersonation, or someone else's private information. Violating content may be removed and accounts may be restricted.</p>
+                <h2 id="conduct-title" className="text-[17px] font-semibold">{t("safety.beforePost")}</h2>
+                <p className="text-[12.5px] mt-1 leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("safety.rules")}</p>
               </div>
             </div>
             <label className="flex items-start gap-2.5 rounded-[13px] p-3 text-[12.5px] leading-snug" style={{ background: "var(--fill)" }}>
               <input type="checkbox" checked={conductChecked} onChange={(event) => setConductChecked(event.target.checked)} className="mt-0.5 w-4 h-4 accent-[var(--accent)]" />
-              <span>I agree to the <a href="https://getfasti.com/terms" target="_blank" rel="noreferrer" className="font-semibold" style={{ color: "var(--accent-soft)" }}>Terms and Community Rules</a>. Fasti records this policy version with my account.</span>
+              <span>{t("safety.agreeTo")} <a href="https://getfasti.com/terms" target="_blank" rel="noreferrer" className="font-semibold" style={{ color: "var(--accent-soft)" }}>{t("safety.termsLink")}</a>{t("safety.agreeAfter")}</span>
             </label>
-            <div className="text-[11.5px] leading-snug" style={{ color: "var(--text-dim)" }}>See the <a href="https://getfasti.com/privacy" target="_blank" rel="noreferrer" className="font-semibold" style={{ color: "var(--accent-soft)" }}>Privacy Policy</a> for how safety records are handled.</div>
+            <div className="text-[11.5px] leading-snug" style={{ color: "var(--text-dim)" }}>{t("safety.seeThe")} <a href="https://getfasti.com/privacy" target="_blank" rel="noreferrer" className="font-semibold" style={{ color: "var(--accent-soft)" }}>{t("safety.privacyPolicy")}</a> {t("safety.recordsNote")}</div>
             {conductError && <div className="text-[12px] font-semibold" style={{ color: "#ff8f9b" }}>{conductError}</div>}
             <div className="grid grid-cols-2 gap-2">
               <Tap haptic="light" onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ border: "1px solid var(--card-border)" }}>Cancel</Tap>
@@ -1022,13 +1022,13 @@ export default function ChatScreen(props: ChatScreenProps) {
       )}
       {activeReport && (
         <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="report-title">
-          <button type="button" className="absolute inset-0" aria-label="Close report" style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => setActiveReport(null)} />
+          <button type="button" className="absolute inset-0" aria-label={t("chat.closeReportAria")} style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => setActiveReport(null)} />
           <div className="relative w-full max-w-[420px] rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
             <div className="flex items-start gap-3">
               <div className="w-9 h-9 rounded-full flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, #ff5c5c 12%, transparent)" }}><Flag size={17} color="#ff8f9b" /></div>
               <div className="min-w-0 flex-1">
                 <h2 id="report-title" className="text-[17px] font-semibold">{activeReport.title}</h2>
-                <p className="text-[12px] mt-1 leading-relaxed" style={{ color: "var(--text-dim)" }}>The account is not notified. Safety staff receive the item ID, your reason, and optional notes, and can review the related content.</p>
+                <p className="text-[12px] mt-1 leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("chat.reportNote")}</p>
               </div>
             </div>
             <label className="block text-[11.5px] font-semibold" style={{ color: "var(--text-dim)" }}>Reason
@@ -1037,10 +1037,10 @@ export default function ChatScreen(props: ChatScreenProps) {
               </select>
             </label>
             <label className="block text-[11.5px] font-semibold" style={{ color: "var(--text-dim)" }}>Optional details
-              <textarea value={reportDetails} onChange={(event) => setReportDetails(event.target.value)} maxLength={MAX_REPORT_DETAILS_LENGTH} rows={3} placeholder="Add context without including passwords or unrelated private information." className="mt-1.5 w-full rounded-[13px] px-3 py-2.5 text-[13px] outline-none resize-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }} />
+              <textarea value={reportDetails} onChange={(event) => setReportDetails(event.target.value)} maxLength={MAX_REPORT_DETAILS_LENGTH} rows={3} placeholder={t("chat.reportContextPh")} className="mt-1.5 w-full rounded-[13px] px-3 py-2.5 text-[13px] outline-none resize-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }} />
             </label>
             {activeReport.senderUid && (
-              <label className="flex items-center gap-2.5 text-[12.5px] rounded-[13px] p-3" style={{ background: "var(--fill)" }}><input type="checkbox" checked={reportAlsoBlock} onChange={(event) => setReportAlsoBlock(event.target.checked)} className="w-4 h-4 accent-[var(--accent)]" /><span>Also block this account from direct contact</span></label>
+              <label className="flex items-center gap-2.5 text-[12.5px] rounded-[13px] p-3" style={{ background: "var(--fill)" }}><input type="checkbox" checked={reportAlsoBlock} onChange={(event) => setReportAlsoBlock(event.target.checked)} className="w-4 h-4 accent-[var(--accent)]" /><span>{t("chat.alsoBlock")}</span></label>
             )}
             {reportResult && <div className="text-[12px] font-semibold" style={{ color: reportResult.startsWith("Report sent") ? "var(--accent-soft)" : "#ff8f9b" }}>{reportResult}</div>}
             <div className="flex items-center justify-between gap-2">
@@ -1183,7 +1183,7 @@ function ChatMessageActionMenu({
       <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-[90]" onClick={onClose} />
       <motion.div
         role="menu"
-        aria-label="Message actions"
+        aria-label={t("chat.messageActionsAria")}
         initial={{ opacity: 0, scale: 0.96, y: 8 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96, y: 8 }}
@@ -1202,7 +1202,7 @@ function ChatMessageActionMenu({
         <MenuRow icon={Reply} label={t("people.chat.reply")} onClick={onReply} />
         <MenuRow icon={Copy} label={t("common.copy")} onClick={onCopy} />
         {canEditDelete && <MenuRow icon={Pencil} label={t("common.edit")} onClick={onEdit} />}
-        {!isMine && <MenuRow icon={Flag} label="Report message" onClick={onReport} danger />}
+        {!isMine && <MenuRow icon={Flag} label={t("chat.reportMessage")} onClick={onReport} danger />}
         {isMine && !deleted && <MenuRow icon={Trash2} label={t("people.chat.deleteMe")} onClick={onDeleteMe} danger />}
         {canEditDelete && <MenuRow icon={Trash2} label={t("people.chat.deleteEveryone")} onClick={onDeleteEveryone} danger />}
       </motion.div>

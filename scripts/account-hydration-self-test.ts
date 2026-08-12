@@ -131,8 +131,13 @@ function testHydrator(options: {
 
 // Guard the integration boundary itself: every direct sign-in surface and the
 // app-wide Firebase session listener must use the common hydrator.
+//
+// App.tsx contributes only the app-wide session listener now. It used to own a
+// sign-in surface too (the Pro-only web access gate), but the web app is an open
+// free-tier trial and no longer gates on sign-in, so that component is gone —
+// AccountSyncSettings is the web sign-in surface and is asserted below.
 for (const [file, expected] of [
-  ["src/App.tsx", ["hydrateSignedInAccount(nextUser)", "void hydrateSignedInAccount(user)"]],
+  ["src/App.tsx", ["void hydrateSignedInAccount(user)"]],
   ["src/screens/Onboarding.tsx", ["hydrateSignedInAccount(user)"]],
   ["src/screens/PeopleScreen.tsx", ["hydrateSignedInAccount(user)"]],
   ["src/components/AccountSyncSettings.tsx", ["hydrateSignedInAccount(user)"]],

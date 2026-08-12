@@ -5,6 +5,7 @@ import dayjs from "dayjs";
 import { getWeatherDay, tempC, weatherAdvice, weatherHour, type WeatherDay } from "../lib/weather";
 import { Sheet, Tap, Spinner, spring } from "./ui";
 import { haptics } from "../lib/haptics";
+import { useT } from "../lib/useT";
 
 type WeatherVariant = "card" | "chip" | "mini";
 
@@ -144,6 +145,7 @@ function WeatherSheet({
   advice: string;
   exact: boolean;
 }) {
+  const t = useT();
   const Icon = iconFor(day?.icon);
   return (
     <Sheet open={open} onClose={onClose} title="Weather">
@@ -162,8 +164,8 @@ function WeatherSheet({
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
-              <Metric label="Rain chance" value={`${day.precipProb}%`} />
-              <Metric label="Rain total" value={`${Math.round(day.precipMm * 10) / 10} mm`} />
+              <Metric label={t("weather.rainChance")} value={`${day.precipProb}%`} />
+              <Metric label={t("weather.rainTotal")} value={`${Math.round(day.precipMm * 10) / 10} mm`} />
             </div>
             <div className="rounded-2xl p-3.5 text-[13px] leading-relaxed" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
               {advice}
@@ -172,7 +174,7 @@ function WeatherSheet({
         ) : (
           <div className="py-8 flex flex-col items-center gap-3" style={{ color: "var(--text-dim)" }}>
             <Spinner />
-            <div className="text-[13px]">Weather is not available yet.</div>
+            <div className="text-[13px]">{t("weather.unavailable")}</div>
           </div>
         )}
       </div>

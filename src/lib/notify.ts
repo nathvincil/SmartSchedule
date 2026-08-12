@@ -6,7 +6,8 @@ import { COMMUTE_METHODS, METHOD_ORDER, estimateCommute, type CommuteEstimate } 
 import type { FirstWeekAction } from "./retention";
 import { streakInfo } from "./retention";
 import { getWeatherDay, weatherAdvice, weatherHour } from "./weather";
-import { launchGreeting, launchSubtext } from "./launchGreeting";
+import { isSpecialDay, launchGreeting, launchSubtext } from "./launchGreeting";
+import type { Lang } from "./i18n";
 import { forgettability, PREDAY_REMINDER_THRESHOLD, startOfDayMinutes } from "./reminderScore";
 import { storeSettingsLabel } from "./platformStore";
 import { requestNotifications } from "./permissions";
@@ -412,7 +413,7 @@ export async function syncNotifications(
   const plan = [
     ...buildPlan(events, goals, prefs, lang, options),
     ...buildPredayPlan(events, prefs, lang, options),
-    ...buildSpecialDayPlan(prefs, options.userProfile),
+    ...buildSpecialDayPlan(prefs, options.userProfile, lang as Lang),
     ...buildStreakPlan(prefs, lang, options.streakDates),
     ...buildTrialPlan(prefs, lang, options.trial),
     ...buildLapsePlan(prefs, lang, options.lastOpenedAt),
@@ -482,21 +483,23 @@ export async function syncNotifications(
   return plan;
 }
 
-export function buildSpecialDayPlan(prefs: NotifPrefs, profile?: UserProfile): PlannedNotification[] {
+export function buildSpecialDayPlan(prefs: NotifPrefs, profile?: UserProfile, lang: Lang = "en"): PlannedNotification[] {
   if (!prefs.enabled) return [];
   const out: PlannedNotification[] = [];
   const now = dayjs();
   const hour = prefs.morningSummary ? prefs.summaryHour : 9;
   for (let d = 0; d < 7; d++) {
     const day = now.add(d, "day");
-    const title = launchGreeting(profile, day);
-    if (/^Good (morning|afternoon|evening)$/i.test(title)) continue;
+    // Detect a special day structurally — the old check pattern-matched the
+    // English greeting and silently broke once greetings were translated.
+    if (!isSpecialDay(profile, day)) continue;
+    const title = launchGreeting(profile, day, lang);
     const at = day.hour(hour).minute(0).second(0).millisecond(0);
     if (at.isBefore(now.add(10, "minute"))) continue;
     out.push({
       id: hashId(`special:${day.format("YYYY-MM-DD")}:${title}`),
       title,
-      body: launchSubtext(profile, day),
+      body: launchSubtext(profile, day, lang),
       at: at.toDate(),
       extra: { kind: "specialDay", date: day.format("YYYY-MM-DD") },
     });

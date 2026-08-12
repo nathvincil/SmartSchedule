@@ -99,7 +99,7 @@ export default function GuideCenter() {
         <span className="text-[15px] font-bold">Guides</span>
         {aiEnabled && <span className="inline-flex items-center gap-1 text-[10.5px] font-bold uppercase tracking-wide" style={{ color: "var(--accent-soft)" }}><Sparkles size={11} /> AI search</span>}
       </div>
-      <p className="text-[12.5px] mb-3 px-0.5" style={{ color: "var(--text-dim)" }}>Replay a walkthrough any time.</p>
+      <p className="text-[12.5px] mb-3 px-0.5" style={{ color: "var(--text-dim)" }}>{t("guide.replayAny")}</p>
 
       <div className="flex items-center gap-2 rounded-2xl px-3 h-11 mb-1.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
         <Search size={16} color="var(--text-dim)" className="shrink-0" />
@@ -122,11 +122,11 @@ export default function GuideCenter() {
 
       {aiNote && <p className="text-[11.5px] mb-2 px-1" style={{ color: "var(--accent-soft)" }}>{aiNote}</p>}
       {!aiEnabled && (
-        <p className="text-[11px] mb-2 px-1" style={{ color: "var(--text-dim)" }}>Upgrade to Plus for AI-powered help search.</p>
+        <p className="text-[11px] mb-2 px-1" style={{ color: "var(--text-dim)" }}>{t("guide.upgradeSearch")}</p>
       )}
 
       <div className="space-y-2 mt-1">
-        {visibleIds.length === 0 && <div className="text-[13px] text-center py-4" style={{ color: "var(--text-dim)" }}>No matching guides.</div>}
+        {visibleIds.length === 0 && <div className="text-[13px] text-center py-4" style={{ color: "var(--text-dim)" }}>{t("guide.noMatches")}</div>}
         {visibleIds.map((id) => {
           const f = flowById(id);
           if (!f) return null;

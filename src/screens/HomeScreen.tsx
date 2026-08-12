@@ -906,6 +906,7 @@ function FirstWeekLoopCard({
   onLocate?: (action: FirstWeekAction) => void;
   compact?: boolean;
 }) {
+  const t = useT();
   const main = loop.actions[0];
   const rest = loop.actions.slice(1, compact ? 2 : 4);
   const phase = retentionPhase(loop);
@@ -1134,8 +1135,8 @@ function FirstWeekLoopCard({
             <CheckCircle2 size={18} color={loop.health.color} />
           </motion.span>
           <div>
-            <div className="text-[14px] font-bold">No urgent action right now</div>
-            <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>Open the weekly review when your schedule changes.</div>
+            <div className="text-[14px] font-bold">{t("home.noUrgent")}</div>
+            <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{t("home.openWeekly")}</div>
           </div>
         </motion.div>
       )}
@@ -1259,6 +1260,7 @@ function RetentionActionCheckbox({
 }
 
 function SmartReminderPrompt({ onEnable, onDismiss }: { onEnable: () => Promise<void>; onDismiss: () => void }) {
+  const t = useT();
   const [busy, setBusy] = useState(false);
   const enable = async () => {
     if (busy) return;
@@ -1287,7 +1289,7 @@ function SmartReminderPrompt({ onEnable, onDismiss }: { onEnable: () => Promise<
           <BellRing size={18} color="#38bdf8" />
         </div>
         <div className="flex-1 min-w-0">
-          <div className="text-[14px] font-bold">Turn on smart reminders?</div>
+          <div className="text-[14px] font-bold">{t("home.smartReminders")}</div>
           <div className="text-[12.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>
             Now that your week has data, Fasti can remind you only when there is a real next action.
           </div>
@@ -1929,11 +1931,11 @@ function CommentsSection() {
                   </div>
                   {pendingDeleteCommentId === c.id ? (
                     <div role="alert" className="shrink-0 flex items-center gap-1">
-                      <Tap haptic="light" aria-label="Cancel deleting note" onClick={() => setPendingDeleteCommentId(null)} className="px-2 py-1 rounded-lg text-[10px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>Cancel</Tap>
-                      <Tap haptic="heavy" aria-label="Confirm delete note" onClick={() => { deleteComment(c.id); setPendingDeleteCommentId(null); haptics.warning(); }} className="px-2 py-1 rounded-lg text-[10px] font-semibold" style={{ background: "rgba(255,107,107,0.14)", color: "#ff8f8f" }}>Delete</Tap>
+                      <Tap haptic="light" aria-label={t("home.cancelDeleteNoteAria")} onClick={() => setPendingDeleteCommentId(null)} className="px-2 py-1 rounded-lg text-[10px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>Cancel</Tap>
+                      <Tap haptic="heavy" aria-label={t("home.confirmDeleteNoteAria")} onClick={() => { deleteComment(c.id); setPendingDeleteCommentId(null); haptics.warning(); }} className="px-2 py-1 rounded-lg text-[10px] font-semibold" style={{ background: "rgba(255,107,107,0.14)", color: "#ff8f8f" }}>Delete</Tap>
                     </div>
                   ) : (
-                    <Tap haptic="heavy" aria-label="Delete note" onClick={() => { setPendingDeleteCommentId(c.id); haptics.warning(); }} className="shrink-0 self-start p-1"><Trash2 size={14} color="var(--text-dim)" /></Tap>
+                    <Tap haptic="heavy" aria-label={t("home.deleteNoteAria")} onClick={() => { setPendingDeleteCommentId(c.id); haptics.warning(); }} className="shrink-0 self-start p-1"><Trash2 size={14} color="var(--text-dim)" /></Tap>
                   )}
                 </motion.div>
               );

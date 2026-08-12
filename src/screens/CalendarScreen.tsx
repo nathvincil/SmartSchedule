@@ -736,6 +736,7 @@ function WeekStrip({
   userProfile?: UserProfile;
   onPick: (iso: string) => void;
 }) {
+  const language = useStore((s) => s.language);
   return (
     <div className="flex justify-between gap-1.5 mb-5">
       {days.map((d) => {
@@ -743,7 +744,7 @@ function WeekStrip({
         const isSel = iso === selected;
         const isToday = d.isSame(dayjs(), "day");
         const count = eventCountByDay[iso] || 0;
-        const special = specialDayLabel(userProfile, d);
+        const special = specialDayLabel(userProfile, d, language);
         const span = spanByDay.get(iso);
         return (
           <Tap key={iso} haptic="selection" onClick={() => onPick(iso)} className="flex-1 min-w-0 flex flex-col items-center py-2.5 px-1 rounded-2xl relative" style={{ background: isSel ? "transparent" : span ? `color-mix(in srgb, ${span.color || "var(--accent)"} 20%, var(--fill))` : "var(--fill)" }}>
@@ -1502,6 +1503,7 @@ function WeekOverview({
   userProfile?: UserProfile;
   onOpenDay: (iso: string) => void;
 }) {
+  const language = useStore((s) => s.language);
   const t = useT();
   const contactNicknames = useStore((s) => s.contactNicknames);
   return (
@@ -1510,7 +1512,7 @@ function WeekOverview({
         const iso = d.format("YYYY-MM-DD");
         const evs = eventsByDay[iso] || [];
         const hours = evs.reduce((sum, e) => sum + durationH(e), 0);
-        const special = specialDayLabel(userProfile, d);
+        const special = specialDayLabel(userProfile, d, language);
         const span = spanByDay.get(iso);
         // Show the span's name once, on the first day of its run in this list — every
         // other day it touches just gets a small dot, so a week-long trip doesn't
@@ -1595,6 +1597,7 @@ function MonthOverview({
   onOpenDay: (iso: string) => void;
   onOpenEvent: (event: SchedEvent) => void;
 }) {
+  const language = useStore((s) => s.language);
   const t = useT();
   const gridId = "calendar-month-grid";
   // PERF NOTE — measured, and the conclusion is narrower than it looks.
@@ -1718,7 +1721,7 @@ function MonthOverview({
                       const inMonth = d.month() === currentMonth;
                       const isToday = d.isSame(dayjs(), "day");
                       const isSel = iso === selected;
-                      const special = specialDayLabel(userProfile, d);
+                      const special = specialDayLabel(userProfile, d, language);
                       return (
                         <MonthDayCell
                           key={iso}

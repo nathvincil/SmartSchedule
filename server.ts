@@ -381,8 +381,11 @@ type TrustedRequestContext = {
   entitlementSource?: "referral";
   entitlementExpiresAt?: string;
 };
+/** The web app itself is open to everyone (free-tier trial, local workspace).
+ *  This flag reports whether the account may *cloud-sync* on web — i.e. pull the
+ *  workspace across from the phone — which stays a Plus+ entitlement. */
 function tierHasWebAccess(tier: ServerTier): boolean {
-  return tier === "pro";
+  return TIERS[tier].limits.cloudSync;
 }
 type FeedbackEntry = {
   id: string;
@@ -16210,6 +16213,74 @@ app.post("/api/analytics/site", rateLimit({ windowMs: 60_000, max: 120 }), async
   } catch (e: any) {
     console.warn("[analytics] site track failed:", e?.message || e);
     return res.status(500).json({ error: "analytics_site_track_failed" });
+  }
+});
+
+/**
+ * Apple Search Ads attribution.
+ *
+ * Every growth memo in performance/ flags the same gap: paid spend was never joined to what an
+ * install actually did (import, paywall, purchase), so "resume ads" decisions had no real
+ * signal to act on. This closes that gap.
+ *
+ * The client (FastiAttributionPlugin, iOS-native only) fetches an opaque one-time-intent token
+ * from AdServices and posts it here ONCE per install. This route exchanges it with Apple's
+ * Attribution API for the real campaign/adGroup/keyword ids and stores the result keyed by
+ * install id, so every later analytics event and RevenueCat purchase for that install can be
+ * joined back to the exact keyword that paid for it.
+ *
+ * Fails open: an organic install (no Apple Ads campaign) gets a valid response with
+ * attribution=false from Apple, which is stored as-is — that is a real, useful answer, not
+ * an error.
+ */
+const APPLE_ATTRIBUTION_ENDPOINT = "https://api-adservices.apple.com/api/v1/";
+
+app.post("/api/attribution/apple", rateLimit({ windowMs: 60_000, max: 30 }), async (req, res) => {
+  try {
+    const token = cleanPortalText(req.body?.token, 4000);
+    if (!token) return res.status(400).json({ ok: false, error: "missing_token" });
+    const installId = cleanPortalText(req.get("x-ss-install") || "", 180);
+    if (!installId) return res.status(400).json({ ok: false, error: "missing_install" });
+
+    const fs = quotaStore();
+    if (fs) {
+      const existing = await fs.collection("apple_ad_attributions").doc(hashId(installId)).get();
+      // Apple's token is single-exchange-intent; a retry (app relaunch, network blip) must not
+      // re-spend it against Apple's API. Serve the stored result instead.
+      if (existing.exists) return res.json({ ok: true, ...existing.data(), cached: true });
+    }
+
+    const appleResponse = await fetch(APPLE_ATTRIBUTION_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: token,
+    });
+    if (!appleResponse.ok) {
+      // 400/404 from Apple means an invalid/expired token, not a server error — do not retry it.
+      console.warn(`[attribution] Apple exchange failed: ${appleResponse.status}`);
+      return res.status(appleResponse.status < 500 ? 200 : 502).json({ ok: appleResponse.status < 500, error: "apple_exchange_failed", status: appleResponse.status });
+    }
+    const data = await appleResponse.json();
+    const record = {
+      installId,
+      attribution: data?.attribution === true,
+      orgId: data?.orgId ?? null,
+      campaignId: data?.campaignId ?? null,
+      campaignName: cleanPortalText(data?.campaignName, 160) || null,
+      adGroupId: data?.adGroupId ?? null,
+      adGroupName: cleanPortalText(data?.adGroupName, 160) || null,
+      keywordId: data?.keywordId ?? null,
+      keyword: cleanPortalText(data?.keyword, 160) || null,
+      countryOrRegion: cleanPortalText(data?.countryOrRegion, 8) || null,
+      clickDate: cleanPortalText(data?.clickDate, 40) || null,
+      conversionType: cleanPortalText(data?.conversionType, 40) || null,
+      exchangedAt: isoNow(),
+    };
+    if (fs) await fs.collection("apple_ad_attributions").doc(hashId(installId)).set(record);
+    return res.json({ ok: true, ...record });
+  } catch (error: any) {
+    console.error("[attribution] apple exchange error:", error?.message || error);
+    return res.status(500).json({ ok: false, error: "attribution_failed" });
   }
 });
 

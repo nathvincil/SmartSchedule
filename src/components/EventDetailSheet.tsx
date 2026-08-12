@@ -333,7 +333,7 @@ export default function EventDetailSheet({
               <div className="flex items-center gap-2 text-[13px] font-semibold" style={{ color: "var(--accent-soft)" }}>
                 <Palette size={15} />
                 <span>Color</span>
-                <span className="ml-auto text-[11px] font-medium" style={{ color: "var(--text-dim)" }}>Only you see this color</span>
+                <span className="ml-auto text-[11px] font-medium" style={{ color: "var(--text-dim)" }}>{t("eventDetail.onlyYouColor")}</span>
               </div>
               <div className="grid grid-cols-6 gap-2">
                 <Tap
@@ -363,7 +363,7 @@ export default function EventDetailSheet({
               </div>
               <Tap haptic="selection" onClick={() => setSharedMoreColorsOpen((open) => !open)} className="w-full rounded-xl px-3 py-2.5 flex items-center gap-2 text-left" style={{ background: "var(--fill-2)", border: "1px solid var(--card-border)" }}>
                 <span className="w-5 h-5 rounded-full shrink-0" style={{ background: sharedLocalColor || sharedAccent?.border || "var(--grad)", border: "1px solid var(--card-border)" }} />
-                <span className="flex-1 text-[11.5px] font-semibold">More colors and exact color</span>
+                <span className="flex-1 text-[11.5px] font-semibold">{t("eventDetail.moreColorsExact")}</span>
                 <ChevronDown size={14} color="var(--text-dim)" style={{ transform: sharedMoreColorsOpen ? "rotate(180deg)" : undefined, transition: "transform 160ms ease" }} />
               </Tap>
               {sharedMoreColorsOpen && (
@@ -375,7 +375,7 @@ export default function EventDetailSheet({
                     })}
                   </div>
                   <div className="flex items-center gap-2">
-                    <label className="relative w-9 h-9 rounded-full shrink-0 cursor-pointer overflow-hidden" style={{ background: sharedLocalColor || sharedAccent?.border || "var(--grad)", border: "2px solid var(--card-border)" }} aria-label="Choose an exact personal event color">
+                    <label className="relative w-9 h-9 rounded-full shrink-0 cursor-pointer overflow-hidden" style={{ background: sharedLocalColor || sharedAccent?.border || "var(--grad)", border: "2px solid var(--card-border)" }} aria-label={t("eventDetail.chooseExactAria")}>
                       <input type="color" value={normalizeHexColor(sharedLocalColor) || "#7c5cff"} onChange={(ev) => setSharedEventLocalColor(sharedEvent.shareId, sharedEvent.id, normalizeHexColor(ev.target.value))} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" />
                     </label>
                     <input
@@ -393,7 +393,7 @@ export default function EventDetailSheet({
                       inputMode="text"
                       spellCheck={false}
                       className="input h-9 flex-1 text-[12px]"
-                      aria-label="Exact personal event color hex value"
+                      aria-label={t("eventDetail.exactHexAria")}
                     />
                   </div>
                 </div>

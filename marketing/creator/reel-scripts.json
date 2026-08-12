@@ -78,6 +78,17 @@
     "semester-reset-c": {
       "sourceId": "semester-reset",
       "hook": "me, having already planned my whole semester"
+    },
+    "multi-semester": {
+      "hook": "POV: last semester is still exactly where you left it"
+    },
+    "multi-semester-b": {
+      "sourceId": "multi-semester",
+      "hook": "POV: switching semesters takes one tap, not starting over"
+    },
+    "multi-semester-c": {
+      "sourceId": "multi-semester",
+      "hook": "me, still able to see every semester I've ever had"
     }
   }
 }

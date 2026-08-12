@@ -714,6 +714,7 @@ function AlternateScheduleSheet({
   importJobs: ImportJob[];
   onStart: (parent: ImportJob, variation: "b" | "c", rotationWeeks: 1 | 2, source: { source: "file"; file: File } | { source: "text"; text: string }) => void | Promise<void>;
 }) {
+  const t = useT();
   // The cadence the user picked when adding the FIRST alternate sticks for the
   // whole set (mixing 1- and 2-week rotations would be incoherent), so reuse the
   // parent's existing rotationWeeks if present.
@@ -743,7 +744,7 @@ function AlternateScheduleSheet({
         </div>
 
         <div>
-          <div className="text-[11px] uppercase tracking-wide font-bold mb-2" style={{ color: "var(--text-dim)" }}>How often does the schedule change?</div>
+          <div className="text-[11px] uppercase tracking-wide font-bold mb-2" style={{ color: "var(--text-dim)" }}>{t("import.howOften")}</div>
           <div className="grid grid-cols-2 gap-2">
             {([1, 2] as const).map((w) => {
               const active = rotationWeeks === w;
@@ -752,7 +753,7 @@ function AlternateScheduleSheet({
                 <Tap key={w} haptic="selection" disabled={disabled} onClick={() => setRotationWeeks(w)} className="py-3 rounded-2xl text-[13px] font-bold text-center"
                   style={{ background: active ? "var(--grad)" : "var(--fill)", color: active ? "#fff" : "var(--text-dim)", border: `1px solid ${active ? "transparent" : "var(--card-border)"}`, opacity: disabled ? 0.5 : 1 }}>
                   Every {w === 1 ? "week" : "2 weeks"}
-                  {disabled && <div className="text-[10px] font-medium mt-0.5">Locked to match A</div>}
+                  {disabled && <div className="text-[10px] font-medium mt-0.5">{t("import.lockedToA")}</div>}
                 </Tap>
               );
             })}
@@ -784,7 +785,7 @@ function AlternateScheduleSheet({
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Or paste the schedule text…"
+            placeholder={t("import.pasteTextPh")}
             rows={5}
             className="w-full rounded-2xl p-3 text-[14px] resize-none"
             style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }}
@@ -978,8 +979,8 @@ function ReviewView({
             </div>
           </div>
           <div className="min-w-0 flex-1 flex flex-col justify-center">
-            <div className="text-[12px] uppercase tracking-wide font-bold" style={{ color: "var(--text-dim)" }}>Photo to calendar</div>
-            <div className="text-[15px] font-bold mt-0.5">Fasti found the events below.</div>
+            <div className="text-[12px] uppercase tracking-wide font-bold" style={{ color: "var(--text-dim)" }}>{t("import.photoToCalendar")}</div>
+            <div className="text-[15px] font-bold mt-0.5">{t("import.foundBelow")}</div>
             <div className="text-[11.5px] mt-1" style={{ color: "var(--text-dim)" }}>
               Keep the high-confidence matches, edit anything fuzzy, then add them to your calendar.
             </div>

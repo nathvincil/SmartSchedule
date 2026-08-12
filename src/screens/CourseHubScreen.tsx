@@ -3005,6 +3005,11 @@ function TermPicker({
         onClick={() => { setOpen((value) => !value); haptics.selection(); }}
         ariaExpanded={open}
         ariaControls="workspace-term-list"
+        // Distinguishes this control from a course card that happens to show the same term
+        // as its own text (e.g. "Fall 2026") — without this, an accessibility tool or a
+        // text-matching UI script has no unambiguous way to find "open the semester picker"
+        // versus "open this specific course".
+        ariaLabel={`${t("workspace.term.label")}: ${label}`}
         className="w-full flex items-center gap-2.5 text-left"
       >
         <span className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}>

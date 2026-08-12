@@ -93,6 +93,19 @@ const SCENES = [
     subtitle: "Track shifts, take-home pay, expenses, goals, and paydays from your schedule.",
     accent: "#4ade80",
   },
+  {
+    // record-app.mjs only reads `id` (for fixture selection via baseState(scene)) and
+    // `?marketingScene=` in the URL; navigation itself is driven entirely by the flow's own
+    // tap/scroll actions. tab/eyebrow/title/subtitle/accent below are for the screenshot
+    // capture path, kept for consistency with the other entries even though this reel flow
+    // doesn't read them.
+    id: "workspace-semesters",
+    tab: ["Workspace", "Courses", "tour-global-bottom-tab-courses"],
+    eyebrow: "Every semester, kept",
+    title: "Your whole degree, not just this term",
+    subtitle: "Past semesters stay exactly as you left them — switch back anytime.",
+    accent: "#f5a623",
+  },
 ];
 
 const APP_DEVICES = {
@@ -360,6 +373,21 @@ function demoCourses() {
       createdAt: ts(-7),
       updatedAt: ts(-1),
     },
+    // Past semester, kept intact — this is what the "multi-semester" reel demonstrates:
+    // an old term is never deleted, just switched away from.
+    {
+      id: "course-stats-past",
+      code: "STAT 250",
+      name: "Intro Statistics",
+      term: "Winter 2026",
+      color: "#f5a623",
+      priority: "normal",
+      weeklyStudyHours: 3,
+      instructor: "Dr. Okafor",
+      autoCreated: true,
+      createdAt: ts(-210),
+      updatedAt: ts(-140),
+    },
   ];
 }
 
@@ -614,6 +642,12 @@ function baseState(scene) {
     tourSeen: true,
     areas: ["school", "work", "fitness", "personal"],
     persona: "studentJob",
+    // Opens on the current semester, matching what a real returning student sees — the
+    // past-semester course (STAT 250, Winter 2026) stays reachable via the picker without
+    // being on screen by default in every other flow.
+    activeTerm: "Fall 2026",
+    activeTermInitialized: true,
+    confirmedTerms: ["Fall 2026", "Winter 2026"],
     userProfile: { name: "Alex Chen", region: "CA" },
     goals: { sleepTarget: 7.5, maxWorkHours: 24, studyTarget: 18, wage: 18.5, commuteBuffer: 25, commuteMethod: "transit" },
     events: demoEvents(),

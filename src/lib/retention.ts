@@ -6,6 +6,7 @@ import { dateFallsInBreak, expandEvents, fmtMins, fmtTime, fromMin, isTimedEvent
 import { compareEventTimes } from "./eventSanitize";
 import { isDuplicateLikeEvent } from "./eventIdentity";
 import { bufferTitleFor, isBufferEvent } from "./eventMeta";
+import { isReceivedSharedProjection } from "./sharedEventIdentity";
 
 export type RetentionIntent =
   | "confirmToday"
@@ -359,14 +360,22 @@ export function computeWeekHealth(metrics: WeekMetrics, goals: Goals, expandedEv
 
 function firstOverlap(events: SchedEvent[]) {
   const byDay = new Map<string, SchedEvent[]>();
-  for (const e of events.filter(isTimedEvent)) byDay.set(e.date, [...(byDay.get(e.date) || []), e]);
+  // Received shared projections remain visible for coordination, but they are
+  // never candidates for a personal "Fix conflict" action. Filtering them
+  // before sorting also prevents one shared event from hiding an own-vs-own
+  // overlap that happens on either side of it in the timeline.
+  for (const e of events.filter((event) => isTimedEvent(event) && !isReceivedSharedProjection(event))) {
+    byDay.set(e.date, [...(byDay.get(e.date) || []), e]);
+  }
   for (const dayEvents of byDay.values()) {
     const sorted = dayEvents.sort((a, b) => compareEventTimes(a.start, b.start));
     for (let i = 1; i < sorted.length; i++) {
       const first = sorted[i - 1];
       const second = sorted[i];
       const minutes = overlapMinutes(first.start, first.end, second.start, second.end);
-      if (minutes > 0 && !isDuplicateLikeEvent(first, second)) return { first, second, minutes };
+      if (minutes > 0 && !isDuplicateLikeEvent(first, second)) {
+        return { first, second, minutes };
+      }
     }
   }
   return null;
@@ -375,11 +384,16 @@ function firstOverlap(events: SchedEvent[]) {
 function countOverlaps(events: SchedEvent[]): number {
   let n = 0;
   const byDay = new Map<string, SchedEvent[]>();
-  for (const e of events.filter(isTimedEvent)) byDay.set(e.date, [...(byDay.get(e.date) || []), e]);
+  for (const e of events.filter((event) => isTimedEvent(event) && !isReceivedSharedProjection(event))) {
+    byDay.set(e.date, [...(byDay.get(e.date) || []), e]);
+  }
   for (const dayEvents of byDay.values()) {
     const sorted = dayEvents.sort((a, b) => compareEventTimes(a.start, b.start));
     for (let i = 1; i < sorted.length; i++) {
-      if (overlapMinutes(sorted[i - 1].start, sorted[i - 1].end, sorted[i].start, sorted[i].end) > 0 && !isDuplicateLikeEvent(sorted[i - 1], sorted[i])) n++;
+      if (
+        overlapMinutes(sorted[i - 1].start, sorted[i - 1].end, sorted[i].start, sorted[i].end) > 0
+        && !isDuplicateLikeEvent(sorted[i - 1], sorted[i])
+      ) n++;
     }
   }
   return n;

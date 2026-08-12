@@ -116,9 +116,9 @@ issue resurfaces:
 
 ## Current concepts
 
-7 concepts × up to 3 hook variants = 21 reels in `out/`: `syllabus-to-calendar`,
+8 concepts × up to 3 hook variants = 24 reels in `out/`: `syllabus-to-calendar`,
 `college-planner`, `study-planner`, `assignment-tracker`, `classmate-sharing`,
-`shift-money`, `semester-reset`.
+`shift-money`, `semester-reset`, `multi-semester`.
 
 ## Posting plan
 
@@ -127,6 +127,10 @@ once you see which concept gets traction. Track each post by hook variant, date,
 profile visits, product-page opens, and installs — do not judge a hook from one post.
 Cut a hook after three materially different attempts with weak retention and no profile
 intent; keep the winning outcome-framing and vary only the opening visual.
+
+A dated 30-day posting calendar (back-to-school, Aug 12 – Sep 10) with per-post captions
+and rotating hashtags is in `2026-08-back-to-school-calendar.md`. It also covers why this
+format doesn't trip synthetic-media detection and two optional (still ~$0) reach upgrades.
 
 ## Concept safeguards
 
