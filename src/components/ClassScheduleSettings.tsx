@@ -138,7 +138,7 @@ function CycleEditor({ draft, onChange, onCancel, onSave }: { draft: CycleDraft;
       </label>
       <Tap haptic="selection" onClick={() => onChange({ ...draft, skipWeekends: !draft.skipWeekends })} className="w-full flex items-center justify-between gap-3 rounded-xl p-3" style={{ background: "var(--fill-2)" }}>
         <span className="text-[13px] font-medium">{t("schedule.skipWeekends")}</span>
-        <span className="w-10 h-6 rounded-full p-0.5" style={{ background: draft.skipWeekends ? "var(--accent)" : "var(--card-border)" }}><span className="block w-5 h-5 rounded-full bg-white transition-transform" style={{ transform: draft.skipWeekends ? "translateX(16px)" : undefined }} /></span>
+        <span className="w-10 h-6 rounded-full p-0.5" style={{ background: draft.skipWeekends ? "var(--accent-control)" : "var(--card-border)" }}><span className="block w-5 h-5 rounded-full bg-white transition-transform" style={{ transform: draft.skipWeekends ? "translateX(16px)" : undefined }} /></span>
       </Tap>
       <div>
         <div className="text-[11px] font-semibold mb-2" style={{ color: "var(--text-dim)" }}>{t("schedule.dayLabels")}</div>

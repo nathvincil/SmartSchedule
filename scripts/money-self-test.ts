@@ -105,6 +105,10 @@ const allDayShift = event({ id: "all-day", allDay: true, start: "00:00", end: "2
 const reminderShift = event({ id: "reminder", reminder: true, start: "12:00", end: "12:00" });
 assert.equal(isPayEvent(allDayShift, baseProfile), false, "all-day items should not count as paid shifts");
 assert.equal(grossPayForEvent(reminderShift, 20, baseProfile), 0, "reminders should not earn shift pay");
+const completedShift = event({ id: "completed", done: true, category: "work" });
+assert.equal(isPayEvent(completedShift, baseProfile), true, "completed shifts should remain eligible for revenue");
+assert.equal(grossPayForEvent(completedShift, 20, baseProfile), 80, "completed shifts should count their full worked hours");
+assert.equal(grossPayForEvent(event({ id: "cancelled", cancelled: true, done: false }), 20, baseProfile), 0, "cancelled shifts should not earn revenue");
 assert.deepEqual(
   payImportLabelCounts([
     event({ id: "source-reminder", importLabel: "Cafe Import", reminder: true, category: "work" }),

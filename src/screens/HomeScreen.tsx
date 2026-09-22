@@ -1,28 +1,32 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
-import { AnimatePresence, motion, useMotionValue, animate as animateValue } from "motion/react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
+import { AnimatePresence, motion, useDragControls, useMotionValue, animate as animateValue } from "motion/react";
 import dayjs from "dayjs";
 import {
   Activity, AlertTriangle, Moon, BookOpen, DollarSign, Car, CloudRain, CheckCircle2, ClipboardCheck, RefreshCw, Plus, Lock,
   MapPinned, Send, Trash2, MessageCircle, Scale, Target, Backpack,
   TrendingUp, CalendarDays, Wallet, ChevronLeft, ChevronRight,
-  X, BellRing, ArrowLeftRight, Sun, Bell, Check, CalendarClock, Repeat, SlidersHorizontal, Flame, Snowflake, Coffee, TimerReset,
+  X, BellRing, ArrowLeftRight, Sun, Bell, Check, Pencil, SlidersHorizontal, Flame, Snowflake, Coffee, TimerReset,
 } from "lucide-react";
 import { useStore, selectVisibleEvents } from "../lib/store";
+import PostImportOffer from "../components/PostImportOffer";
 import { remainingTime } from "../lib/pomodoro";
+import { usePomodoroNow } from "../lib/pomodoroClock";
+import { isAndroidNative } from "../lib/platform";
 import { computeWeek } from "../lib/diagnostics";
-import { diagnoseWeek, getRecommendations, askAssistant, compactPlannerEventContext, isQuotaError, plannerSyncContext } from "../lib/ai";
+import { diagnoseWeek, askAssistant, compactPlannerEventContext, isQuotaError, plannerSyncContext } from "../lib/ai";
 import { suggestStops, type StopSuggestion } from "../lib/stops";
-import type { Diagnosis, DiagnosisInsight, SchedEvent, Recommendation, Expense, ExpenseCategory, Goal } from "../lib/types";
+import type { Diagnosis, DiagnosisInsight, SchedEvent, Expense, ExpenseCategory, Goal } from "../lib/types";
 import { CATEGORY_META, categoryMeta } from "../lib/theme";
 import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, overlapMinutes, overlapRatio, isTimedEvent, type EventExpansionOptions } from "../lib/date";
 import { compareEventTimes } from "../lib/eventSanitize";
 import { canEditShared, isSharedEvent, overlapInvolvesShared } from "../lib/shareSync";
+import { isReceivedSharedProjection } from "../lib/sharedEventIdentity";
 import { shareOwnerAccent } from "../lib/shareScope";
 import { proposeSharedEventEdit } from "../lib/proposals";
 import { TIERS } from "../lib/tiers";
 import { MAX_OVERLAP_TUCK, MotionStack, PrimaryButton, Sheet, Stat, Tap, Spinner, spring } from "../components/ui";
 import TimeRing from "../components/TimeRing";
+import DayTimeRail from "../components/DayTimeRail";
 import EventEditor from "../components/EventEditor";
 import OverlapFixSheet from "../components/OverlapFixSheet";
 import EventDetailSheet from "../components/EventDetailSheet";
@@ -48,7 +52,7 @@ import { projectWealth, summarizeMoney } from "../lib/finance";
 import { periodMoney, type PeriodMoney } from "../lib/money";
 import { upcomingPaydays, debtSummary, affordability, moneyHealth } from "../lib/pay";
 import { MoneyHealthCard, PaydaysCard, DebtsCard } from "../components/MoneyExtras";
-import { buildFirstWeekLoop, computeWeekHealth, type FirstWeekAction, type FirstWeekLoop } from "../lib/retention";
+import { buildFirstWeekLoop, computeWeekHealth, conflictAlertKey, enumerateConflicts, type ConflictPair, type FirstWeekAction, type FirstWeekLoop } from "../lib/retention";
 import { reportXpEvent } from "../lib/leaderboard";
 import { XP_STREAK_DAY } from "../lib/xp";
 import { notifPermission } from "../lib/notify";
@@ -56,7 +60,8 @@ import { buildWeeklyReviewDiagnosis, semanticScheduleSignature } from "../lib/we
 import { detachedRecurringOccurrenceDraft, detachRecurringOccurrencePatch } from "../lib/recurrenceScope";
 import type { PaywallContext } from "../lib/paywallContext";
 import { buildMultiDaySpanIndex, type MultiDaySpan } from "../lib/multiDay";
-import { eventAppearanceStyle } from "../lib/eventAppearance";
+import { eventAppearanceStyle, resolveEventColor } from "../lib/eventAppearance";
+import { setSubtaskProgress, setTaskProgress, taskProgress, taskTracksProgress, toggleSubtaskProgress, toggleTaskProgress } from "../lib/taskProgress";
 import { cycleLabelForDate, rotationCycleWithBreaks } from "../lib/rotation";
 import {
   UP_NEXT_ME_SOURCE,
@@ -74,21 +79,21 @@ const ICON: Record<DiagnosisInsight["icon"], typeof AlertTriangle> = {
   alert: AlertTriangle, sleep: Moon, study: BookOpen, pay: DollarSign,
   commute: Car, weather: CloudRain, ok: CheckCircle2,
 };
-const REC_ICON: Record<Recommendation["icon"], typeof BookOpen> = {
-  study: BookOpen, pay: DollarSign, sleep: Moon, commute: Car, balance: Scale, focus: Target, prep: Backpack, weather: CloudRain,
-};
 const SEV_COLOR = { high: "#ff6b6b", medium: "#ffb454", low: "#18e0c8" };
 const TIP_KEYS = ["tips.1", "tips.2", "tips.3", "tips.4", "tips.5", "tips.6"];
 const AI_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 function homeEventColor(event: SchedEvent): string {
-  if (isSharedEvent(event)) return event.color || shareOwnerAccent(event.shareOwnerUid).border;
-  return event.color || categoryMeta(event.category).color;
+  return resolveEventColor(event, isSharedEvent(event) ? shareOwnerAccent(event.shareOwnerUid).border : categoryMeta(event.category).color);
 }
 
 function sharedOwnerInitials(event: SchedEvent): string {
   if (!isSharedEvent(event)) return "";
   return (event.shareOwnerName || event.shareOwnerHandle || "S").trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "S";
+}
+
+function checklistTasks(event: SchedEvent) {
+  return (event.tasks || []).filter((task) => task.text.trim());
 }
 
 function hashText(value: string): string {
@@ -108,13 +113,13 @@ function aiCacheKey(kind: string, events: SchedEvent[], language: string, extra 
   return `ss-ai-cache-v1:${kind}:${language}:${hashText(`${extra}|${eventSignature(events)}`)}`;
 }
 
-function readAiCache<T>(key: string): T | null {
+function readAiCache<T>(key: string, ttlMs = AI_CACHE_TTL_MS): T | null {
   try {
     if (typeof localStorage === "undefined") return null;
     const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { ts?: number; value?: T };
-    if (!parsed.ts || Date.now() - parsed.ts > AI_CACHE_TTL_MS) {
+    if (!parsed.ts || Date.now() - parsed.ts > ttlMs) {
       localStorage.removeItem(key);
       return null;
     }
@@ -134,6 +139,49 @@ function writeAiCache<T>(key: string, value: T) {
   }
 }
 
+/**
+ * Home contains cards whose answer changes as time passes, even when the store
+ * itself is unchanged (for example, Up Next after an event starts). Keep one
+ * low-frequency clock for the screen instead of making each card own a timer.
+ * Pause it off-screen and refresh immediately when the app becomes visible.
+ */
+function useHomeClock() {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const refreshNow = useCallback(() => setNowMs(Date.now()), []);
+
+  useEffect(() => {
+    let interval: number | null = null;
+    const stop = () => {
+      if (interval !== null) {
+        window.clearInterval(interval);
+        interval = null;
+      }
+    };
+    const start = () => {
+      if (interval === null && document.visibilityState === "visible") {
+        interval = window.setInterval(() => setNowMs(Date.now()), 30_000);
+      }
+    };
+    const refresh = () => {
+      if (document.visibilityState === "visible") {
+        setNowMs(Date.now());
+        start();
+      } else {
+        stop();
+      }
+    };
+
+    refresh();
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
+
+  return { nowMs, refreshNow };
+}
+
 // Product-tour spotlight anchors for the toggleable Today cards (see lib/tour/flows).
 const TODAY_CARD_TOUR_ANCHOR: Record<string, string> = {
   launch: "tour-home-retention-card",
@@ -144,7 +192,7 @@ const TODAY_CARD_TOUR_ANCHOR: Record<string, string> = {
   pomodoro: "tour-home-pomodoro-card",
 };
 
-export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, openCheckin }: { onNavigate?: (t: any) => void; insights?: boolean; openDay?: { date: string; n: number } | null; openWeeklyReview?: number; openCheckin?: number }) {
+export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, openCheckin, openPomodoro, openWidgets, onPomodoroOpenHandled }: { onNavigate?: (t: any) => void; insights?: boolean; openDay?: { date: string; n: number } | null; openWeeklyReview?: number; openCheckin?: number; openPomodoro?: number; openWidgets?: number; onPomodoroOpenHandled?: (token: number) => void }) {
   const t = useT();
   const events = useStore(selectVisibleEvents);
   const sharedEvents = useStore((s) => s.sharedEvents);
@@ -162,10 +210,11 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const calendarSync = useStore((s) => s.calendarSync);
   const setNotifPrefs = useStore((s) => s.setNotifPrefs);
   const reminderPromptDismissed = useStore((s) => !!s.featurePrompts?.["smart-reminders-after-value"]);
-  const ahaPaywallSeen = useStore((s) => !!s.featurePrompts?.["aha-paywall"]);
   const dismissFeaturePrompt = useStore((s) => s.dismissFeaturePrompt);
   const markRetentionAction = useStore((s) => s.markRetentionAction);
   const dismissRetentionAction = useStore((s) => s.dismissRetentionAction);
+  const snoozeConflictAlert = useStore((s) => s.snoozeConflictAlert);
+  const neverAskConflictAgain = useStore((s) => s.neverAskConflictAgain);
   const retentionLaunchActionId = useStore((s) => s.retentionLaunchActionId);
   const setRetentionLaunchAction = useStore((s) => s.setRetentionLaunchAction);
   const investmentProfile = useStore((s) => s.investmentProfile);
@@ -173,6 +222,8 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const language = useStore((s) => s.language);
   const todayCards = useStore((s) => s.todayCards);
   const setTodayCards = useStore((s) => s.setTodayCards);
+  const upNextSelection = useStore((s) => s.todaySourceSelection);
+  const setUpNextSelection = useStore((s) => s.setTodaySourceSelection);
   const addEvent = useStore((s) => s.addEvent);
   const updateEvent = useStore((s) => s.updateEvent);
   const deleteEvent = useStore((s) => s.deleteEvent);
@@ -194,10 +245,24 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   // swipe navigation: offset in days (today view) or weeks (week view) from now
   const [periodOffset, setPeriodOffset] = useState(0);
   const swipeDir = useRef<1 | -1>(1);
+  const homeSwipeControls = useDragControls();
+  const { nowMs, refreshNow: refreshHomeClock } = useHomeClock();
+  const now = useMemo(() => dayjs(nowMs), [nowMs]);
 
   // a period is navigable only in the day / week views; reset when leaving them
   const swipeView = view === "today" || view === "week";
   useEffect(() => { setPeriodOffset(0); }, [view]);
+  useEffect(() => {
+    if (!openPomodoro) return;
+    setView("today");
+    setPomodoroOpen(true);
+    onPomodoroOpenHandled?.(openPomodoro);
+  }, [onPomodoroOpenHandled, openPomodoro]);
+  useEffect(() => {
+    if (!openWidgets) return;
+    setPeriodOffset(0);
+    setView("widgets");
+  }, [openWidgets]);
   useEffect(() => {
     const onTourView = (event: Event) => {
       const requested = (event as CustomEvent<{ view?: string }>).detail?.view;
@@ -233,45 +298,52 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openDay?.n]);
 
-  // One gentle post-value offer, ever. Give the user time to inspect the imported
-  // week first; locked-feature taps remain the user-controlled route back to plans.
-  useEffect(() => {
-    if (tier !== "free" || ahaPaywallSeen) return;
-    if (!importJobs.some((j) => j.accepted)) return;
-    const id = window.setTimeout(() => {
-      dismissFeaturePrompt("aha-paywall"); // mark shown first, so a re-render can't double-fire
-      setPaywallContext(undefined);
-      setPaywall(true);
-      haptics.impact("light");
-    }, 8000);
-    return () => window.clearTimeout(id);
-  }, [tier, ahaPaywallSeen, importJobs, dismissFeaturePrompt]);
 
-  const focusDay = useMemo(() => dayjs().add(view === "today" ? periodOffset : 0, "day"), [view, periodOffset]);
-  const weekAnchor = useMemo(() => dayjs().add(view === "week" ? periodOffset : 0, "week").startOf("week"), [view, periodOffset]);
+  const focusDay = useMemo(() => now.add(view === "today" ? periodOffset : 0, "day"), [now, view, periodOffset]);
+  const weekAnchor = useMemo(() => now.add(view === "week" ? periodOffset : 0, "week").startOf("week"), [now, view, periodOffset]);
   const isToday = view === "today" && periodOffset === 0;
 
+  // One source filter powers every event-backed widget while Today (or its
+  // money view) is visible. Week keeps the complete schedule so moving between
+  // tabs never makes a hidden filter silently change the weekly picture.
+  const [upNextFilterOpen, setUpNextFilterOpen] = useState(false);
+  const upNextSourcesAvailable = useMemo(() => upNextSources(Object.values(sharedEvents)), [sharedEvents]);
+  const upNextSourceIdsAvailable = useMemo(() => upNextSourceIds(upNextSourcesAvailable), [upNextSourcesAvailable]);
+  useEffect(() => {
+    // Keep a restored selection intact while shared calendars are still loading. Once
+    // sources are available, prune calendars that genuinely disappeared, but avoid
+    // writing an equivalent array on every render.
+    if (upNextSelection === null || upNextSourcesAvailable.length === 0) return;
+    const normalized = normalizeUpNextSelection(upNextSelection, upNextSourceIdsAvailable);
+    const unchanged = Array.isArray(normalized)
+      && Array.isArray(upNextSelection)
+      && normalized.length === upNextSelection.length
+      && normalized.every((id, index) => id === upNextSelection[index]);
+    if (!unchanged) setUpNextSelection(normalized);
+  }, [setUpNextSelection, upNextSelection, upNextSourceIdsAvailable, upNextSourcesAvailable.length]);
+  const todayEvents = useMemo(() => filterUpNextEvents(events, upNextSelection), [events, upNextSelection]);
+  const viewEvents = view === "week" ? events : todayEvents;
+
   const metrics = useMemo(
-    () => computeWeek(events, goals, investmentProfile, weekAnchor, { rotationCycles, breaks }),
-    [breaks, events, goals, investmentProfile, rotationCycles, weekAnchor]
+    () => computeWeek(viewEvents, goals, investmentProfile, weekAnchor, { rotationCycles, breaks }),
+    [breaks, goals, investmentProfile, rotationCycles, viewEvents, weekAnchor]
   );
   const projection = useMemo(
     () => projectWealth(metrics.estHourlyPay, metrics.estCommission, investmentProfile),
     [metrics.estHourlyPay, metrics.estCommission, investmentProfile]
   );
-  const moneySummary = useMemo(() => summarizeMoney(metrics.estPay, expenses, investmentProfile, events, goals.wage), [events, expenses, goals.wage, investmentProfile, metrics.estPay]);
+  const moneySummary = useMemo(() => summarizeMoney(metrics.estPay, expenses, investmentProfile, viewEvents, goals.wage), [expenses, goals.wage, investmentProfile, metrics.estPay, viewEvents]);
   // Today's money snapshot is deliberately always THIS week (not the user's pay-schedule
   // period like biweekly/monthly) — same window as `metrics` above, so every number on this
   // page agrees. The full Money page is where period switching (weekly/biweekly/monthly) lives.
   const headlineMoney = useMemo(
-    () => periodMoney(events, expenses, goals.wage, investmentProfile, "weekly", weekAnchor),
-    [events, expenses, goals.wage, investmentProfile, weekAnchor]
+    () => periodMoney(viewEvents, expenses, goals.wage, investmentProfile, "weekly", weekAnchor),
+    [expenses, goals.wage, investmentProfile, viewEvents, weekAnchor]
   );
   const weekHealth = useMemo(() => {
-    const now = dayjs();
-    const expanded = expandEvents(events, now.startOf("day"), now.add(7, "day").endOf("day"), { rotationCycles, breaks }).filter((e) => !e.cancelled);
+    const expanded = expandEvents(viewEvents, now.startOf("day"), now.add(7, "day").endOf("day"), { rotationCycles, breaks }).filter((e) => !e.cancelled);
     return computeWeekHealth(metrics, goals, expanded, retention, breaks);
-  }, [breaks, events, goals, metrics, retention, rotationCycles]);
+  }, [breaks, goals, metrics, now, retention, rotationCycles, viewEvents]);
   const healthyWeekPromptKeyRef = useRef("");
   useEffect(() => {
     if (view !== "week" || weekHealth.label !== "Healthy week") return;
@@ -282,7 +354,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   }, [view, weekAnchor, weekHealth.label, weekHealth.score]);
   const firstWeekLoop = useMemo(() => {
     try {
-      return buildFirstWeekLoop({ events, goals, persona, areas, metrics, checkIns, importJobs, onboardedAt, progress: retention, rotationCycles, breaks });
+      return buildFirstWeekLoop({ events: viewEvents, goals, persona, areas, metrics, checkIns, importJobs, onboardedAt, progress: retention, rotationCycles, breaks, now });
     } catch (err) {
       console.error("[HomeScreen] firstWeekLoop failed", err);
       return {
@@ -303,23 +375,28 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
         actions: [],
       } satisfies FirstWeekLoop;
     }
-  }, [areas, breaks, checkIns, events, goals, importJobs, metrics, onboardedAt, persona, retention, rotationCycles]);
+  }, [areas, breaks, checkIns, goals, importJobs, metrics, now, onboardedAt, persona, retention, rotationCycles, viewEvents]);
+  const launchConflicts = useMemo(() => {
+    const launchEvents = expandEvents(viewEvents, now.startOf("day"), now.add(7, "day").endOf("day"), { rotationCycles, breaks })
+      .filter((event) => !event.cancelled);
+    return enumerateConflicts(launchEvents);
+  }, [breaks, now, rotationCycles, viewEvents]);
 
   const [diag, setDiag] = useState<Diagnosis | null>(null);
   const [loading, setLoading] = useState(false);
   const liveDiag = useMemo(
-    () => buildWeeklyReviewDiagnosis({ events, goals, metrics, anchor: weekAnchor, now: dayjs() }),
-    [events, goals, metrics, weekAnchor]
+    () => buildWeeklyReviewDiagnosis({ events: viewEvents, goals, metrics, anchor: weekAnchor, now }),
+    [goals, metrics, now, viewEvents, weekAnchor]
   );
   const reviewDiag = diag || liveDiag;
   const diagCacheKey = useMemo(
     () => aiCacheKey(
       "diagnosis",
-      events,
+      viewEvents,
       language,
       `${weekAnchor.format("YYYY-MM-DD")}:${goals.sleepTarget}:${goals.studyTarget}:${goals.maxWorkHours}:${goals.commuteBuffer}:${goals.wage}:${calendarSync.enabled}:${calendarSync.auto}`,
     ),
-    [calendarSync.auto, calendarSync.enabled, events, goals.commuteBuffer, goals.maxWorkHours, goals.sleepTarget, goals.studyTarget, goals.wage, language, weekAnchor]
+    [calendarSync.auto, calendarSync.enabled, goals.commuteBuffer, goals.maxWorkHours, goals.sleepTarget, goals.studyTarget, goals.wage, language, viewEvents, weekAnchor]
   );
 
   // Guards that keep the weekly review from flickering or looping the (paid) analysis:
@@ -330,7 +407,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const lastRunKey = useRef<string | null>(null);
 
   const runDiagnosis = async (force = false) => {
-    if (events.length === 0) return;
+    if (viewEvents.length === 0) return;
     if (!force) {
       const cached = readAiCache<Diagnosis>(diagCacheKey);
       if (cached) {
@@ -345,7 +422,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     setLoading(true);
     haptics.impact("medium");
     try {
-      const d = await diagnoseWeek(metrics, events, goals, language, calendarSync);
+      const d = await diagnoseWeek(metrics, viewEvents, goals, language, calendarSync);
       setDiag(d);
       writeAiCache(diagCacheKey, d);
       haptics.success();
@@ -361,7 +438,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   // review itself is local and deterministic, so syncing, laggy token refreshes, and calendar
   // acknowledgements can never trigger surprise AI spend or blank the card.
   useEffect(() => {
-    if (!events.length) {
+    if (!viewEvents.length) {
       setDiag(null);
       lastRunKey.current = null;
       return;
@@ -375,7 +452,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     setDiag(null);
     lastRunKey.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [diagCacheKey, events.length]);
+  }, [diagCacheKey, viewEvents.length]);
 
   const tryAdd = useCallback((e: Omit<SchedEvent, "id">) => {
     if (limits.activeEvents >= 0 && events.length >= limits.activeEvents) {
@@ -391,6 +468,49 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     return true;
   }, [addEvent, events.length, limits.activeEvents]);
 
+  const applyUpNextTaskPatch = useCallback((event: SchedEvent, patch: Pick<SchedEvent, "tasks">) => {
+    if (!patch.tasks) return;
+
+    if (isSharedEvent(event)) {
+      if (!event.shareId || !canEditShared(event) || event.shareCapabilities?.tasks === false) {
+        haptics.warning();
+        return;
+      }
+      void proposeSharedEventEdit({ shareId: event.shareId, eventId: event.id, patch })
+        .then(() => haptics.success())
+        .catch(() => haptics.error());
+      haptics.selection();
+      return;
+    }
+
+    const recurring = (!!event.recurrence && event.recurrence !== "none") || (!!event.rotationCycleId && Number.isInteger(event.rotationDayIndex));
+    const series = events.find((candidate) => candidate.id === event.id);
+    if (recurring && series) {
+      addEvent(detachedRecurringOccurrenceDraft(event, patch));
+      updateEvent(series.id, detachRecurringOccurrencePatch(series, event.date));
+    } else {
+      updateEvent(event.id, patch);
+    }
+    haptics.selection();
+  }, [addEvent, events, updateEvent]);
+
+  const toggleUpNextTask = useCallback((event: SchedEvent, taskId: string, subtaskId?: string) => {
+    const tasks = event.tasks || [];
+    const nextTasks = tasks.map((task) => task.id === taskId
+      ? subtaskId ? toggleSubtaskProgress(task, subtaskId) : toggleTaskProgress(task)
+      : task);
+    if (nextTasks.every((task, index) => task === tasks[index])) return;
+    applyUpNextTaskPatch(event, { tasks: nextTasks });
+  }, [applyUpNextTaskPatch]);
+
+  const setUpNextTaskProgress = useCallback((event: SchedEvent, taskId: string, progress: number, subtaskId?: string) => {
+    const tasks = (event.tasks || []).map((task) => {
+      if (task.id !== taskId) return task;
+      return subtaskId ? setSubtaskProgress(task, subtaskId, progress) : setTaskProgress(task, progress);
+    });
+    applyUpNextTaskPatch(event, { tasks });
+  }, [applyUpNextTaskPatch]);
+
   // Insert a new event into the gap after `prev` (and before `next`, if any).
   // Seeds the editor with sensible times; the editor's conflict banner warns on tight/overlap.
   const onInsert = (prev?: SchedEvent, next?: SchedEvent) => {
@@ -402,44 +522,40 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     setInsertSeed({ date: focusDay.format("YYYY-MM-DD"), start, end: fromMin(endM) });
   };
 
-  const allUpcoming = useMemo(() => upcomingEvents(events, 2, { rotationCycles, breaks }), [breaks, events, rotationCycles]);
-  const [upNextSelection, setUpNextSelection] = useState<UpNextSourceSelection>(null);
-  const [upNextFilterOpen, setUpNextFilterOpen] = useState(false);
-  // Filter OPTIONS are built from every currently-shared friend (all of `sharedEvents`), not just
-  // the ~2-day Up Next window — otherwise a friend whose next event is further out silently
-  // disappears from the filter, and the available-id list churns every time the rolling window
-  // shifts, which was also spuriously collapsing an explicit "All" deselection back to null.
-  const upNextSourcesAvailable = useMemo(() => upNextSources(Object.values(sharedEvents)), [sharedEvents]);
-  const upNextSourceIdsAvailable = useMemo(() => upNextSourceIds(upNextSourcesAvailable), [upNextSourcesAvailable]);
-  useEffect(() => {
-    setUpNextSelection((current) => normalizeUpNextSelection(current, upNextSourceIdsAvailable));
-  }, [upNextSourceIdsAvailable]);
+  const allUpcoming = useMemo(() => upcomingEvents(todayEvents, 2, { rotationCycles, breaks }, now), [breaks, now, rotationCycles, todayEvents]);
   const upcoming = useMemo(
-    () => filterUpNextEvents(allUpcoming, upNextSelection),
-    [allUpcoming, upNextSelection],
+    () => allUpcoming,
+    [allUpcoming],
   );
   const [upNextIndex, setUpNextIndex] = useState(0);
   useEffect(() => {
-    setUpNextIndex((idx) => Math.min(idx, Math.max(0, upcoming.length - 1)));
+    setUpNextIndex((index) => Math.min(index, Math.max(0, upcoming.length - 1)));
   }, [upcoming.length]);
+  // When the current event changes (or the active event ends), restart the queue
+  // at the event the user actually needs to see rather than leaving the carousel
+  // stranded on the old numeric index.
+  const upNextHeadKey = upcoming[0] ? `${upcoming[0].id}:${upcoming[0].date}:${upcoming[0].start}` : "empty";
+  useEffect(() => setUpNextIndex(0), [upNextHeadKey]);
+  const activeUpcomingEvent = upcoming[Math.min(upNextIndex, Math.max(0, upcoming.length - 1))];
+  const upNextTaskEvent = activeUpcomingEvent && checklistTasks(activeUpcomingEvent).length ? activeUpcomingEvent : null;
   const commuteActiveIndex = useMemo(() => {
-    const current = upcoming[Math.min(upNextIndex, Math.max(0, upcoming.length - 1))];
+    const current = activeUpcomingEvent;
     if (!current) return 0;
     const index = allUpcoming.findIndex((event) => event.id === current.id && event.date === current.date && event.start === current.start);
     return index >= 0 ? index : 0;
-  }, [allUpcoming, upcoming, upNextIndex]);
+  }, [activeUpcomingEvent, allUpcoming]);
   const focusISO = focusDay.format("YYYY-MM-DD");
-  // The same local source selection controls both Up Next and the day timeline.
+  // The same local source selection controls every event-backed Today widget.
   // Filtering happens after shared visibility has been resolved, so this never
   // changes what is shared or hidden for the rest of the app.
-  const dayEvents = useMemo(() => filterUpNextEvents(events, upNextSelection), [events, upNextSelection]);
+  const dayEvents = todayEvents;
   // Wide enough to cover swipe range on the day view plus a full max-length span.
   const spanByDay = useMemo(
-    () => buildMultiDaySpanIndex(dayEvents, dayjs().subtract(75, "day").format("YYYY-MM-DD"), dayjs().add(75, "day").format("YYYY-MM-DD")),
-    [dayEvents],
+    () => buildMultiDaySpanIndex(dayEvents, now.subtract(75, "day").format("YYYY-MM-DD"), now.add(75, "day").format("YYYY-MM-DD")),
+    [dayEvents, now],
   );
   const focusSpan = spanByDay.get(focusISO);
-  const todaySpan = spanByDay.get(todayISO());
+  const todaySpan = spanByDay.get(now.format("YYYY-MM-DD"));
   const focusDayEvents = useMemo(() => {
     return expandEvents(dayEvents, focusDay.startOf("day"), focusDay.endOf("day"), { rotationCycles, breaks })
       .filter((e) => e.date === focusISO)
@@ -454,7 +570,9 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const focusDayTimed = useMemo(() => focusDayEvents.filter(isTimedEvent), [focusDayEvents]);
   const focusDayHeader = useMemo(() => focusDayEvents.filter((e) => !isTimedEvent(e) && !e.cancelled), [focusDayEvents]);
   // All-day events / reminders aren't timeline blocks, so they don't add to the day's load.
-  const focusLoad = useMemo(() => focusDayEvents.filter((e) => !e.cancelled && !e.allDay && !e.reminder).reduce((h, e) => h + durationH(e), 0), [focusDayEvents]);
+  const focusLoad = useMemo(() => focusDayEvents
+    .filter((e) => !isReceivedSharedProjection(e) && !e.cancelled && !e.allDay && !e.reminder)
+    .reduce((h, e) => h + durationH(e), 0), [focusDayEvents]);
 
   const periodLabel = () => {
     if (view === "week") {
@@ -590,31 +708,40 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   }, [retentionLaunchActionId, setRetentionLaunchAction]);
 
   // The Today tab's reorderable / toggleable cards. Order + visibility come from
-  // `todayCards` (customized in the Widgets tab). Structural cards (header, reminder
-  // bar, the day's timeline list) are always shown and live outside this map.
+  // `todayCards` (customized in the Widgets tab). The timeline is structural and
+  // always follows the cards, so the default reads Up Next → Launch Week → events.
   const renderTodayCard = (id: string) => {
     switch (id) {
       case "launch":
-        return <FirstWeekLoopCard loop={firstWeekLoop} streakXpGain={streakXpGain} onAction={runRetentionAction} onComplete={markRetentionAction} onDismiss={dismissRetentionAction} onLocate={locateRetentionAction} />;
+        return <FirstWeekLoopCard loop={firstWeekLoop} streakXpGain={streakXpGain} conflicts={launchConflicts} onAction={runRetentionAction} onComplete={markRetentionAction} onDismiss={dismissRetentionAction} onSnoozeConflict={snoozeConflictAlert} onNeverAskConflict={neverAskConflictAgain} onLocate={locateRetentionAction} onEditConflict={setDetailEvent} compact />;
       case "ring":
-        return <TimeRing />;
-      case "upnext":
-        return allUpcoming.length > 0 ? (
-          <div>
-            <UpNextFilterControl
-              selection={upNextSelection}
-              sources={upNextSourcesAvailable}
-              onOpen={() => setUpNextFilterOpen(true)}
+        return <TimeRing events={todayEvents} />;
+      case "upnext": {
+        const nextCard = upcoming.length > 0 ? (
+          upNextTaskEvent ? (
+            <UpNextTaskAgenda
+              event={upNextTaskEvent}
+              events={upcoming}
+              activeIndex={upNextIndex}
+              onActiveIndexChange={setUpNextIndex}
+              onOpen={setDetailEvent}
+              onToggleTask={toggleUpNextTask}
+              onSetProgress={setUpNextTaskProgress}
+              onBoundary={refreshHomeClock}
             />
-            {upcoming.length > 0 ? (
-              <UpNextCarousel events={upcoming} activeIndex={upNextIndex} onActiveIndexChange={setUpNextIndex} onEdit={setDetailEvent} />
-            ) : (
-              <UpNextFilterEmpty onOpen={() => setUpNextFilterOpen(true)} />
-            )}
+          ) : (
+            <UpNextCarousel events={upcoming} activeIndex={upNextIndex} onActiveIndexChange={setUpNextIndex} onEdit={setDetailEvent} onBoundary={refreshHomeClock} />
+          )
+        ) : (
+          <UpNextFilterEmpty onOpen={() => setUpNextFilterOpen(true)} />
+        );
+        return (
+          <div className="space-y-2">
+            {nextCard}
+            <CommuteCheck upcoming={allUpcoming} activeIndex={commuteActiveIndex} embedded />
           </div>
-        ) : null;
-      case "commute":
-        return <CommuteCheck upcoming={allUpcoming} activeIndex={commuteActiveIndex} />;
+        );
+      }
       case "money":
         return <MoneyTodayCard money={headlineMoney} onOpen={() => setView("money")} />;
       case "weekhealth":
@@ -624,7 +751,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       case "study":
         return <StudyTodayCard required={metrics.requiredStudy} target={goals.studyTarget} />;
       case "tips":
-        return <RollingCard onAdd={tryAdd} />;
+        return <RollingCard onAdd={tryAdd} events={todayEvents} />;
       case "goals":
         return <GoalsSection filter="event" title={t("goal.journeys")} />;
       case "review":
@@ -648,9 +775,9 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <div data-tour="tour-home-pomodoro-card">
-            <PomodoroRingButton onOpen={() => setPomodoroOpen(true)} size={40} />
+            <PomodoroRingButton onOpen={() => setPomodoroOpen(true)} size={44} />
           </div>
-          <Tap ariaLabel={view === "money" ? "Show schedule" : "Show money"} haptic="selection" onClick={() => setView(view === "money" ? "today" : "money")} className="relative w-10 h-10 rounded-full flex items-center justify-center overflow-hidden"
+          <Tap ariaLabel={view === "money" ? "Show schedule" : "Show money"} haptic="selection" onClick={() => setView(view === "money" ? "today" : "money")} className="relative w-11 h-11 rounded-full flex items-center justify-center overflow-hidden"
             style={{ background: view === "money" ? "var(--grad)" : "var(--fill)", border: "1px solid var(--card-border)" }}>
             <AnimatePresence mode="wait">
               <motion.span key={view === "money" ? "calendar" : "money"} initial={{ rotate: -90, opacity: 0, scale: 0.7 }} animate={{ rotate: 0, opacity: 1, scale: 1 }} exit={{ rotate: 90, opacity: 0, scale: 0.7 }} transition={spring} className="flex">
@@ -658,7 +785,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
               </motion.span>
             </AnimatePresence>
           </Tap>
-          <Tap ariaLabel="Refresh week" haptic="light" onClick={() => runDiagnosis(true)} className="glass w-10 h-10 rounded-full flex items-center justify-center">
+          <Tap ariaLabel="Refresh week" haptic="light" onClick={() => runDiagnosis(true)} className="glass w-11 h-11 rounded-full flex items-center justify-center">
             <motion.div animate={loading ? { rotate: 360 } : {}} transition={{ repeat: loading ? Infinity : 0, duration: 0.8, ease: "linear" }}>
               <RefreshCw size={18} color="var(--accent-soft)" />
             </motion.div>
@@ -678,7 +805,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
             );
           })}
         </div>
-        <Tap ariaLabel={t("widget.edit")} haptic="selection" onClick={() => setView("widgets")} className="relative w-10 h-10 rounded-full flex items-center justify-center shrink-0 overflow-hidden"
+        <Tap ariaLabel={t("widget.edit")} haptic="selection" onClick={() => setView("widgets")} className="relative w-11 h-11 rounded-full flex items-center justify-center shrink-0 overflow-hidden"
           style={{ background: view === "widgets" ? "var(--grad)" : "var(--fill)", border: "1px solid var(--card-border)" }}>
           <SlidersHorizontal size={18} color={view === "widgets" ? "#fff" : "var(--accent-soft)"} strokeWidth={2.5} />
         </Tap>
@@ -686,8 +813,8 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
 
       {/* day / week period navigator — swipe or tap the chevrons */}
       {swipeView && (
-        <div className="grid grid-cols-[36px_minmax(0,1fr)_36px] items-center gap-2 px-1">
-          <Tap haptic="light" onClick={() => shiftPeriod(-1)} className="glass w-9 h-9 rounded-full flex items-center justify-center shrink-0">
+        <div className="grid grid-cols-[44px_minmax(0,1fr)_44px] items-center gap-2 px-1">
+          <Tap ariaLabel={view === "week" ? "Previous week" : "Previous day"} haptic="light" onClick={() => shiftPeriod(-1)} className="glass w-11 h-11 rounded-full flex items-center justify-center shrink-0">
             <ChevronLeft size={18} />
           </Tap>
           <div className="flex-1 flex flex-col items-center min-w-0 px-2">
@@ -698,7 +825,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
               </Tap>
             )}
           </div>
-          <Tap haptic="light" onClick={() => shiftPeriod(1)} className="glass w-9 h-9 rounded-full flex items-center justify-center shrink-0">
+          <Tap ariaLabel={view === "week" ? "Next week" : "Next day"} haptic="light" onClick={() => shiftPeriod(1)} className="glass w-11 h-11 rounded-full flex items-center justify-center shrink-0">
             <ChevronRight size={18} />
           </Tap>
         </div>
@@ -717,9 +844,17 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       ) : (
         <motion.div
           drag={swipeView ? "x" : false}
+          dragControls={homeSwipeControls}
+          dragListener={false}
           dragConstraints={{ left: 0, right: 0 }}
           dragElastic={0.18}
           dragMomentum={false}
+          onPointerDown={(event) => {
+            if (!swipeView) return;
+            const target = event.target as HTMLElement;
+            if (target.closest('[data-home-swipe-lock="true"], input[type="range"]')) return;
+            homeSwipeControls.start(event);
+          }}
           onDragEnd={onHomeSwipe}
           className="relative z-0 min-w-0 overflow-x-hidden"
           style={{ touchAction: "pan-y" }}
@@ -741,6 +876,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                 projection={projection}
                 summary={moneySummary}
                 headline={headlineMoney}
+                events={todayEvents}
                 years={investmentProfile.years}
                 locked={!limits.payForecast}
                 onUpgrade={() => { haptics.warning(); setPaywallContext("moneyForecast"); setPaywall(true); }}
@@ -750,8 +886,8 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
             ) : view === "today" ? (
               isToday ? (
                 <MotionStack className="space-y-4">
-                  <DailyHeader events={events} />
-                  {!notifPrefs.enabled && !reminderPromptDismissed && events.length > 0 && (
+                  <DailyHeader events={todayEvents} />
+                  {!notifPrefs.enabled && !reminderPromptDismissed && todayEvents.length > 0 ? (
                     <SmartReminderPrompt
                       onEnable={async () => {
                         const ok = await notifPermission();
@@ -760,17 +896,22 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                       }}
                       onDismiss={() => dismissFeaturePrompt("smart-reminders-after-value")}
                     />
+                  ) : (
+                    <FeatureDiscoveryNudge onNavigate={onNavigate} />
                   )}
-                  <FeatureDiscoveryNudge onNavigate={onNavigate} />
                   <MultiDaySpanBanner span={focusSpan} />
                   <AllDayReminderBar items={focusDayHeader} onOpen={setDetailEvent} />
                   {todayCards.map((id) => {
                     const card = renderTodayCard(id);
                     if (!card) return null;
                     const anchor = TODAY_CARD_TOUR_ANCHOR[id];
-                    return anchor ? <div key={id} data-tour={anchor}>{card}</div> : <Fragment key={id}>{card}</Fragment>;
+                    const renderedCard = anchor ? <div data-tour={anchor}>{card}</div> : card;
+                    return <Fragment key={id}>{renderedCard}</Fragment>;
                   })}
-                  <TodayList events={focusDayTimed} onEdit={setDetailEvent} onInsert={onInsert} onFix={(first, second) => setFixPair({ first, second })} />
+                  <div className="relative">
+                    <DayTimeRail dateISO={focusISO} events={focusDayTimed} />
+                    <TodayList events={focusDayTimed} onEdit={setDetailEvent} onInsert={onInsert} isConflictSuppressed={(first, second) => isConflictAlertSuppressed(retention, first, second)} onFix={(first, second) => setFixPair({ first, second })} />
+                  </div>
                 </MotionStack>
               ) : (
                 <MotionStack className="space-y-4">
@@ -789,13 +930,16 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                   </div>
                   <MultiDaySpanBanner span={focusSpan} />
                   <AllDayReminderBar items={focusDayHeader} onOpen={setDetailEvent} />
-                  <TimeRing dateISO={focusISO} />
-                  <TodayList events={focusDayTimed} onEdit={setDetailEvent} onInsert={onInsert} onFix={(first, second) => setFixPair({ first, second })} />
+                  <TimeRing dateISO={focusISO} events={todayEvents} />
+                  <div className="relative">
+                    <DayTimeRail dateISO={focusISO} events={focusDayTimed} />
+                    <TodayList events={focusDayTimed} onEdit={setDetailEvent} onInsert={onInsert} isConflictSuppressed={(first, second) => isConflictAlertSuppressed(retention, first, second)} onFix={(first, second) => setFixPair({ first, second })} />
+                  </div>
                 </MotionStack>
               )
             ) : (
               <MotionStack className="space-y-4">
-                {periodOffset === 0 && todayCards.includes("launch") && <FirstWeekLoopCard loop={firstWeekLoop} streakXpGain={streakXpGain} onAction={runRetentionAction} onComplete={markRetentionAction} onDismiss={dismissRetentionAction} onLocate={locateRetentionAction} compact />}
+                {periodOffset === 0 && todayCards.includes("launch") && <FirstWeekLoopCard loop={firstWeekLoop} streakXpGain={streakXpGain} conflicts={launchConflicts} onAction={runRetentionAction} onComplete={markRetentionAction} onDismiss={dismissRetentionAction} onSnoozeConflict={snoozeConflictAlert} onNeverAskConflict={neverAskConflictAgain} onLocate={locateRetentionAction} onEditConflict={setDetailEvent} compact />}
                 {periodOffset === 0 && <MultiDaySpanBanner span={todaySpan} />}
                 <div className="glass rounded-3xl p-5 grid grid-cols-3 gap-2">
                   <Stat label={t("home.studyNeeded")} value={metrics.requiredStudy} suffix="h" color="var(--accent-soft)" />
@@ -812,6 +956,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
         </motion.div>
       )}
 
+      <PostImportOffer onUpgrade={() => { setPaywallContext("calendarSync"); setPaywall(true); }}/>
       <EventEditor open={editorOpen} onClose={() => setEditorOpen(false)} onSave={tryAdd} />
       <EventEditor
         open={!!insertSeed}
@@ -834,7 +979,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
         second={fixPair?.second}
         onClose={() => setFixPair(null)}
         onApplied={() => {
-          if (fixPair) markRetentionAction(`ret:conflict:${fixPair.first.id}:${fixPair.second.id}:${fixPair.first.date}`);
+          if (fixPair) markRetentionAction(`ret:${conflictAlertKey(fixPair.first, fixPair.second)}`);
         }}
       />
       <EventDetailSheet event={detailEvent} onClose={() => setDetailEvent(null)} onEdit={(e) => { setDetailEvent(null); setEditingEvent(e); }} />
@@ -845,10 +990,10 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
         sources={upNextSourcesAvailable}
         selection={upNextSelection}
         onSelectAll={() => setUpNextSelection(null)}
-        onToggleSource={(sourceId) => setUpNextSelection((current) => toggleUpNextSource(current, sourceId, upNextSourceIdsAvailable))}
+        onToggleSource={(sourceId) => setUpNextSelection(toggleUpNextSource(upNextSelection, sourceId, upNextSourceIdsAvailable))}
         title={view === "today" ? t("cal.filter") : undefined}
-        sub={view === "today" ? t("cal.filter.peopleHint") : undefined}
-        allHint={view === "today" ? t("cal.filter.showAll") : undefined}
+        sub={view === "today" ? t("home.upNextFilter.sub") : undefined}
+        allHint={view === "today" ? t("home.upNextFilter.allHint") : undefined}
       />
       <DayDetailSheet date={dayDetail} onClose={() => setDayDetail(null)} onEditEvent={(ev) => { setDayDetail(null); setEditingEvent(ev); }} />
       <EventEditor
@@ -889,13 +1034,17 @@ function retentionPhase(loop: FirstWeekLoop) {
   };
 }
 
-function FirstWeekLoopCard({
+export function FirstWeekLoopCard({
   loop,
   streakXpGain,
   onAction,
   onComplete,
   onDismiss,
+  onSnoozeConflict,
+  onNeverAskConflict,
+  onEditConflict,
   onLocate,
+  conflicts,
   compact = false,
 }: {
   loop: FirstWeekLoop;
@@ -903,16 +1052,39 @@ function FirstWeekLoopCard({
   onAction: (action: FirstWeekAction) => void;
   onComplete: (id: string) => void;
   onDismiss: (id: string) => void;
+  onSnoozeConflict?: (key: string) => void;
+  onNeverAskConflict?: (key: string) => void;
+  onEditConflict?: (event: SchedEvent) => void;
   onLocate?: (action: FirstWeekAction) => void;
+  conflicts?: ConflictPair[];
   compact?: boolean;
 }) {
   const t = useT();
   const main = loop.actions[0];
-  const rest = loop.actions.slice(1, compact ? 2 : 4);
+  const [expanded, setExpanded] = useState(!compact);
+  const rest = loop.actions.slice(1, 4);
   const phase = retentionPhase(loop);
   const [pendingDone, setPendingDone] = useState<Record<string, boolean>>({});
+  const [removed, setRemoved] = useState(false);
+  const [neverAskPromptOpen, setNeverAskPromptOpen] = useState(false);
   const doneTimers = useRef<Record<string, number>>({});
   const actionIdsKey = [main?.id, ...rest.map((a) => a.id)].filter(Boolean).join("\u001f");
+  const neverAskKey = main?.target?.date && main.target.eventIds?.length === 2
+    ? `conflict:${main.target.date}:${[...main.target.eventIds].sort().join(":")}`
+    : "";
+  const handleRemindTomorrow = () => {
+    if (neverAskKey) onSnoozeConflict?.(neverAskKey);
+  };
+  const allConflictKeys = Array.from(new Set([...(conflicts || []).map((conflict) => conflict.key), neverAskKey].filter(Boolean)));
+  const applyNeverAsk = (all: boolean) => {
+    const keys = all ? allConflictKeys : (neverAskKey ? [neverAskKey] : []);
+    keys.forEach((key) => onNeverAskConflict?.(key));
+    setNeverAskPromptOpen(false);
+  };
+  const editConflictEvent = (event: SchedEvent) => {
+    setNeverAskPromptOpen(false);
+    onEditConflict?.(event);
+  };
 
   const clearPendingDone = useCallback((id: string) => {
     const timer = doneTimers.current[id];
@@ -962,11 +1134,17 @@ function FirstWeekLoopCard({
     doneTimers.current = {};
   }, []);
 
+  // Once the launch checklist has no actionable items left, let it leave the
+  // Today stack instead of reserving a large block for a redundant "all clear".
+  // The short delay gives the final checkmark/XP cue time to land first.
+  if (removed) return null;
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 18, scale: 0.98 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      transition={spring}
+      animate={main ? { opacity: 1, y: 0, scale: 1 } : { opacity: 0, y: -8, scale: 0.96, height: 0, marginBottom: -16, paddingTop: 0, paddingBottom: 0 }}
+      transition={main ? spring : { ...spring, delay: 0.9, duration: 0.5 }}
+      onAnimationComplete={() => { if (!main) setRemoved(true); }}
       className="rounded-[24px] p-4 overflow-hidden relative"
       style={{
         background: "var(--card)",
@@ -1020,34 +1198,11 @@ function FirstWeekLoopCard({
               );
             })()}
           </div>
-          <div className="text-[20px] font-bold leading-tight mt-3">{loop.health.label}</div>
-          <div className="text-[13px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>{loop.health.summary}</div>
-        </div>
-        <div className="relative w-16 h-16 shrink-0" aria-label={`${loop.health.score} out of 100 week health score`}>
-          <motion.div
-            aria-hidden
-            className="absolute -inset-1 rounded-full"
-            animate={{ scale: [1, 1.07, 1], opacity: [0.15, 0.34, 0.15] }}
-            transition={{ repeat: Infinity, duration: 2.8, ease: "easeInOut" }}
-            style={{ background: `color-mix(in srgb, ${loop.health.color} 28%, transparent)` }}
-          />
-          <motion.div
-            className="absolute inset-0 rounded-full"
-            initial={{ rotate: -90 }}
-            animate={{ rotate: 270 }}
-            transition={{ duration: 0.9, ease: "easeOut" }}
-            style={{
-              background: `conic-gradient(${loop.health.color} ${loop.health.score * 3.6}deg, var(--fill-2) 0deg)`,
-            }}
-          />
-          <div className="absolute inset-[5px] rounded-full flex flex-col items-center justify-center" style={{ background: "var(--bg)" }}>
-            <div className="text-[18px] font-bold tabular-nums" style={{ color: loop.health.color }}>{loop.health.score}</div>
-            <div className="text-[9px] uppercase font-bold" style={{ color: "var(--text-dim)" }}>score</div>
-          </div>
+          {expanded && <div className="text-[14px] leading-snug mt-2" style={{ color: "var(--text-dim)" }}>{loop.health.summary}</div>}
         </div>
       </div>
-
-      <div className="flex items-center gap-1 mt-4">
+      {expanded && <p className="growth-secondary mt-2">{t("growth.scheduleEstimate", { n: loop.health.score })}</p>}
+      {expanded && <div className="flex items-center gap-1 mt-4">
         {Array.from({ length: phase.segmentCount }).map((_, i) => {
           const active = i < phase.activeSegments;
           const done = i < phase.doneSegments;
@@ -1062,61 +1217,61 @@ function FirstWeekLoopCard({
             />
           );
         })}
-      </div>
+      </div>}
 
       {main ? (
         <motion.div
           whileHover={{ y: -2 }}
           animate={pendingDone[main.id] ? { scale: [1, 1.018, 1] } : { scale: 1 }}
           transition={pendingDone[main.id] ? { duration: 0.42, ease: "easeOut" } : spring}
-          className="mt-4 rounded-2xl p-3"
-          style={{ background: pendingDone[main.id] ? `color-mix(in srgb, ${main.accent} 12%, var(--fill))` : "var(--fill)", border: pendingDone[main.id] ? `1px solid color-mix(in srgb, ${main.accent} 48%, var(--card-border))` : "1px solid var(--card-border)", boxShadow: pendingDone[main.id] ? `0 10px 28px -18px ${main.accent}` : "none" }}
+          className="mt-4 border-t pt-4"
+          style={{ borderColor: pendingDone[main.id] ? `color-mix(in srgb, ${main.accent} 48%, var(--card-border))` : "var(--card-border)" }}
         >
           <div className="flex items-start gap-3">
-            <RetentionActionCheckbox
+            {expanded && <RetentionActionCheckbox
               checked={!!pendingDone[main.id]}
               accent={main.accent}
               label={pendingDone[main.id] ? "Undo completion" : `Mark ${main.title} done`}
               onToggle={() => toggleDone(main)}
-            />
-            <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: `color-mix(in srgb, ${main.accent} 20%, transparent)` }}>
+            />}
+            <div className="w-9 h-9 flex items-center justify-center shrink-0" aria-hidden="true">
               <RetentionIcon action={main} />
             </div>
             <div className="flex-1 min-w-0">
               {onLocate && main.intent === "fixConflict" ? (
                 <Tap haptic="light" onClick={() => onLocate(main)} className="w-full text-left">
                   <div className="text-[14px] font-bold leading-snug">{main.title}</div>
-                  <div className="text-[12.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{main.body}</div>
-                  <div className="text-[11px] font-bold mt-1 flex items-center gap-0.5" style={{ color: main.accent }}>Show me <ChevronRight size={12} /></div>
+                  {expanded && <div className="text-[14px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{main.body}</div>}
+                  <div className="text-[11px] font-bold mt-1 flex items-center gap-0.5" style={{ color: main.accent }}>{t("ui.showMe")} <ChevronRight size={12} /></div>
                 </Tap>
               ) : (
                 <>
                 <div className="text-[14px] font-bold leading-snug">{main.title}</div>
-                <div className="text-[12.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{main.body}</div>
+                {expanded && <div className="text-[14px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{main.body}</div>}
                 </>
               )}
               <PendingCompletionStatus visible={!!pendingDone[main.id]} accent={main.accent} />
             </div>
-            <Tap haptic="light" onClick={() => onDismiss(main.id)} className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>
+            {expanded && <Tap haptic="light" ariaLabel={t("common.close")} onClick={() => onDismiss(main.id)} className="w-11 h-11 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>
               <X size={13} />
-            </Tap>
+            </Tap>}
           </div>
           <Tap
             haptic="medium"
             onClick={() => onAction(main)}
-            className="mt-3 w-full py-2.5 rounded-xl text-[13px] font-bold flex items-center justify-center gap-2 text-white overflow-hidden relative"
+            data-home-swipe-lock="true"
+            className="mt-4 w-full py-2.5 rounded-xl text-[13px] font-bold flex items-center justify-center gap-2 text-white overflow-hidden relative"
             style={{ background: "var(--grad)" }}
           >
-            <motion.span
-              aria-hidden
-              className="absolute inset-y-0 w-16"
-              animate={{ x: ["-130%", "520%"] }}
-              transition={{ repeat: Infinity, repeatDelay: 1.4, duration: 1.2, ease: "easeInOut" }}
-              style={{ background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.34), transparent)" }}
-            />
             <span className="relative z-10">{main.cta}</span>
             <ChevronRight className="relative z-10" size={15} />
           </Tap>
+          {main.intent === "fixConflict" && main.target?.eventIds?.length === 2 && (onSnoozeConflict || onNeverAskConflict) && (
+            <div className="mt-2 grid grid-cols-2 gap-2" data-home-swipe-lock="true">
+              {onSnoozeConflict && <Tap haptic="light" onClick={handleRemindTomorrow} data-home-swipe-lock="true" className="py-2 rounded-xl text-[11.5px] font-semibold" style={{ background: "transparent", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>{t("conflict.remindLater")}</Tap>}
+              {onNeverAskConflict && <Tap haptic="light" onClick={() => setNeverAskPromptOpen(true)} data-home-swipe-lock="true" className="py-2 rounded-xl text-[11.5px] font-semibold" style={{ background: "transparent", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>{t("conflict.neverAsk")}</Tap>}
+            </div>
+          )}
         </motion.div>
       ) : (
         <motion.div
@@ -1128,8 +1283,8 @@ function FirstWeekLoopCard({
         >
           <motion.span
             aria-hidden
-            animate={{ scale: [1, 1.12, 1] }}
-            transition={{ repeat: Infinity, duration: 2.6, ease: "easeInOut" }}
+            animate={isAndroidNative ? { scale: 1 } : { scale: [1, 1.12, 1] }}
+            transition={isAndroidNative ? { duration: 0 } : { repeat: Infinity, duration: 2.6, ease: "easeInOut" }}
             className="flex"
           >
             <CheckCircle2 size={18} color={loop.health.color} />
@@ -1141,7 +1296,58 @@ function FirstWeekLoopCard({
         </motion.div>
       )}
 
-      {rest.length > 0 && (
+      <Sheet open={neverAskPromptOpen} onClose={() => setNeverAskPromptOpen(false)} title="Never ask again?">
+        <div className="space-y-3 pb-2">
+          <div className="rounded-2xl p-3.5" style={{ background: "color-mix(in srgb, #60a5fa 10%, var(--bg-soft))", border: "1px solid color-mix(in srgb, #60a5fa 34%, var(--card-border))" }}>
+            <div className="flex items-center gap-2 text-[13px] font-bold" style={{ color: "#60a5fa" }}>
+              <AlertTriangle size={15} /> Conflict information
+            </div>
+            <div className="text-[12.5px] leading-relaxed mt-1.5" style={{ color: "var(--text-dim)" }}>
+              These events overlap. Review the details below, or edit either event before choosing what to silence.
+            </div>
+          </div>
+          {!!conflicts?.length && <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+            {conflicts.map((conflict) => (
+              <div key={conflict.key} className="rounded-2xl p-3" style={{ background: "color-mix(in srgb, #ffb454 8%, var(--bg-soft))", border: "1px solid color-mix(in srgb, #ffb454 28%, var(--card-border))" }}>
+                <div className="text-[12px] font-bold uppercase tracking-wide" style={{ color: "#ffb454" }}>
+                  {dayjs(conflict.first.date).format("ddd, MMM D")} · {fmtMins(conflict.minutes)} overlap
+                </div>
+                <div className="mt-2 space-y-1.5">
+                  {[conflict.first, conflict.second].map((event, eventIndex) => (
+                    <div key={`${event.id}:${event.date}:${event.start}:${eventIndex}`} className="flex items-center gap-2 rounded-xl px-2.5 py-2" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-bold leading-snug truncate">{event.title}</div>
+                        <div className="text-[11.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>{fmtTime(event.start)}–{fmtTime(event.end)}</div>
+                      </div>
+                      {onEditConflict && <Tap haptic="light" onClick={() => editConflictEvent(event)} className="shrink-0 flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-[11.5px] font-bold" style={{ background: "color-mix(in srgb, #60a5fa 15%, transparent)", border: "1px solid color-mix(in srgb, #60a5fa 38%, transparent)", color: "#60a5fa" }}>
+                        <Pencil size={12} /> Edit
+                      </Tap>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>}
+          <div className="rounded-2xl p-3" style={{ background: "color-mix(in srgb, var(--accent) 7%, var(--bg-soft))", border: "1px solid color-mix(in srgb, var(--accent) 24%, var(--card-border))" }}>
+            <div className="text-[11px] font-bold uppercase tracking-wide mb-2" style={{ color: "var(--accent-soft)" }}>Choose what to silence</div>
+            <div className="space-y-2">
+              <Tap haptic="light" onClick={() => applyNeverAsk(true)} className="w-full rounded-xl p-3 text-left" style={{ background: "color-mix(in srgb, #fb923c 12%, var(--fill))", border: "1px solid color-mix(in srgb, #fb923c 38%, var(--card-border))", color: "#fb923c" }}>
+                <div className="text-[14px] font-bold">All found conflicts</div>
+                <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>Never show these conflict warnings again.</div>
+              </Tap>
+              <Tap haptic="light" onClick={() => applyNeverAsk(false)} className="w-full rounded-xl p-3 text-left text-white" style={{ background: "var(--grad)", border: "1px solid color-mix(in srgb, var(--accent) 55%, transparent)" }}>
+                <div className="text-[14px] font-bold">Just this conflict</div>
+                <div className="text-[12px] mt-0.5" style={{ color: "rgba(255,255,255,0.76)" }}>Continue with the next warning.</div>
+              </Tap>
+            </div>
+          </div>
+          <Tap haptic="light" onClick={() => setNeverAskPromptOpen(false)} className="w-full py-2.5 rounded-2xl text-[13px] font-semibold text-center" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
+            {t("common.cancel")}
+          </Tap>
+        </div>
+      </Sheet>
+
+      {expanded && rest.length > 0 && (
         <div className="mt-2 grid gap-2">
           {rest.map((a) => (
             <motion.div
@@ -1177,6 +1383,7 @@ function FirstWeekLoopCard({
           ))}
         </div>
       )}
+      {compact && <Tap className="w-full min-h-11 mt-2 text-sm font-semibold" ariaExpanded={expanded} onClick={() => setExpanded((value) => !value)}>{t(expanded ? "growth.lessDetail" : "growth.moreDetail")}</Tap>}
     </motion.div>
   );
 }
@@ -1207,9 +1414,11 @@ function PendingCompletionStatus({ visible, accent }: { visible: boolean; accent
           style={{ color: accent }}
           aria-live="polite"
         >
-          <motion.span aria-hidden animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 0.9, ease: "linear" }} className="flex">
-            <RefreshCw size={11} />
-          </motion.span>
+          {isAndroidNative ? <RefreshCw size={11} aria-hidden="true" /> : (
+            <motion.span aria-hidden animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 0.9, ease: "linear" }} className="flex">
+              <RefreshCw size={11} />
+            </motion.span>
+          )}
           Completion pending
         </motion.div>
       )}
@@ -1283,7 +1492,7 @@ function SmartReminderPrompt({ onEnable, onDismiss }: { onEnable: () => Promise<
         border: "1px solid color-mix(in srgb,#38bdf8 32%,transparent)",
       }}
     >
-      <motion.span aria-hidden className="absolute inset-y-0 w-20" animate={{ x: ["-130%", "520%"] }} transition={{ repeat: Infinity, repeatDelay: 2, duration: 1.5, ease: "easeInOut" }} style={{ background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.2), transparent)" }} />
+      {!isAndroidNative && <motion.span aria-hidden className="absolute inset-y-0 w-20" animate={{ x: ["-130%", "520%"] }} transition={{ repeat: Infinity, repeatDelay: 2, duration: 1.5, ease: "easeInOut" }} style={{ background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.2), transparent)" }} />}
       <div className="relative z-10 flex items-start gap-3">
         <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb,#38bdf8 20%,transparent)" }}>
           <BellRing size={18} color="#38bdf8" />
@@ -1291,14 +1500,14 @@ function SmartReminderPrompt({ onEnable, onDismiss }: { onEnable: () => Promise<
         <div className="flex-1 min-w-0">
           <div className="text-[14px] font-bold">{t("home.smartReminders")}</div>
           <div className="text-[12.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>
-            Now that your week has data, Fasti can remind you only when there is a real next action.
+              {t("home.smartRemindersBody")}
           </div>
           <div className="flex flex-wrap gap-2 mt-3">
             <Tap haptic="medium" disabled={busy} onClick={enable} className="px-4 py-2 rounded-xl text-[12.5px] font-bold text-white flex items-center gap-2" style={{ background: "var(--grad)" }}>
-              {busy ? <Spinner size={13} /> : <BellRing size={13} />} Enable
+              {busy ? <Spinner size={13} /> : <BellRing size={13} />} {t("common.enable")}
             </Tap>
             <Tap haptic="light" onClick={() => { onDismiss(); haptics.selection(); }} className="px-4 py-2 rounded-xl text-[12.5px] font-bold" style={{ background: "var(--fill)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}>
-              Later
+              {t("common.later")}
             </Tap>
           </div>
         </div>
@@ -1404,15 +1613,8 @@ function StudyTodayCard({ required, target }: { required: number; target: number
 function PomodoroTodayCard({ onOpen }: { onOpen: () => void }) {
   const t = useT();
   const timer = useStore((s) => s.pomodoroTimer);
-  const [now, setNow] = useState(Date.now());
-
-  useEffect(() => {
-    if (timer.status !== "running") return;
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [timer.status]);
-
   const active = timer.status === "running" || timer.status === "paused";
+  const now = usePomodoroNow(timer.status === "running");
   const isBreak = timer.phase !== "work";
   const remaining = remainingTime(timer, now);
   const progress = active && timer.phaseDurationMs > 0 ? Math.round(Math.max(0, Math.min(1, 1 - remaining / timer.phaseDurationMs)) * 100) : 0;
@@ -1463,6 +1665,7 @@ function MoneyView({
   projection,
   summary,
   headline,
+  events: providedEvents,
   years,
   locked,
   onUpgrade,
@@ -1473,6 +1676,7 @@ function MoneyView({
   projection: ReturnType<typeof projectWealth>;
   summary: ReturnType<typeof summarizeMoney>;
   headline: PeriodMoney;
+  events?: SchedEvent[];
   years: number;
   locked: boolean;
   onUpgrade: () => void;
@@ -1483,7 +1687,8 @@ function MoneyView({
   const addExpense = useStore((s) => s.addExpense);
   const updateExpense = useStore((s) => s.updateExpense);
   const deleteExpense = useStore((s) => s.deleteExpense);
-  const events = useStore(selectVisibleEvents);
+  const visibleEvents = useStore(selectVisibleEvents);
+  const events = providedEvents ?? visibleEvents;
   const wage = useStore((s) => s.goals.wage);
   const profile = useStore((s) => s.investmentProfile);
   const debts = useStore((s) => s.debts);
@@ -1540,6 +1745,7 @@ function MoneyView({
       {!locked && <PaydaysCard paydays={paydays} schedule={profile.paySchedule} />}
       {!locked && <DebtsCard debts={debts} summary={dsum} />}
       <MoneyCalendar
+        events={events}
         locked={locked}
         onUpgrade={onUpgrade}
         onEditShift={(id) => {
@@ -1642,76 +1848,32 @@ function MiniMoney({ label, value }: { label: string; value: number }) {
 /* ─────────────────────────── Rolling suggestions (stops + planner recommendations + tips) */
 type RollItem =
   | { kind: "stop"; stop: StopSuggestion }
-  | { kind: "rec"; rec: Recommendation }
   | { kind: "tip"; tipKey: string };
 
-function RollingCard({ onAdd }: { onAdd: (e: Omit<SchedEvent, "id">) => void }) {
+function RollingCard({ onAdd, events: providedEvents }: { onAdd: (e: Omit<SchedEvent, "id">) => void; events?: SchedEvent[] }) {
   const t = useT();
-  const events = useStore(selectVisibleEvents);
-  const goals = useStore((s) => s.goals);
-  const investmentProfile = useStore((s) => s.investmentProfile);
-  const rotationCycles = useStore((s) => s.rotationCycles);
-  const breaks = useStore((s) => s.breaks);
-  const language = useStore((s) => s.language);
-  const calendarSync = useStore((s) => s.calendarSync);
+  const visibleEvents = useStore(selectVisibleEvents);
+  const events = providedEvents ?? visibleEvents;
   const addEvent = useStore((s) => s.addEvent);
   const addLink = useStore((s) => s.addLink);
-  const metrics = useMemo(() => computeWeek(events, goals, investmentProfile, undefined, { rotationCycles, breaks }), [breaks, events, goals, investmentProfile, rotationCycles]);
-  const recCacheKey = useMemo(
-    () => aiCacheKey(
-      "recommendations",
-      events,
-      language,
-      `${goals.sleepTarget}:${goals.studyTarget}:${goals.maxWorkHours}:${goals.commuteBuffer}:${goals.wage}:${investmentProfile.updatedAt || 0}:${calendarSync.enabled}:${calendarSync.auto}`,
-    ),
-    [calendarSync.auto, calendarSync.enabled, events, goals.commuteBuffer, goals.maxWorkHours, goals.sleepTarget, goals.studyTarget, goals.wage, investmentProfile.updatedAt, language]
-  );
-
-  const [recs, setRecs] = useState<Recommendation[]>([]);
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [idx, setIdx] = useState(0);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const stops = useMemo(() => suggestStops(events).filter((s) => !dismissed.has(s.id)), [events, dismissed]);
-  const lastRecKey = useRef<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    if (!events.length) {
-      setRecs([]);
-      lastRecKey.current = null;
-      return () => { cancelled = true; };
-    }
-    const cached = readAiCache<Recommendation[]>(recCacheKey);
-    if (cached) {
-      setRecs(cached);
-      lastRecKey.current = recCacheKey;
-      return () => { cancelled = true; };
-    }
-    // Don't re-request for a state we've already fetched/attempted (guards against a transient
-    // sync key flip looping the call). Debounce so rapid sync churn coalesces.
-    if (lastRecKey.current === recCacheKey) return () => { cancelled = true; };
-    const id = window.setTimeout(() => {
-      lastRecKey.current = recCacheKey;
-      getRecommendations(metrics, events, goals, language, calendarSync).then((r) => {
-        if (!cancelled) {
-          setRecs(r);
-          writeAiCache(recCacheKey, r);
-        }
-      }).catch(() => {});
-    }, 1500);
-    return () => { cancelled = true; window.clearTimeout(id); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [events.length, recCacheKey]);
-
+  // Schedule-aware local stops and translated tips remain available offline.
+  // AI coaching is requested explicitly through the planner/weekly review.
   const items: RollItem[] = useMemo(() => [
     ...stops.map((s) => ({ kind: "stop", stop: s }) as RollItem),
-    ...recs.map((r) => ({ kind: "rec", rec: r }) as RollItem),
     ...TIP_KEYS.map((k) => ({ kind: "tip", tipKey: k }) as RollItem),
-  ], [stops, recs]);
+  ], [stops]);
 
   useEffect(() => {
-    if (items.length <= 1) return;
+    // The Android WebView already has enough work during gesture-heavy
+    // screens. Keep the carousel available, but let Android users advance it
+    // deliberately instead of waking React every 6.5 seconds in the Home
+    // background.
+    if (isAndroidNative || items.length <= 1) return;
     timer.current = setInterval(() => setIdx((i) => (i + 1) % items.length), 6500);
     return () => { if (timer.current) clearInterval(timer.current); };
   }, [items.length]);
@@ -1722,11 +1884,12 @@ function RollingCard({ onAdd }: { onAdd: (e: Omit<SchedEvent, "id">) => void }) 
     haptics.selection();
     setIdx((i + items.length) % items.length);
     if (timer.current) clearInterval(timer.current);
-    timer.current = setInterval(() => setIdx((p) => (p + 1) % items.length), 6500);
+    if (!isAndroidNative) timer.current = setInterval(() => setIdx((p) => (p + 1) % items.length), 6500);
   };
 
   const addStop = (s: StopSuggestion) => {
     const id = addEvent({ title: s.label, category: s.category, date: s.date, start: s.start, end: s.end, location: s.place || "", recurrence: "none" });
+    if (!id) return;
     addLink(s.destId, id, "related", "user", `${s.label} before ${s.destTitle}`);
     haptics.success();
     setDismissed((d) => new Set(d).add(s.id));
@@ -1747,7 +1910,6 @@ function RollingCard({ onAdd }: { onAdd: (e: Omit<SchedEvent, "id">) => void }) 
             drag="x" dragConstraints={{ left: 0, right: 0 }} dragElastic={0.18}
             onDragEnd={(_, info) => { if (info.offset.x < -60) goto(idx + 1); else if (info.offset.x > 60) goto(idx - 1); }}>
             {item.kind === "stop" ? <StopCard s={item.stop} onAdd={() => addStop(item.stop)} onDismiss={() => setDismissed((d) => new Set(d).add(item.stop.id))} />
-              : item.kind === "rec" ? <RecCard rec={item.rec} />
               : <TipCard tipKey={item.tipKey} />}
           </motion.div>
         </AnimatePresence>
@@ -1782,21 +1944,6 @@ function StopCard({ s, onAdd, onDismiss }: { s: StopSuggestion; onAdd: () => voi
           <Plus size={14} /> {t("stop.add")}
         </Tap>
         <Tap haptic="light" onClick={onDismiss} className="px-4 py-2.5 rounded-xl text-[13px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>✕</Tap>
-      </div>
-    </div>
-  );
-}
-
-function RecCard({ rec }: { rec: Recommendation }) {
-  const Icon = REC_ICON[rec.icon] || Target;
-  return (
-    <div className="glass rounded-3xl p-5 flex gap-3">
-      <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 18%, transparent)" }}>
-        <Icon size={18} color="var(--accent-soft)" />
-      </div>
-      <div className="min-w-0">
-        <div className="text-[14px] font-semibold">{rec.title}</div>
-        <div className="text-[13px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>{rec.body}</div>
       </div>
     </div>
   );
@@ -1931,8 +2078,8 @@ function CommentsSection() {
                   </div>
                   {pendingDeleteCommentId === c.id ? (
                     <div role="alert" className="shrink-0 flex items-center gap-1">
-                      <Tap haptic="light" aria-label={t("home.cancelDeleteNoteAria")} onClick={() => setPendingDeleteCommentId(null)} className="px-2 py-1 rounded-lg text-[10px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>Cancel</Tap>
-                      <Tap haptic="heavy" aria-label={t("home.confirmDeleteNoteAria")} onClick={() => { deleteComment(c.id); setPendingDeleteCommentId(null); haptics.warning(); }} className="px-2 py-1 rounded-lg text-[10px] font-semibold" style={{ background: "rgba(255,107,107,0.14)", color: "#ff8f8f" }}>Delete</Tap>
+                      <Tap haptic="light" aria-label={t("home.cancelDeleteNoteAria")} onClick={() => setPendingDeleteCommentId(null)} className="px-2 py-1 rounded-lg text-[10px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>{t("common.cancel")}</Tap>
+                      <Tap haptic="heavy" aria-label={t("home.confirmDeleteNoteAria")} onClick={() => { deleteComment(c.id); setPendingDeleteCommentId(null); haptics.warning(); }} className="px-2 py-1 rounded-lg text-[10px] font-semibold" style={{ background: "rgba(255,107,107,0.14)", color: "#ff8f8f" }}>{t("common.delete")}</Tap>
                     </div>
                   ) : (
                     <Tap haptic="heavy" aria-label={t("home.deleteNoteAria")} onClick={() => { setPendingDeleteCommentId(c.id); haptics.warning(); }} className="shrink-0 self-start p-1"><Trash2 size={14} color="var(--text-dim)" /></Tap>
@@ -1956,7 +2103,7 @@ function DiagnosisCard({ diag, loading }: { diag: Diagnosis | null; loading: boo
       <div className="mb-2 flex items-center gap-2">
         <ClipboardCheck size={16} color="var(--accent-soft)" />
         <span className="text-sm font-semibold">{t("home.aiDiagnosis")}</span>
-        <span className="text-[10px] px-2 py-0.5 rounded-full" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)", color: "var(--accent-soft)" }}>Live</span>
+        <span className="text-[10px] px-2 py-0.5 rounded-full" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)", color: "var(--accent-soft)" }}>{t("ui.live")}</span>
       </div>
       {loading && !diag ? (
         <div className="glass rounded-3xl p-5 space-y-3">
@@ -2011,7 +2158,7 @@ function TodayEventFilterControl({
         }}
       >
         <SlidersHorizontal size={13} className="shrink-0" style={{ color: custom ? "var(--accent-soft)" : "var(--text-dim)" }} />
-        <span className="text-[11px] font-semibold" style={{ color: "var(--text-dim)" }}>{t("cal.filter.people")}</span>
+        <span className="text-[11px] font-semibold" style={{ color: "var(--text-dim)" }}>{t("cal.filter")}</span>
         <span className="text-[11px] font-semibold truncate" style={{ color: custom ? "var(--accent-soft)" : "var(--text)" }}>{summary}</span>
         <ChevronRight size={13} className="shrink-0" style={{ color: "var(--text-dim)" }} />
       </Tap>
@@ -2032,42 +2179,6 @@ function upNextSelectionLabel(
   if (selectedNames.length === 0) return t("home.upNextFilter.none");
   if (selectedNames.length === 1) return selectedNames[0];
   return t("home.upNextFilter.selected", { n: selectedNames.length });
-}
-
-/** Small, plain-language entry point above Up Next. It intentionally says what
- * is being shown, rather than presenting a cryptic icon-only filter. */
-function UpNextFilterControl({
-  selection,
-  sources,
-  onOpen,
-}: {
-  selection: UpNextSourceSelection;
-  sources: readonly UpNextSource[];
-  onOpen: () => void;
-}) {
-  const t = useT();
-  const summary = upNextSelectionLabel(selection, sources, t);
-  const custom = selection !== null;
-  return (
-    <div className="flex items-center justify-between mb-1.5 px-0.5">
-      <span className="text-[10.5px] uppercase tracking-[0.14em] font-semibold" style={{ color: "var(--text-dim)" }}>{t("home.upNext")}</span>
-      <Tap
-        haptic="selection"
-        onClick={onOpen}
-        ariaLabel={t("home.upNextFilter.title")}
-        className="min-h-8 max-w-[72%] inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-left"
-        style={{
-          background: custom ? "color-mix(in srgb, var(--accent) 15%, var(--fill))" : "var(--fill)",
-          border: `1px solid ${custom ? "color-mix(in srgb, var(--accent) 36%, var(--card-border))" : "var(--card-border)"}`,
-        }}
-      >
-        <SlidersHorizontal size={13} className="shrink-0" style={{ color: custom ? "var(--accent-soft)" : "var(--text-dim)" }} />
-        <span className="text-[11px] font-semibold shrink-0" style={{ color: "var(--text-dim)" }}>{t("home.upNextFilter")}</span>
-        <span className="text-[11px] font-semibold truncate" style={{ color: custom ? "var(--accent-soft)" : "var(--text)" }}>{summary}</span>
-        <ChevronRight size={13} className="shrink-0" style={{ color: "var(--text-dim)" }} />
-      </Tap>
-    </div>
-  );
 }
 
 function UpNextFilterEmpty({ onOpen }: { onOpen: () => void }) {
@@ -2178,14 +2289,67 @@ function UpNextFilterRow({
         <span className="block text-[14px] font-semibold truncate">{label}</span>
         <span className="block text-[11.5px] truncate mt-0.5" style={{ color: "var(--text-dim)" }}>{detail}</span>
       </span>
-      <span className="w-5 h-5 rounded-full shrink-0 flex items-center justify-center" style={{ background: checked ? "var(--accent)" : "var(--fill)", border: checked ? "none" : "1px solid var(--card-border)" }}>
+      <span className="w-5 h-5 rounded-full shrink-0 flex items-center justify-center" style={{ background: checked ? "var(--accent-control)" : "var(--fill)", border: checked ? "none" : "1px solid var(--card-border)" }}>
         {checked && <Check size={12} color="#fff" strokeWidth={3} />}
       </span>
     </Tap>
   );
 }
 
-function NextEventCard({ ev, onEdit }: { ev: SchedEvent; onEdit?: (e: SchedEvent) => void }) {
+function formatEventCountdown(ms: number): string {
+  const totalMinutes = Math.max(0, Math.ceil(ms / 60_000));
+  if (totalMinutes >= 24 * 60) {
+    const days = Math.floor(totalMinutes / (24 * 60));
+    const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+    return hours ? `${days}d ${hours}h` : `${days}d`;
+  }
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes ? `${hours}h ${minutes}m` : `${hours}h`;
+}
+
+/**
+ * A one-card clock: only the visible Up Next card re-renders once per second.
+ * The parent is refreshed at the event boundary so an ended/deleted event is
+ * removed from the queue immediately instead of waiting for the 30s home tick.
+ */
+function LiveEventTimer({ ev, onBoundary }: { ev: SchedEvent; onBoundary?: () => void }) {
+  const t = useT();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const boundaryReported = useRef(false);
+  const startMs = dayjs(`${ev.date}T${ev.start}`).valueOf();
+  const endMs = dayjs(`${ev.date}T${ev.end || ev.start}`).valueOf();
+  const validRange = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs;
+
+  useEffect(() => {
+    boundaryReported.current = false;
+    const update = () => setNowMs(Date.now());
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [ev.id, ev.date, ev.start, ev.end]);
+
+  const hasStarted = validRange && nowMs >= startMs;
+  const hasEnded = validRange && nowMs >= endMs;
+  useEffect(() => {
+    if (!onBoundary || !validRange || !hasEnded || boundaryReported.current) return;
+    boundaryReported.current = true;
+    onBoundary();
+  }, [hasEnded, onBoundary, validRange]);
+
+  if (!validRange || hasEnded) return null;
+  const remainingMs = hasStarted ? endMs - nowMs : startMs - nowMs;
+  const label = hasStarted ? `${t("ui.live")} · ${formatEventCountdown(remainingMs)}` : `Starts in ${formatEventCountdown(remainingMs)}`;
+  const color = hasStarted ? "#18e0c8" : "var(--accent-soft)";
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-bold tabular-nums" style={{ background: `color-mix(in srgb, ${color} 12%, transparent)`, border: `1px solid color-mix(in srgb, ${color} 30%, transparent)`, color }} aria-live="polite">
+      <TimerReset size={12} /> {label}
+    </span>
+  );
+}
+
+function NextEventCard({ ev, onEdit, live = false, onBoundary }: { ev: SchedEvent; onEdit?: (e: SchedEvent) => void; live?: boolean; onBoundary?: () => void }) {
   const t = useT();
   const m = categoryMeta(ev.category);
   const eventColor = homeEventColor(ev);
@@ -2226,9 +2390,289 @@ function NextEventCard({ ev, onEdit }: { ev: SchedEvent; onEdit?: (e: SchedEvent
       {ev.location && <div className="text-[13px] mt-1" style={{ color: "var(--text-dim)" }} onClick={(e) => e.stopPropagation()}><LocationLink location={ev.location} /></div>}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <div className="text-[13px]" style={{ color: "var(--text-dim)" }}>{fmtTime(ev.start)} – {fmtTime(ev.end)} · {Math.round(durationH(ev) * 10) / 10}h</div>
+        {live && <LiveEventTimer ev={ev} onBoundary={onBoundary} />}
         <WeatherChip dateISO={ev.date} time={ev.start} location={ev.location} eventTitle={ev.title} variant="mini" interactive={false} />
       </div>
     </motion.div>
+  );
+}
+
+const UP_NEXT_TASK_LIMIT = 4;
+function UpNextTaskAgenda({ event, events = [event], activeIndex = 0, onActiveIndexChange, onOpen, onToggleTask, onSetProgress, onBoundary }: {
+  event: SchedEvent;
+  events?: SchedEvent[];
+  activeIndex?: number;
+  onActiveIndexChange?: (index: number) => void;
+  onOpen: (event: SchedEvent) => void;
+  onToggleTask: (event: SchedEvent, taskId: string, subtaskId?: string) => void;
+  onSetProgress: (event: SchedEvent, taskId: string, progress: number, subtaskId?: string) => void;
+  onBoundary?: () => void;
+}) {
+  const t = useT();
+  const eventIndex = Math.min(Math.max(activeIndex, 0), Math.max(0, events.length - 1));
+  const activeEvent = events[eventIndex] || event;
+  const multi = events.length > 1;
+  const nudge = useMotionValue(0);
+  const swipe = useRef<{ y: number } | null>(null);
+  const [draftProgress, setDraftProgress] = useState<Record<string, number>>({});
+  const draftProgressRef = useRef<Record<string, number>>({});
+  const activeProgressGestures = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    draftProgressRef.current = {};
+    activeProgressGestures.current.clear();
+    setDraftProgress({});
+  }, [activeEvent.id, activeEvent.date, activeEvent.start]);
+  const tasks = checklistTasks(activeEvent);
+  if (!tasks.length) return null;
+
+  const color = homeEventColor(activeEvent);
+  const shared = isSharedEvent(activeEvent);
+  const progressDisabled = shared && (!canEditShared(activeEvent) || activeEvent.shareCapabilities?.tasks === false);
+  const when = dayjs(`${activeEvent.date}T${activeEvent.start}`);
+  const dayLabel = when.isSame(dayjs(), "day") ? t("home.today") : when.format("ddd, MMM D");
+  const visibleTasks = tasks.slice(0, UP_NEXT_TASK_LIMIT);
+  const completedCount = tasks.filter((task) => taskProgress(task) >= 100).length;
+  const overallProgress = tasks.length ? Math.round(tasks.reduce((sum, task) => sum + taskProgress(task), 0) / tasks.length) : 0;
+  const hasTrackedProgress = tasks.some(taskTracksProgress);
+  const draftKey = (taskId: string, subtaskId?: string) => `${taskId}:${subtaskId || "task"}`;
+  const setProgressDraft = (taskId: string, subtaskId: string | undefined, progress: number) => {
+    const key = draftKey(taskId, subtaskId);
+    const safeProgress = Math.max(0, Math.min(100, Math.round(progress / 5) * 5));
+    draftProgressRef.current[key] = safeProgress;
+    setDraftProgress((current) => ({ ...current, [key]: safeProgress }));
+  };
+  const commitProgress = (taskId: string, subtaskId?: string, releasedValue?: number) => {
+    const key = draftKey(taskId, subtaskId);
+    const draft = Number.isFinite(releasedValue) ? Number(releasedValue) : draftProgressRef.current[key];
+    if (typeof draft !== "number" || !Number.isFinite(draft)) return;
+    delete draftProgressRef.current[key];
+    activeProgressGestures.current.delete(key);
+    setDraftProgress((current) => {
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+    onSetProgress(activeEvent, taskId, draft, subtaskId);
+  };
+  const progressInputValue = (target: EventTarget | null) => {
+    const value = target instanceof HTMLInputElement ? target.valueAsNumber : Number.NaN;
+    return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+  };
+  const beginProgressGesture = (progress: number, taskId: string, subtaskId?: string) => {
+    const key = draftKey(taskId, subtaskId);
+    activeProgressGestures.current.add(key);
+    // Do not render here. Replacing a controlled range input on pointer-down can
+    // cancel WebKit's native drag before it has started.
+    draftProgressRef.current[key] = progress;
+  };
+  const updateProgressDraft = (progress: number, taskId: string, subtaskId?: string) => {
+    setProgressDraft(taskId, subtaskId, progress);
+  };
+  const commitKeyboardProgress = (key: string, progress: number, taskId: string, subtaskId?: string) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(key)) return;
+    commitProgress(taskId, subtaskId, progress);
+  };
+  const finishProgressGesture = (progress: number, taskId: string, subtaskId?: string) => {
+    const key = draftKey(taskId, subtaskId);
+    if (!activeProgressGestures.current.has(key)) return;
+    commitProgress(taskId, subtaskId, progress);
+  };
+  const cancelProgressGesture = (taskId: string, subtaskId?: string) => {
+    const key = draftKey(taskId, subtaskId);
+    activeProgressGestures.current.delete(key);
+    delete draftProgressRef.current[key];
+    setDraftProgress((current) => {
+      if (!(key in current)) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  };
+  const blurProgress = (taskId: string, subtaskId?: string) => {
+    const key = draftKey(taskId, subtaskId);
+    if (typeof draftProgressRef.current[key] === "number") commitProgress(taskId, subtaskId);
+  };
+
+  const go = (delta: number) => {
+    const next = Math.min(events.length - 1, Math.max(0, eventIndex + delta));
+    if (next !== eventIndex) {
+      onActiveIndexChange?.(next);
+      haptics.selection();
+    }
+  };
+  const onSwipeStart = (pointer: ReactPointerEvent<HTMLElement>) => {
+    if (!multi) return;
+    const target = pointer.target instanceof Element ? pointer.target : null;
+    if (target?.closest("button, input, textarea, a, [data-home-swipe-lock]")) return;
+    swipe.current = { y: pointer.clientY };
+    try { pointer.currentTarget.setPointerCapture(pointer.pointerId); } catch { /* unsupported */ }
+  };
+  const onSwipeMove = (pointer: ReactPointerEvent<HTMLElement>) => {
+    if (!swipe.current) return;
+    const dy = pointer.clientY - swipe.current.y;
+    nudge.set(Math.max(-12, Math.min(12, dy * 0.3)));
+  };
+  const onSwipeEnd = (pointer: ReactPointerEvent<HTMLElement>) => {
+    if (!swipe.current) return;
+    const start = swipe.current.y;
+    swipe.current = null;
+    try { pointer.currentTarget.releasePointerCapture(pointer.pointerId); } catch { /* unsupported */ }
+    const dy = pointer.clientY - start;
+    animateValue(nudge, 0, { type: "spring", stiffness: 520, damping: 34 });
+    if (dy < -38) go(1);
+    else if (dy > 38) go(-1);
+  };
+
+  return (
+    <motion.section
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={spring}
+      className="rounded-[26px] p-4 overflow-hidden"
+      style={{
+        background: `color-mix(in srgb, ${color} 12%, var(--bg-soft))`,
+        border: `1px solid color-mix(in srgb, ${color} 42%, var(--card-border))`,
+        boxShadow: "0 12px 28px -24px color-mix(in srgb, var(--bg) 75%, transparent)",
+        y: nudge,
+        isolation: "isolate",
+        touchAction: multi ? "none" : "pan-y",
+      }}
+      onPointerDown={onSwipeStart}
+      onPointerMove={onSwipeMove}
+      onPointerUp={onSwipeEnd}
+      onPointerCancel={onSwipeEnd}
+    >
+      <div className="flex items-center justify-between gap-3">
+        <span className="min-w-0 text-[10.5px] uppercase tracking-[0.16em] font-bold truncate" style={{ color }}>
+          {t("home.upNext")} · {dayLabel} · {fmtTime(activeEvent.start)}
+        </span>
+        <LiveEventTimer ev={activeEvent} onBoundary={onBoundary} />
+      </div>
+
+      <div className="mt-1 flex items-baseline gap-2 min-w-0">
+        <div className="truncate text-[21px] leading-tight font-bold">{activeEvent.title}</div>
+        {shared && <span className="w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-[8px] font-black text-white" style={{ background: color }}>{sharedOwnerInitials(activeEvent)}</span>}
+      </div>
+      <div className="mt-1 text-[12.5px]" style={{ color: "var(--text-dim)" }}>{categoryMeta(activeEvent.category).label} · {completedCount}/{tasks.length} {t("detail.tasks").toLowerCase()}{hasTrackedProgress ? ` · ${overallProgress}%` : ""}</div>
+      {hasTrackedProgress && <div className="mt-2 h-1.5 rounded-full overflow-hidden" style={{ background: "color-mix(in srgb, var(--text) 10%, transparent)" }}>
+        <motion.div className="h-full rounded-full" initial={{ width: 0 }} animate={{ width: `${overallProgress}%` }} transition={spring} style={{ background: `linear-gradient(90deg, ${color}, var(--accent-2))` }} />
+      </div>}
+      {activeEvent.location && (
+        <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[12.5px]" style={{ color: "var(--text-dim)" }}>
+          <MapPinned size={14} className="shrink-0" />
+          <span className="truncate"><LocationLink location={activeEvent.location} /></span>
+        </div>
+      )}
+
+      <div className="mt-3">
+        {visibleTasks.map((task, index) => {
+          const progress = taskProgress(task);
+          const displayedProgress = draftProgress[draftKey(task.id)] ?? progress;
+          const complete = progress >= 100;
+          const tracksProgress = taskTracksProgress(task);
+          return (
+            <div
+              key={task.id}
+              className="py-3"
+              style={{ borderTop: index === 0 ? "none" : "1px solid color-mix(in srgb, var(--text) 10%, transparent)" }}
+            >
+              <div className="flex items-center gap-2.5">
+                <Tap
+                  haptic="selection"
+                  onClick={() => onToggleTask(activeEvent, task.id)}
+                  ariaLabel={`${complete ? "Mark incomplete" : "Mark complete"}: ${task.text}`}
+                  ariaPressed={complete}
+                  className="w-6 h-6 shrink-0 rounded-full flex items-center justify-center"
+                  style={{ background: complete ? color : `color-mix(in srgb, ${color} 12%, transparent)`, border: complete ? "none" : `1px solid color-mix(in srgb, ${color} 52%, transparent)` }}
+                >
+                  {complete && <Check size={14} strokeWidth={3} color="#fff" />}
+                </Tap>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13.5px] font-semibold" style={{ textDecoration: complete ? "line-through" : undefined, opacity: complete ? 0.68 : 1 }}>{task.text}</span>
+                  {!!task.type && <span className="block mt-0.5 text-[10px] font-semibold uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t(`task.type.${task.type}`)}</span>}
+                </span>
+              </div>
+              {tracksProgress && <div className="mt-2 pl-8">
+                <div className="task-progress-shell">
+                  <input
+                  data-home-swipe-lock="true"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value={displayedProgress}
+                  onInput={(input) => { input.stopPropagation(); updateProgressDraft(progressInputValue(input.target), task.id); }}
+                  onKeyUp={(input) => { input.stopPropagation(); commitKeyboardProgress(input.key, progressInputValue(input.target), task.id); }}
+                  onPointerDown={(input) => { input.stopPropagation(); beginProgressGesture(progressInputValue(input.target), task.id); }}
+                  onPointerMove={(input) => input.stopPropagation()}
+                  onPointerUp={(input) => { input.stopPropagation(); finishProgressGesture(progressInputValue(input.target), task.id); }}
+                  onPointerCancel={(input) => { input.stopPropagation(); cancelProgressGesture(task.id); }}
+                  onBlur={() => blurProgress(task.id)}
+                  onClick={(input) => input.stopPropagation()}
+                  disabled={progressDisabled}
+                  className="task-progress-range home-task-progress-range flex-1 min-w-0"
+                  style={{ "--task-progress": `${displayedProgress}%`, "--task-progress-color": color } as CSSProperties}
+                  aria-label={`Progress: ${task.text}`}
+                  />
+                  <span className="task-progress-value">{displayedProgress}%</span>
+                </div>
+              </div>}
+              {!!task.subtasks?.length && (
+                <div className="mt-2 pl-8">
+                  {task.subtasks.map((subtask) => {
+                    const subPercent = taskProgress(subtask);
+                    const displayedSubProgress = draftProgress[draftKey(task.id, subtask.id)] ?? subPercent;
+                    const subComplete = subPercent >= 100;
+                    return (
+                      <div key={subtask.id} className="py-2" style={{ borderTop: "1px solid color-mix(in srgb, var(--text) 8%, transparent)" }}>
+                        <div className="flex items-center gap-2">
+                          <Tap
+                            haptic="selection"
+                            onClick={() => onToggleTask(activeEvent, task.id, subtask.id)}
+                            ariaLabel={`${subComplete ? "Mark incomplete" : "Mark complete"}: ${subtask.text}`}
+                            ariaPressed={subComplete}
+                            className="w-5 h-5 shrink-0 rounded-md flex items-center justify-center"
+                            style={{ background: subComplete ? color : `color-mix(in srgb, ${color} 12%, transparent)`, border: subComplete ? "none" : `1px solid color-mix(in srgb, ${color} 42%, transparent)` }}
+                          >
+                            {subComplete && <Check size={12} strokeWidth={3} color="#fff" />}
+                          </Tap>
+                          <span className="min-w-0 flex-1 truncate text-[12px]" style={{ textDecoration: subComplete ? "line-through" : undefined, opacity: subComplete ? 0.68 : 1 }}>{subtask.text}</span>
+                          {tracksProgress && <span className="shrink-0 text-[9px] tabular-nums" style={{ color: "var(--text-dim)" }}>×{subtask.weight || 1}</span>}
+                        </div>
+                        {tracksProgress && <div className="task-progress-shell mt-1.5">
+                          <input
+                            data-home-swipe-lock="true"
+                            type="range"
+                            min="0"
+                            max="100"
+                            step="5"
+                            value={displayedSubProgress}
+                            onInput={(input) => { input.stopPropagation(); updateProgressDraft(progressInputValue(input.target), task.id, subtask.id); }}
+                            onKeyUp={(input) => { input.stopPropagation(); commitKeyboardProgress(input.key, progressInputValue(input.target), task.id, subtask.id); }}
+                            onPointerDown={(input) => { input.stopPropagation(); beginProgressGesture(progressInputValue(input.target), task.id, subtask.id); }}
+                            onPointerMove={(input) => input.stopPropagation()}
+                            onPointerUp={(input) => { input.stopPropagation(); finishProgressGesture(progressInputValue(input.target), task.id, subtask.id); }}
+                            onPointerCancel={(input) => { input.stopPropagation(); cancelProgressGesture(task.id, subtask.id); }}
+                            onBlur={() => blurProgress(task.id, subtask.id)}
+                            onClick={(input) => input.stopPropagation()}
+                            disabled={progressDisabled}
+                            className="task-progress-range home-task-progress-range flex-1 min-w-0"
+                            style={{ "--task-progress": `${displayedSubProgress}%`, "--task-progress-color": color } as CSSProperties}
+                            aria-label={`Progress: ${subtask.text}`}
+                          />
+                          <span className="task-progress-value task-progress-value-compact">{displayedSubProgress}%</span>
+                        </div>}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {tasks.length > visibleTasks.length && <div className="mt-2 text-center text-[11.5px] font-semibold" style={{ color: "var(--text-dim)" }}>+{tasks.length - visibleTasks.length}</div>}
+    </motion.section>
   );
 }
 
@@ -2242,25 +2686,51 @@ function UpNextCarousel({
   activeIndex,
   onActiveIndexChange,
   onEdit,
+  onBoundary,
 }: {
   events: SchedEvent[];
   activeIndex?: number;
   onActiveIndexChange?: (index: number) => void;
   onEdit?: (e: SchedEvent) => void;
+  onBoundary?: () => void;
 }) {
+  const t = useT();
   const [internalIndex, setInternalIndex] = useState(0);
-  const [active, setActive] = useState(false);
   const hideTimer = useRef<number | null>(null);
+  const railRef = useRef<HTMLDivElement | null>(null);
+  const hintRef = useRef<HTMLDivElement | null>(null);
   const selectedIndex = activeIndex ?? internalIndex;
   const safe = Math.min(selectedIndex, events.length - 1);
   const setSelectedIndex = onActiveIndexChange ?? setInternalIndex;
+  const multi = events.length > 1;
 
-  const showRail = () => { if (hideTimer.current) window.clearTimeout(hideTimer.current); setActive(true); };
-  const scheduleHide = () => { if (hideTimer.current) window.clearTimeout(hideTimer.current); hideTimer.current = window.setTimeout(() => setActive(false), 1000); };
+  const setSwipeHintVisible = (visible: boolean) => {
+    const hint = hintRef.current;
+    if (!hint) return;
+    hint.style.opacity = visible ? "1" : "0";
+    hint.setAttribute("aria-hidden", visible ? "false" : "true");
+  };
+  const showRail = () => {
+    if (hideTimer.current) window.clearTimeout(hideTimer.current);
+    if (railRef.current) railRef.current.style.opacity = "1";
+  };
+  const scheduleHide = () => {
+    if (hideTimer.current) window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => {
+      if (railRef.current) railRef.current.style.opacity = "0";
+    }, 1000);
+  };
   useEffect(() => () => { if (hideTimer.current) window.clearTimeout(hideTimer.current); }, []);
   useEffect(() => {
-    if (activeIndex == null) setInternalIndex((idx) => Math.min(idx, Math.max(0, events.length - 1)));
+    if (activeIndex == null) setInternalIndex((index) => Math.min(index, Math.max(0, events.length - 1)));
   }, [activeIndex, events.length]);
+  useEffect(() => {
+    if (!multi) return;
+    setSwipeHintVisible(true);
+    if (railRef.current) railRef.current.style.opacity = "0";
+    const timer = window.setTimeout(() => setSwipeHintVisible(false), 3200);
+    return () => window.clearTimeout(timer);
+  }, [multi]);
 
   const go = (delta: number) => {
     const ni = Math.min(events.length - 1, Math.max(0, safe + delta));
@@ -2276,6 +2746,9 @@ function UpNextCarousel({
   const suppressClick = useRef(false);
   const onScrubStart = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!multi) return;
+    // Hide the instructional copy imperatively so the first drag does not
+    // re-render the full card stack while the pointer is already moving.
+    setSwipeHintVisible(false);
     swipe.current = { y: e.clientY, moved: false };
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* unsupported */ }
     showRail();
@@ -2307,8 +2780,6 @@ function UpNextCarousel({
 
   const current = events[safe];
   if (!current) return null;
-  const multi = events.length > 1;
-
   // window of up to 3 cards: previous (-1), current (0), next (1)
   const win: { ev: SchedEvent; rel: number }[] = [];
   for (let r = -1; r <= 1; r++) { const i = safe + r; if (i >= 0 && i < events.length) win.push({ ev: events[i], rel: r }); }
@@ -2342,17 +2813,17 @@ function UpNextCarousel({
                 key={ev.id}
                 className="absolute inset-x-0 top-0"
                 initial={{ opacity: 0, scale: 0.9, y: rel * UP_NEXT_PEEK * 2 }}
-                animate={{ opacity: s.opacity, scale: s.scale, y: s.y }}
+                animate={{
+                  opacity: s.opacity,
+                  scale: s.scale,
+                  // Keep the card's layout motion independent from the live
+                  // pointer-follow value below. The old first-card hint bounce
+                  // competed with the first drag and caused a visible hitch.
+                  y: s.y,
+                }}
                 exit={{ opacity: 0, scale: 0.88 }}
                 transition={spring}
-                style={{
-                  zIndex: s.z,
-                  pointerEvents: rel === 0 ? "auto" : "none",
-                  borderRadius: 24,
-                  filter: rel === 0 ? "none" : "brightness(0.72) saturate(0.9)",
-                  touchAction: rel === 0 && multi ? "none" : "auto",
-                  overscrollBehavior: "contain",
-                }}
+                style={{ zIndex: s.z, pointerEvents: rel === 0 ? "auto" : "none", borderRadius: 24, filter: rel === 0 ? "none" : "brightness(0.72) saturate(0.9)", touchAction: rel === 0 && multi ? "none" : "auto", overscrollBehavior: "contain" }}
                 onPointerDown={rel === 0 ? onScrubStart : undefined}
                 onPointerMove={rel === 0 ? onScrubMove : undefined}
                 onPointerUp={rel === 0 ? onScrubEnd : undefined}
@@ -2367,7 +2838,7 @@ function UpNextCarousel({
                     boxShadow: rel === 0 ? "0 8px 20px -18px color-mix(in srgb, var(--bg) 50%, transparent)" : "none",
                   }}
                 >
-                  <NextEventCard ev={ev} onEdit={rel === 0 ? handleEdit : undefined} />
+                  <NextEventCard ev={ev} onEdit={rel === 0 ? handleEdit : undefined} live={rel === 0} onBoundary={rel === 0 ? onBoundary : undefined} />
                 </motion.div>
               </motion.div>
             );
@@ -2377,18 +2848,34 @@ function UpNextCarousel({
 
       {/* vertical position rail — appears only while the carousel is in use */}
       {multi && (
-        <motion.div
+        <div
+          ref={railRef}
           className="absolute right-1 flex flex-col items-center gap-1.5"
-          style={{ top: "50%", translateY: "-50%", zIndex: 30 }}
-          initial={false}
-          animate={{ opacity: active ? 1 : 0 }}
-          transition={{ duration: 0.2 }}
+          style={{ top: "50%", transform: "translateY(-50%)", zIndex: 30, opacity: 0, transition: "opacity 120ms ease-out", pointerEvents: "none" }}
         >
           {events.slice(0, 8).map((e, i) => (
             <span key={e.id} className="rounded-full transition-all duration-200"
               style={{ width: 4, height: i === safe ? 14 : 4, background: i === safe ? "var(--accent)" : "var(--card-border)" }} />
           ))}
-        </motion.div>
+        </div>
+      )}
+
+      {multi && (
+        <div
+          ref={hintRef}
+          aria-hidden="false"
+          className="absolute bottom-0 left-1/2 z-40 -translate-x-1/2 whitespace-nowrap rounded-full px-3 py-1 text-[10.5px] font-semibold"
+          style={{
+            background: "color-mix(in srgb, var(--bg-soft) 90%, var(--accent))",
+            color: "var(--text-dim)",
+            border: "1px solid var(--card-border)",
+            opacity: 1,
+            pointerEvents: "none",
+            transition: "opacity 140ms ease-out",
+          }}
+        >
+          {t("home.upNextSwipeHint")}
+        </div>
       )}
     </div>
   );
@@ -2401,8 +2888,8 @@ function UpNextCarousel({
 function MultiDaySpanBanner({ span }: { span?: MultiDaySpan }) {
   if (!span) return null;
   return (
-    <div className="rounded-2xl px-3.5 py-2.5 flex items-center gap-2.5" style={{ background: `color-mix(in srgb, ${span.color || "var(--accent)"} 16%, var(--bg-soft))`, border: `1px solid color-mix(in srgb, ${span.color || "var(--accent)"} 40%, transparent)` }}>
-      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: span.color || "var(--accent)" }} />
+    <div className="rounded-2xl px-3.5 py-2.5 flex items-center gap-2.5" style={{ background: `color-mix(in srgb, ${resolveEventColor(span, "var(--accent)")} 16%, var(--bg-soft))`, border: `1px solid color-mix(in srgb, ${resolveEventColor(span, "var(--accent)")} 40%, transparent)` }}>
+      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: resolveEventColor(span, "var(--accent)") }} />
       <span className="text-[13px] font-semibold truncate">{span.title}</span>
     </div>
   );
@@ -2498,7 +2985,12 @@ function EventMetaLine({ event, dayEvents }: { event: SchedEvent; dayEvents: Sch
   );
 }
 
-function TodayList({ events, onEdit, onInsert, onFix }: { events: SchedEvent[]; onEdit?: (e: SchedEvent) => void; onInsert?: (prev?: SchedEvent, next?: SchedEvent) => void; onFix?: (first: SchedEvent, second: SchedEvent) => void }) {
+function isConflictAlertSuppressed(retention: { conflictReminders?: Record<string, number>; conflictNeverAsk?: string[] }, first: SchedEvent, second: SchedEvent): boolean {
+  const key = conflictAlertKey(first, second);
+  return retention.conflictNeverAsk?.includes(key) === true || Number(retention.conflictReminders?.[key] || 0) > Date.now();
+}
+
+function TodayList({ events, onEdit, onInsert, onFix, isConflictSuppressed }: { events: SchedEvent[]; onEdit?: (e: SchedEvent) => void; onInsert?: (prev?: SchedEvent, next?: SchedEvent) => void; onFix?: (first: SchedEvent, second: SchedEvent) => void; isConflictSuppressed?: (first: SchedEvent, second: SchedEvent) => boolean }) {
   const t = useT();
   if (events.length === 0) return <div className="glass rounded-3xl p-6 text-center text-[13px]" style={{ color: "var(--text-dim)" }}>{t("cal.nothing")}</div>;
   const rows: React.ReactNode[] = [];
@@ -2507,41 +2999,51 @@ function TodayList({ events, onEdit, onInsert, onFix }: { events: SchedEvent[]; 
     const eventColor = homeEventColor(e);
     const shared = isSharedEvent(e);
     const prev = events[i - 1];
+    // Conflict actions are personal schedule actions. A shared card may sit
+    // between two of the user's own events, so never let it become the
+    // comparison anchor or hide the real own-vs-own overlap.
+    const previousOwn = shared ? undefined : [...events.slice(0, i)].reverse().find((event) => !isSharedEvent(event));
     const prevOv = prev ? overlapMinutes(prev.start, prev.end, e.start, e.end) : 0; // overlap with card above
+    const ownPrevOv = previousOwn ? overlapMinutes(previousOwn.start, previousOwn.end, e.start, e.end) : 0;
     const overlapping = prevOv > 0;
     // Same split as the calendar day list: a shared event overlapping the user's own
     // isn't something they can unilaterally fix, so it blends proportionally instead of
     // getting the amber "conflict" treatment. Only own-vs-own is a real conflict.
     const sharedOverlap = overlapping && !!prev && overlapInvolvesShared(prev, e);
-    const ownOverlap = overlapping && !sharedOverlap;
+    const ownOverlap = !shared && ownPrevOv > 0;
     const overlapRatioValue = prev ? overlapRatio(prev.start, prev.end, e.start, e.end) : 0;
     rows.push(
       <motion.div key={e.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: i * 0.04 }}
         className="relative"
-        // Cards are translucent, so a stacked card previously let the card beneath show
-        // straight through it and neither was readable. Back the stacked card with the
-        // opaque page colour so it composites exactly like a normal card and each row in
-        // the stack stays legible. Applied here rather than on the card so per-event
-        // appearance colours survive.
+        data-time-rail-key={`${e.id}:${e.date}:${e.start}`}
+        // Keep the row itself transparent. The old opaque backing made the overlap
+        // region look like an unfinished square behind an otherwise rounded card.
+        // We strengthen the card surface below instead, preserving both legibility
+        // and the card's own rounded silhouette.
         style={{
           marginTop: ownOverlap
-            ? -Math.min(MAX_OVERLAP_TUCK, Math.round(prevOv * 0.7))
+            ? -Math.min(MAX_OVERLAP_TUCK, Math.round(ownPrevOv * 0.7))
             : sharedOverlap
               ? -Math.round(overlapRatioValue * MAX_OVERLAP_TUCK)
               : undefined,
           zIndex: overlapping ? 20 + i : 1,
-          ...(overlapping ? { background: "var(--bg-soft)", borderRadius: 16 } : {}),
+          background: "transparent",
         }}>
-        {ownOverlap && onFix && prev && (
-          <Tap haptic="light" onClick={() => onFix(prev, e)}
+        {ownOverlap && onFix && previousOwn && !isConflictSuppressed?.(previousOwn, e) && (
+          <Tap haptic="light" onClick={() => onFix(previousOwn!, e)}
             className="absolute -top-2.5 right-3 z-30 flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold"
             style={{ background: "#ffb454", color: "#1a1206", boxShadow: "0 4px 12px -3px rgba(0,0,0,0.5)" }}>
-            <AlertTriangle size={11} /> {fmtMins(prevOv)} · {t("overlap.fix")}
+            <AlertTriangle size={11} /> {fmtMins(ownPrevOv)} · {t("overlap.fix")}
           </Tap>
         )}
         <Tap haptic="light" onClick={() => onEdit?.(e)} disabled={!onEdit}
           className="w-full text-left glass rounded-2xl p-3.5 flex items-center gap-3"
-          style={{ ...eventAppearanceStyle(e, eventColor), opacity: e.cancelled ? 0.5 : e.done ? 0.72 : 1, ...(ownOverlap ? { boxShadow: "0 10px 28px -12px rgba(0,0,0,0.7)", borderLeft: "3px solid #ffb454" } : sharedOverlap ? { boxShadow: "0 6px 18px -10px rgba(0,0,0,0.45)" } : {}) }}>
+          style={{
+            ...eventAppearanceStyle(e, eventColor),
+            ...(overlapping ? { backgroundColor: `color-mix(in srgb, ${eventColor} 26%, var(--bg-soft))` } : {}),
+            opacity: e.cancelled ? 0.5 : e.done ? 0.72 : 1,
+            ...(ownOverlap ? { boxShadow: "0 10px 28px -12px rgba(0,0,0,0.7)", borderLeft: "3px solid #ffb454" } : sharedOverlap ? { boxShadow: "0 6px 18px -10px rgba(0,0,0,0.45)" } : {}),
+          }}>
           <div className="w-1 self-stretch rounded-full" style={{ background: eventColor }} />
           <span className="text-base self-start mt-0.5">{shared ? <span className="inline-flex w-5 h-5 rounded-md items-center justify-center text-[9px] font-black text-white" style={{ background: eventColor }}>{sharedOwnerInitials(e)}</span> : m.emoji}</span>
           <div className="flex-1 min-w-0">
@@ -2615,50 +3117,15 @@ function DayDetailSheet({ date, onClose, onEditEvent }: { date: string | null; o
   const events = useStore(selectVisibleEvents);
   const rotationCycles = useStore((s) => s.rotationCycles);
   const breaks = useStore((s) => s.breaks);
-  const addEvent = useStore((s) => s.addEvent);
-  const updateEvent = useStore((s) => s.updateEvent);
-  const [cancelScopeEvent, setCancelScopeEvent] = useState<SchedEvent | null>(null);
   const dayEvents = useMemo(() => {
     if (!date) return [] as SchedEvent[];
-    return expandEvents(events, dayjs(date).startOf("day"), dayjs(date).endOf("day"), { rotationCycles, breaks })
+    return expandEvents(events.filter((event) => !isReceivedSharedProjection(event)), dayjs(date).startOf("day"), dayjs(date).endOf("day"), { rotationCycles, breaks })
       .filter((e) => e.date === date)
       .sort((a, b) => compareEventTimes(a.start, b.start));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [breaks, events, date, rotationCycles]);
   const load = dayEvents.filter((e) => !e.cancelled && !e.allDay && !e.reminder).reduce((h, e) => h + durationH(e), 0);
   const busy = load >= 10;
-  const isRecurringEvent = (event: SchedEvent) => (!!event.recurrence && event.recurrence !== "none") || (!!event.rotationCycleId && Number.isInteger(event.rotationDayIndex));
-  const cancelPatch = (event: SchedEvent): Partial<SchedEvent> => ({
-    cancelled: !event.cancelled,
-    ...(!event.cancelled ? { done: false } : {}),
-  });
-  const requestCancelToggle = (event: SchedEvent) => {
-    if (isRecurringEvent(event)) {
-      haptics.warning();
-      setCancelScopeEvent(event);
-      return;
-    }
-    updateEvent(event.id, cancelPatch(event));
-    haptics.impact("light");
-  };
-  const applyCancelScope = (scope: "this" | "series") => {
-    if (!cancelScopeEvent) return;
-    const patch = cancelPatch(cancelScopeEvent);
-    if (scope === "this" && isRecurringEvent(cancelScopeEvent)) {
-      const base = events.find((event) => event.id === cancelScopeEvent.id) || cancelScopeEvent;
-      addEvent(detachedRecurringOccurrenceDraft(cancelScopeEvent, patch));
-      updateEvent(cancelScopeEvent.id, detachRecurringOccurrencePatch(base, cancelScopeEvent.date));
-    } else {
-      updateEvent(cancelScopeEvent.id, patch);
-    }
-    setCancelScopeEvent(null);
-    haptics.impact("light");
-  };
-
-  useEffect(() => {
-    if (!date) setCancelScopeEvent(null);
-  }, [date]);
-
   return (
     <>
       <Sheet open={!!date} onClose={onClose} title={date ? dayjs(date).format("dddd, MMM D") : ""}>
@@ -2678,7 +3145,7 @@ function DayDetailSheet({ date, onClose, onEditEvent }: { date: string | null; o
             <div className="space-y-2.5">
               {dayEvents.map((e) => {
                 const m = CATEGORY_META[e.category] || CATEGORY_META.other;
-                const eventColor = e.color || m.color;
+                const eventColor = resolveEventColor(e, m.color);
                 return (
                   <div key={e.id} className="glass rounded-2xl p-3 flex items-center gap-3" style={{ ...eventAppearanceStyle(e, eventColor), opacity: e.cancelled ? 0.5 : e.done ? 0.72 : 1 }}>
                     <div className="w-1 self-stretch rounded-full" style={{ background: eventColor }} />
@@ -2687,11 +3154,6 @@ function DayDetailSheet({ date, onClose, onEditEvent }: { date: string | null; o
                       <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{fmtTime(e.start)}–{fmtTime(e.end)} · {Math.round(durationH(e) * 10) / 10}h{e.location ? ` · ${e.location}` : ""}</div>
                       <EventMetaLine event={e} dayEvents={dayEvents} />
                     </Tap>
-                    <Tap haptic="medium" onClick={() => requestCancelToggle(e)}
-                      className="px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold shrink-0"
-                      style={{ background: e.cancelled ? "color-mix(in srgb, var(--accent) 16%, transparent)" : "var(--fill-2)", color: e.cancelled ? "var(--accent-soft)" : "var(--text-dim)" }}>
-                      {e.cancelled ? t("event.restore") : t("event.cancel")}
-                    </Tap>
                   </div>
                 );
               })}
@@ -2699,44 +3161,7 @@ function DayDetailSheet({ date, onClose, onEditEvent }: { date: string | null; o
           )}
         </div>
       </Sheet>
-      <Sheet open={!!cancelScopeEvent} onClose={() => setCancelScopeEvent(null)} title={t("recur.title")}>
-        <p className="text-[13px] mb-4" style={{ color: "var(--text-dim)" }}>{t("recur.sub")}</p>
-        <div className="space-y-2.5 pb-1">
-          <DayScopeOption icon={CalendarClock} title={t("recur.thisOnly")} sub={t("recur.thisSub")} onClick={() => applyCancelScope("this")} />
-          <DayScopeOption icon={Repeat} title={t("recur.all")} sub={t("recur.allSub")} grad onClick={() => applyCancelScope("series")} />
-          <Tap haptic="light" onClick={() => setCancelScopeEvent(null)} className="w-full py-3 rounded-2xl text-[13px] font-semibold text-center" style={{ color: "var(--text-dim)" }}>
-            {t("common.cancel")}
-          </Tap>
-        </div>
-      </Sheet>
     </>
-  );
-}
-
-function DayScopeOption({
-  icon: Icon,
-  title,
-  sub,
-  onClick,
-  grad,
-}: {
-  icon: typeof AlertTriangle;
-  title: string;
-  sub: string;
-  onClick: () => void;
-  grad?: boolean;
-}) {
-  return (
-    <Tap haptic="medium" onClick={onClick} className="w-full rounded-2xl p-3.5 flex items-center gap-3 text-left"
-      style={{ background: grad ? "var(--grad)" : "var(--fill)", color: grad ? "#fff" : "var(--text)", border: "1px solid var(--card-border)" }}>
-      <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: grad ? "rgba(255,255,255,0.18)" : "var(--fill-2)" }}>
-        <Icon size={18} color={grad ? "#fff" : "var(--accent-soft)"} />
-      </div>
-      <div className="min-w-0">
-        <div className="text-[13.5px] font-semibold">{title}</div>
-        <div className="text-[12px] leading-snug" style={{ color: grad ? "rgba(255,255,255,0.74)" : "var(--text-dim)" }}>{sub}</div>
-      </div>
-    </Tap>
   );
 }
 
@@ -2755,15 +3180,18 @@ function EmptyState({ onAdd, onImport }: { onAdd: () => void; onImport: () => vo
   );
 }
 
-/** Upcoming events from now through the next 2 days (occurrences expanded), soonest first. */
-function upcomingEvents(events: SchedEvent[], untilDays = 2, options: EventExpansionOptions = {}): SchedEvent[] {
-  const now = dayjs();
+/** Current and upcoming events from now through the next 2 days (occurrences expanded), soonest first. */
+function upcomingEvents(events: SchedEvent[], untilDays = 2, options: EventExpansionOptions = {}, now = dayjs()): SchedEvent[] {
   const until = now.add(untilDays, "day");
   return expandEvents(events, now.subtract(1, "day"), until, options)
     .filter((e) => {
       if (!isTimedEvent(e)) return false; // all-day / reminders live in the header bar
       const start = dayjs(`${e.date}T${e.start}`);
-      return !e.cancelled && start.isAfter(now) && start.isBefore(until);
+      const end = e.end ? dayjs(`${e.date}T${e.end}`) : start;
+      // Keep an in-progress event at the head of Up Next. This is intentionally
+      // based on the event's end, not its start, so a long class remains visible
+      // while it is happening and naturally falls away when it finishes.
+      return !e.cancelled && end.isAfter(now) && start.isBefore(until);
     })
     .sort((a, b) => `${a.date}T${a.start}`.localeCompare(`${b.date}T${b.start}`));
 }

@@ -13,6 +13,23 @@ export type Recurrence = "none" | "daily" | "weekly" | "biweekly" | "monthly" | 
 
 export type CommuteMethod = "walk" | "bike" | "transit" | "car" | "uber" | "lyft";
 
+export type LmsProvider = "canvas" | "brightspace" | "blackboard" | "moodle" | "studium";
+export type LmsConnectionStatus = "connected" | "needs_setup" | "error";
+
+/** Account metadata for a school-platform connection. Access tokens never live here. */
+export interface LmsConnection {
+  id: string;
+  provider: LmsProvider;
+  baseUrl: string;
+  label: string;
+  status: LmsConnectionStatus;
+  createdAt: number;
+  updatedAt: number;
+  lastSyncedAt?: number;
+  lastError?: string;
+  importedCourseIds: string[];
+}
+
 // User-set significance of an event. Feeds the reminder "forgettability" score and is
 // carried out to the device calendar (as a notes marker, since neither EventKit nor
 // Android CalendarContract expose a real event-priority field).
@@ -59,7 +76,11 @@ export interface EventTask {
   text: string;
   done: boolean;
   type?: TaskType;
+  /** Explicit opt-in for percentage tracking. Ordinary tasks remain checkbox-only. */
+  trackProgress?: boolean;
   progress?: number;
+  /** Relative importance when this task is a subtask of another task. */
+  weight?: number;
   subtasks?: EventTask[];
 }
 
@@ -87,6 +108,10 @@ export interface PomodoroSettings {
   workMinutes: number;
   shortBreakMinutes: number;
   longBreakMinutes: number;
+  /** Exact durations used by the timer. The minute fields remain for backwards compatibility with older snapshots. */
+  workSeconds?: number;
+  shortBreakSeconds?: number;
+  longBreakSeconds?: number;
   cyclesBeforeLongBreak: number;
 }
 
@@ -98,6 +123,8 @@ export interface PomodoroTimerState {
   durationMs: number;
   phaseDurationMs: number;
   pausedRemainingMs?: number;
+  /** Monotonic wall-clock marker used to prevent an older process overwriting a live timer. */
+  updatedAt?: number;
   linkedEventId?: string;
   courseId?: string;
 }
@@ -117,6 +144,7 @@ export interface CalMatch {
   id: string;
   pairKey: string;       // stable "localId|deviceEventId" so we don't re-prompt
   localId: string;       // the user's own Fasti event
+  localShareId?: string; // recipient projection; never overwrite its approved content
   deviceEventId: string; // the event Fasti created from the calendar pull
   deviceKey: string;     // that device event's sync key (extId)
   title: string;
@@ -198,6 +226,16 @@ export interface SchedEvent {
   deviceLocalRevision?: number; // monotonic local mutation token used for compare-and-set sync acknowledgements
   deviceRemoteModifiedAt?: number; // latest OS-calendar modification timestamp observed/confirmed
   deviceSyncBaseline?: string; // normalized content last confirmed equal on both sides
+  deviceObservedContent?: Record<string, string>; // device-local native occurrence observations; independent of acknowledgements for other dates
+  calendarKeepSeparate?: boolean; // explicit duplicate-review choice; do not fuzzy-merge this intentional copy
+  combinationSource?: boolean; // original retained by a user-created combination; never destructively dedupe
+  combinationNativeSource?: boolean; // retained native mirror receives native edits, not the richer imported source
+  importBaseline?: import("./scheduleRevision").ScheduleFields;
+  importLatestJobId?: string;
+  importRevisionHistory?: { jobId: string; at: number; before: import("./scheduleRevision").ScheduleFields; after: import("./scheduleRevision").ScheduleFields }[];
+  combinationMemberships?: { groupId: string; date?: string }[]; // view-only, supplied by selectVisibleEvents
+  combinedSources?: SchedEvent[]; // view-only occurrence projection, never a new stored event
+  combinedGroupIds?: string[]; // view-only
   /** Links the participant-owned copies of one shared plan. */
   sharedPlanId?: string;
   /** Owner-private idempotency marker for an accepted create proposal. */
@@ -208,6 +246,12 @@ export interface CalendarSyncPrefs {
   enabled: boolean;
   auto: boolean; // sync automatically on open / foreground
   lastSync: number | null; // epoch ms
+  /** Optional writable device calendar used for accepted shared-event projections. */
+  sharedCalendarId?: string;
+  sharedCalendarTitle?: string;
+  /** Friend UIDs whose accepted shared events may be mirrored to the device calendar.
+   * Undefined preserves the legacy/default behavior: include every friend. */
+  sharedOwnerUids?: string[];
   // ── Discovery nudge cadence (surfacing the feature to people who never found Settings) ──
   nudgeLastAt?: number | null; // epoch ms the "turn on sync?" prompt was last shown
   nudgeCount?: number; // times the prompt has been shown (capped so it never nags)
@@ -311,9 +355,30 @@ export interface LifeArea {
 export type GoalKind = "money" | "event";
 
 export type CoursePriority = "low" | "normal" | "high";
+export type CourseExerciseProfile =
+  | "quantitative"
+  | "physics"
+  | "chemistry"
+  | "computing"
+  | "lifeScience"
+  | "clinical"
+  | "businessCase"
+  | "socialScience"
+  | "humanities"
+  | "language"
+  | "creative"
+  | "music"
+  | "mixed";
+export type CourseClassificationEvidence = "syllabus" | "courseMaterials" | "courseIdentity";
 export interface CourseCategory {
   subject: string;
+  /** Validated second and third levels of the academic taxonomy. Optional only for
+   * legacy records created before hierarchical classification shipped. */
+  subcategory?: string;
+  specialization?: string;
   level: string;
+  exerciseProfile?: CourseExerciseProfile;
+  evidenceSource?: CourseClassificationEvidence;
 }
 export type CourseSourceType = "syllabus" | "rubric" | "schedule" | "readingList" | "manual";
 export type CourseItemType =
@@ -327,6 +392,18 @@ export type CourseItemType =
   | "topic"
   | "grading";
 export type CourseItemStatus = "needsReview" | "approved" | "dismissed" | "done";
+
+export interface LmsCourseRef {
+  provider: LmsProvider;
+  connectionId: string;
+  externalId: string;
+}
+
+export interface LmsItemRef {
+  provider: LmsProvider;
+  connectionId: string;
+  externalId: string;
+}
 
 /**
  * Non-standard grading contracts a syllabus can define on top of flat per-item weights.
@@ -392,6 +469,7 @@ export interface Course {
   gradingContract?: GradingContract; // non-standard grade rules (capped groups / best-of schemes)
   category?: CourseCategory; // coarse subject + level cohort; never contains a raw school identity
   categorySource?: "ai" | "manual"; // manual classifications are never overwritten automatically
+  lmsRefs?: LmsCourseRef[]; // stable read-only links back to connected school platforms
   createdAt: number;
   updatedAt: number;
 }
@@ -403,6 +481,7 @@ export interface CourseSource {
   title: string;
   fileName?: string;
   rawText?: string;
+  lmsRef?: LmsCourseRef;
   createdAt: number;
   updatedAt?: number;
 }
@@ -425,6 +504,7 @@ export interface CourseItem {
   practicePrompts?: string[]; // lightweight recall/exercise prompts that accompany scheduled study
   milestone?: string; // reading/project milestone, e.g. "Chapters 4-6"
   notes?: string;
+  lmsRef?: LmsItemRef;
   confidence: number;
   status: CourseItemStatus;
   completedAt?: number;
@@ -434,6 +514,7 @@ export interface CourseItem {
 }
 
 export type FlashcardType = "flashcard" | "multipleChoice" | "shortAnswer";
+export type FlashcardMasteryState = "new" | "learning" | "review" | "mastered";
 
 export interface Flashcard {
   id: string;
@@ -442,12 +523,30 @@ export interface Flashcard {
   type: FlashcardType;
   prompt: string;
   answer: string;
+  explanation?: string;
   choices?: string[];
   topic?: string;
+  generationContext?: {
+    taxonomy?: CourseCategory;
+    sourceIds?: string[];
+    sourceTypes?: CourseSourceType[];
+    materialLabels?: string[];
+    assessedSkills?: string[];
+    assessmentLabels?: string[];
+    generatedAt: number;
+  };
+  /** Lightweight spaced-repetition state. Missing fields are migrated as New. */
+  masteryState?: FlashcardMasteryState;
+  mastery?: number;
+  intervalDays?: number;
+  dueAt?: number;
+  correctStreak?: number;
+  lastAnswerCorrect?: boolean;
   lastReviewedAt?: number;
   timesCorrect: number;
   timesSeen: number;
   createdAt: number;
+  updatedAt?: number;
 }
 
 export interface Badge {
@@ -501,6 +600,7 @@ export type ChallengeCard = {
 export type SocialChatMessageType = "text" | "system" | "proposal" | "planner";
 export interface SocialChatMessage {
   id: string;
+  clientMsgId?: string;
   chatId: string;
   senderUid: string;
   type: SocialChatMessageType;
@@ -524,6 +624,8 @@ export interface SocialChatThread {
   lastMessagePreview?: string;
   profiles: SocialProfile[];
   unread: number;
+  /** Server read projection returned with conversation history. */
+  readThroughAt?: string;
 }
 
 export interface ChatMessage {
@@ -569,6 +671,12 @@ export interface Recommendation {
 }
 
 export type LinkKind = "requires" | "related";
+
+/** A reversible presentation relationship; members remain independent records. */
+export interface EventCombination {
+  id: string;
+  members: { eventId: string; shareId?: string; date?: string }[];
+}
 
 /**
  * A dependency between two events.
@@ -621,6 +729,7 @@ export type PlannerAppDomain =
   | "courseSource"
   | "workProfile"
   | "investmentProfile"
+  | "pomodoro"
   | "settings";
 
 // Legacy ops (unchanged behavior) + v3 generic ops. The generic ops let the

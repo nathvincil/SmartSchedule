@@ -32,6 +32,8 @@ const FIELD_LABELS: Record<string, string> = {
   customPayCutPct: "Pay deduction", payRegion: "Pay region", wage: "Hourly wage",
   active: "Active", sourceLabels: "Imported schedules", frequency: "Pay frequency",
   anchorDate: "Pay anchor date", semiDays: "Pay days", monthlyDay: "Monthly pay day", lagDays: "Pay lag",
+  workMinutes: "Focus minutes", shortBreakMinutes: "Short break minutes", longBreakMinutes: "Long break minutes",
+  cyclesBeforeLongBreak: "Cycles before long break", phase: "Timer phase", completedWorkCycles: "Completed work cycles",
 };
 
 function stable(value: unknown): string {
@@ -102,7 +104,7 @@ export function appDomainLabel(domain: PlannerAppDomain): string {
   return ({
     expense: "Money entry", debt: "Debt", goal: "Goal", course: "Course",
     courseItem: "Workspace item", courseSource: "Workspace source", workProfile: "Job profile",
-    investmentProfile: "Money profile", settings: "App settings",
+    investmentProfile: "Money profile", pomodoro: "Pomodoro timer", settings: "App settings",
   } as Record<PlannerAppDomain, string>)[domain];
 }
 

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
 import dayjs from "dayjs";
 import { useStore } from "../lib/store";
+import type { SchedEvent } from "../lib/types";
 import { timeBudget, dayBudget, monthBudget, type TimeBudget, type TimeSegment } from "../lib/diagnostics";
 import { Sheet, Tap, spring } from "./ui";
 import { useT } from "../lib/useT";
@@ -12,9 +13,10 @@ type RingMode = "day" | "week" | "month";
 type CardMode = "day" | "week";
 
 /** Pass a `dateISO` to render that single day's ring (used when swiping to other days). */
-export default function TimeRing({ dateISO }: { dateISO?: string }) {
+export default function TimeRing({ dateISO, events: providedEvents }: { dateISO?: string; events?: SchedEvent[] }) {
   const t = useT();
-  const events = useStore((s) => s.events);
+  const storeEvents = useStore((s) => s.events);
+  const events = providedEvents ?? storeEvents;
   const goals = useStore((s) => s.goals);
   const rotationCycles = useStore((s) => s.rotationCycles);
   const breaks = useStore((s) => s.breaks);

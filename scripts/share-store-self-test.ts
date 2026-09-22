@@ -195,6 +195,14 @@ __proposalInternalsForTests.applyAcceptedProposalLocally(proposalData);
 assert.equal(useStore.getState().events.length, 1, "accepted proposal snapshot replay stays idempotent after a local edit");
 assert.equal(useStore.getState().events[0].title, "Project review updated", "snapshot replay does not overwrite the newer local edit");
 
+// Completion is a positive work record: it must never inherit a stale
+// cancellation flag, otherwise a finished shift disappears from revenue.
+reset();
+useStore.setState({ events: [ownEvent({ id: "completed-shift", cancelled: true, done: false })] });
+useStore.getState().updateEvent("completed-shift", { done: true });
+assert.equal(useStore.getState().events[0].done, true, "marking work done persists completion");
+assert.equal(useStore.getState().events[0].cancelled, false, "marking work done clears stale cancellation");
+
 assert.equal(acceptedProposalAppliesToUid({ status: "accepted", masterUid: "master", acceptedParticipantUids: ["master", "acceptor"] }, "acceptor"), true, "finalized group proposal applies to an acceptor");
 assert.equal(acceptedProposalAppliesToUid({ status: "accepted", masterUid: "master", acceptedParticipantUids: ["master", "acceptor"] }, "decliner"), false, "finalized group proposal never applies to a decliner");
 assert.equal(acceptedProposalAppliesToUid({ status: "pending", masterUid: "master", acceptedParticipantUids: ["master", "acceptor"] }, "acceptor"), false, "participant acceptance alone does not apply before finalization");

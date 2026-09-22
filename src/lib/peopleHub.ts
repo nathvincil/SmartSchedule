@@ -1,8 +1,10 @@
 import { API_BASE, fetchWithTimeout } from "./apiBase";
 import { apiHeadersAsync, currentFirebaseAuthToken } from "./ai";
-import { retryUnauthorizedOnce } from "./authRetry";
+import { retryUnauthorizedOnce, createAuthReadBackoff } from "./authRetry";
 import { friendlyApiError } from "./apiErrors";
-import { fetchSharedEventsFromApi } from "./shareSync";
+import { fetchShareMine, fetchSharedEventsFromApi, invalidateShareData } from "./shareSync";
+import { auth } from "./firebase";
+import { createAccountRefresh } from "./accountRefresh";
 import { useStore } from "./store";
 import type { SchedEvent, ShareGrantSummary, ShareOfferPreview, SocialConnection, SocialProfile } from "./types";
 import type { ShareFilter } from "./shareProjection";
@@ -16,11 +18,12 @@ type ConnectionsResponse = { ok: true; connections: SocialConnection[] };
 type BlockedResponse = { ok: true; blocked: BlockedSocialUser[] };
 type ProfileResponse = { ok: true; profile: SocialProfile };
 type ContactMatchesResponse = { ok: true; registered: number; matches: Array<{ hash: string; uid: string; profile: SocialProfile }> };
-
-let hubCache: { at: number; data: PeopleHubData } | null = null;
+const authReadBackoff = createAuthReadBackoff();
 
 export function invalidatePeopleHubCache(): void {
-  hubCache = null;
+  hubRefresh.invalidate();
+  blockedRefresh.invalidate();
+  invalidateShareData();
 }
 
 async function requestPeopleHub(path: string, init: RequestInit, timeoutMs: number, forceRefreshAuth: boolean): Promise<Response> {
@@ -32,16 +35,26 @@ async function requestPeopleHub(path: string, init: RequestInit, timeoutMs: numb
 }
 
 export async function peopleHubApi<T>(path: string, init: RequestInit = {}, timeoutMs = 20_000): Promise<T> {
+  const uid = auth?.currentUser?.uid;
+  const isRead = !init.method || init.method === "GET";
+  if (!uid || (isRead && !authReadBackoff.allows(uid))) {
+    throw Object.assign(new Error("Sign in before refreshing People"), { code: "sign_in_required", status: 401 });
+  }
   const res = await retryUnauthorizedOnce(
     (forceRefreshAuth) => requestPeopleHub(path, init, timeoutMs, forceRefreshAuth),
     refreshPeopleHubAuthToken,
   );
   if (!res.ok) {
+    if (res.status === 401) authReadBackoff.failed(uid);
     let data: any = null;
     try { data = await res.json(); } catch { /* non-json */ }
     throw Object.assign(new Error(data?.message || data?.error || `${path} ${res.status}`), { code: data?.error || undefined, tier: data?.tier, status: res.status });
   }
-  return res.json() as Promise<T>;
+  const data = await res.json() as T;
+  if (uid !== auth?.currentUser?.uid) throw new Error("Account changed during Hub request");
+  authReadBackoff.clear(uid);
+  if (init.method && init.method !== "GET" && path !== "/api/social/contacts/match") invalidatePeopleHubCache();
+  return data;
 }
 
 let authRefreshInFlight: Promise<boolean> | null = null;
@@ -66,14 +79,13 @@ export function isPeopleHubAuthError(error: unknown): boolean {
 }
 
 export function cachedPeopleHubData(): PeopleHubData | null {
-  return hubCache?.data || null;
+  return hubRefresh.peek();
 }
 
-export async function fetchPeopleHubData(): Promise<PeopleHubData> {
-  const [connections, shares, blocked] = await Promise.all([
+const hubRefresh = createAccountRefresh<PeopleHubData>(() => auth?.currentUser?.uid || "", async () => {
+  const [connections, shares] = await Promise.all([
     peopleHubApi<ConnectionsResponse>("/api/social/connections"),
-    peopleHubApi<PeopleHubShares>("/api/share/mine"),
-    peopleHubApi<BlockedResponse>("/api/social/blocked").catch(() => ({ ok: true as const, blocked: [] })),
+    fetchShareMine(),
   ]);
   const data = {
     connections: connections.connections || [],
@@ -82,16 +94,34 @@ export async function fetchPeopleHubData(): Promise<PeopleHubData> {
       owned: shares.owned || [],
       received: shares.received || [],
     },
-    blocked: blocked.blocked || [],
+    blocked: blockedRefresh.peek() || [],
   };
-  hubCache = { at: Date.now(), data };
-  useStore.getState().setPeopleHubData(data);
   return data;
+}, (data) => useStore.getState().setPeopleHubData(data), 15_000);
+
+// Blocked-user details have no role in badge delivery or calendar sync.
+const blockedRefresh = createAccountRefresh<BlockedSocialUser[]>(() => auth?.currentUser?.uid || "", async () => {
+  const result = await peopleHubApi<BlockedResponse>("/api/social/blocked");
+  return result.blocked || [];
+}, (blocked) => {
+  const hub = hubRefresh.peek();
+  if (hub) {
+    const updated = { ...hub, blocked };
+    hubRefresh.prime(updated);
+    useStore.getState().setPeopleHubData(updated);
+  }
+}, 5 * 60_000);
+
+export function fetchBlockedPeople(): Promise<BlockedSocialUser[]> { return blockedRefresh.get(); }
+
+export function fetchPeopleHubData(): Promise<PeopleHubData> {
+  return hubRefresh.get();
 }
 
 /** Re-fetches in the background and pushes the result into the reactive store,
  *  so real-time listeners can refresh already-mounted screens without a manual pull. */
 export function refreshPeopleHubDataInBackground(): void {
+  hubRefresh.invalidate();
   void fetchPeopleHubData().catch(() => {});
 }
 
@@ -253,6 +283,6 @@ export async function sendShareUpdate(shareId: string, events: SchedEvent[]): Pr
 }
 
 export const __peopleHubInternalsForTests = {
-  clearCache: () => { hubCache = null; },
-  primeCache: (data: PeopleHubData, at = Date.now()) => { hubCache = { at, data }; },
+  clearCache: () => hubRefresh.invalidate(),
+  primeCache: (data: PeopleHubData, at = Date.now()) => hubRefresh.prime(data, at),
 };

@@ -5,7 +5,7 @@ import { ChevronLeft, ChevronRight, Briefcase, Receipt, Target, Plus, Minus, Coi
 import { useStore } from "../lib/store";
 import { periodMoney, periodRange } from "../lib/money";
 import { payFrequencyToMoneyPeriod } from "../lib/pay";
-import type { Goal, MoneyPeriod } from "../lib/types";
+import type { Goal, MoneyPeriod, SchedEvent } from "../lib/types";
 import { LineChart } from "lucide-react";
 import { Stat, Tap, spring } from "./ui";
 import GoalCarousel from "./GoalCarousel";
@@ -21,6 +21,7 @@ export default function MoneyCalendar({
   onAddIncome,
   onEditGoal,
   onAddGoal,
+  events: providedEvents,
 }: {
   locked: boolean;
   onUpgrade: () => void;
@@ -30,9 +31,11 @@ export default function MoneyCalendar({
   onAddIncome: () => void;
   onEditGoal: (g: Goal) => void;
   onAddGoal: () => void;
+  events?: SchedEvent[];
 }) {
   const t = useT();
-  const events = useStore((s) => s.events);
+  const storeEvents = useStore((s) => s.events);
+  const events = providedEvents ?? storeEvents;
   const expenses = useStore((s) => s.expenses);
   const wage = useStore((s) => s.goals.wage);
   const profile = useStore((s) => s.investmentProfile);

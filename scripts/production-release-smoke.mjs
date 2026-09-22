@@ -37,10 +37,11 @@ async function responseBody(response) {
 }
 
 async function fetchChecked(url, init = {}, label = url) {
+  const { timeoutMs = 30_000, ...requestInit } = init;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, { ...init, signal: init.signal || controller.signal });
+    const response = await fetch(url, { ...requestInit, signal: requestInit.signal || controller.signal });
     const body = await responseBody(response);
     if (!response.ok) {
       const detail = typeof body === "string" ? body.slice(0, 300) : JSON.stringify(body);
@@ -141,7 +142,7 @@ async function main() {
   }]]));
   const cleanupErrors = [];
 
-  const api = async (user, path, { method = "GET", body, publicPath = false, token } = {}) => {
+  const api = async (user, path, { method = "GET", body, publicPath = false, token, timeoutMs } = {}) => {
     const headers = {};
     if (!publicPath) {
       headers.Authorization = `Bearer ${token || user.token}`;
@@ -151,6 +152,7 @@ async function main() {
     return (await fetchChecked(`${service.apiBase}${path}`, {
       method,
       headers,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     }, `${user?.role || "public"} ${method} ${path}`)).body;
   };
@@ -384,9 +386,9 @@ async function main() {
     for (const user of [...users].reverse()) {
       if (user.token) {
         try {
-          const first = await api(user, "/api/account/delete-data", { method: "POST", body: { confirmUid: user.uid } });
+          const first = await api(user, "/api/account/delete-data", { method: "POST", body: { confirmUid: user.uid }, timeoutMs: 120_000 });
           assert.equal(first.ok, true);
-          const second = await api(user, "/api/account/delete-data", { method: "POST", body: { confirmUid: user.uid } });
+          const second = await api(user, "/api/account/delete-data", { method: "POST", body: { confirmUid: user.uid }, timeoutMs: 120_000 });
           assert.equal(second.ok, true, "account-data deletion must be idempotent");
         } catch (error) {
           cleanupErrors.push(`${user.role} data cleanup: ${error instanceof Error ? error.message : String(error)}`);

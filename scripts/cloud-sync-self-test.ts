@@ -138,6 +138,7 @@ function accountPrefs(updatedAt: number, patch: Record<string, unknown> = {}) {
     calendarAutoSync: true,
     widgetOrder: ["health", "today"],
     todayCards: ["ring", "goals"],
+    todaySourceSelection: null,
     tourSeen: true,
     seenFlows: { welcome: true },
     pendingImportDemo: false,
@@ -449,6 +450,7 @@ async function testApprovedCloudEditMarksCleanLinkedEventForDeviceUpdate() {
       deviceDirty: false,
       deviceLocalRevision: 4,
       deviceSyncBaseline: "old-baseline",
+      deviceObservedContent: { native: "local-only-observation" },
     })],
   });
 
@@ -464,6 +466,8 @@ async function testApprovedCloudEditMarksCleanLinkedEventForDeviceUpdate() {
   assert.equal(local?.extId, "v2:native-approved:2026-06-20T10:00", "approved edit keeps this device's native identity");
   assert.equal(local?.deviceDirty, true, "approved cloud content schedules an owner-device update");
   assert.equal(local?.deviceLocalRevision, 5, "approved cloud content advances the native write revision");
+  assert.deepEqual(local?.deviceObservedContent, { native: "local-only-observation" }, "cloud edits retain this device's recurring observations");
+  assert.equal(JSON.stringify(sync.currentSyncPayload()).includes("local-only-observation"), false, "native observations must not cross devices or churn cloud payloads");
   assert.ok(local?.deviceLocalEditAt, "approved cloud content receives a writer timestamp for deterministic reconciliation");
 }
 
@@ -741,6 +745,7 @@ async function testAccountPreferencesFollowTheAccountButNativePermissionsStayLoc
     calendarAutoSync: true,
     widgetOrder: ["today", "ask"],
     todayCards: ["money", "pay"],
+    todaySourceSelection: ["me", "owner:owner-1"],
     bottomTabs: ["home", "calendar", "money", "people", "assistant"],
     sharedEventLocalOverrides: {
       "share-1__event-1": { color: "#ff2d55", baseColor: "#007aff" },
@@ -759,6 +764,7 @@ async function testAccountPreferencesFollowTheAccountButNativePermissionsStayLoc
   assert.equal(restored.calendarSync.enabled, true, "native calendar permission/link state remains local");
   assert.equal(restored.calendarSync.lastSync, 777, "a remote restore never fakes a local calendar sync");
   assert.equal(restored.calendarSync.nudgeCount, 2, "device-local calendar nudge state remains untouched");
+  assert.deepEqual(restored.todaySourceSelection, ["me", "owner:owner-1"], "Today filter selection follows the account");
   assert.deepEqual(restored.bottomTabs, ["home", "calendar", "people", "assistant"], "legacy cloud preferences drop Money without rejecting the remaining dock layout");
   assert.equal(restored.sharedEvents["share-1__event-1"]?.color, "#ff2d55", "recipient-only color follows the account without changing canonical share permissions");
   assert.equal(restored.sharedEvents["share-1__event-1"]?.sharePermissions?.edit, false, "recipient-only color restore cannot grant edit permission");
@@ -809,6 +815,20 @@ async function testNewestAccountPreferencesWinWithoutFreshDefaultsErasingThem() 
   const mergedLocal = sync.parsePayload(sync.mergePayloads(newerLocal, remote));
   assert.equal((mergedLocal.state.accountPrefs as any)?.themeMode, "dark", "the newer intentional preference change wins");
   assert.equal((mergedLocal.state.accountPrefs as any)?.userProfile?.name, "Newest profile", "newer profile edits win as one account preference revision");
+}
+
+async function testEquivalentPayloadsHaveTheSameSyncHash() {
+  const first = payload({
+    events: [{ id: "event-1", title: "Class", date: "2026-06-20", start: "10:00", end: "11:00" }],
+  });
+  const second = JSON.stringify({
+    version: 0,
+    deleted: undefined,
+    state: {
+      events: [{ end: "11:00", start: "10:00", date: "2026-06-20", title: "Class", id: "event-1" }],
+    },
+  });
+  assert.equal(sync.hashPayload(first), sync.hashPayload(second), "equivalent cloud/local JSON must not create a false sync conflict");
 }
 
 async function testLocalSettingsChangesAdvanceTheAccountPreferenceRevision() {
@@ -862,6 +882,7 @@ await testFreshInstallKeepsRemoteOnboardingCompletion();
 await testAccountPreferencesFollowTheAccountButNativePermissionsStayLocal();
 await testForcedBottomDockResetAppliesOnceToPreMigrationAccounts();
 await testNewestAccountPreferencesWinWithoutFreshDefaultsErasingThem();
+await testEquivalentPayloadsHaveTheSameSyncHash();
 await testLocalSettingsChangesAdvanceTheAccountPreferenceRevision();
 await testLegacySettingsMigrateWithoutFreshDeviceDefaultsOverwritingThem();
 await testRemoteDeleteOfLinkedEventBecomesNativeTombstone();

@@ -15,15 +15,18 @@ export type PaywallContext =
   | "cloudSync"
   | "commute"
   | "import"
+  | "uploadLimit"
   | "syllabusAi"
   | "grades"
   | "studyTools"
   | "accents"
+  | "seasonalThemes"
   | "aiAsks"
   | "aiAsksPro"
   | "performanceInsights"
   | "appEdits"
-  | "gamePlan";
+  | "gamePlan"
+  | "examMode";
 
 export const PAYWALL_CONTEXT_TIER: Record<PaywallContext, Tier> = {
   groupCreate: "plus",
@@ -36,15 +39,18 @@ export const PAYWALL_CONTEXT_TIER: Record<PaywallContext, Tier> = {
   cloudSync: "plus",
   commute: "plus",
   import: "plus",
+  uploadLimit: "plus",
   syllabusAi: "plus",
   grades: "plus",
   studyTools: "plus",
   accents: "plus",
+  seasonalThemes: "pro",
   aiAsks: "plus",
   aiAsksPro: "pro",
   performanceInsights: "pro",
   appEdits: "pro",
   gamePlan: "pro",
+  examMode: "pro",
 };
 
 export function isPaywallContext(value: unknown): value is PaywallContext {

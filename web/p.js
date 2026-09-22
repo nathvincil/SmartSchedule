@@ -1,7 +1,8 @@
 (function () {
   var API_BASE = (window.FASTI_API_BASE || "https://smartschedule-api-896231089376.us-central1.run.app").replace(/\/$/, "");
   var APP_STORE_URL = "https://apps.apple.com/app/id6775917727";
-  var ANDROID_URL = "/android-beta";
+  var ANDROID_URL = "https://play.google.com/store/apps/details?id=com.getfasti.app";
+  var MOBILE_STORE_URL = /Android/i.test(navigator.userAgent || "") ? ANDROID_URL : APP_STORE_URL;
   var content = document.getElementById("content");
 
   function escapeHtml(value) {
@@ -31,7 +32,7 @@
     content.innerHTML =
       '<h1>This profile invite is not available.</h1>' +
       '<p>The person may have changed their username, turned off discovery, or removed their profile.</p>' +
-      '<div class="actions"><a class="btn" href="' + APP_STORE_URL + '">Download Fasti</a><a class="btn secondary" href="' + ANDROID_URL + '">Android beta</a></div>';
+      '<div class="actions"><a class="btn" href="' + APP_STORE_URL + '">Download Fasti</a><a class="btn secondary" href="' + ANDROID_URL + '">Get it on Google Play</a></div>';
   }
 
   function renderError(message) {
@@ -56,14 +57,14 @@
       '<a class="btn" data-open-app href="' + universalLink + '">Open in Fasti</a>' +
       '<a class="btn secondary" data-open-custom href="' + deepLink + '">Open app directly</a>' +
       '<a class="btn secondary" href="' + APP_STORE_URL + '">Download on iPhone</a>' +
-      '<a class="btn secondary" href="' + ANDROID_URL + '">Android beta</a>' +
+      '<a class="btn secondary" href="' + ANDROID_URL + '">Get it on Google Play</a>' +
       '</div>' +
       '<p>If Fasti is not installed yet, download it first, then open this link again.</p>';
 
     function fallbackToStore(link) {
       link.addEventListener("click", function () {
         setTimeout(function () {
-          if (!document.hidden) location.href = APP_STORE_URL;
+          if (!document.hidden) location.href = MOBILE_STORE_URL;
         }, 900);
       });
     }

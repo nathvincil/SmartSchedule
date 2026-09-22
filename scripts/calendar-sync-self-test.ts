@@ -12,12 +12,15 @@ const storage = new Map<string, string>();
 };
 (globalThis as any).window = globalThis;
 
-const { useStore } = await import("../src/lib/store");
-const { runCalendarSync, mirrorEventToDevice, enableFullCalendarSync, countPushableEvents, calendarSyncNudgeEligible, CAL_NUDGE_GAP_MS, __setCalendarSyncDeviceForTests, calendarSyncWorkSignature } = await import("../src/lib/calendarSync");
+const { useStore, selectVisibleEvents } = await import("../src/lib/store");
+const { __cloudSyncInternalsForTests: combinationCloud } = await import("../src/lib/cloudSync");
+const { runCalendarSync, mirrorEventToDevice, enableFullCalendarSync, countPushableEvents, calendarSyncNudgeEligible, CAL_NUDGE_GAP_MS, __setCalendarSyncDeviceForTests, calendarSyncWorkSignature, timeBounds } = await import("../src/lib/calendarSync");
 const { expandEvents } = await import("../src/lib/date");
+const { mergeDuplicateEventPair, isDuplicateLikeEvent, isCrossDeviceCalendarTwin } = await import("../src/lib/eventIdentity");
 
 type MutableDeviceEvent = DeviceEvent & { startMs?: number; endMs?: number };
 type DeviceHooks = {
+  failRead?: (read: number) => boolean;
   beforeCreate?: () => void | Promise<void>;
   beforeModify?: () => void | Promise<void>;
   beforeDelete?: () => void | Promise<void>;
@@ -27,13 +30,21 @@ const today = dayjs().add(2, "day").format("YYYY-MM-DD");
 const nextWeek = dayjs(today).add(7, "day").format("YYYY-MM-DD");
 const twoWeeks = dayjs(today).add(14, "day").format("YYYY-MM-DD");
 
+const overnight = timeBounds({ date: today, start: "22:00", end: "02:00", allDay: false });
+assert.equal(overnight.endMs - overnight.startMs, 4 * 60 * 60 * 1000, "overnight events keep their real cross-midnight duration");
+const missingEnd = timeBounds({ date: today, start: "14:00", end: undefined, allDay: false });
+assert.equal(missingEnd.endMs - missingEnd.startMs, 60 * 60 * 1000, "events without an end keep the one-hour safety fallback");
+
 function resetStore(events: SchedEvent[] = []) {
   storage.clear();
   useStore.setState({
     events,
+    eventCombinations: [],
     sharedEvents: {},
+    shareView: { hiddenShareIds: [], hiddenEventIds: [], hiddenOwnerUids: [], categories: [] },
     links: [],
     pendingCalMatches: [],
+    calendarMatchUndo: undefined,
     dismissedMatchKeys: [],
     tier: "pro",
     calendarSync: { enabled: true, auto: true, lastSync: null },
@@ -42,6 +53,7 @@ function resetStore(events: SchedEvent[] = []) {
 
 function makeDevice(events: MutableDeviceEvent[], hooks: DeviceHooks = {}) {
   let seq = 1;
+  let read = 0;
   const calls = {
     created: [] as any[],
     modified: [] as any[],
@@ -53,7 +65,7 @@ function makeDevice(events: MutableDeviceEvent[], hooks: DeviceHooks = {}) {
     calendarPlatformSupported: () => true,
     hasCalendarAccess: async () => true,
     requestCalendarAccess: async () => true,
-    listDeviceEvents: async (fromMs, toMs) => events
+    listDeviceEvents: async (fromMs, toMs) => hooks.failRead?.(++read) ? null : events
       .filter((event) => {
         const startMs = dayjs(`${event.date}T${event.start}`).valueOf();
         return startMs >= fromMs && startMs <= toMs;
@@ -162,8 +174,130 @@ async function sync() {
   return runCalendarSync({ force: true, reason: "manual" });
 }
 
+async function testCombinationRetainsBothSourcesAndNativeIdentity() {
+  const original = event("fasti-source", { title: "ENGR 233 LEC / Vectors", courseId: "course-233", notes: "Syllabus details" });
+  const native = event("apple-source", { title: "ENGR 233 LEC", origin: "device", extId: deviceKey("apple-old"), notes: "Apple details" });
+  resetStore([original, native]);
+  useStore.getState().combineEvents([original, native]);
+  assert.equal(useStore.getState().events.length, 2, "combination retains both original source records");
+  assert.deepEqual(useStore.getState().events.map((item) => item.id), [original.id, native.id], "no new event ID is manufactured");
+  assert.deepEqual(useStore.getState().events.map((item) => item.title), [original.title, native.title], "source titles are not concatenated in storage");
+  const visible = () => expandEvents(selectVisibleEvents(useStore.getState()), dayjs(today), dayjs(today));
+  assert.equal(visible().length, 1);
+  assert.equal(visible()[0].combinedSources?.length, 2);
+  for (const nativeId of ["apple-old", "ipad-new", "iphone-return"]) {
+    storage.delete("fasti-calendar-roundtrip-v1");
+    const device = makeDevice([{ nativeId, title: native.title, date: today, start: "10:00", end: "11:00" }]);
+    await sync();
+    await sync();
+    assert.equal(useStore.getState().events.length, 2, "sync must retain combined originals");
+    assert.equal(visible().length, 1, "source changes cannot recreate a visible duplicate");
+    assert.equal(device.calls.created.length, 0);
+    assert.equal(device.calls.deleted.length, 0, "combining never deletes an Apple event");
+    assert.equal(useStore.getState().pendingCalMatches.length, 0, "known combination is recognized automatically");
+  }
+  const payload = combinationCloud.currentSyncPayload();
+  const parsed = combinationCloud.parsePayload(payload);
+  assert.equal((parsed.state.events as SchedEvent[]).length, 2, "explicitly retained native source survives account synchronization");
+  assert.equal((parsed.state.eventCombinations as unknown[]).length, 1);
+  assert.ok(!(parsed.state.events as SchedEvent[]).some((item) => item.extId), "native identifiers stay device-local");
+  const groupIds = useStore.getState().eventCombinations.map((group) => group.id);
+  useStore.getState().separateEvents(groupIds);
+  assert.equal(visible().length, 2);
+  useStore.getState().dedupeContentEvents();
+  assert.equal(useStore.getState().events.length, 2, "separation cannot lose sources to hydration");
+}
+
+function testCombinationRespectsRecurrenceAndSharedOwnership() {
+  const a = event("owned-weekly", { recurrence: "weekly", recurrenceEnd: nextWeek, exDates: [nextWeek] });
+  const b = sharedEvent("shared-weekly", { recurrence: "weekly", recurrenceEnd: nextWeek, start: "10:15" });
+  resetStore([a]);
+  useStore.getState().setSharedEvents([b]);
+  const beforeShared = JSON.stringify(useStore.getState().sharedEvents);
+  useStore.getState().combineEvents([a, b], true);
+  const rows = expandEvents(selectVisibleEvents(useStore.getState()), dayjs(today), dayjs(nextWeek));
+  assert.equal(rows.length, 2, "excluded recurring dates do not remove another source's occurrence");
+  assert.equal(rows[0].combinedSources?.length, 2);
+  assert.equal(rows[1].id, b.id);
+  assert.equal(JSON.stringify(useStore.getState().sharedEvents), beforeShared, "combining cannot change shared-owner content or links");
+  useStore.getState().toggleShareHidden("share", b.shareId, true);
+  assert.equal(expandEvents(selectVisibleEvents(useStore.getState()), dayjs(today), dayjs(today))[0].combinedSources, undefined, "hidden shared sources cannot leak through a combination");
+}
+
+async function testMarkedCombinationRebindsRetainedAliases() {
+  const a = event("marked-source", { title: "ENGR 233 LEC / Vectors", extId: deviceKey("old-native") });
+  const b = event("retained-source", { title: "ENGR 233 LEC", origin: "device", extId: deviceKey("old-native") });
+  resetStore([a, b]);
+  useStore.getState().combineEvents([a, b]);
+  const device = makeDevice([{ nativeId: "new-native", title: "Renamed in Apple", date: today, start: "10:00", end: "11:00", notes: "— Fasti —\nFasti event ID: marked-source" }]);
+  await sync();
+  await sync();
+  assert.equal(useStore.getState().events.length, 2, "marker re-ID cannot orphan a retained alias after a rename");
+  assert.ok(useStore.getState().events.every((item) => item.extId?.includes("new-native")));
+  assert.equal(expandEvents(selectVisibleEvents(useStore.getState()), dayjs(today), dayjs(today)).length, 1);
+  assert.equal(device.calls.created.length, 0);
+  assert.equal(device.calls.deleted.length, 0);
+}
+
+function testCombinationScopeAndCloudSeparation() {
+  const a = event("a", { recurrence: "weekly", recurrenceEnd: nextWeek });
+  const b = event("b", { recurrence: "weekly", recurrenceEnd: nextWeek });
+  resetStore([a, b]);
+  useStore.getState().combineEvents([a, b]);
+  useStore.getState().combineEvents([b, a]);
+  assert.equal(useStore.getState().eventCombinations.length, 1, "reversed selection is idempotent");
+  assert.equal(expandEvents(selectVisibleEvents(useStore.getState()), dayjs(today), dayjs(nextWeek)).length, 3, "default combines only the selected day");
+  const combinedPayload = combinationCloud.currentSyncPayload();
+  const groupId = useStore.getState().eventCombinations[0].id;
+  const separatePayload = JSON.stringify({ state: { events: useStore.getState().events, eventCombinations: [] }, deleted: { eventCombinations: { [`id:${groupId}`]: Date.now() } }, version: 0 });
+  const merged = combinationCloud.parsePayload(combinationCloud.mergePayloads(combinedPayload, separatePayload));
+  assert.deepEqual(merged.state.eventCombinations, [], "cloud tombstones prevent a second device resurrecting separated groups");
+  assert.equal((merged.state.events as SchedEvent[]).length, 2);
+  resetStore();
+  combinationCloud.applyPayloadUnsafe(combinedPayload);
+  assert.equal(useStore.getState().events.length, 2, "fresh device restores both retained originals");
+  assert.equal(useStore.getState().eventCombinations.length, 1, "fresh device restores the relationship");
+  assert.equal(expandEvents(selectVisibleEvents(useStore.getState()), dayjs(today), dayjs(today)).length, 1);
+  useStore.getState().updateEvent(b.id, { start: "14:00", end: "15:00" });
+  assert.equal(expandEvents(selectVisibleEvents(useStore.getState()), dayjs(today), dayjs(today)).length, 2, "rescheduled non-overlapping originals must not invent a long combined time block");
+}
+
 function withMasterOff() {
   useStore.setState({ calendarSync: { enabled: false, auto: true, lastSync: null } });
+}
+
+async function testCombinedNativeEditsPreserveImportedDetails() {
+  const a = event("syllabus-original", { title: "ENGR 233 LEC / Vectors", extId: deviceKey("same-native"), notes: "Keep syllabus details" });
+  const b = event("apple-original", { title: "ENGR 233 LEC", extId: deviceKey("same-native"), origin: "device" });
+  resetStore([a, b]);
+  useStore.getState().combineEvents([a, b]);
+  const device = makeDevice([{ nativeId: "same-native", title: "ENGR 233 LEC", date: today, start: "10:00", end: "11:00" }]);
+  await sync();
+  device.events[0].end = "11:15";
+  device.events[0].modifiedAt = Date.now() + 60_000;
+  await sync();
+  assert.equal(useStore.getState().events.find((item) => item.id === b.id)?.end, "11:15", "retained Apple source still receives native edits");
+  assert.equal(useStore.getState().events.find((item) => item.id === a.id)?.notes, a.notes, "Apple edits cannot erase the separate syllabus source");
+  assert.equal(expandEvents(selectVisibleEvents(useStore.getState()), dayjs(today), dayjs(today))[0].end, "11:15");
+  assert.equal(device.calls.created.length, 0);
+  assert.equal(device.calls.deleted.length, 0);
+}
+
+async function testCombinationKeepsDistinctNativeConnections() {
+  const a = event("one", { extId: deviceKey("native-one") });
+  const b = event("two", { extId: deviceKey("native-two"), start: "10:15" });
+  resetStore([a, b]);
+  useStore.getState().combineEvents([a, b]);
+  const device = makeDevice([
+    { nativeId: "native-one", title: a.title, date: today, start: a.start, end: a.end },
+    { nativeId: "native-two", title: b.title, date: today, start: b.start, end: b.end },
+  ]);
+  await sync();
+  await sync();
+  assert.equal(useStore.getState().events.find((item) => item.id === a.id)?.extId, a.extId);
+  assert.ok(useStore.getState().events.find((item) => item.id === b.id)?.extId?.includes("native-two"));
+  assert.equal(device.calls.created.length, 0);
+  assert.equal(device.calls.deleted.length, 0, "grouping must not delete distinct native appointments");
 }
 
 async function testMirrorSingleEventWithoutMasterSync() {
@@ -581,7 +715,18 @@ async function testAllDayPushUsesExclusiveNativeEnd() {
   assert.equal(device.calls.created[0].endMs, dayjs(today).add(1, "day").startOf("day").valueOf(), "native all-day writes should use the exclusive next-midnight end");
 }
 
-async function testAmbiguousCalendarMatchesAreSurfaced() {
+async function testNearIdenticalCalendarTwinsNormalizeAutomatically() {
+  resetStore([event("mine", { title: "ENGR 233 TUT", start: "08:30", end: "10:00" })]);
+  const device = makeDevice([{ nativeId: "dev-near-twin", title: "ENGR 233 TUT", date: today, start: "08:45", end: "10:00" }]);
+  await sync();
+  assert.equal(useStore.getState().events.length, 1, "near-identical calendar twins should collapse to one canonical event");
+  assert.equal(useStore.getState().pendingCalMatches.length, 0, "near-identical calendar twins should not open a review prompt");
+  assert.equal(useStore.getState().events[0].start, "08:30", "automatic normalization should preserve the canonical Fasti time");
+  assert.ok(useStore.getState().events[0].extId, "automatic normalization should adopt the device link");
+  assert.equal(device.events.length, 1, "normalization should leave one native event");
+}
+
+async function testMateriallyDifferentCalendarMatchesAreSurfaced() {
   resetStore([event("mine", { title: "Office Hours", start: "14:00", end: "15:00" })]);
   makeDevice([{ nativeId: "dev-5", title: "Office Hours", date: today, start: "16:00", end: "17:00" }]);
   await sync();
@@ -1228,6 +1373,246 @@ async function testDistinctDeviceEventsDoNotMergeOscillate() {
   assert.equal(useStore.getState().events.length, 2, "stable across repeated syncs");
 }
 
+async function testCrossDeviceSyncReplacesStaleMirrorWithoutDuplicate() {
+  // A previous phone left both the richer Fasti event and a device mirror carrying the old
+  // native link. The new phone reports the same calendar item with a new native id and a shorter
+  // title. This is the real device-switch shape: keep one canonical Fasti event and re-link it.
+  const oldKey = deviceKey("old-phone-event");
+  resetStore([
+    event("fasti-course", {
+      title: "COEN 352 LEC + Lecture: ENGR 301 - Introduction to Project Management",
+      start: "08:45",
+      end: "10:15",
+      extId: deviceKey("old-phone-mirror"),
+    }),
+    event("old-device-mirror", {
+      title: "COEN 352 LEC",
+      start: "08:45",
+      end: "10:00",
+      origin: "device",
+      importLabel: "Device calendar",
+      extId: oldKey,
+    }),
+  ]);
+  const device = makeDevice([{
+    nativeId: "new-phone-event",
+    title: "COEN 352 LEC",
+    date: today,
+    start: "08:45",
+    end: "10:00",
+  }]);
+
+  await sync();
+  const state = useStore.getState();
+  assert.equal(state.events.length, 1, "switching devices must not leave a Fasti event plus a device mirror");
+  assert.equal(state.events[0].id, "fasti-course", "the richer Fasti event remains canonical");
+  assert.equal(state.events[0].extId, deviceKey("new-phone-event", today, "08:45"), "the current device link replaces the stale native id");
+  assert.equal(state.events[0].origin, undefined, "the surviving event is owned by Fasti, not labelled as a device mirror");
+
+  await sync();
+  assert.equal(useStore.getState().events.length, 1, "the repaired identity stays stable on the next sync");
+  assert.equal(useStore.getState().events[0].title, "COEN 352 LEC + Lecture: ENGR 301 - Introduction to Project Management", "unchanged Apple echo cannot replace the richer title");
+  assert.equal(useStore.getState().events[0].end, "10:15", "unchanged Apple echo cannot shorten the canonical event");
+  assert.equal(device.events.length, 1, "sync never creates a second native event");
+}
+
+async function testSharedCourseAdoptsLegacyAppleOccurrence() {
+  resetStore([event("apple-mirror", { title: "ENGR 233 LEC", start: "13:15", end: "14:30", origin: "device", extId: deviceKey("apple-233", today, "13:15") })]);
+  useStore.getState().setSharedEvents([sharedEvent("shared-233", {
+    title: "ENGR 233 LEC / Lecture 1: Vectors, Dot Product", category: "school",
+    date: dayjs(today).subtract(7, "day").format("YYYY-MM-DD"),
+    start: "13:15", end: "14:30", recurrence: "weekly", recurrenceEnd: nextWeek,
+  })]);
+  const device = makeDevice([
+    { nativeId: "apple-233", title: "ENGR 233 LEC", date: today, start: "13:15", end: "14:30" },
+    { nativeId: "apple-next", title: "ENGR 233 LEC", date: nextWeek, start: "13:15", end: "14:30" },
+  ]);
+  await sync();
+  assert.equal(useStore.getState().events.length, 0, "shared legacy mirror is removed after link adoption");
+  const shared = Object.values(useStore.getState().sharedEvents)[0];
+  assert.equal(shared.deviceSyncIds?.[today], deviceKey("apple-233", today, "13:15"));
+  assert.equal(shared.deviceSyncIds?.[nextWeek], deviceKey("apple-next", nextWeek, "13:15"));
+  assert.equal(shared.title, "ENGR 233 LEC / Lecture 1: Vectors, Dot Product", "approved shared content survives");
+  await sync();
+  assert.equal(useStore.getState().events.length, 0);
+  assert.equal(device.events.filter((item) => item.date === today).length, 1);
+}
+
+async function testCleanupPreservesSeparateLiveAndDirtyMirrors() {
+  for (const dirty of [false, true]) {
+    resetStore([
+      event("canonical", { title: "ENGR 233 LEC", extId: deviceKey("old-id") }),
+      event("other-copy", { title: "ENGR 233 LEC", origin: "device", extId: deviceKey("separate-id"), deviceDirty: dirty, ...(dirty ? { notes: "My new notes" } : {}) }),
+    ]);
+    const device = makeDevice([
+      { nativeId: "new-id", title: "ENGR 233 LEC", date: today, start: "10:00", end: "11:00", notes: "— Fasti —\nFasti event ID: canonical" },
+      { nativeId: "separate-id", title: "ENGR 233 LEC", date: today, start: "10:00", end: "11:00" },
+    ]);
+    await sync();
+    assert.ok(useStore.getState().events.find((item) => item.id === "other-copy"), "a distinct live calendar entry survives cleanup");
+    assert.equal(device.calls.deleted.length, 0);
+    if (dirty) assert.match(device.events.find((item) => item.nativeId === "separate-id")!.notes!, /My new notes/);
+    await sync();
+    assert.equal(useStore.getState().events.length, 2);
+  }
+}
+
+async function testOrdinaryMarkerSurvivesThreeDevicesAndRename() {
+  resetStore([event("my-event", { title: "Dentist" })]);
+  const first = makeDevice([]);
+  await sync();
+  assert.match(first.events[0].notes!, /Fasti event ID: my-event/);
+  const originalNotes = first.events[0].notes;
+  for (const nativeId of ["ipad-id", "iphone-again-id", "ipad-again-id"]) {
+    storage.delete("fasti-calendar-roundtrip-v1");
+    const device = makeDevice([{ nativeId, title: "Completely renamed appointment", date: today, start: "10:00", end: "11:00", notes: originalNotes }]);
+    await sync();
+    assert.equal(useStore.getState().events.length, 1);
+    assert.equal(useStore.getState().events[0].id, "my-event");
+    assert.equal(useStore.getState().events[0].extId, deviceKey(nativeId));
+    assert.equal(useStore.getState().events[0].title, "Completely renamed appointment", "a stable identity must still import a genuine native edit");
+    assert.equal(device.calls.created.length, 0);
+    await sync();
+    assert.equal(useStore.getState().events.length, 1);
+  }
+  const moved = makeDevice([{ nativeId: "moved-id", title: "Moved appointment", date: nextWeek, start: "12:00", end: "13:00", notes: originalNotes }]);
+  await sync();
+  assert.equal(useStore.getState().events[0].date, nextWeek);
+  assert.equal(useStore.getState().events[0].start, "12:00");
+  assert.equal(moved.calls.created.length, 0);
+}
+
+async function testProtectedStaleMirrorRequiresReview() {
+  resetStore([
+    event("canonical", { title: "ENGR 233 LEC", extId: deviceKey("old-id"), importJobId: "syllabus" }),
+    event("personal-mirror", { title: "ENGR 233 LEC", origin: "device", extId: deviceKey("old-id"), notes: "Notes I just added", deviceDirty: true }),
+  ]);
+  const device = makeDevice([{ nativeId: "new-id", title: "ENGR 233 LEC", date: today, start: "10:00", end: "11:00", notes: "— Fasti —\nFasti event ID: canonical" }]);
+  await sync();
+  assert.equal(useStore.getState().events.find((item) => item.id === "personal-mirror")?.notes, "Notes I just added", "device switch cannot discard a mirror's pending edits");
+  const match = useStore.getState().pendingCalMatches[0];
+  assert.ok(match, "personal work requires a review instead of automatic cleanup");
+  assert.equal(device.calls.modified.length, 0, "neither version overwrites native data before a choice");
+  useStore.getState().resolveCalMatch(match.id, "both");
+  useStore.getState().finishCalMatch();
+  await sync();
+  assert.equal(device.events.length, 2, "keep both gives the personal copy a separate native identity");
+  assert.equal(useStore.getState().events.length, 2);
+  await sync();
+  assert.equal(device.events.length, 2);
+  assert.equal(useStore.getState().events.length, 2, "keep both survives generic repair and repeat sync");
+}
+
+async function testFailedReadCannotRemoveMirrors() {
+  for (const failAt of [1, 2]) {
+    resetStore([
+      event("canonical", { title: "ENGR 233 LEC", extId: deviceKey("old-id") }),
+      event("stale", { title: "ENGR 233 LEC", origin: "device", extId: deviceKey("old-id") }),
+    ]);
+    const device = makeDevice([{ nativeId: "new-id", title: "ENGR 233 LEC", date: today, start: "10:00", end: "11:00" }], { failRead: (read) => read === failAt });
+    await sync();
+    assert.ok(useStore.getState().events.find((item) => item.id === "stale"), "failed primary/confirmation read cannot justify deletion");
+    assert.equal(device.calls.deleted.length, 0);
+  }
+}
+
+function testMergeKeepsOtherOccurrenceLinks() {
+  const lecture = event("lecture", { title: "ENGR 233 LEC Introduction to vectors and linear algebra" });
+  const tutorial = event("tutorial", { title: "ENGR 233 TUT Introduction to vectors and linear algebra", origin: "device" });
+  assert.equal(isDuplicateLikeEvent(lecture, tutorial), false, "overlapping lecture/tutorial titles must not merge");
+  assert.equal(isCrossDeviceCalendarTwin(lecture, tutorial), false);
+  const base = event("base", { recurrence: "weekly", deviceSyncIds: { [today]: deviceKey("today"), [nextWeek]: deviceKey("next", nextWeek) } });
+  const mirror = event("mirror", { origin: "device", extId: deviceKey("today") });
+  const merged = mergeDuplicateEventPair(base, mirror).event;
+  assert.equal(merged.deviceSyncIds?.[nextWeek], deviceKey("next", nextWeek), "merging one occurrence must retain other dates");
+  const unlinkedMirror = { ...mirror, extId: undefined };
+  const linkedSingle = event("single", { extId: deviceKey("single") });
+  assert.equal(mergeDuplicateEventPair(linkedSingle, unlinkedMirror).event.extId, linkedSingle.extId, "an unlinked mirror cannot erase the native link");
+}
+
+async function testAmbiguityAndUndoProtectBothRecords() {
+  resetStore([event("candidate-a", { title: "Dentist" }), event("candidate-b", { title: "Dentist" })]);
+  const device = makeDevice([{ nativeId: "ambiguous", title: "Dentist", date: today, start: "10:00", end: "11:00" }]);
+  await sync();
+  assert.equal(useStore.getState().events.length, 3, "two possible Fasti matches require review, not arbitrary selection");
+  const first = useStore.getState().pendingCalMatches[0];
+  assert.ok(first, "ambiguous native copy is offered for review");
+  useStore.getState().resolveCalMatch(first.id, "mine");
+  assert.ok(useStore.getState().calendarMatchUndo);
+  const writes = device.calls.modified.length;
+  assert.equal(await sync(), null, "native writes wait while undo is offered");
+  assert.equal(device.calls.modified.length, writes);
+  useStore.getState().undoCalMatch();
+  assert.equal(useStore.getState().events.length, 3, "undo restores the removed record");
+  assert.ok(useStore.getState().pendingCalMatches.some((match) => match.pairKey === first.pairKey));
+  useStore.getState().resolveCalMatch(first.id, "both");
+  useStore.getState().finishCalMatch();
+  await sync();
+  assert.ok(useStore.getState().events.find((item) => item.id === first.deviceEventId), "keep both persists through another sync");
+  assert.ok(useStore.getState().events.find((item) => item.id === first.localId));
+}
+
+function testSharedReviewAndUndoDoNotMutateOwnerData() {
+  resetStore([event("shared-id", { title: "Unrelated owned event" }), event("mirror", { title: "Shared dinner", origin: "device", extId: deviceKey("review-native") })]);
+  useStore.getState().setSharedEvents([sharedEvent("shared-id")]);
+  const projection = Object.values(useStore.getState().sharedEvents)[0];
+  useStore.getState().addCalMatches([{ id: "review", pairKey: "shared-id|review-native", localId: projection.id, localShareId: projection.shareId,
+    deviceEventId: "mirror", deviceKey: deviceKey("review-native"), title: projection.title, mineDetail: "10:00", theirsDetail: "10:15" }]);
+  useStore.getState().resolveCalMatch("review", "mine");
+  assert.equal(Object.values(useStore.getState().sharedEvents)[0].extId, deviceKey("review-native"));
+  assert.equal(useStore.getState().events.find((item) => item.id === "shared-id")!.extId, undefined, "a colliding local id never receives the shared link");
+  useStore.getState().undoCalMatch();
+  assert.equal(Object.values(useStore.getState().sharedEvents)[0].extId, undefined);
+  assert.ok(useStore.getState().events.find((item) => item.id === "mirror"));
+}
+
+function testCalendarVersionPreservesIdentityAndUndoLinks() {
+  resetStore([
+    event("canonical", { courseId: "physics", tasks: [{ id: "task", text: "Prepare", done: false }] }),
+    event("mirror", { origin: "device", extId: deviceKey("native"), start: "10:15", notes: "Calendar notes" }),
+    event("dependent", { title: "Homework" }),
+  ]);
+  useStore.setState({ links: [{ id: "link", dependentId: "dependent", prerequisiteId: "mirror", kind: "requires", by: "user" }] });
+  useStore.getState().addCalMatches([{ id: "choose", pairKey: "canonical|native", localId: "canonical", deviceEventId: "mirror", deviceKey: deviceKey("native"), title: "Physics", mineDetail: "10:00", theirsDetail: "10:15" }]);
+  useStore.getState().resolveCalMatch("choose", "theirs");
+  const chosen = useStore.getState().events.find((item) => item.id === "canonical")!;
+  assert.equal(chosen.start, "10:15");
+  assert.equal(chosen.courseId, "physics", "choosing native content preserves Fasti course identity");
+  assert.equal(chosen.tasks?.[0]?.id, "task");
+  assert.equal(useStore.getState().links[0]?.prerequisiteId, "canonical", "dependencies follow the retained identity");
+  useStore.getState().undoCalMatch();
+  assert.equal(useStore.getState().events.length, 3);
+  assert.equal(useStore.getState().links[0]?.prerequisiteId, "mirror", "undo restores dependency targets");
+}
+
+async function testRecurringNativeIdChangeKeepsEveryDate() {
+  const anchor = dayjs(today).subtract(14, "day").format("YYYY-MM-DD");
+  const outside = dayjs(today).add(90, "day").format("YYYY-MM-DD");
+  resetStore([event("weekly", { title: "ENGR 233 TUT", date: anchor, start: "08:30", end: "10:00", recurrence: "weekly", recurrenceEnd: nextWeek,
+    deviceSyncIds: { [today]: deviceKey("old-series", today, "08:45"), [nextWeek]: deviceKey("old-series", nextWeek, "08:45"), [outside]: deviceKey("outside", outside, "08:30") } })]);
+  const device = makeDevice([
+    { nativeId: "new-series", title: "ENGR 233 TUT", date: today, start: "08:45", end: "10:00" },
+    { nativeId: "new-series", title: "ENGR 233 TUT", date: nextWeek, start: "08:45", end: "10:00" },
+  ]);
+  await sync();
+  const current = useStore.getState().events.find((item) => item.id === "weekly")!;
+  assert.equal(current.date, anchor, "relinking does not reset a semester's anchor");
+  assert.equal(current.start, "08:30", "approved Fasti time is preserved while adopting the old Apple copy");
+  assert.equal(current.deviceSyncIds?.[today], deviceKey("new-series", today, "08:45"));
+  assert.equal(current.deviceSyncIds?.[nextWeek], deviceKey("new-series", nextWeek, "08:45"));
+  assert.equal(current.deviceSyncIds?.[outside], deviceKey("outside", outside, "08:30"));
+  assert.equal(device.calls.deleted.length, 0);
+  await sync();
+  assert.equal(useStore.getState().events.find((item) => item.id === "weekly")!.start, "08:30", "repeat native series read preserves adopted Fasti times");
+  device.events.filter((item) => item.nativeId === "new-series").forEach((item) => {
+    item.start = "09:00";
+    item.modifiedAt = Date.now() + 2000;
+  });
+  await sync();
+  assert.equal(useStore.getState().events.find((item) => item.id === "weekly")!.start, "09:00", "a genuine later native edit still propagates");
+  assert.equal(useStore.getState().events.find((item) => item.id === "weekly")!.date, anchor, "a native series edit retains the original anchor");
+}
+
 async function testAcceptedShareCreatesUpdatesAndRevokesManagedDeviceEvent() {
   const projection = sharedEvent("shared-projection", { notes: "Bring dessert" });
   resetStore();
@@ -1333,11 +1718,61 @@ async function testEquivalentDirectAndGroupSharesUseOneDeviceIdentity() {
   assert.equal(device.events.length, 0, "last active grant removal deletes the single native entry");
 }
 
+async function testSharedOwnerDeviceCalendarFilterRemovesDeselectedFriend() {
+  const alex = sharedEvent("alex-event", {
+    shareId: "alex-share",
+    shareOwnerUid: "alex-uid",
+    shareOwnerName: "Alex",
+  });
+  const jordan = sharedEvent("jordan-event", {
+    shareId: "jordan-share",
+    shareOwnerUid: "jordan-uid",
+    shareOwnerName: "Jordan",
+  });
+  resetStore();
+  useStore.getState().setSharedEvents([alex, jordan]);
+  const device = makeDevice([]);
+
+  await sync();
+  assert.equal(device.events.length, 2, "legacy/default behavior mirrors every friend's shared event");
+
+  useStore.getState().setCalendarSync({ sharedOwnerUids: [alex.shareOwnerUid] });
+  await sync();
+  assert.equal(device.events.length, 1, "deselecting a friend removes their managed device-calendar event");
+  assert.equal(device.events[0].title.includes("Alex"), true, "the selected friend's event remains on the device calendar");
+  assert.equal(useStore.getState().calendarSync.sharedOwnerUids?.join(","), "alex-uid");
+  const manualMirror = await mirrorEventToDevice(jordan.id);
+  assert.equal(manualMirror?.pushed, 0, "a one-off mirror cannot bypass the friend filter");
+  assert.equal(device.events.length, 1);
+
+  useStore.getState().setCalendarSync({ sharedOwnerUids: undefined });
+  await sync();
+  assert.equal(device.events.length, 2, "selecting all friends again restores the deselected projection");
+}
+
 try {
+  await testCombinationRetainsBothSourcesAndNativeIdentity();
+  testCombinationRespectsRecurrenceAndSharedOwnership();
+  await testMarkedCombinationRebindsRetainedAliases();
+  testCombinationScopeAndCloudSeparation();
+  await testCombinedNativeEditsPreserveImportedDetails();
+  await testCombinationKeepsDistinctNativeConnections();
+  await testAmbiguityAndUndoProtectBothRecords();
+  testSharedReviewAndUndoDoNotMutateOwnerData();
+  testCalendarVersionPreservesIdentityAndUndoLinks();
+  await testRecurringNativeIdChangeKeepsEveryDate();
+  testMergeKeepsOtherOccurrenceLinks();
+  await testSharedCourseAdoptsLegacyAppleOccurrence();
+  await testCleanupPreservesSeparateLiveAndDirtyMirrors();
+  await testOrdinaryMarkerSurvivesThreeDevicesAndRename();
+  await testProtectedStaleMirrorRequiresReview();
+  await testFailedReadCannotRemoveMirrors();
   await testAcceptedShareCreatesUpdatesAndRevokesManagedDeviceEvent();
   await testRecurringShareProjectsAndRemovesApprovedOccurrences();
   await testEquivalentDirectAndGroupSharesUseOneDeviceIdentity();
+  await testSharedOwnerDeviceCalendarFilterRemovesDeselectedFriend();
   await testDistinctDeviceEventsDoNotMergeOscillate();
+  await testCrossDeviceSyncReplacesStaleMirrorWithoutDuplicate();
   await testEditSyncedEventModifiesNotDuplicates();
   await testEditTimeRelinksNoDuplicate();
   await testCreateThenResyncNoDuplicate();
@@ -1356,7 +1791,8 @@ try {
   await testDeviceDeleteRemovesLinkedLocalEvent();
   await testAllDayCoercionAndAdoption();
   await testAllDayPushUsesExclusiveNativeEnd();
-  await testAmbiguousCalendarMatchesAreSurfaced();
+  await testNearIdenticalCalendarTwinsNormalizeAutomatically();
+  await testMateriallyDifferentCalendarMatchesAreSurfaced();
   await testRecurringPushesOccurrences();
   await testRecurringExpansionDoesNotInventPastOccurrences();
   await testCalendarUnitRecurrenceKeepsAnchorDay();
@@ -1397,6 +1833,7 @@ try {
   testCountPushableExcludesDeviceAndLinked();
   __setCalendarSyncDeviceForTests();
   console.log("calendar sync self-test passed");
+  process.exit(0);
 } catch (err) {
   __setCalendarSyncDeviceForTests();
   throw err;

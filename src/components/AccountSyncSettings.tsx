@@ -73,7 +73,7 @@ export default function AccountSyncSettings() {
   };
 
   return (
-    <div className="mb-6">
+    <div id="settings-section-account" className="mb-6">
       <div className="text-[12px] uppercase tracking-wide font-semibold mb-2.5 px-1" style={{ color: "var(--text-dim)" }}>{t("sync.title")}</div>
       <div className="glass rounded-3xl p-4 space-y-3">
         <div className="flex items-center gap-3">

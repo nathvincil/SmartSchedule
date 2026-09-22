@@ -1,4 +1,5 @@
 import { Capacitor } from "@capacitor/core";
+import { registerUpgradeIntentOwner } from "./upgradeIntentIdentity";
 import { initializeApp, getApp, getApps } from "firebase/app";
 import {
   browserLocalPersistence,
@@ -57,6 +58,7 @@ function initAuth(): Auth | null {
 }
 
 export const auth = initAuth();
+registerUpgradeIntentOwner(() => auth?.currentUser?.uid || "anonymous");
 export const db: Firestore | null = firebaseApp
   ? firestoreDatabaseId
     ? getFirestore(firebaseApp, firestoreDatabaseId)

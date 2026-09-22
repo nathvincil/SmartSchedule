@@ -12,9 +12,11 @@ export const XP_POMODORO_DAILY_SESSION_CAP = 6;
 export const XP_POMODORO_DAILY_CAP = 30;
 export const XP_STREAK_DAY = 3;
 export const XP_DAILY_CAP = 150;
+export const XP_DAILY_CHECKIN = 5;
+export const XP_FLASHCARD_SESSION_MAX = 20;
 
 export type XpWindow = "week" | "month" | "semester" | "allTime";
-export type XpSource = "courseItem" | "manualItem" | "pomodoro" | "streak";
+export type XpSource = "courseItem" | "manualItem" | "pomodoro" | "streak" | "checkIn" | "flashcardSession";
 
 export interface XpEvent {
   id: string;

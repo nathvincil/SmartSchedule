@@ -1,5 +1,7 @@
 # Fasti is a public product site. Keep the important discovery crawlers
 # explicit so search and answer engines do not inherit an ambiguous policy.
+# Private/product surfaces remain crawlable so their noindex directives can be
+# observed and removed from existing indexes instead of becoming stale URLs.
 User-agent: Googlebot
 Allow: /
 

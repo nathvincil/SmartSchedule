@@ -16,12 +16,25 @@ import {
 import type { DeviceEvent } from "./deviceCalendar";
 import type { CalMatch, CalendarSyncPrefs, Recurrence, SchedEvent, SharedSchedEvent } from "./types";
 import { looksLikeAllDayRange } from "./eventSanitize";
-import { isDuplicateLikeEvent, normalizeEventTitleForMatch } from "./eventIdentity";
+import { isCrossDeviceCalendarTwin, isDuplicateLikeEvent, normalizeEventTitleForMatch } from "./eventIdentity";
 import { isReceivedSharedProjection, preferredSharedProjection, sharedProjectionSourceKey } from "./sharedEventIdentity";
 import { syncLog } from "./syncDebug";
 import { runSyncTransaction } from "./syncCoordinator";
 import { categoryMeta } from "./theme";
 import { sharedSourceNameForViewer } from "./userFacingText";
+import { taskProgress } from "./taskProgress";
+import { trackAnalyticsEvent } from "./analytics";
+import { completeUpgradeIntent } from "./upgradeOutcome";
+import { translate } from "./i18n";
+import { areCombined } from "./eventCombinations";
+import { readCalendarSyncStatus, reportCalendarSyncStatus } from "./calendarSyncStatus";
+
+function trackCalendarAnalytics(name: string, meta: Record<string, string | number | boolean> = {}) {
+  // Sync helpers are also exercised in Node self-tests, where the browser
+  // analytics queue is not available.
+  if (typeof window === "undefined") return;
+  trackAnalyticsEvent({ name, category: "feature", feature: "calendar", screen: "calendar_sync", meta });
+}
 
 type CalendarDeviceAdapter = {
   calendarPlatformSupported: typeof calendarPlatformSupported;
@@ -251,9 +264,9 @@ function findRoundTripTwin(
   for (const claim of claims) {
     if (!claim.eventId) continue;
     const direct = events.find((event) => event.id === claim.eventId);
-    if (direct && !direct.cancelled && !claimed.has(direct.id) && isDuplicateLikeEvent(direct, deviceEvent)) return direct;
+    if (direct && !direct.cancelled && !claimed.has(direct.id) && (isDuplicateLikeEvent(direct, deviceEvent) || isCrossDeviceCalendarTwin(direct, deviceEvent))) return direct;
   }
-  const matches = events.filter((event) => !event.cancelled && !claimed.has(event.id) && isDuplicateLikeEvent(event, deviceEvent));
+  const matches = events.filter((event) => !event.cancelled && !claimed.has(event.id) && (isDuplicateLikeEvent(event, deviceEvent) || isCrossDeviceCalendarTwin(event, deviceEvent)));
   return matches.length === 1 ? matches[0] : null;
 }
 
@@ -362,6 +375,41 @@ function syncBaselineIncludesColor(baseline?: string): boolean {
   }
 }
 
+function observationKey(event: Pick<DeviceEvent, "nativeId" | "date">): string {
+  return JSON.stringify([event.nativeId, event.date]);
+}
+
+function observedContent(event: DeviceEvent): string {
+  // The rolling read window and inferred series end are not user edits.
+  return syncContentSignature({ ...event, date: "", allDay: coerceDeviceAllDay(event), color: deviceEventColor(event) });
+}
+
+function observeDeviceContent(target: SchedEvent, incoming: DeviceEvent[]): Record<string, string> {
+  const retainedKeys = new Set(Object.values(target.deviceSyncIds || {}).map((key) =>
+    JSON.stringify([nativeIdFromSyncKey(key), dateFromSyncKey(key)])));
+  return {
+    ...Object.fromEntries(Object.entries(target.deviceObservedContent || {}).filter(([key]) => retainedKeys.has(key))),
+    ...Object.fromEntries(incoming.map((event) => [observationKey(event), observedContent(event)])),
+  };
+}
+
+function hasObservedSeriesChange(target: SchedEvent, incoming: DeviceEvent[]): boolean | undefined {
+  const previous = target.deviceObservedContent || {};
+  let known = false;
+  for (const event of incoming) {
+    const prior = previous[observationKey(event)];
+    const signature = observedContent(event);
+    if (prior !== undefined) {
+      known = true;
+      if (prior !== signature) return true;
+    } else if (Object.entries(previous).some(([key, value]) => key.startsWith(`[${JSON.stringify(event.nativeId)},`) && value === signature)) {
+      // A newly visible date with unchanged series content is not a new edit.
+      known = true;
+    }
+  }
+  return known ? false : undefined;
+}
+
 function shouldRetroactivelyPushLocalColor(
   event: SchedEvent,
   remoteColorState: { color?: string; known: boolean },
@@ -392,7 +440,9 @@ function retroactiveColorDirtyPatch(event: SchedEvent): Partial<SchedEvent> {
  * always wins over an edit. When the platform exposes no reliable modified timestamp (Android),
  * a pending Fasti edit wins this pass; once confirmed, later device edits win while clean. */
 function deviceEditWins(event: SchedEvent, remoteModifiedAt: number | undefined, remoteSignature: string): boolean {
-  if (!event.deviceDirty) return true;
+  // Adoption can preserve richer Fasti content alongside an older native description.
+  // An unchanged native echo is not a new edit and must not replace that content later.
+  if (!event.deviceDirty) return !event.deviceSyncBaseline || event.deviceSyncBaseline !== remoteSignature;
   if (event.deviceDeletePending || event.cancelled) return false;
   if (event.deviceSyncBaseline) {
     const localChanged = syncContentSignature(event) !== event.deviceSyncBaseline;
@@ -446,6 +496,12 @@ function sameDeviceLinks(a: Pick<SchedEvent, "extId" | "deviceSyncIds">, b: Pick
 function equivalentSharedProjection(a: SharedSchedEvent, b: SharedSchedEvent): boolean {
   return sharedProjectionSourceKey(a) === sharedProjectionSourceKey(b)
     || (!!a.sharedPlanId && a.sharedPlanId === b.sharedPlanId);
+}
+
+/** An omitted filter is intentional: existing installs should continue mirroring every
+ * accepted shared event until the user makes a friend-specific choice. */
+export function isSharedOwnerSelectedForDeviceCalendar(ownerUid: string, selectedOwnerUids?: string[]): boolean {
+  return !Array.isArray(selectedOwnerUids) || selectedOwnerUids.includes(ownerUid);
 }
 
 /** One owner event may arrive through direct and group grants at the same time. Collapse those
@@ -530,6 +586,20 @@ function updateSharedDeviceState(event: SharedSchedEvent, patch: Partial<SchedEv
   useStore.getState().updateSharedEventDeviceState(event.shareId, event.id, patch);
 }
 
+function updateCalendarLink(event: SchedEvent, patch: Partial<SchedEvent>): void {
+  if (isReceivedSharedProjection(event)) updateSharedDeviceState(event, patch);
+  else useStore.getState().updateEvent(event.id, patch);
+}
+
+function occurrenceOn(event: SchedEvent, date: string): SchedEvent | undefined {
+  if (isRecurringEvent(event)) return expandEvents([event], dayjs(date), dayjs(date)).find((item) => item.date === date);
+  return event.date === date ? event : undefined;
+}
+
+function occurrenceLink(event: SchedEvent, date: string): string | undefined {
+  return isRecurringEvent(event) ? event.deviceSyncIds?.[date] : event.extId;
+}
+
 function acknowledgeSharedDeviceWrite(
   event: SharedSchedEvent,
   sentRevision: number | undefined,
@@ -552,20 +622,17 @@ function findReusableDeviceNativeId(
   deviceEvents: Array<{ nativeId: string; date: string; start: string; end: string; title: string; allDay?: boolean }>,
   usedNativeIds: Set<string>,
 ): string | null {
-  const exactSig = contentSig(occurrence);
-  const exact = deviceEvents.find((d) => !usedNativeIds.has(d.nativeId) && contentSig({ ...d, allDay: coerceDeviceAllDay(d) }) === exactSig);
-  if (exact) return exact.nativeId;
-  const fuzzy = deviceEvents.find((d) =>
+  const matches = deviceEvents.filter((d) =>
     !usedNativeIds.has(d.nativeId) &&
-    isDuplicateLikeEvent(occurrence, deviceAsSchedEvent({ ...d, allDay: coerceDeviceAllDay(d) })),
+    looksLikeSame(occurrence, { ...d, allDay: coerceDeviceAllDay(d) }),
   );
-  return fuzzy?.nativeId ?? null;
+  return matches.length === 1 ? matches[0].nativeId : null;
 }
 
 /** Is a device event effectively the same event the user already has? Day + loose title +
  *  near-identical start (or both all-day). Used only to re-link, never to add/remove. */
 function looksLikeSame(local: SchedEvent, d: { date: string; start: string; end: string; title: string; allDay?: boolean }): boolean {
-  return isDuplicateLikeEvent(local, {
+  const deviceEvent: SchedEvent = {
     id: `device:${d.date}:${d.start}:${d.title}`,
     title: d.title,
     category: inferCategory(d.title) ?? local.category ?? "other",
@@ -573,7 +640,56 @@ function looksLikeSame(local: SchedEvent, d: { date: string; start: string; end:
     start: d.start,
     end: d.end,
     allDay: d.allDay,
-  });
+    origin: "device",
+  };
+  // A retained source is protected against destructive dedupe, not identity lookup.
+  return isDuplicateLikeEvent({ ...local, combinationSource: false }, deviceEvent) || isCrossDeviceCalendarTwin(local, deviceEvent);
+}
+
+/** Remove stale mirrors only after the current device has supplied a matching native event.
+ * Generic hydration must not do this: without a live device read, two independently linked
+ * same-looking events could be mistaken for a device switch. */
+function removeStaleDeviceTwins(
+  canonical: SchedEvent,
+  deviceEvents: DeviceEvent[],
+  readReliable: boolean,
+): void {
+  if (canonical.origin === "device" || !readReliable) return;
+  const nativeIds = new Set(deviceEvents.map((event) => event.nativeId));
+  for (const other of useStore.getState().events) {
+    if (other.id === canonical.id || other.origin !== "device" || other.cancelled || other.deviceDeletePending) continue;
+    // A mirror with personal work or graph relationships needs an explicit review.
+    const state = useStore.getState();
+    const needsReview = other.deviceDirty || other.tasks?.length || other.done || other.doneDates?.length || other.image || other.courseItemId
+      || (other.notes?.trim() && stripDeviceFooter(other.notes) !== stripDeviceFooter(canonical.notes))
+      || state.links.some((link) => link.dependentId === other.id || link.prerequisiteId === other.id);
+    const keys = [other.extId, ...Object.values(other.deviceSyncIds || {})].filter(Boolean) as string[];
+    if (!keys.length) continue;
+    const covered = keys.every((key) => {
+      const date = dateFromSyncKey(key);
+      const occurrence = date ? occurrenceOn(canonical, date) : undefined;
+      const targetId = date ? nativeIdFromSyncKey(occurrenceLink(canonical, date)) : null;
+      const oldId = nativeIdFromSyncKey(key);
+      const observed = deviceEvents.find((event) => event.nativeId === targetId && event.date === date);
+      if (!occurrence || !observed || !isCrossDeviceCalendarTwin(occurrence, { ...other, date: date! })) return false;
+      if (oldId !== targetId && oldId && nativeIds.has(oldId)) return false;
+      return true;
+    });
+    if (!covered) continue;
+    if (needsReview) {
+      // Restore identity without throwing away personal work. This also prevents the
+      // subsequent missing-native sweep treating an old-device id as a deletion.
+      const nextIds = Object.fromEntries(Object.keys(other.deviceSyncIds || {}).map((date) => [date, occurrenceLink(canonical, date)!]));
+      state.updateEvent(other.id, {
+        ...(other.extId ? { extId: occurrenceLink(canonical, other.date) } : {}),
+        ...(Object.keys(nextIds).length ? { deviceSyncIds: nextIds } : {}),
+        deviceDirty: !!other.deviceDirty,
+      });
+      continue;
+    }
+    useStore.getState().deleteEvent(other.id, { localOnly: true });
+    syncLog("cal.crossDevice.removeStaleMirror", { canonicalId: canonical.id, removedId: other.id });
+  }
 }
 
 export function timeBounds(e: Pick<SchedEvent, "date" | "start" | "end" | "allDay" | "endDate">): { startMs: number; endMs: number } {
@@ -587,7 +703,12 @@ export function timeBounds(e: Pick<SchedEvent, "date" | "start" | "end" | "allDa
     return { startMs: start.valueOf(), endMs: lastDay.add(1, "day").valueOf() };
   }
   const startMs = dayjs(`${e.date}T${e.start || "00:00"}`).valueOf();
+  const hasExplicitEnd = typeof e.end === "string" && e.end.trim().length > 0;
   let endMs = dayjs(`${e.date}T${e.end || e.start || "00:00"}`).valueOf();
+  // A timed event may legitimately cross midnight (for example 22:00–02:00).
+  // Preserve that duration when exporting to Apple/Google Calendar; only an
+  // omitted or malformed end gets the one-hour safety fallback.
+  if (hasExplicitEnd && endMs <= startMs) endMs += 24 * 60 * 60 * 1000;
   if (!(endMs > startMs)) endMs = startMs + 60 * 60 * 1000;
   return { startMs, endMs };
 }
@@ -635,6 +756,15 @@ export function sharedDeviceMarker(e: Pick<SharedSchedEvent, "shareId" | "id">):
   return `Fasti shared ID: ${encodeURIComponent(e.shareId)}:${encodeURIComponent(e.id)}`;
 }
 
+export function ownedDeviceMarker(e: Pick<SchedEvent, "id">): string {
+  return `Fasti event ID: ${encodeURIComponent(e.id)}`;
+}
+
+function deviceEventHasOwnedMarker(event: Pick<DeviceEvent, "notes">, local: SchedEvent): boolean {
+  const footer = (event.notes || "").split(DEVICE_NOTE_DIVIDER).slice(1).join(DEVICE_NOTE_DIVIDER);
+  return !isReceivedSharedProjection(local) && footer.split(/\r?\n/).some((line) => line.trim() === ownedDeviceMarker(local));
+}
+
 function deviceTitle(e: SchedEvent): string {
   if (!isReceivedSharedProjection(e)) return e.title;
   const sourceName = sharedSourceNameForViewer(e, useStore.getState().contactNicknames, "Shared");
@@ -651,9 +781,10 @@ function deviceNotes(e: Pick<SchedEvent, "id" | "notes" | "priority" | "tags" | 
   if (e.done) lines.push("Status: Completed");
   if (e.tasks?.length) {
     lines.push("Tasks:");
-    for (const task of e.tasks.slice(0, 30)) lines.push(`${task.done ? "[x]" : "[ ]"} ${task.text}`);
+    for (const task of e.tasks.slice(0, 30)) lines.push(`${taskProgress(task) >= 100 ? "[x]" : "[ ]"} ${task.text}`);
   }
   if (color) lines.push(`Fasti color: ${color}`);
+  if (!e.shareId) lines.push(ownedDeviceMarker(e));
   if (e.shareId && e.shareOwnerUid) {
     const owner = sharedSourceNameForViewer(e, useStore.getState().contactNicknames, "Someone");
     lines.push(`Shared via Fasti by ${owner}`);
@@ -663,6 +794,11 @@ function deviceNotes(e: Pick<SchedEvent, "id" | "notes" | "priority" | "tags" | 
   if (!lines.length) return base || undefined;
   const footer = `${DEVICE_NOTE_DIVIDER}\n${lines.join("\n")}`;
   return base ? `${base}\n\n${footer}` : footer;
+}
+
+function selectedSharedCalendar(): { calendarId?: string } {
+  const id = useStore.getState().calendarSync.sharedCalendarId;
+  return id ? { calendarId: id } : {};
 }
 
 function expectedDeviceProjectionSignature(event: SchedEvent): string {
@@ -692,7 +828,8 @@ function actualDeviceProjectionSignature(event: DeviceEvent): string {
 }
 
 function deviceEventHasSharedMarker(event: Pick<DeviceEvent, "notes">, shared: SharedSchedEvent): boolean {
-  return (event.notes || "").includes(sharedDeviceMarker(shared));
+  const footer = (event.notes || "").split(DEVICE_NOTE_DIVIDER).slice(1).join(DEVICE_NOTE_DIVIDER);
+  return footer.split(/\r?\n/).some((line) => line.trim() === sharedDeviceMarker(shared));
 }
 
 interface DeviceSeriesGroup {
@@ -885,7 +1022,9 @@ type MirrorInstance = { date: string; start?: string; end?: string; allDay?: boo
  * here, so even a stale UI can never push for a non-subscriber.
  */
 export async function mirrorEventToDevice(eventId: string, occurrence?: MirrorInstance): Promise<{ pushed: number } | null> {
-  return runSyncTransaction("calendar:mirror-one", () => mirrorEventToDeviceUnsafe(eventId, occurrence));
+  const result = await runSyncTransaction("calendar:mirror-one", () => mirrorEventToDeviceUnsafe(eventId, occurrence));
+  if (result?.pushed) trackCalendarAnalytics("calendar_sync_event_added", { scope: "one", pushed: result.pushed });
+  return result;
 }
 
 async function mirrorEventToDeviceUnsafe(eventId: string, occurrence?: MirrorInstance): Promise<{ pushed: number } | null> {
@@ -895,6 +1034,10 @@ async function mirrorEventToDeviceUnsafe(eventId: string, occurrence?: MirrorIns
   const base = st.events.find((e) => e.id === eventId)
     || Object.values(st.sharedEvents).find((e) => e.id === eventId);
   if (!base || base.cancelled) return null;
+  if (isReceivedSharedProjection(base)
+    && !isSharedOwnerSelectedForDeviceCalendar(base.shareOwnerUid, st.calendarSync.sharedOwnerUids)) {
+    return { pushed: 0 };
+  }
   if (base.origin === "device") return { pushed: 0 }; // already lives on the device calendar
   if (base.reminder) return null; // reminders are local-notification items, not OS calendar blocks
 
@@ -918,6 +1061,7 @@ async function mirrorEventToDeviceUnsafe(eventId: string, occurrence?: MirrorIns
   const nativeId = await calendarDevice.createDeviceEvent({
     title: deviceTitle(inst), startMs, endMs, allDay: inst.allDay, location: inst.location, notes: deviceNotes(inst), color, calendarColor: color,
     ...(isReceivedSharedProjection(inst) ? { calendarKind: "shared" as const } : {}),
+    ...(isReceivedSharedProjection(inst) ? selectedSharedCalendar() : {}),
   });
   if (!nativeId) return { pushed: 0 };
 
@@ -958,13 +1102,21 @@ async function mirrorEventToDeviceUnsafe(eventId: string, occurrence?: MirrorIns
  */
 export async function enableFullCalendarSync(): Promise<boolean> {
   const st = useStore.getState();
-  if (!TIERS[st.tier].limits.calendarSync) return false;
+  trackCalendarAnalytics("calendar_sync_enable_started", { tier: st.tier });
+  if (!TIERS[st.tier].limits.calendarSync) {
+    trackCalendarAnalytics("calendar_sync_enable_failed", { reason: "tier_locked" });
+    return false;
+  }
   if (calendarDevice.calendarPlatformSupported()) {
     const ok = (await calendarDevice.hasCalendarAccess()) || (await calendarDevice.requestCalendarAccess());
-    if (!ok) return false;
+    if (!ok) {
+      trackCalendarAnalytics("calendar_sync_enable_failed", { reason: "access_denied" });
+      return false;
+    }
   }
   useStore.getState().setCalendarSync({ enabled: true, auto: true });
   await runCalendarSync({ force: true, reason: "manual" });
+  trackCalendarAnalytics("calendar_sync_enabled", { tier: st.tier, auto: true });
   return true;
 }
 
@@ -1008,7 +1160,26 @@ export async function countDeviceEventsMissingFromApp(): Promise<number | null> 
 export async function runCalendarSync(
   opts?: { force?: boolean; reason?: "user-edit" | "manual" | "permission" },
 ): Promise<{ pulled: number; pushed: number; deviceDupsRemoved: number } | null> {
-  return runSyncTransaction(`calendar:${opts?.reason || "auto"}`, () => runCalendarSyncUnsafe(opts));
+  const reason = opts?.reason || "auto";
+  try {
+    const result = await runSyncTransaction(`calendar:${reason}`, () => runCalendarSyncUnsafe(opts));
+    // Automatic reconciliation can run often; only report user initiated or
+    // forced runs so telemetry remains useful and low noise.
+    if (result && (opts?.force || opts?.reason === "manual" || opts?.reason === "permission")) {
+      trackCalendarAnalytics("calendar_sync_run_completed", {
+        reason,
+        pulled: result.pulled,
+        pushed: result.pushed,
+        duplicatesRemoved: result.deviceDupsRemoved,
+      });
+    }
+    return result;
+  } catch (error) {
+    if (opts?.force || opts?.reason === "manual" || opts?.reason === "permission") {
+      trackCalendarAnalytics("calendar_sync_run_failed", { reason });
+    }
+    throw error;
+  }
 }
 
 async function runCalendarSyncUnsafe(
@@ -1023,11 +1194,13 @@ async function runCalendarSyncUnsafe(
     return null;
   }
   const st = useStore.getState();
+  if (st.calendarMatchUndo) return null;
   if (!opts?.force && !st.calendarSync.enabled) return null;
   if (!TIERS[st.tier].limits.calendarSync) return null; // entitlement revoked → no sync
   if (!calendarDevice.calendarPlatformSupported()) return null;
 
   _running = true;
+  reportCalendarSyncStatus("running");
   _runStartedAt = Date.now();
   _lastRunAt = _runStartedAt;
   syncLog("cal.run.start", { force: !!opts?.force, reason: opts?.reason, events: st.events.length });
@@ -1097,6 +1270,103 @@ async function runCalendarSyncUnsafe(
     const deviceKeys = new Set(deviceEvents.map((d) => syncKey(d.nativeId, d)));
     const seenNativeIds = new Set(deviceEvents.map((d) => d.nativeId));
     const deviceNativeDates = new Set(deviceEvents.map((d) => `${d.nativeId}|${d.date}`));
+    // Restore identity before indexing mirrors. In particular, a recipient's accepted share
+    // may coexist with an old Apple import. Match expanded dates, never only the series anchor.
+    const adoptedKeys = new Set<string>();
+    const beforeIdentityRepair = useStore.getState().events.length;
+    const reviewNativeIds = new Set<string>();
+    const reviewEventIds = new Set<string>();
+    const candidates = [
+      ...useStore.getState().events.filter((event) => event.origin !== "device" && !isReceivedSharedProjection(event)),
+      ...canonicalSharedDeviceProjections(),
+    ].filter((event) => !event.cancelled && !event.deviceDeletePending && !event.reminder);
+    for (const d of deviceEvents) {
+      const key = syncKey(d.nativeId, d);
+      const keptSeparate = useStore.getState().dismissedMatchKeys.some((pair) => pair.endsWith(`|${d.nativeId}`));
+      const matching = candidates.flatMap((snapshot) => {
+        const current = isReceivedSharedProjection(snapshot)
+          ? latestSharedProjection(snapshot)
+          : useStore.getState().events.find((event) => event.id === snapshot.id);
+        if (!current) return [];
+        const marker = deviceEventHasOwnedMarker(d, current)
+          || (isReceivedSharedProjection(current) && deviceEventHasSharedMarker(d, current));
+        if (keptSeparate && !marker) return [];
+        const occurrence = occurrenceOn(current, d.date) || (marker && !isRecurringEvent(current) ? { ...current, date: d.date } : undefined);
+        if (!occurrence) return [];
+        const linkedId = nativeIdFromSyncKey(occurrenceLink(current, d.date));
+        if (linkedId && seenNativeIds.has(linkedId) && linkedId !== d.nativeId) return [];
+        if (useStore.getState().dismissedMatchKeys.includes(`${current.id}|${d.nativeId}`)) return [];
+        return marker || looksLikeSame(occurrence, d) ? [{ current, occurrence, marker, linkedId }] : [];
+      });
+      const marked = matching.filter((match) => match.marker);
+      let matches = marked.length ? marked : matching;
+      if (marked.length === 1 && marked[0].linkedId) {
+        const owner = marked[0];
+        // A marker can rename/reidentify an already shared native link. Carry its
+        // retained aliases along, even when their old titles no longer match.
+        // Combining alone is NOT proof that two distinct native events are one.
+        const aliases = candidates.flatMap((snapshot) => {
+          const current = isReceivedSharedProjection(snapshot) ? latestSharedProjection(snapshot)
+            : useStore.getState().events.find((event) => event.id === snapshot.id);
+          if (!current || current.id === owner.current.id
+            || !areCombined(useStore.getState().eventCombinations, owner.current, current, d.date)
+            || nativeIdFromSyncKey(occurrenceLink(current, d.date)) !== owner.linkedId) return [];
+          const occurrence = occurrenceOn(current, d.date);
+          return occurrence ? [{ current, occurrence, marker: false, linkedId: owner.linkedId }] : [];
+        });
+        matches = [...marked, ...aliases];
+      }
+      const combinedMatches = matches.length > 1 && matches.every((match) => match.current.id === matches[0].current.id
+        || areCombined(useStore.getState().eventCombinations, matches[0].current, match.current, d.date));
+      if (combinedMatches && (marked.length === 1 || deviceEvents.filter((other) => other.date === d.date && looksLikeSame(matches[0].occurrence, other)).length === 1)) {
+        // A confirmed identity or unique matching native occurrence backs the group. Restore every original link;
+        // do not choose a winner, replace titles, or manufacture a third event.
+        let rebound = false;
+        for (const match of matches) {
+          if (match.linkedId === d.nativeId) continue;
+          rebound = true;
+          updateCalendarLink(match.current, {
+            ...(isRecurringEvent(match.current) ? { deviceSyncIds: { ...match.current.deviceSyncIds, [d.date]: key } } : { extId: key }),
+            deviceDirty: !!match.current.deviceDirty,
+            ...(!match.marker ? { deviceSyncBaseline: syncContentSignature({ ...d, allDay: coerceDeviceAllDay(d), color: deviceEventColor(d) }) } : {}),
+          });
+        }
+        if (rebound) adoptedKeys.add(key);
+        continue;
+      }
+      if (matches.length !== 1) {
+        if (matches.length > 1) {
+          reviewNativeIds.add(d.nativeId);
+          matches.forEach((match) => reviewEventIds.add(match.current.id));
+        }
+        continue;
+      }
+      const { current, occurrence, marker, linkedId } = matches[0];
+      // Do not let one look-alike take an event already owned by a different Fasti record.
+      if (candidates.some((event) => event !== current && event.id !== current.id &&
+        nativeIdFromSyncKey(occurrenceLink(event, d.date)) === d.nativeId)) continue;
+      if (!marker && linkedId !== d.nativeId && deviceEvents.filter((other) => other.date === d.date && looksLikeSame(occurrence, other)).length !== 1) {
+        reviewNativeIds.add(d.nativeId);
+        reviewEventIds.add(current.id);
+        continue;
+      }
+      if (linkedId !== d.nativeId) {
+        const patch = isRecurringEvent(current)
+          ? { deviceSyncIds: { ...(current.deviceSyncIds || {}), [d.date]: key } }
+          : { extId: key };
+        updateCalendarLink(current, {
+          ...patch,
+          deviceRemoteModifiedAt: d.modifiedAt ?? current.deviceRemoteModifiedAt,
+          ...(!marker ? { deviceSyncBaseline: syncContentSignature({ ...d, allDay: coerceDeviceAllDay(d), color: deviceEventColor(d) }) } : {}),
+          deviceDirty: !!current.deviceDirty,
+        });
+        if (!marker) adoptedKeys.add(key);
+      }
+      const latest = isReceivedSharedProjection(current) ? latestSharedProjection(current)
+        : useStore.getState().events.find((event) => event.id === current.id);
+      if (latest) removeStaleDeviceTwins(latest, deviceEvents, deletionReadReliable);
+    }
+    repairedCount += Math.max(0, beforeIdentityRepair - useStore.getState().events.length);
     const syncState = useStore.getState();
     const events = [...syncState.events, ...Object.values(syncState.sharedEvents)];
     const excludedDeviceLinks = excludedDeviceLinksByEvent(events);
@@ -1105,7 +1375,8 @@ async function runCalendarSyncUnsafe(
     // event's per-occurrence deviceSyncIds), so a known occurrence is recognized, never re-added.
     const byKey = new Map<string, SchedEvent>();
     const byNativeId = new Map<string, SchedEvent>();
-    for (const e of events) {
+    for (const e of [...events].sort((a, b) => Number(!!b.combinationNativeSource) - Number(!!a.combinationNativeSource)
+      || Number(a.origin === "device") - Number(b.origin === "device"))) {
       for (const k of [e.extId, ...Object.values(e.deviceSyncIds || {})]) {
         if (!k) continue;
         if (!byKey.has(k)) byKey.set(k, e);
@@ -1138,12 +1409,14 @@ async function runCalendarSyncUnsafe(
 
     const claimedTwins = new Set<string>();
     const toAdd: Omit<SchedEvent, "id">[] = [];
-    const seriesGroups = buildDeviceSeriesGroups(deviceEvents, toMs);
+    const seriesGroups = buildDeviceSeriesGroups(deviceEvents, toMs).filter((group) => {
+      const owners = group.events.map((d) => byKey.get(syncKey(d.nativeId, d))).filter(Boolean) as SchedEvent[];
+      return new Set(owners.map((event) => event.id)).size <= 1 && owners.every(isRecurringEvent);
+    });
     const groupedDeviceKeys = new Set(seriesGroups.flatMap((group) => group.events.map((d) => syncKey(d.nativeId, d))));
 
     for (const group of seriesGroups) {
       const first = group.first;
-      const groupKeys = new Set(Object.values(group.deviceSyncIds));
       const existing =
         group.events.map((d) => byKey.get(syncKey(d.nativeId, d))).find(Boolean) ||
         byNativeId.get(first.nativeId) ||
@@ -1178,14 +1451,17 @@ async function runCalendarSyncUnsafe(
           recurrenceEnd: group.recurrenceEnd,
         });
         const retroactiveLocalColor = shouldRetroactivelyPushLocalColor(target, firstColorState, remoteModifiedAt);
-        const safeToMirrorFields = deviceEditWins(target, remoteModifiedAt, remoteSignature);
+        const observedChange = hasObservedSeriesChange(target, group.events);
+        const safeToMirrorFields = !group.events.some((d) => adoptedKeys.has(syncKey(d.nativeId, d)))
+          && observedChange !== false && ((observedChange === true && !target.deviceDirty) || deviceEditWins(target, remoteModifiedAt, remoteSignature));
         const deviceSyncIds = withoutExcludedDeviceSyncIds(target, { ...(target.deviceSyncIds || {}), ...group.deviceSyncIds });
         const preserveLocalCadence = !safeToMirrorFields || (isRecurringEvent(target) && hasLinkedOccurrenceMissingFromGroup(target, group.deviceSyncIds, fromMs, toMs));
         return {
           ...(safeToMirrorFields ? {
             title: first.title,
             category: inferCategory(first.title) ?? target.category ?? "personal",
-            date: first.date,
+            // Reading a later portion of a series must not erase its historical anchor.
+            date: isRecurringEvent(target) && target.date < first.date ? target.date : first.date,
             start: first.start,
             end: first.end,
             allDay: group.allDay,
@@ -1204,14 +1480,19 @@ async function runCalendarSyncUnsafe(
           recurrenceEnd: preserveLocalCadence ? target.recurrenceEnd : group.recurrenceEnd,
           extId: undefined,
           deviceSyncIds,
+          deviceObservedContent: observeDeviceContent(target, group.events),
           ...(target.origin === "device" ? { origin: "device" as const, importLabel: "Device calendar" } : {}),
           ...(!safeToMirrorFields ? { deviceDirty: !!target.deviceDirty } : {}),
+          ...(!target.deviceDirty && group.events.some((d) => adoptedKeys.has(syncKey(d.nativeId, d)))
+            ? { deviceSyncBaseline: remoteSignature } : {}),
           ...(retroactiveLocalColor ? retroactiveColorDirtyPatch(target) : {}),
         };
       };
 
       const adoptSeries = (target: SchedEvent, action: RoundTripAction) => {
-        useStore.getState().updateEvent(target.id, basePatch(target));
+        if (isReceivedSharedProjection(target)) {
+          updateSharedDeviceState(target, { deviceSyncIds: { ...(target.deviceSyncIds || {}), ...group.deviceSyncIds } });
+        } else useStore.getState().updateEvent(target.id, basePatch(target));
         const excludedDates = new Set(target.exDates || []);
         for (const d of group.events) {
           if (excludedDates.has(d.date)) {
@@ -1224,10 +1505,9 @@ async function runCalendarSyncUnsafe(
           heldSigs.add(contentSig({ ...d, allDay: group.allDay }));
           rememberRoundTrip({ date: d.date, title: d.title, start: d.start, allDay: group.allDay }, { nativeId: d.nativeId, eventId: target.id, action });
         }
-        for (const other of useStore.getState().events) {
-          if (other.id === target.id || other.origin !== "device" || !other.extId || !groupKeys.has(other.extId)) continue;
-          useStore.getState().deleteEvent(other.id, { localOnly: true });
-        }
+        const latest = isReceivedSharedProjection(target) ? latestSharedProjection(target)
+          : useStore.getState().events.find((event) => event.id === target.id);
+        if (latest) removeStaleDeviceTwins(latest, deviceEvents, deletionReadReliable);
       };
 
       if (existing && existing.id !== "__pending__") {
@@ -1235,12 +1515,16 @@ async function runCalendarSyncUnsafe(
         continue;
       }
 
-      const twin = events.find((x) =>
+      const seriesTwins = events.filter((x) =>
         !claimedTwins.has(x.id) &&
         !x.cancelled &&
-        looksLikeSame(x, first) &&
+        !x.deviceDeletePending &&
+        !useStore.getState().dismissedMatchKeys.includes(`${x.id}|${first.nativeId}`) &&
+        nativeIdsOf(x).every((id) => !seenNativeIds.has(id)) &&
+        looksLikeSame(occurrenceOn(x, first.date) || x, first) &&
         ((x.recurrence && x.recurrence !== "none") || !x.origin),
       );
+      const twin = !reviewNativeIds.has(first.nativeId) && seriesTwins.length === 1 ? seriesTwins[0] : undefined;
       if (twin) {
         claimedTwins.add(twin.id);
         adoptSeries(twin, "adopted");
@@ -1248,7 +1532,7 @@ async function runCalendarSyncUnsafe(
         continue;
       }
 
-      if (group.events.every((d) => heldSigs.has(contentSig({ ...d, allDay: group.allDay })))) {
+      if (group.events.every((d) => !reviewNativeIds.has(d.nativeId) && heldSigs.has(contentSig({ ...d, allDay: group.allDay })))) {
         for (const d of group.events) {
           rememberRoundTrip({ date: d.date, title: d.title, start: d.start, allDay: group.allDay }, { nativeId: d.nativeId, action: "skipped" });
         }
@@ -1338,7 +1622,7 @@ async function runCalendarSyncUnsafe(
         const remoteColor = remoteColorState.color;
         const remoteSignature = syncContentSignature({ ...d, allDay: dAllDay, color: remoteColor });
         const retroactiveLocalColor = shouldRetroactivelyPushLocalColor(hit, remoteColorState, d.modifiedAt);
-        const applyDeviceEdit = deviceEditWins(hit, d.modifiedAt, remoteSignature);
+        const applyDeviceEdit = !adoptedKeys.has(K) && deviceEditWins(hit, d.modifiedAt, remoteSignature);
         if (applyDeviceEdit && (!hit.recurrence || hit.recurrence === "none")) {
           const changed =
             hit.title !== d.title ||
@@ -1415,18 +1699,21 @@ async function runCalendarSyncUnsafe(
 
       // Round-trip guard: if a calendar item looks like something Fasti just pulled/adopted/
       // pushed, silently re-link it to that existing event instead of showing a second card.
-      const roundTripTwin = findRoundTripTwin({ ...d, allDay: dAllDay }, events, claimedTwins);
+      const roundTripTwin = reviewNativeIds.has(d.nativeId) ? null : findRoundTripTwin({ ...d, allDay: dAllDay }, events.filter((event) =>
+        !event.deviceDeletePending &&
+        !useStore.getState().dismissedMatchKeys.includes(`${event.id}|${d.nativeId}`) &&
+        nativeIdsOf(event).every((id) => !seenNativeIds.has(id))), claimedTwins);
       if (roundTripTwin) {
         claimedTwins.add(roundTripTwin.id);
         if (roundTripTwin.recurrence && roundTripTwin.recurrence !== "none") {
-          useStore.getState().updateEvent(roundTripTwin.id, {
+          updateCalendarLink(roundTripTwin, {
             deviceSyncIds: { ...(roundTripTwin.deviceSyncIds || {}), [d.date]: K },
             deviceRemoteModifiedAt: d.modifiedAt ?? roundTripTwin.deviceRemoteModifiedAt,
             deviceSyncBaseline: syncContentSignature({ ...d, allDay: dAllDay, color: deviceEventColor(d) }),
             ...(roundTripTwin.deviceDirty ? {} : { deviceDirty: false }),
           });
         } else {
-          useStore.getState().updateEvent(roundTripTwin.id, {
+          updateCalendarLink(roundTripTwin, {
             extId: K,
             deviceRemoteModifiedAt: d.modifiedAt ?? roundTripTwin.deviceRemoteModifiedAt,
             deviceSyncBaseline: syncContentSignature({ ...d, allDay: dAllDay, color: deviceEventColor(d) }),
@@ -1437,29 +1724,32 @@ async function runCalendarSyncUnsafe(
         byKey.set(K, roundTripTwin);
         byNativeId.set(d.nativeId, roundTripTwin);
         heldSigs.add(sig);
+        removeStaleDeviceTwins(roundTripTwin, deviceEvents, deletionReadReliable);
         syncLog("cal.roundtrip.adopt", { eventId: roundTripTwin.id, nativeId: d.nativeId });
         continue;
       }
 
       // Re-link (never add): adopt an unlinked user look-alike, or re-point an event whose
       // device id changed (all its linked native ids vanished). This changes no event count.
-      const twin = events.find((x) => {
-        if (claimedTwins.has(x.id) || x.cancelled || !looksLikeSame(x, d)) return false;
+      const twins = events.filter((x) => {
+        if (claimedTwins.has(x.id) || x.cancelled || x.deviceDeletePending || !looksLikeSame(occurrenceOn(x, d.date) || x, d)) return false;
+        if (useStore.getState().dismissedMatchKeys.includes(`${x.id}|${d.nativeId}`)) return false;
         const ids = nativeIdsOf(x);
         if (!ids.length) return !x.origin; // unlinked AND the user's own → adopt
         return ids.every((id) => !seenNativeIds.has(id)); // every prior link is gone → re-point
       });
+      const twin = !reviewNativeIds.has(d.nativeId) && twins.length === 1 ? twins[0] : undefined;
       if (twin) {
         claimedTwins.add(twin.id);
         if (twin.recurrence && twin.recurrence !== "none") {
-          useStore.getState().updateEvent(twin.id, {
+          updateCalendarLink(twin, {
             deviceSyncIds: { ...(twin.deviceSyncIds || {}), [d.date]: K },
             deviceRemoteModifiedAt: d.modifiedAt ?? twin.deviceRemoteModifiedAt,
             deviceSyncBaseline: syncContentSignature({ ...d, allDay: dAllDay, color: deviceEventColor(d) }),
             ...(twin.deviceDirty ? {} : { deviceDirty: false }),
           });
         } else {
-          useStore.getState().updateEvent(twin.id, {
+          updateCalendarLink(twin, {
             extId: K,
             deviceRemoteModifiedAt: d.modifiedAt ?? twin.deviceRemoteModifiedAt,
             deviceSyncBaseline: syncContentSignature({ ...d, allDay: dAllDay, color: deviceEventColor(d) }),
@@ -1470,11 +1760,12 @@ async function runCalendarSyncUnsafe(
         byKey.set(K, twin);
         byNativeId.set(d.nativeId, twin);
         heldSigs.add(sig);
+        removeStaleDeviceTwins(twin, deviceEvents, deletionReadReliable);
         continue;
       }
 
       // The app already shows this content (a user event / a recurring occurrence) → don't mirror.
-      if (heldSigs.has(sig)) {
+      if (!reviewNativeIds.has(d.nativeId) && heldSigs.has(sig)) {
         rememberRoundTrip({ date: d.date, title: d.title, start: d.start, allDay: dAllDay }, { nativeId: d.nativeId, action: "skipped" });
         continue;
       }
@@ -1515,6 +1806,16 @@ async function runCalendarSyncUnsafe(
     for (const e of useStore.getState().events) {
       if (!deletionReadReliable) break;
       if (!e.extId) continue;
+      // A stale device mirror with unsynced personal edits must reach the
+      // cross-device reconciliation path below when a canonical twin exists;
+      // deleting it here would erase those edits before review. A lone dirty
+      // device event remains terminally deleted as before.
+      if (e.origin === "device" && e.deviceDirty) {
+        const keys = new Set([e.extId, ...Object.values(e.deviceSyncIds || {})].filter(Boolean));
+        const hasCanonicalTwin = useStore.getState().events.some((other) => other.id !== e.id && other.origin !== "device"
+          && [other.extId, ...Object.values(other.deviceSyncIds || {})].some((key) => !!key && keys.has(key)));
+        if (hasCanonicalTwin) continue;
+      }
       const inWindow = dateInSyncWindow(e.date, fromMs, toMs);
       const nativeId = nativeIdFromSyncKey(e.extId);
       if (inWindow && !deviceKeys.has(e.extId) && (!nativeId || !seenNativeIds.has(nativeId))) {
@@ -1566,36 +1867,91 @@ async function runCalendarSyncUnsafe(
     repairedCount += Math.max(0, postPullHealed);
     if (postPullHealed > 0) syncLog("cal.heal.postPull", { removed: postPullHealed });
 
-    // ── Ambiguous look-alikes: a pulled calendar event matching an event the user already had
-    // (same day + title) but at a DIFFERENT time. Surface for a merge/replace/keep-both choice.
+    // ── Calendar twins: a pulled calendar event matching an event the user already had.
+    // A strong same-event match (same title/date with near-identical overlapping time) is
+    // normalized automatically in favor of the canonical Fasti event. Only materially
+    // different times remain a user review, since those may be two legitimate appointments.
     try {
       const after = useStore.getState();
       const dismissed = new Set(after.dismissedMatchKeys);
       const pendingKeys = new Set(after.pendingCalMatches.map((m) => m.pairKey));
       const devEvents = after.events.filter((e) => e.origin === "device" && e.extId);
-      const mineUnlinked = after.events.filter((e) => !e.origin && !e.extId && !Object.keys(e.deviceSyncIds || {}).length);
-      const dayLabel = (e: SchedEvent) => (dayjs(e.date).isSame(dayjs(), "day") ? "Today" : dayjs(e.date).format("ddd, MMM D"));
+      const mineUnlinked = [...after.events.filter((e) => !e.origin && !e.deviceDeletePending && !e.cancelled), ...Object.values(after.sharedEvents).filter((e) => !e.cancelled)];
+      const dayLabel = (e: SchedEvent) => dayjs(e.date).isSame(dayjs(), "day") ? translate(after.language, "home.today")
+        : new Intl.DateTimeFormat(after.language, { weekday: "short", month: "short", day: "numeric" }).format(dayjs(e.date).toDate());
+      const timeLabel = (e: SchedEvent) => e.allDay ? translate(after.language, "detail.allDay") : `${fmtTime(e.start)}–${fmtTime(e.end)}`;
       const suggestions: CalMatch[] = [];
+      const autoResolved: CalMatch[] = [];
       for (const dev of devEvents) {
-        const mine = mineUnlinked.find((u) => u.date === dev.date && normTitle(u.title) && normTitle(u.title) === normTitle(dev.title));
-        if (!mine || !dev.extId) continue;
+        const candidates = mineUnlinked.flatMap((u) => {
+          const occurrence = occurrenceOn(u, dev.date);
+          const linkedNativeId = nativeIdFromSyncKey(occurrenceLink(u, dev.date));
+          if (linkedNativeId && seenNativeIds.has(linkedNativeId) && linkedNativeId !== nativeIdFromSyncKey(dev.extId)) return [];
+          const strongTwin = !dev.deviceDirty && !!occurrence && looksLikeSame(occurrence, dev);
+          const ownedNativeKeys = new Set([u.extId, ...Object.values(u.deviceSyncIds || {})].filter(Boolean));
+          const hasProtectedMirror = ownedNativeKeys.size > 0 && after.events.some((other) => {
+            if (other.id === dev.id || other.origin !== "device" || !other.deviceDirty) return false;
+            return [other.extId, ...Object.values(other.deviceSyncIds || {})].some((key) => !!key && ownedNativeKeys.has(key));
+          });
+          const candidate = !areCombined(after.eventCombinations, u, dev, dev.date) && occurrence && (strongTwin || (normTitle(u.title) && normTitle(u.title) === normTitle(dev.title)))
+            && !dismissed.has(`${u.id}|${nativeIdFromSyncKey(dev.extId) || dev.id}`);
+          return candidate ? [{ event: u, strongTwin: strongTwin && !hasProtectedMirror }] : [];
+        });
+        if (candidates.length !== 1 || !dev.extId) {
+          // Multiple possible Fasti owners are genuinely ambiguous. Keep the old
+          // review flow instead of silently attaching the calendar event to one.
+          if (candidates.length > 1 && dev.extId) {
+            const mine = candidates[0].event;
+            const pairKey = `${mine.id}|${nativeIdFromSyncKey(dev.extId) || dev.id}`;
+            if (!dismissed.has(pairKey) && !pendingKeys.has(pairKey)) suggestions.push({
+              id: `cm_${dev.id}`,
+              pairKey,
+              localId: mine.id,
+              ...(isReceivedSharedProjection(mine) ? { localShareId: mine.shareId } : {}),
+              deviceEventId: dev.id,
+              deviceKey: dev.extId,
+              title: dev.title,
+              mineDetail: `${dayLabel({ ...mine, date: dev.date })} · ${timeLabel(mine)}`,
+              theirsDetail: `${dayLabel(dev)} · ${timeLabel(dev)} · ${translate(after.language, "nav.calendar")}`,
+            });
+          }
+          continue;
+        }
+        const mine = candidates[0].event;
+        const strongTwin = candidates[0].strongTwin;
         const pairKey = `${mine.id}|${nativeIdFromSyncKey(dev.extId) || dev.id}`;
         if (dismissed.has(pairKey) || pendingKeys.has(pairKey)) continue;
-        suggestions.push({
+        const match: CalMatch = {
           id: `cm_${dev.id}`,
           pairKey,
           localId: mine.id,
+          ...(isReceivedSharedProjection(mine) ? { localShareId: mine.shareId } : {}),
           deviceEventId: dev.id,
           deviceKey: dev.extId,
           title: dev.title,
-          mineDetail: `${dayLabel(mine)} · ${mine.allDay ? "All day" : fmtTime(mine.start)}`,
-          theirsDetail: `${dayLabel(dev)} · ${dev.allDay ? "All day" : fmtTime(dev.start)} · from Calendar`,
-        });
+          mineDetail: `${dayLabel({ ...mine, date: dev.date })} · ${timeLabel(mine)}`,
+          theirsDetail: `${dayLabel(dev)} · ${timeLabel(dev)} · ${translate(after.language, "nav.calendar")}`,
+        };
+        if (strongTwin) autoResolved.push(match);
+        else suggestions.push(match);
       }
       if (suggestions.length) after.addCalMatches(suggestions);
+      // Reuse the same identity-safe resolver as the manual "Keep mine" action. It adopts
+      // the native link, removes the duplicate mirror, preserves the richer Fasti event,
+      // and immediately clears the transient undo state so no review sheet is shown.
+      for (const match of autoResolved) {
+        const current = useStore.getState();
+        if (!current.pendingCalMatches.some((item) => item.pairKey === match.pairKey)) current.addCalMatches([match]);
+        const pending = useStore.getState().pendingCalMatches.find((item) => item.pairKey === match.pairKey);
+        if (!pending) continue;
+        useStore.getState().resolveCalMatch(pending.id, "mine");
+        useStore.getState().finishCalMatch();
+        syncLog("cal.duplicate.autoResolved", { pairKey: match.pairKey, localId: match.localId, deviceEventId: match.deviceEventId });
+      }
     } catch { /* matching is best-effort */ }
 
     // ── PUSH: app → device.
+    if (useStore.getState().calendarMatchUndo) return null;
     let pushed = 0;
     const appEvents = useStore.getState().events;
 
@@ -1699,9 +2055,50 @@ async function runCalendarSyncUnsafe(
     // They live in `sharedEvents` (not the owner's local event array), retain per-device
     // native ids across API refreshes, and are recreated/updated whenever the approved
     // projection changes. Direct edits in Apple/Google Calendar never bypass approval.
-    const sharedProjections = canonicalSharedDeviceProjections();
+    const allSharedProjections = canonicalSharedDeviceProjections();
+    const selectedOwnerUids = useStore.getState().calendarSync.sharedOwnerUids;
+
+    // Deselecting a friend must also remove that friend's Fasti-managed entries from the
+    // native calendar. Keep the links when a native delete fails so the next sync can retry.
+    for (const snapshot of allSharedProjections) {
+      if (isSharedOwnerSelectedForDeviceCalendar(snapshot.shareOwnerUid, selectedOwnerUids)) continue;
+      const current = latestSharedProjection(snapshot);
+      if (!current) continue;
+      const links: Array<{ date?: string; key: string }> = [
+        ...(current.extId ? [{ key: current.extId }] : []),
+        ...Object.entries(current.deviceSyncIds || {}).map(([date, key]) => ({ date, key })),
+      ];
+      let allSucceeded = true;
+      const deleted = new Set<string>();
+      for (const link of links) {
+        if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) { allSucceeded = false; break; }
+        const nativeId = nativeIdFromSyncKey(link.key);
+        if (!nativeId || deleted.has(nativeId)) continue;
+        if (await calendarDevice.deleteDeviceEvent(nativeId, "this")) {
+          deleted.add(nativeId);
+          rememberRoundTrip({ ...current, ...(link.date ? { date: link.date } : {}) }, { nativeId, eventId: current.id, action: "deleted" });
+          pushed++;
+        } else {
+          allSucceeded = false;
+        }
+      }
+      if (allSucceeded) {
+        updateSharedDeviceState(current, {
+          extId: undefined,
+          deviceSyncIds: {},
+          deviceDirty: false,
+          deviceRemoteModifiedAt: Date.now(),
+          deviceSyncBaseline: syncContentSignature(current),
+        });
+      }
+    }
+
+    const sharedProjections = allSharedProjections.filter((event) =>
+      isSharedOwnerSelectedForDeviceCalendar(event.shareOwnerUid, selectedOwnerUids),
+    );
     for (const snapshot of sharedProjections) {
       if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) break;
+      if (reviewEventIds.has(snapshot.id) || useStore.getState().pendingCalMatches.some((match) => match.localId === snapshot.id && match.localShareId === snapshot.shareId)) continue;
       let current = latestSharedProjection(snapshot);
       if (!current) continue;
 
@@ -1813,9 +2210,19 @@ async function runCalendarSyncUnsafe(
           color,
           calendarColor: color,
           calendarKind: "shared" as const,
+          ...selectedSharedCalendar(),
         };
         let wrote = false;
-        if (!nativeId || (!deviceEvent && dateInSyncWindow(occurrence.date, fromMs, toMs))) {
+        const selectedCalendarId = useStore.getState().calendarSync.sharedCalendarId;
+        const selectedCalendarChanged = !!deviceEvent && !!selectedCalendarId && deviceEvent.calendarId !== selectedCalendarId;
+        if (selectedCalendarChanged && nativeId) {
+          // Shared projections are managed by Fasti. Re-home only those managed entries
+          // when the user changes the destination calendar; unrelated device events remain untouched.
+          if (await calendarDevice.deleteDeviceEvent(nativeId, "this")) {
+            nativeId = await calendarDevice.createDeviceEvent(payload);
+            wrote = !!nativeId;
+          }
+        } else if (!nativeId || (!deviceEvent && dateInSyncWindow(occurrence.date, fromMs, toMs))) {
           nativeId = await calendarDevice.createDeviceEvent(payload);
           wrote = !!nativeId;
         } else if (deviceEvent && actualDeviceProjectionSignature(deviceEvent) !== expectedDeviceProjectionSignature(occurrence)) {
@@ -1846,6 +2253,7 @@ async function runCalendarSyncUnsafe(
     // created again; dirty linked mirrors are modified in-place on the built-in calendar.
     for (const e of activeEvents) {
       if (pushed >= MAX_PUSH_PER_RUN || Date.now() > deadline) break;
+      if (reviewEventIds.has(e.id) || useStore.getState().pendingCalMatches.some((match) => match.localId === e.id || match.deviceEventId === e.id)) continue;
       if (!e.deviceDirty || e.deviceDeletePending) continue;
       if (e.reminder) {
         const nativeIds = [...new Set(nativeIdsOf(e))];
@@ -1922,6 +2330,7 @@ async function runCalendarSyncUnsafe(
     const usedNativeIds = new Set<string>();
     const pushable = activeEvents
       .flatMap((e) => {
+        if (reviewEventIds.has(e.id) || useStore.getState().pendingCalMatches.some((match) => match.localId === e.id)) return [];
         if (e.origin === "device") return []; // already lives on the device
         if (e.reminder) return []; // reminders are local-notification items, not OS calendar blocks
         if (!e.recurrence || e.recurrence === "none") return !e.extId ? [{ base: e, occurrence: e }] : [];
@@ -1935,7 +2344,13 @@ async function runCalendarSyncUnsafe(
       const latestBeforeWrite = useStore.getState().events.find((event) => event.id === base.id);
       if (!sameLocalRevision(latestBeforeWrite, base.deviceLocalRevision)) continue;
       const { startMs, endMs } = timeBounds(occurrence);
-      let nativeId: string | null = findReusableDeviceNativeId(occurrence, deviceEvents, usedNativeIds);
+      const claimedNativeIds = new Set([
+        ...usedNativeIds,
+        ...[...useStore.getState().events, ...Object.values(useStore.getState().sharedEvents)]
+          .filter((event) => event.id !== base.id).flatMap(nativeIdsOf),
+      ]);
+      let nativeId: string | null = findReusableDeviceNativeId(occurrence, deviceEvents.filter((d) =>
+        !reviewNativeIds.has(d.nativeId) && !useStore.getState().dismissedMatchKeys.includes(`${base.id}|${d.nativeId}`)), claimedNativeIds);
       const reusedNative = !!nativeId;
       let createdNative = false;
       if (nativeId) {
@@ -2000,9 +2415,13 @@ async function runCalendarSyncUnsafe(
     repairedCount += Math.max(0, finalHealed);
     if (finalHealed > 0) syncLog("cal.heal.final", { removed: finalHealed });
     useStore.getState().setCalendarSync({ lastSync: Date.now() });
+    reportCalendarSyncStatus("completed");
+    const completedState = useStore.getState();
+    if (!completedState.pendingCalMatches.length && ![...completedState.events, ...Object.values(completedState.sharedEvents)].some((event) => event.deviceDirty || event.deviceDeletePending)) completeUpgradeIntent("calendarSync");
     syncLog("cal.run.done", { pulled, pushed, events: useStore.getState().events.length });
     return { pulled, pushed, deviceDupsRemoved: repairedCount };
   } finally {
     _running = false;
+    if (readCalendarSyncStatus().phase === "running") reportCalendarSyncStatus("failed");
   }
 }

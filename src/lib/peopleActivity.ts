@@ -11,8 +11,37 @@ export type PeopleActivityRefreshDetail = {
   chatReadFailed?: string;
 };
 
+// Shared by PeopleScreen and the global badge controller so a stale server
+// unread count cannot immediately resurrect a badge the user just cleared.
+const localReadWatermarks = new Map<string, string>();
+
+export function noteChatRead(chatId: string, lastMessageAt: string): void {
+  if (chatId && lastMessageAt) localReadWatermarks.set(chatId, lastMessageAt);
+}
+
+export function clearChatRead(chatId: string): void {
+  if (chatId) localReadWatermarks.delete(chatId);
+}
+
+export function effectiveChatUnread(thread: Pick<SocialChatThread, "chatId" | "unread" | "lastMessageAt">): number {
+  const unread = Math.max(0, Math.trunc(thread.unread || 0));
+  if (!unread) {
+    // A zero can be an older snapshot arriving after a newer read/new-message
+    // transition. Keep the local cursor until a newer message timestamp proves
+    // that the watermark is stale.
+    return 0;
+  }
+  const watermark = localReadWatermarks.get(thread.chatId);
+  const lastMessageAt = String(thread.lastMessageAt || "");
+  if (watermark && (!lastMessageAt || lastMessageAt <= watermark)) return 0;
+  if (watermark && lastMessageAt > watermark) clearChatRead(thread.chatId);
+  return unread;
+}
+
 export function requestPeopleActivityRefresh(detail?: PeopleActivityRefreshDetail): void {
   if (typeof window === "undefined") return;
+  if (detail?.chatRead) noteChatRead(detail.chatRead.chatId, detail.chatRead.lastMessageAt);
+  if (detail?.chatReadFailed) clearChatRead(detail.chatReadFailed);
   window.dispatchEvent(detail
     ? new CustomEvent<PeopleActivityRefreshDetail>(PEOPLE_ACTIVITY_REFRESH_EVENT, { detail })
     : new Event(PEOPLE_ACTIVITY_REFRESH_EVENT));
@@ -47,7 +76,7 @@ export function classifyPeopleChatActivity(
   return {
     chatId: thread.chatId,
     kind,
-    unread: Math.max(0, Math.trunc(thread.unread || 0)),
+    unread: effectiveChatUnread(thread),
     preview: String(latestMessage?.text || thread.lastMessagePreview || "").trim(),
     lastMessageAt: String(latestMessage?.ts || thread.lastMessageAt || ""),
   };
@@ -64,7 +93,7 @@ export function buildPeopleChatActivityMaps(
   const byUid = new Map<string, PeopleChatActivity>();
   const byGroupId = new Map<string, PeopleChatActivity>();
   for (const thread of threads) {
-    if ((thread.unread || 0) <= 0) continue;
+    if (effectiveChatUnread(thread) <= 0) continue;
     const activity = classifyPeopleChatActivity(thread, latestByChatId.get(thread.chatId));
     if (thread.kind === "group" && thread.groupId) {
       byGroupId.set(thread.groupId, activity);

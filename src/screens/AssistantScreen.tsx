@@ -22,6 +22,7 @@ import { compressImageForUpload } from "../lib/imageCompress";
 import { plannerVisionFileKind, shouldReusePlannerVisionContext, validatePlannerVisionFiles } from "../lib/plannerVision";
 import { buildEventChangesPreviewChangeSet } from "../lib/plannerEventActions";
 import type { PaywallContext } from "../lib/paywallContext";
+import { startUpgradeIntent, unlockUpgradeIntent, completeUpgradeIntent } from "../lib/upgradeOutcome";
 
 const SUGGESTION_KEYS = ["assist.s1", "assist.s2", "assist.s3", "assist.s4", "assist.gameplan"];
 // v3 contract: the calendar fields the client validates/coerces. Anything else
@@ -67,6 +68,8 @@ export default function AssistantScreen({
   const notifPrefs = useStore((s) => s.notifPrefs);
   const syllabi = useStore((s) => s.syllabi);
   const calendarSync = useStore((s) => s.calendarSync);
+  const rotationCycles = useStore((s) => s.rotationCycles);
+  const breaks = useStore((s) => s.breaks);
   const bumpAiAsks = useStore((s) => s.bumpAiAsks);
   const freshUsage = useStore((s) => s.freshUsage);
   const syncStoreEntitlement = useStore((s) => s.syncStoreEntitlement);
@@ -106,6 +109,9 @@ export default function AssistantScreen({
   const [busy, setBusy] = useState(false);
   const [paywall, setPaywall] = useState<null | "plus" | "pro">(null);
   const [paywallContext, setPaywallContext] = useState<PaywallContext | undefined>(undefined);
+  const [upgradeIntentId, setUpgradeIntentId] = useState<string>();
+  const [resumeNotice, setResumeNotice] = useState(false);
+  useEffect(() => { if (paywall) setUpgradeIntentId(startUpgradeIntent("planner")); }, [paywall]);
   const [stagedAttachments, setStagedAttachments] = useState<PlannerVisionAttachment[]>([]);
   const [visualContextAttachments, setVisualContextAttachments] = useState<PlannerVisionAttachment[]>([]);
   const [visionAttachmentError, setVisionAttachmentError] = useState("");
@@ -116,8 +122,8 @@ export default function AssistantScreen({
   const fileInputRef = useRef<HTMLInputElement>(null);
   // remember last game plan so "cram in 3 days" etc. refines it
   const lastPlan = useRef<{ courseName?: string; midtermDate?: string; sessions: any[]; csId?: string } | null>(null);
-  // a request blocked by tier — auto-fulfilled once the user upgrades
-  const pendingRetry = useRef<{ msg: string; kind: "gameplan" | "edit" | "app" } | null>(null);
+  // Restore the draft after upgrading; purchase is never permission to execute it.
+  const pendingRetry = useRef<{ msg: string; kind: "gameplan" | "edit" | "app" | "ask" } | null>(null);
   // v3 self-correction: what actually applied vs failed last turn, echoed to the
   // server next turn so the planner can fix its own mistakes without a developer.
   const lastApplyResult = useRef<PlannerLastApplyResult | null>(null);
@@ -333,7 +339,7 @@ export default function AssistantScreen({
       return;
     }
 
-    if (planAiLimit >= 0 && freshUsage().aiAsks >= planAiLimit) { haptics.warning(); setPaywallContext(planTier === "free" ? "aiAsks" : "aiAsksPro"); setPaywall(planTier === "free" ? "plus" : "pro"); return; }
+    if (planAiLimit >= 0 && freshUsage().aiAsks >= planAiLimit) { pendingRetry.current = { msg, kind: "ask" }; haptics.warning(); setPaywallContext(planTier === "free" ? "aiAsks" : "aiAsksPro"); setPaywall(planTier === "free" ? "plus" : "pro"); return; }
 
     haptics.impact("medium");
     // snapshot prior turns for the model BEFORE appending this exchange
@@ -349,6 +355,7 @@ export default function AssistantScreen({
     }, pending]);
     setInput("");
     setBusy(true);
+    setResumeNotice(false);
     await runRequest(msg, pending.id, history, turnAttachments);
   };
 
@@ -369,7 +376,7 @@ export default function AssistantScreen({
         const syl = matchSyllabus(msg, syllabi);
         const res = await generateGamePlan({
           request: msg, syllabus: syl, courseName: lastPlan.current?.courseName, midtermDate: lastPlan.current?.midtermDate,
-          priorSessions: lastPlan.current?.sessions, events, goals, calendarSync, today: todayISO(), lang: language,
+          priorSessions: lastPlan.current?.sessions, events, goals, calendarSync, rotationCycles, breaks, today: todayISO(), lang: language,
         });
         bumpAiAsks();
         if (isRefine && lastPlan.current?.csId) undoChangeSet(lastPlan.current.csId);
@@ -377,6 +384,7 @@ export default function AssistantScreen({
         if (res.changes.length > 0) {
           const cs = applyChanges(res.changes, t("assist.planLabel"));
           csId = cs.id;
+          if (cs.addedIds.length || cs.before.length) completeUpgradeIntent("planner");
           setMsg(pendingId, { pending: false, text: res.reply, changeSetId: cs.id });
         } else {
           setMsg(pendingId, { pending: false, text: res.reply });
@@ -518,7 +526,7 @@ export default function AssistantScreen({
           if (res.visionSession) visionSessionRef.current = res.visionSession;
         }
         if (!res.fallback) bumpAiAsks();
-        finishWithChanges(pendingId, msg, res.reply, res.changes, res.appChanges, t("assist.changeLabel"), res.plannerReply);
+        finishWithChanges(pendingId, msg, res.reply, res.changes, res.appChanges, t("assist.changeLabel"), res.plannerReply, false, !res.fallback);
       }
       haptics.success();
     } catch (err) {
@@ -530,7 +538,7 @@ export default function AssistantScreen({
           return;
         }
         haptics.warning();
-        if (freshTier !== "pro") { setPaywallContext(freshTier === "free" ? "aiAsks" : "aiAsksPro"); setPaywall(freshTier === "free" ? "plus" : "pro"); }
+        if (freshTier !== "pro") { pendingRetry.current = { msg, kind: "ask" }; setPaywallContext(freshTier === "free" ? "aiAsks" : "aiAsksPro"); setPaywall(freshTier === "free" ? "plus" : "pro"); }
         setMsg(pendingId, { pending: false, text: t("limit.aiBody", { n: freshLimits.aiAsksPerMonth, tier: TIERS[freshTier].name }) });
       } else {
         haptics.error();
@@ -543,24 +551,22 @@ export default function AssistantScreen({
     }
   };
 
-  // ── Seamless: after an upgrade, auto-fulfill the request that was blocked.
-  useEffect(() => {
+  // After entitlement changes, restore exactly the blocked draft for review.
+  const resumePlannerDraft = () => {
     const pr = pendingRetry.current;
-    if (!pr) return;
-    const ok = pr.kind === "gameplan" ? limits.gamePlan : pr.kind === "app" ? limits.plannerAppEdits : limits.aiEdits;
-    if (!ok) return;
+    if (!pr) return false;
+    const freshLimits = TIERS[useStore.getState().tier].limits;
+    const ok = pr.kind === "gameplan" ? freshLimits.gamePlan : pr.kind === "app" ? freshLimits.plannerAppEdits : pr.kind === "ask" ? true : freshLimits.aiEdits;
+    if (!ok || (freshLimits.aiAsksPerMonth >= 0 && freshUsage().aiAsks >= freshLimits.aiAsksPerMonth)) return false;
     pendingRetry.current = null;
-    if (aiLimit >= 0 && freshUsage().aiAsks >= aiLimit) {
-      setPaywallContext(tier === "free" ? "aiAsks" : "aiAsksPro");
-      setPaywall(tier === "free" ? "plus" : "pro");
-      return;
-    }
-    const history = recentHistory();
-    const pending: ChatMessage = { id: rid(), role: "assistant", text: "", pending: true };
-    addChatMessages([{ id: rid(), role: "assistant", text: t("upsell.unlocked", { tier: TIERS[tier].name }) }, pending]);
-    setBusy(true);
+    setInput(pr.msg);
+    setResumeNotice(true);
+    unlockUpgradeIntent(upgradeIntentId);
     haptics.success();
-    runRequest(pr.msg, pending.id, history);
+    return true;
+  };
+  useEffect(() => {
+    resumePlannerDraft();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tier]);
 
@@ -573,6 +579,7 @@ export default function AssistantScreen({
     label: string,
     plannerReply?: PlannerReply,
     confirmed = false,
+    successfulResponse = true,
   ) => {
     const patch: Partial<ChatMessage> = { pending: false, text: plannerReply?.body || reply };
     if (plannerReply) patch.plannerReply = plannerReply;
@@ -597,6 +604,9 @@ export default function AssistantScreen({
     }
     if (appChanges.length > 0) {
       const { set: appCs, failures, applied, failedOps } = applyAppChanges(appChanges, t("assist.appChangeLabel"));
+      if (appChanges.some((change) => change.domain === "pomodoro")) {
+        void import("../lib/widgetBridge").then(({ flushPomodoroTimerToNative }) => flushPomodoroTimerToNative()).catch(() => {});
+      }
       if (appCs) patch.appChangeSetId = appCs.id;
       result.app = { appliedIds: applied, appliedSummaries: appCs?.summaries || [], failedOps };
       if (!appCs) {
@@ -614,6 +624,8 @@ export default function AssistantScreen({
       haptics.warning();
     }
     if (result.calendar || result.app) lastApplyResult.current = result;
+    const changedCalendar = (result.calendar?.appliedIds.length || 0) + (result.calendar?.editedIds.length || 0);
+    if (successfulResponse && !result.app?.failedOps?.length && (changedCalendar > 0 || (result.app?.appliedIds.length || 0) > 0 || (!changes.length && !appChanges.length && !!reply.trim() && !wantsPlannerAppMutation(userText) && !wantsEdit(userText)))) completeUpgradeIntent("planner");
     setMsg(msgId, patch);
   };
 
@@ -649,7 +661,7 @@ export default function AssistantScreen({
         </div>
         {messages.length > 0 && (
           <Tap haptic="light" onClick={() => { clearChat(); lastPlan.current = null; clearVisualContext(); haptics.selection(); }}
-            className="w-9 h-9 rounded-full glass flex items-center justify-center shrink-0" aria-label={t("assist.newChat")}>
+            className="w-11 h-11 rounded-full glass flex items-center justify-center shrink-0" aria-label={t("assist.newChat")}>
             <SquarePen size={16} color="var(--accent-soft)" />
           </Tap>
         )}
@@ -670,7 +682,8 @@ export default function AssistantScreen({
                 <motion.div key={key} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: i * 0.05 }}>
                   <Tap haptic="light" onClick={() => send(t(key))} className="w-full text-left glass rounded-2xl px-4 py-3 text-[14px] flex items-center gap-2">
                     {key === "assist.gameplan" && <GraduationCap size={15} color="var(--accent-soft)" />}
-                    {t(key)}
+                    <span className="min-w-0 flex-1">{t(key)}</span>
+                    {key === "assist.gameplan" && !limits.gamePlan && <span className="shrink-0 rounded-full px-2 py-1 text-[9.5px] font-black uppercase tracking-wide" style={{ background: "color-mix(in srgb, #f5c86b 15%, transparent)", color: "#f5c86b", border: "1px solid color-mix(in srgb, #f5c86b 28%, transparent)" }}>Pro</span>}
                   </Tap>
                 </motion.div>
               ))}
@@ -686,9 +699,10 @@ export default function AssistantScreen({
       </div>
 
       <div
-        className="app-fixed-page pt-2 shrink-0"
+        className="app-fixed-page keyboard-composer-shell pt-2 shrink-0"
         style={{ paddingBottom: keyboardOpen ? "calc(var(--safe-bottom) + 10px)" : "calc(var(--safe-bottom) + 100px)" }}
       >
+        {resumeNotice && <p role="status" className="growth-secondary px-1 pb-2">{t("growth.resumePlanner")}</p>}
         {(stagedAttachments.length > 0 || visionAttachmentError) && (
           <div className="mb-2 px-1">
             {visionAttachmentError && <div className="mb-2 text-[12px] font-medium" style={{ color: "var(--danger)" }}>{visionAttachmentError}</div>}
@@ -701,7 +715,7 @@ export default function AssistantScreen({
                   </div>
                 ))}
                 <Tap haptic="light" onClick={clearVisualContext} ariaLabel="Clear attached file context"
-                  className="w-7 h-7 shrink-0 rounded-full flex items-center justify-center" style={{ background: "var(--fill)" }}>
+                  className="w-11 h-11 shrink-0 rounded-full flex items-center justify-center" style={{ background: "var(--fill)" }}>
                   <X size={14} color="var(--text-dim)" />
                 </Tap>
               </div>
@@ -724,7 +738,7 @@ export default function AssistantScreen({
             haptic="light"
             disabled={preparingAttachments || busy}
             onClick={() => fileInputRef.current?.click()}
-            className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+            className="w-11 h-11 rounded-full flex items-center justify-center shrink-0"
             style={{ background: "var(--fill)", color: "var(--text-dim)" }}
             ariaLabel="Attach images or files for the planner"
           >
@@ -734,30 +748,31 @@ export default function AssistantScreen({
             haptic="light"
             disabled={!onStartImport || !input.trim()}
             onClick={startTextImport}
-            className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+            className="w-11 h-11 rounded-full flex items-center justify-center shrink-0"
             style={{ background: input.trim() && onStartImport ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "var(--fill)", color: input.trim() && onStartImport ? "var(--accent-soft)" : "var(--text-dim)" }}
             ariaLabel="Import typed schedule"
           >
             <CalendarPlus size={16} />
           </Tap>
-          <textarea value={input} onChange={(e) => setInput(e.target.value)}
+          <textarea aria-label={t("assist.placeholder")} value={input} onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
             placeholder={t("assist.placeholder")} rows={1}
             className="flex-1 min-w-0 bg-transparent outline-none resize-none text-[15px] py-2 max-h-28" style={{ color: "var(--text)" }} />
           <Tap haptic="medium" disabled={(!input.trim() && stagedAttachments.length === 0) || busy || preparingAttachments} onClick={() => send()}
-            className="w-10 h-10 rounded-full flex items-center justify-center shrink-0"
+            className="w-11 h-11 rounded-full flex items-center justify-center shrink-0"
             style={{ background: (input.trim() || stagedAttachments.length) && !busy ? "var(--grad)" : "var(--fill-2)" }}>
             {busy ? <Spinner size={16} /> : <SendHorizontal size={18} color="#fff" />}
           </Tap>
         </div>
       </div>
 
-      <Paywall open={!!paywall} onClose={() => { setPaywall(null); setPaywallContext(undefined); }} highlight={paywall || "plus"} source="assistant" context={paywallContext} />
+      <Paywall open={!!paywall} onClose={() => { setPaywall(null); setPaywallContext(undefined); }} intentId={upgradeIntentId} onSuccess={() => { if (resumePlannerDraft() || resumeNotice) unlockUpgradeIntent(upgradeIntentId); }} highlight={paywall || "plus"} source="assistant" context={paywallContext} />
     </motion.div>
   );
 }
 
 function Bubble({ m, onRewind, onRestore, onAppRewind, onUpgrade, onSend, onConfirmApply, onConfirmCancel }: { m: ChatMessage; onRewind: (id: string) => void; onRestore: (id: string) => void; onAppRewind: (id: string) => void; onUpgrade: (t: "plus" | "pro", context?: PaywallContext) => void; onSend: (text: string) => void; onConfirmApply: (id: string) => void; onConfirmCancel: (id: string) => void }) {
+  const currentTier = useStore((s) => s.tier);
   const t = useT();
   const isUser = m.role === "user";
   const events = useStore((s) => s.events);
@@ -809,7 +824,7 @@ function Bubble({ m, onRewind, onRestore, onAppRewind, onUpgrade, onSend, onConf
         )}
         {changeSet && <SchedulePreview changeSet={changeSet} onRewind={() => onRewind(changeSet.id)} onRestore={() => onRestore(changeSet.id)} />}
         {appChangeSet && <AppDataPreview changeSet={appChangeSet} onRewind={() => onAppRewind(appChangeSet.id)} />}
-        {m.upsell && (
+        {m.upsell && currentTier !== "pro" && !(m.upsell === "plus" && currentTier === "plus") && (
           <UpsellCard
             tier={m.upsell}
             abilityKey={m.upsellAbility || (m.upsell === "pro" ? "assist.ability.gamePlan" : "assist.ability.aiEdits")}

@@ -1,0 +1,53 @@
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+const dir='tmp/business-audit-2026-09-14';
+const events=JSON.parse(fs.readFileSync(dir+'/events.json'));
+const cols=JSON.parse(fs.readFileSync(dir+'/collections.json'));
+const subs=fs.existsSync(dir+'/subscribers.json')?JSON.parse(fs.readFileSync(dir+'/subscribers.json')):[];
+const hash=s=>crypto.createHash('sha256').update(s).digest('hex').slice(0,24);
+const parents=new Map(); const root=k=>{if(!parents.has(k))parents.set(k,k);if(parents.get(k)!==k)parents.set(k,root(parents.get(k)));return parents.get(k);};
+const join=ks=>{if(!ks.length)return;const r=root(ks[0]);for(const k of ks.slice(1))parents.set(root(k),r);};
+const keys=e=>[e.installHash&&e.hasInstallId!==false?'install:'+e.installHash:null,e.subjectHash&&e.authSource!=='ip'?'subject:'+e.subjectHash:null,e.rcUserHash?'revenuecat:'+e.rcUserHash:null,e.auditEmailHash?'email:'+e.auditEmailHash:null].filter(Boolean);
+events.forEach(e=>join(keys(e)));
+for(const {queriedId,subscriber:s,emailHash} of subs)join([queriedId,s.original_app_user_id,...(s.aliases||[])].filter(Boolean).flatMap(id=>['revenuecat:'+hash('rc:'+id),'subject:'+hash('rc:'+id),'subject:'+hash('uid:'+id)]).concat(emailHash?['email:'+emailHash]:[]));
+const testRoots=new Set(cols.analytics_test_identities.map(x=>root(x.identityKey)));
+events.filter(e=>e.knownInternal||e.environment==='sandbox'||e.meta?.simulated===true).forEach(e=>keys(e).forEach(k=>testRoots.add(root(k))));
+subs.filter(s=>s.knownInternal).forEach(s=>testRoots.add(root('revenuecat:'+hash('rc:'+s.queriedId))));
+const person=e=>keys(e).length?root(keys(e)[0]):null;
+const isTest=e=>testRoots.has(person(e));
+const app=e=>e.category!=='site'&&!e.name.startsWith('site_')&&e.feature!=='marketing'&&person(e);
+const clean=events.filter(e=>app(e)&&!isTest(e));
+const unique=es=>new Set(es.map(person)).size;
+const named=(es,names)=>es.filter(e=>names.includes(e.name));
+const count=(es,fn)=>Object.entries(es.reduce((o,e)=>{const k=fn(e)||'(none)';o[k]=(o[k]||0)+1;return o;},{})).sort((a,b)=>b[1]-a[1]);
+const byPerson=new Map();for(const e of clean){const k=person(e);if(!byPerson.has(k))byPerson.set(k,[]);byPerson.get(k).push(e);}
+const end='2026-09-14T00:00:00.000Z',endMs=Date.parse(end),day=86400000;
+const metric=(es,names)=>({events:named(es,names).length,users:unique(named(es,names))});
+function window(since){const es=clean.filter(e=>e.createdAtIso>=since&&e.createdAtIso<end);const summary={events:es.length,users:unique(es),platforms:[],funnel:{},features:[],errors:[],onboardingImport:[],paywallSources:[],imports:{},repeat:{}};
+ for(const p of ['ios','android','web'])summary.platforms.push({platform:p,users:unique(es.filter(e=>e.platform===p))});
+ for(const [k,n]of Object.entries({opens:['app_open','app_resume'],onboardingStarted:['onboarding_started'],onboardingDone:['onboarding_complete','onboarding_completed'],paywall:['paywall_view','paywall_shown'],purchaseStart:['paywall_purchase_start'],purchaseSuccess:['paywall_purchase_success'],purchaseCancel:['paywall_purchase_cancelled'],purchaseError:['paywall_purchase_error'],importStarted:['import_started'],importReady:['import_ready'],importAccepted:['import_accepted'],courseSaved:['workspace_course_saved'],studyPlan:['workspace_study_plan_published'],flashcards:['workspace_flashcards_generated'],packStarted:['upload_pack_purchase_started'],packCompleted:['upload_pack_purchase_completed'],themeCompleted:['theme_purchase_completed']}))summary.funnel[k]=metric(es,n);
+ for(const f of ['calendar','import','assistant','courses','workspace','people','money','themes'])summary.features.push({feature:f,users:unique(es.filter(e=>e.feature===f))});
+ summary.errors=count(named(es,['paywall_purchase_error']),e=>e.platform+' / '+e.meta?.errorCode+' / '+e.meta?.error);
+ summary.onboardingImport=count(named(es,['onboarding_completed']),e=>String(e.meta?.hasImport));
+ const views=named(es,['paywall_view']);for(const [source]of count(views,e=>e.meta?.source)) {const subset=es.filter(e=>(e.meta?.source||'(none)')===source);summary.paywallSources.push({source,view:metric(subset,['paywall_view']),start:metric(subset,['paywall_purchase_start']),success:metric(subset,['paywall_purchase_success'])});}
+ const receipts=named(es,['schedule_upload_received']);summary.imports={receipts:receipts.length,users:unique(receipts),statuses:count(receipts,e=>e.meta?.status),zeroResults:receipts.filter(e=>e.meta?.status==='done'&&e.meta?.extractedEvents===0).length,largeResults:receipts.filter(e=>e.meta?.extractedEvents>60).length};
+ const days=new Map();for(const e of es.filter(e=>['app_open','app_resume','screen_view','ui_click'].includes(e.name))){const k=person(e);if(!days.has(k))days.set(k,new Set());days.get(k).add(e.createdAtIso.slice(0,10));}summary.repeat={observedActiveUsers:days.size,twoPlusDays:[...days.values()].filter(x=>x.size>=2).length,sevenPlusDays:[...days.values()].filter(x=>x.size>=7).length};
+ summary.countries=count([...new Map(es.map(e=>[person(e),e])).values()],e=>e.country);
+ return summary;
+}
+const retention=[];
+for(const n of [1,7,14,30]){let eligible=0,returned=0;for(const es of byPerson.values()){const first=Date.parse(es[0].createdAtIso);if(first>=Date.parse('2026-07-01')&&first+(n+1)*day<=endMs){eligible++;if(es.some(e=>{const d=(Date.parse(e.createdAtIso)-first)/day;return d>=n&&d<n+1&&['app_open','app_resume','screen_view','ui_click'].includes(e.name)}))returned++;}}retention.push({day:n,eligible,returned,pct:100*returned/eligible});}
+const customerRows=subs.map((r,i)=>{const k=root('revenuecat:'+hash('rc:'+r.queriedId));const es=byPerson.get(k)||[];const last30=es.filter(e=>e.createdAtIso>='2026-08-15'&&e.createdAtIso<end);return {label:'RC'+(i+1),test:testRoots.has(k),original:r.subscriber.original_app_user_id,firstSeen:r.subscriber.first_seen,linkedEvents:es.length,activeDays30:new Set(last30.filter(e=>['app_open','app_resume','ui_click','screen_view'].includes(e.name)).map(e=>e.createdAtIso.slice(0,10))).size,lastObserved:es.at(-1)?.createdAtIso,actions:count(last30.filter(e=>!/ui_click|screen_view|runtime|onboarding|app_|whats_new/.test(e.name)),e=>e.name),subscriptions:r.subscriber.subscriptions};});
+for(let i=0;i<customerRows.length;i++){const es=byPerson.get(root('revenuecat:'+hash('rc:'+subs[i].queriedId)))||[];customerRows[i].firstObserved=es[0]?.createdAtIso;}
+const quota=cols.ai_usage.filter(x=>['2026-08','2026-09'].includes(x.month)).map(x=>({...x,test:testRoots.has(root('subject:'+x.id.slice(8)))}));
+const quotaSummary=[];for(const month of ['2026-08','2026-09'])for(const field of ['uploads','planner','auto']){const rows=quota.filter(x=>x.month===month&&!x.test&&x[field]>0),v=rows.map(x=>x[field]).sort((a,b)=>a-b);quotaSummary.push({month,bucket:field,subjects:rows.length,total:v.reduce((a,b)=>a+b,0),p50:v[Math.floor(v.length*.5)],p90:v[Math.floor(v.length*.9)],max:v.at(-1),at5:v.filter(x=>x>=5).length,at60:v.filter(x=>x>=60).length});}
+const report={generatedAt:new Date().toISOString(),endExclusive:end,coverage:{rawEvents:events.length,internalExcluded:events.filter(isTest).length,productEvents:clean.length,observedIdentities:byPerson.size},windows:{last30:window('2026-08-15T00:00:00.000Z'),last14:window('2026-08-31T00:00:00.000Z'),last7:window('2026-09-07T00:00:00.000Z')},retention,customers:customerRows,quotaSummary};
+report.testEvidence=subs.map((s,i)=>{const r=root('revenuecat:'+hash('rc:'+s.queriedId));const es=events.filter(e=>person(e)===r);return {label:'RC'+(i+1),excluded:testRoots.has(r),registry:cols.analytics_test_identities.filter(x=>root(x.identityKey)===r).map(x=>({identityKey:x.identityKey,reason:x.reason,source:x.source})),knownInternalEvents:es.filter(e=>e.knownInternal).length,ownerEmailEvents:es.filter(e=>e.auditEmailHash===hash('essoussena@gmail.com')).length,sandboxEvents:es.filter(e=>e.environment==='sandbox').length,simulatedEvents:es.filter(e=>e.meta?.simulated===true).length};});
+report.extended={cohorts:[],credits:cols.upload_credits.reduce((a,x)=>{const k=String(x.starterRemaining);a.starterRemaining[k]=(a.starterRemaining[k]||0)+1;if(x.purchasedRemaining>0)a.withPurchased++;return a;},{starterRemaining:{},withPurchased:0})};
+const fresh=[...byPerson.values()].filter(es=>es[0].createdAtIso>='2026-08-15T00:00:00.000Z'&&es[0].createdAtIso<end).map(es=>es.filter(e=>e.createdAtIso<end));
+const startFresh=fresh.filter(es=>es.some(e=>e.name==='onboarding_started'));
+const completedFresh=startFresh.filter(es=>es.some(e=>['onboarding_complete','onboarding_completed'].includes(e.name)&&e.createdAtIso>=es.find(e=>e.name==='onboarding_started').createdAtIso));
+const importFresh=fresh.filter(es=>es.some(e=>e.name==='import_started'));
+report.extended.newUserFunnel30={newUsers:fresh.length,started:startFresh.length,completedAfterStart:completedFresh.length,paywallAfterComplete:completedFresh.filter(es=>es.some(e=>['paywall_view','paywall_shown'].includes(e.name)&&e.createdAtIso>=es.find(e=>['onboarding_complete','onboarding_completed'].includes(e.name)).createdAtIso)).length,importStarted:importFresh.length,readyAfterStart:importFresh.filter(es=>es.some(e=>e.name==='import_ready'&&e.createdAtIso>=es.find(e=>e.name==='import_started').createdAtIso)).length,acceptedAfterStart:importFresh.filter(es=>es.some(e=>e.name==='import_accepted'&&e.createdAtIso>=es.find(e=>e.name==='import_started').createdAtIso)).length};
+for(const since of ['2026-07-01','2026-08-01','2026-08-15','2026-09-01']){const ps=[...byPerson.values()].filter(es=>es[0].createdAtIso>=since&&es[0].createdAtIso<end);const result={since,newObserved:ps.length};for(const [k,names]of Object.entries({onboarding:['onboarding_started'],completed:['onboarding_completed','onboarding_complete'],paywall:['paywall_view','paywall_shown'],importStarted:['import_started'],importReady:['import_ready'],importAccepted:['import_accepted'],purchaseSuccess:['paywall_purchase_success']}))result[k]=ps.filter(es=>es.some(e=>e.createdAtIso<end&&names.includes(e.name))).length;const elig=ps.filter(es=>Date.parse(es[0].createdAtIso)+14*day<=endMs);result.week2Eligible=elig.length;result.week2Returned=elig.filter(es=>es.some(e=>{const age=(Date.parse(e.createdAtIso)-Date.parse(es[0].createdAtIso))/day;return age>=7&&age<14&&['app_open','app_resume','screen_view','ui_click'].includes(e.name);})).length;report.extended.cohorts.push(result);}
+fs.writeFileSync(dir+'/analysis.json',JSON.stringify(report,null,2));console.log(JSON.stringify({...report,customers:customerRows.map(({original,subscriptions,...r})=>({...r,subscriptions:Object.entries(subscriptions||{}).map(([product,s])=>({product,...s,store_transaction_id:undefined}))}))},null,2));

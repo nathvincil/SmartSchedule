@@ -5,6 +5,7 @@ import dayjs from "dayjs";
 import { ChevronLeft, ChevronRight, Check, ArrowLeftRight, Trash2, CheckSquare, Repeat, AlertTriangle, Tag, DollarSign, CalendarDays, CalendarClock, Pencil, Plus, Layers, Maximize2, Minimize2, Share2, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import ShareFilterDrawer from "../components/ShareFilterDrawer";
 import { selectVisibleEvents, useStore } from "../lib/store";
+import CalendarConnectionStatus from "../components/CalendarConnectionStatus";
 import { CATEGORY_META } from "../lib/theme";
 import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, overlapMinutes, overlapRatio, isTimedEvent } from "../lib/date";
 import type { SchedEvent, Expense, Goal, Category, Recurrence, UserProfile } from "../lib/types";
@@ -20,12 +21,13 @@ import AllDayReminderBar from "../components/AllDayReminderBar";
 import Paywall from "../components/Paywall";
 import LocationLink from "../components/LocationLink";
 import WeatherChip from "../components/WeatherChip";
+import DayTimeRail from "../components/DayTimeRail";
 import SharedEventIndicator from "../components/SharedEventIndicator";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
 import { specialDayLabel } from "../lib/launchGreeting";
 import { completionXp, xpForCourseItemCompletion } from "../lib/xp";
-import { courseCategoryKey } from "../lib/courseCategory";
+import { leaderboardCategoryKeyForCourse } from "../lib/courseCategory";
 import { reportXpEvent, semesterBoundsForItems, semesterKeyForCourse } from "../lib/leaderboard";
 import { eventTimeSwapPatches, recurringDonePatchForScope, scopedEventDeletePlan, scopedEventMutationPlan } from "../lib/recurrenceScope";
 import { canDeleteShared, canEditShared, isSharedEvent, mutateSharedEvent, overlapInvolvesShared } from "../lib/shareSync";
@@ -34,14 +36,16 @@ import ShareScheduleFlow from "../components/ShareScheduleFlow";
 import { proposeSharedEventEdit } from "../lib/proposals";
 import { sharedSourceNameForViewer } from "../lib/userFacingText";
 import { buildMultiDaySpanIndex, type MultiDaySpan } from "../lib/multiDay";
-import { eventAppearanceStyle } from "../lib/eventAppearance";
+import { eventAppearanceStyle, resolveEventColor } from "../lib/eventAppearance";
 import { cycleLabelForDate, rotationCycleWithBreaks } from "../lib/rotation";
+import { taskProgress } from "../lib/taskProgress";
+import { isAndroidNative } from "../lib/platform";
+import { conflictAlertKey } from "../lib/retention";
 
 const isRecurring = (e?: SchedEvent | null) => !!e && ((!!e.recurrence && e.recurrence !== "none") || (!!e.rotationCycleId && Number.isInteger(e.rotationDayIndex)));
 const overlaps = (aS: string, aE: string, bS: string, bE: string) => toMin(aS) < toMin(bE) && toMin(bS) < toMin(aE);
 function eventAccentColor(event: SchedEvent): string {
-  if (isSharedEvent(event)) return event.color || shareOwnerAccent(event.shareOwnerUid).border;
-  return event.color || (CATEGORY_META[event.category] || CATEGORY_META.other).color;
+  return resolveEventColor(event, isSharedEvent(event) ? shareOwnerAccent(event.shareOwnerUid).border : (CATEGORY_META[event.category] || CATEGORY_META.other).color);
 }
 function sharedOwnerLabel(event: SchedEvent, nicknames: Readonly<Record<string, string>>): string {
   if (!isSharedEvent(event)) return "";
@@ -71,6 +75,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
   const tier = useStore((s) => s.tier);
   const sharingConfig = useStore((s) => s.sharingConfig);
   const sharingEnabled = sharingConfig?.sharing.enabled === true;
+  const retention = useStore((s) => s.retention);
   const shareView = useStore((s) => s.shareView);
   const shareFilterActive = shareView.hiddenOwnerUids.length > 0 || shareView.categories.length > 0;
   const [shareFlowOpen, setShareFlowOpen] = useState(false);
@@ -89,6 +94,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
   const [paywallOpen, setPaywallOpen] = useState(false);
 
   const [selected, setSelected] = useState(dayjs().format("YYYY-MM-DD"));
+  const [dayPreviewDate, setDayPreviewDate] = useState<string | null>(null);
   const [view, setView] = useState<CalendarView>("day");
   const [monthExpanded, setMonthExpanded] = useState(false);
   const [editing, setEditing] = useState<SchedEvent | null>(null);
@@ -239,6 +245,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
   };
 
   const onCardClick = (e: SchedEvent) => {
+    if (e.combinedSources?.length) { setDetailEvent(e); return; }
     if (selectMode) {
       haptics.selection();
       setPicked((p) => {
@@ -351,7 +358,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
         const iso = occurrence.date;
         const d = dayjs(iso);
         const dayEvs = expandEvents(rawEvents, d.startOf("day"), d.endOf("day"), { rotationCycles, breaks })
-          .filter((x) => x.date === iso && !movingIds.has(x.id) && !x.cancelled && !x.allDay && !x.reminder);
+          .filter((x) => x.date === iso && !movingIds.has(x.id) && !x.cancelled && !x.allDay && !x.reminder && !isSharedEvent(x));
         for (const x of dayEvs) if (overlaps(nt.start, nt.end, x.start, x.end)) out.push({ title: x.title, date: iso });
       }
     };
@@ -438,35 +445,18 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
 
   return (
     <div className="app-page app-page-wide">
+      <CalendarConnectionStatus/>
       {/* Header in its own stacking layer above the content, with a soft backing —
           a dragged event card can never paint over it. */}
       <div className="relative" style={{ zIndex: 20 }}>
-      <div className="flex items-center justify-between gap-3 mb-4">
+      <div className="flex items-center justify-between gap-3 mb-3">
         <h1 className="calendar-title text-[24px] font-bold tracking-tight flex-1 min-w-0 truncate">
           {mode === "money" ? t("money.title") : view === "week" ? `${weekStart.format("MMM D")} - ${weekStart.add(6, "day").format("MMM D")}` : selectedDay.format("MMMM YYYY")}
         </h1>
-        <div className="flex gap-2 items-center shrink-0">
-          {mode === "calendar" && <>
-            <Tap haptic="light" onClick={() => move(-1)} className="glass w-9 h-9 rounded-full flex items-center justify-center"><ChevronLeft size={18} /></Tap>
-            <Tap haptic="light" onClick={goToday} ariaLabel={t("cal.todayBtn")} className="calendar-today-control glass px-3 h-9 rounded-full flex items-center justify-center text-xs font-semibold"><CalendarClock size={16} className="calendar-today-icon" aria-hidden="true" /><span className="calendar-today-label">{t("cal.todayBtn")}</span></Tap>
-            <Tap haptic="light" onClick={() => move(1)} className="glass w-9 h-9 rounded-full flex items-center justify-center"><ChevronRight size={18} /></Tap>
-            {sharingEnabled && (
-              <Tap haptic="selection" onClick={() => { haptics.selection(); setShareFlowOpen(true); }} ariaLabel={t("cal.share")} className="glass w-9 h-9 rounded-full flex items-center justify-center" style={{ color: "var(--accent-soft)" }}>
-                <Share2 size={17} />
-              </Tap>
-            )}
-            {sharingEnabled && (
-              <Tap haptic="selection" onClick={() => { haptics.selection(); setFilterDrawerOpen(true); }} ariaLabel={t("cal.filter.title")} className="relative glass w-9 h-9 rounded-full flex items-center justify-center" style={{ color: shareFilterActive ? "var(--accent)" : "var(--accent-soft)" }}>
-                <SlidersHorizontal size={17} />
-                {shareFilterActive && (
-                  <span className="absolute top-1 right-1 w-2 h-2 rounded-full" style={{ background: "#ff5c5c", border: "1.5px solid var(--bg-soft)" }} aria-hidden="true" />
-                )}
-              </Tap>
-            )}
-          </>}
-          {/* Calendar ↔ Money toggle */}
+        <div className="shrink-0">
           <Tap haptic="selection" data-tour="tour-calendar-money-view" onClick={() => { setMode(mode === "money" ? "calendar" : "money"); haptics.impact("light"); }}
-            className="relative w-10 h-10 rounded-full flex items-center justify-center shrink-0 overflow-hidden"
+            ariaLabel={mode === "money" ? "Show calendar" : "Show money"}
+            className="relative w-11 h-11 rounded-full flex items-center justify-center shrink-0 overflow-hidden"
             style={{ background: mode === "money" ? "var(--grad)" : "var(--fill)", border: "1px solid var(--card-border)" }}>
             <AnimatePresence mode="wait">
               <motion.span key={mode} initial={{ rotate: -90, opacity: 0, scale: 0.7 }} animate={{ rotate: 0, opacity: 1, scale: 1 }} exit={{ rotate: 90, opacity: 0, scale: 0.7 }} transition={spring} className="flex">
@@ -476,6 +466,26 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
           </Tap>
         </div>
       </div>
+      {mode === "calendar" && (
+        <div className="mb-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Tap ariaLabel={`Previous ${view}`} haptic="light" onClick={() => move(-1)} className="glass w-11 h-11 rounded-full flex items-center justify-center"><ChevronLeft size={18} /></Tap>
+            <Tap haptic="light" onClick={goToday} ariaLabel={t("cal.todayBtn")} className="calendar-today-control glass px-4 h-11 rounded-full flex items-center justify-center text-xs font-semibold"><CalendarClock size={16} className="calendar-today-icon" aria-hidden="true" /><span className="calendar-today-label">{t("cal.todayBtn")}</span></Tap>
+            <Tap ariaLabel={`Next ${view}`} haptic="light" onClick={() => move(1)} className="glass w-11 h-11 rounded-full flex items-center justify-center"><ChevronRight size={18} /></Tap>
+          </div>
+          {sharingEnabled && (
+            <div className="flex items-center gap-2">
+              <Tap haptic="selection" onClick={() => { haptics.selection(); setShareFlowOpen(true); }} ariaLabel={t("cal.share")} className="glass w-11 h-11 rounded-full flex items-center justify-center" style={{ color: "var(--accent-soft)" }}>
+                <Share2 size={17} />
+              </Tap>
+              <Tap haptic="selection" onClick={() => { haptics.selection(); setFilterDrawerOpen(true); }} ariaLabel={t("cal.filter.title")} className="relative glass w-11 h-11 rounded-full flex items-center justify-center" style={{ color: "var(--accent-soft)" }}>
+                <SlidersHorizontal size={17} />
+                {shareFilterActive && <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full" style={{ background: "#ff5c5c", border: "1.5px solid var(--bg-soft)" }} aria-hidden="true" />}
+              </Tap>
+            </div>
+          )}
+        </div>
+      )}
       </div>
 
       {mode === "money" ? (
@@ -508,7 +518,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
         {(["day", "week", "month"] as CalendarView[]).map((v) => {
           const active = view === v;
           return (
-            <Tap key={v} haptic="selection" onClick={() => { setView(v); exitSelect(); }} className="flex-1 relative py-2 rounded-xl text-[13px] font-semibold">
+            <Tap key={v} haptic="selection" data-tour={`tour-calendar-view-${v}`} onClick={() => { setView(v); exitSelect(); }} className="flex-1 relative py-2 rounded-xl text-[13px] font-semibold">
               {active && <motion.div layoutId="cal-view" className="absolute inset-0 rounded-xl" style={{ background: "var(--grad)" }} transition={spring} />}
               <span className="relative z-10" style={{ color: active ? "#fff" : "var(--text-dim)" }}>{t(`cal.${v}`)}</span>
             </Tap>
@@ -526,8 +536,8 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
               </div>
             )}
             {selectedSpan && (
-              <div className="mb-4 rounded-2xl px-3.5 py-2.5 flex items-center gap-2.5" style={{ background: `color-mix(in srgb, ${selectedSpan.color || "var(--accent)"} 16%, var(--bg-soft))`, border: `1px solid color-mix(in srgb, ${selectedSpan.color || "var(--accent)"} 40%, transparent)` }}>
-                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: selectedSpan.color || "var(--accent)" }} />
+              <div className="mb-4 rounded-2xl px-3.5 py-2.5 flex items-center gap-2.5" style={{ background: `color-mix(in srgb, ${resolveEventColor(selectedSpan, "var(--accent)")} 16%, var(--bg-soft))`, border: `1px solid color-mix(in srgb, ${resolveEventColor(selectedSpan, "var(--accent)")} 40%, transparent)` }}>
+                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: resolveEventColor(selectedSpan, "var(--accent)") }} />
                 <span className="text-[13px] font-semibold truncate">{selectedSpan.title}</span>
               </div>
             )}
@@ -537,24 +547,28 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
               <AllDayReminderBar items={dayHeaderItems} onOpen={(event) => setDetailEvent(event)} />
             </div>}
             <DragHint draggingId={draggingId} hoverId={hoverId} />
-            <DayEvents
-              dayEvents={dayEvents}
-              selectMode={selectMode}
-              picked={picked}
-              draggingId={draggingId}
-              hoverId={hoverId}
-              cardRefs={cardRefs}
-              onCardClick={onCardClick}
-              onDragStart={(id) => { draggingIdRef.current = id; setDraggingId(id); haptics.impact("medium"); }}
-              onDragMove={onDragMove}
-              onDragEnd={onDragEnd}
-              onInsert={selectMode ? undefined : onInsert}
-              onFix={selectMode ? undefined : (first, second) => setFixPair({ first, second })}
-            />
+            <div className="relative">
+              <DayTimeRail dateISO={selected} events={dayEvents} />
+              <DayEvents
+                dayEvents={dayEvents}
+                selectMode={selectMode}
+                picked={picked}
+                draggingId={draggingId}
+                hoverId={hoverId}
+                cardRefs={cardRefs}
+                onCardClick={onCardClick}
+                onDragStart={(id) => { draggingIdRef.current = id; setDraggingId(id); haptics.impact("medium"); }}
+                onDragMove={onDragMove}
+                onDragEnd={onDragEnd}
+                onInsert={selectMode ? undefined : onInsert}
+                isConflictSuppressed={(first, second) => retention.conflictNeverAsk?.includes(conflictAlertKey(first, second)) === true || Number(retention.conflictReminders?.[conflictAlertKey(first, second)] || 0) > Date.now()}
+                onFix={selectMode ? undefined : (first, second) => setFixPair({ first, second })}
+              />
+            </div>
           </motion.div>
         ) : view === "week" ? (
           <motion.div key="week" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18 }}>
-            <WeekOverview days={days} eventsByDay={eventsByDay} spanByDay={spanByDay} selected={selected} userProfile={userProfile} onOpenDay={openDay} />
+            <WeekOverview days={days} eventsByDay={eventsByDay} spanByDay={spanByDay} selected={selected} userProfile={userProfile} onOpenDay={openDay} onLongPressDay={setDayPreviewDate} />
           </motion.div>
         ) : (
           <motion.div key="month" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18 }}>
@@ -581,6 +595,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
       <ShareScheduleFlow open={shareFlowOpen} onClose={() => setShareFlowOpen(false)} />
       <ShareFilterDrawer open={filterDrawerOpen} onClose={() => setFilterDrawerOpen(false)} />
       <BulkEventEditor open={bulkEditOpen} count={picked.size} onClose={() => setBulkEditOpen(false)} onApply={applyBulkEdit} />
+      <DayPreviewSheet open={!!dayPreviewDate} dateISO={dayPreviewDate} events={events} rotationCycles={rotationCycles} breaks={breaks} onClose={() => setDayPreviewDate(null)} onOpenDay={(iso) => { setDayPreviewDate(null); openDay(iso); }} />
 
       {/* Recurring move scope prompt */}
       <Sheet open={!!pendingSwap} onClose={() => setPendingSwap(null)} title={t("recur.title")}>
@@ -657,7 +672,6 @@ function BulkEventEditor({
   const [recurrence, setRecurrence] = useState<Recurrence | "keep">("keep");
   const [location, setLocation] = useState("");
   const [notes, setNotes] = useState("");
-  const [cancelled, setCancelled] = useState<"keep" | "yes" | "no">("keep");
   const cats: Category[] = ["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"];
   const recs: Recurrence[] = ["none", "daily", "weekly", "biweekly", "monthly"];
 
@@ -667,7 +681,6 @@ function BulkEventEditor({
     setRecurrence("keep");
     setLocation("");
     setNotes("");
-    setCancelled("keep");
   }, [open]);
 
   const apply = () => {
@@ -676,7 +689,6 @@ function BulkEventEditor({
     if (recurrence !== "keep") patch.recurrence = recurrence;
     if (location.trim()) patch.location = location.trim();
     if (notes.trim()) patch.notes = notes.trim();
-    if (cancelled !== "keep") patch.cancelled = cancelled === "yes";
     if (Object.keys(patch).length) onApply(patch);
   };
 
@@ -700,11 +712,6 @@ function BulkEventEditor({
         </div>
         <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder={t("editor.locationPh")} className="bulk-input" />
         <textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={t("editor.notesPh")} rows={3} className="bulk-input resize-none" />
-        <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(92px, 1fr))" }}>
-          <BulkChip active={cancelled === "keep"} onClick={() => setCancelled("keep")}>{t("cal.keep")}</BulkChip>
-          <BulkChip active={cancelled === "yes"} onClick={() => setCancelled("yes")}>{t("event.cancel")}</BulkChip>
-          <BulkChip active={cancelled === "no"} onClick={() => setCancelled("no")}>{t("event.restore")}</BulkChip>
-        </div>
         <PrimaryButton onClick={apply}>{t("common.save")}</PrimaryButton>
       </div>
       <style>{`.bulk-input{width:100%;background:var(--fill);border:1px solid var(--card-border);border-radius:14px;padding:12px 14px;color:var(--text);font-size:14px;outline:none}.bulk-input:focus{border-color:var(--accent)}.bulk-input::placeholder{color:var(--text-dim);opacity:.7}`}</style>
@@ -747,7 +754,7 @@ function WeekStrip({
         const special = specialDayLabel(userProfile, d, language);
         const span = spanByDay.get(iso);
         return (
-          <Tap key={iso} haptic="selection" onClick={() => onPick(iso)} className="flex-1 min-w-0 flex flex-col items-center py-2.5 px-1 rounded-2xl relative" style={{ background: isSel ? "transparent" : span ? `color-mix(in srgb, ${span.color || "var(--accent)"} 20%, var(--fill))` : "var(--fill)" }}>
+          <Tap key={iso} haptic="selection" onClick={() => onPick(iso)} className="flex-1 min-w-0 flex flex-col items-center py-2.5 px-1 rounded-2xl relative" style={{ background: isSel ? "transparent" : span ? `color-mix(in srgb, ${resolveEventColor(span, "var(--accent)")} 20%, var(--fill))` : "var(--fill)" }}>
             {isSel && <motion.div layoutId="day-pill" className="absolute inset-0 rounded-2xl" style={{ background: "var(--grad)" }} transition={spring} />}
             <span className="relative z-10 text-[10px] font-medium" style={{ color: isSel ? "rgba(255,255,255,0.8)" : "var(--text-dim)" }}>{d.format("dd")[0]}</span>
             <span className="relative z-10 text-[15px] font-bold mt-0.5" style={{ color: isSel ? "#fff" : isToday ? "var(--accent-soft)" : "var(--text)" }}>{d.format("D")}</span>
@@ -839,6 +846,7 @@ function DayEvents({
   onDragEnd,
   onInsert,
   onFix,
+  isConflictSuppressed,
 }: {
   dayEvents: SchedEvent[];
   selectMode: boolean;
@@ -852,6 +860,7 @@ function DayEvents({
   onDragEnd: (id: string) => void;
   onInsert?: (prev?: SchedEvent, next?: SchedEvent) => void;
   onFix?: (first: SchedEvent, second: SchedEvent) => void;
+  isConflictSuppressed?: (first: SchedEvent, second: SchedEvent) => boolean;
 }) {
   const t = useT();
   if (dayEvents.length === 0) {
@@ -872,18 +881,23 @@ function DayEvents({
         const next = dayEvents[i + 1];
         const overlapsNext = !!next && overlapMinutes(e.start, e.end, next.start, next.end) > 0;
         const prev = dayEvents[i - 1];
+        // Shared cards are still shown for coordination, but they must not be
+        // used as conflict anchors. Otherwise a shared card between two own
+        // events can hide the real overlap and produce a misleading Fix action.
+        const previousOwn = isSharedEvent(e) ? undefined : [...dayEvents.slice(0, i)].reverse().find((event) => !isSharedEvent(event));
         const prevOv = prev ? overlapMinutes(prev.start, prev.end, e.start, e.end) : 0;
+        const ownPrevOv = previousOwn ? overlapMinutes(previousOwn.start, previousOwn.end, e.start, e.end) : 0;
         const overlapping = prevOv > 0;
         // A shared event can't be unilaterally "fixed" by the viewer, so it gets a
         // graceful proportional blend instead of the amber warning treatment —
         // only two of the user's own events colliding is a real conflict to fix.
         const sharedOverlap = overlapping && !!prev && overlapInvolvesShared(prev, e);
-        const ownOverlap = overlapping && !sharedOverlap;
+        const ownOverlap = !isSharedEvent(e) && ownPrevOv > 0;
         const overlapRatioValue = prev ? overlapRatio(prev.start, prev.end, e.start, e.end) : 0;
         // Capped so the tuck can never cover the title/time row of the card beneath —
         // see MAX_OVERLAP_TUCK in HomeScreen for the measurement behind the budget.
         const overlapOffset = ownOverlap
-          ? -Math.min(MAX_OVERLAP_TUCK, Math.round(prevOv * 0.7))
+          ? -Math.min(MAX_OVERLAP_TUCK, Math.round(ownPrevOv * 0.7))
           : sharedOverlap
             ? -Math.round(overlapRatioValue * MAX_OVERLAP_TUCK)
             : undefined;
@@ -898,17 +912,18 @@ function DayEvents({
               rather than the card so custom per-event appearance colours survive. */}
           <div
             className="relative"
+            data-time-rail-key={`${e.id}:${e.date}:${e.start}`}
             style={{
               marginTop: overlapOffset,
               zIndex: overlapping ? 20 + i : undefined,
               ...(overlapping ? { background: "var(--bg-soft)", borderRadius: 24 } : {}),
             }}
           >
-            {ownOverlap && onFix && prev && (
-              <button onClick={(ev) => { ev.stopPropagation(); haptics.impact("light"); onFix(prev, e); }}
+            {ownOverlap && onFix && previousOwn && !isConflictSuppressed?.(previousOwn, e) && (
+              <button onClick={(ev) => { ev.stopPropagation(); haptics.impact("light"); onFix(previousOwn, e); }}
                 className="absolute -top-2.5 right-4 z-40 flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold"
                 style={{ background: "#ffb454", color: "#1a1206", boxShadow: "0 4px 12px -3px rgba(0,0,0,0.5)" }}>
-                <AlertTriangle size={11} /> {fmtMins(prevOv)} · {t("overlap.fix")}
+                <AlertTriangle size={11} /> {fmtMins(ownPrevOv)} · {t("overlap.fix")}
               </button>
             )}
           <CalendarEventCard
@@ -970,10 +985,10 @@ function CalendarEventCard({
   const m = CATEGORY_META[event.category];
   const shared = isSharedEvent(event);
   const sharedEditable = canEditShared(event);
-  const canEditThis = !shared || sharedEditable;
+  const canEditThis = !event.combinedSources?.length && (!shared || sharedEditable);
   const eventColor = eventAccentColor(event);
   const totalTasks = event.tasks?.length || 0;
-  const doneTasks = event.tasks?.filter((task) => task.done).length || 0;
+  const doneTasks = event.tasks?.filter((task) => taskProgress(task) >= 100).length || 0;
   const dragX = useMotionValue(0);
   const dragY = useMotionValue(0);
   const [holdProgress, setHoldProgress] = useState(0);
@@ -1228,7 +1243,7 @@ function CalendarEventCard({
   const applyDoneScope = (scope: "this" | "series") => {
     const nextDone = !event.done;
     const master = series || event;
-    const patch = recurringDonePatchForScope(master, event.date, nextDone, scope);
+    const patch = { ...recurringDonePatchForScope(master, event.date, nextDone, scope), ...(nextDone ? { cancelled: false } : {}) };
     if (shared) {
       if (!sharedEditable) { haptics.warning(); return; }
       void proposeSharedEventEdit({ shareId: event.shareId, eventId: event.id, patch }).then(() => haptics.success()).catch(() => haptics.error());
@@ -1256,7 +1271,7 @@ function CalendarEventCard({
       itemId: courseItem?.id || event.id,
       timestamp: completedAt,
       amount,
-      ...(courseCategoryKey(course?.category) ? { categoryKey: courseCategoryKey(course?.category)! } : {}),
+      ...(leaderboardCategoryKeyForCourse(course) ? { categoryKey: leaderboardCategoryKeyForCourse(course)! } : {}),
       ...(course ? { semesterKey: semesterKeyForCourse(course) } : {}),
       ...(course?.id ? semesterBoundsForItems(course.id, courseItems) : {}),
     }).then(({ grantedXp }) => {
@@ -1331,7 +1346,7 @@ function CalendarEventCard({
           )}
           {isRecurring(event) && <Repeat size={12} color="var(--text-dim)" className="shrink-0" />}
           {event.cancelled && <span className="text-[9px] px-1.5 py-0.5 rounded shrink-0" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>{t("event.cancelled")}</span>}
-          {event.done && <span className="text-[9px] px-1.5 py-0.5 rounded shrink-0" style={{ background: "rgba(52,211,153,0.13)", color: "#34d399" }}>Done</span>}
+          {event.done && <span className="text-[9px] px-1.5 py-0.5 rounded shrink-0" style={{ background: "rgba(52,211,153,0.13)", color: "#34d399" }}>{t("common.done")}</span>}
         </div>
         {event.importLabel && <ImportLabel label={event.importLabel} />}
         {!shared && <div className="mt-1"><SharedEventIndicator event={event} /></div>}
@@ -1359,13 +1374,15 @@ function CalendarEventCard({
           onPointerDown={(ev) => ev.stopPropagation()}
           onClick={(ev) => {
             ev.stopPropagation();
+            if (event.combinedSources?.length) { onCardClick(event); return; }
             if (!canEditThis) { haptics.warning(); return; }
             const recurs = isRecurring(event);
             if (recurs) {
               haptics.warning();
               setDoneScopePrompt(true);
             } else if (shared) {
-              void proposeSharedEventEdit({ shareId: event.shareId, eventId: event.id, patch: { done: !event.done } }).catch(() => haptics.error());
+              const nextDone = !event.done;
+              void proposeSharedEventEdit({ shareId: event.shareId, eventId: event.id, patch: { done: nextDone, ...(nextDone ? { cancelled: false } : {}) } }).catch(() => haptics.error());
               haptics.selection();
             } else {
               toggleSingleDone();
@@ -1488,6 +1505,56 @@ function CalInsertSlot({ onClick }: { onClick: () => void }) {
   );
 }
 
+/** Read-only full-day preview opened by holding a day in the week overview. */
+function DayPreviewSheet({
+  open,
+  dateISO,
+  events,
+  rotationCycles,
+  breaks,
+  onClose,
+  onOpenDay,
+}: {
+  open: boolean;
+  dateISO: string | null;
+  events: SchedEvent[];
+  rotationCycles: import("../lib/types").RotationCycle[];
+  breaks: import("../lib/types").Break[];
+  onClose: () => void;
+  onOpenDay: (iso: string) => void;
+}) {
+  const t = useT();
+  const dayEvents = useMemo(() => {
+    if (!dateISO) return [];
+    const day = dayjs(dateISO);
+    return expandEvents(events, day.startOf("day"), day.endOf("day"), { rotationCycles, breaks })
+      .filter((event) => event.date === dateISO)
+      .sort((a, b) => a.start.localeCompare(b.start));
+  }, [breaks, dateISO, events, rotationCycles]);
+  const timed = dayEvents.filter(isTimedEvent);
+  const header = dayEvents.filter((event) => !isTimedEvent(event));
+  return (
+    <Sheet open={open} onClose={onClose} title={dateISO ? dayjs(dateISO).format("dddd, MMM D") : t("home.today")} dragHandleOnly>
+      {dateISO && <Tap haptic="selection" onClick={() => onOpenDay(dateISO)} className="w-full mb-3 py-2.5 rounded-xl text-[12.5px] font-bold" style={{ background: "var(--fill)", color: "var(--accent-soft)" }}>{t("cal.openDay")}</Tap>}
+      {header.length > 0 && <AllDayReminderBar items={header} onOpen={() => undefined} />}
+      <div className="mt-3 relative">
+        <DayTimeRail dateISO={dateISO || ""} events={timed} />
+        <div className="space-y-2.5">
+          {timed.length === 0 ? <div className="glass rounded-2xl p-6 text-center text-sm" style={{ color: "var(--text-dim)" }}>{t("cal.nothing")}</div> : timed.map((event) => {
+            const current = dateISO === dayjs().format("YYYY-MM-DD") && toMin(event.start) <= dayjs().hour() * 60 + dayjs().minute() && toMin(event.end) > dayjs().hour() * 60 + dayjs().minute();
+            return (
+              <div key={`${event.id}:${event.start}`} data-time-rail-key={`${event.id}:${event.date}:${event.start}`} className="rounded-2xl px-3.5 py-3" style={{ background: current ? `color-mix(in srgb, ${eventAccentColor(event)} 22%, var(--fill))` : "var(--fill)", border: `1px solid ${current ? eventAccentColor(event) : "var(--card-border)"}` }}>
+                <div className="flex items-start justify-between gap-2"><div className="min-w-0 text-[14px] font-bold truncate">{event.title}</div><span className="shrink-0 text-[11px] font-semibold tabular-nums" style={{ color: "var(--text-dim)" }}>{fmtTime(event.start)}–{fmtTime(event.end)}</span></div>
+                {event.location && <div className="mt-1 text-[11.5px] truncate" style={{ color: "var(--text-dim)" }}>{event.location}</div>}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </Sheet>
+  );
+}
+
 function WeekOverview({
   days,
   eventsByDay,
@@ -1495,6 +1562,7 @@ function WeekOverview({
   selected,
   userProfile,
   onOpenDay,
+  onLongPressDay,
 }: {
   days: dayjs.Dayjs[];
   eventsByDay: Record<string, SchedEvent[]>;
@@ -1502,16 +1570,29 @@ function WeekOverview({
   selected: string;
   userProfile?: UserProfile;
   onOpenDay: (iso: string) => void;
+  onLongPressDay?: (iso: string) => void;
 }) {
   const language = useStore((s) => s.language);
   const t = useT();
   const contactNicknames = useStore((s) => s.contactNicknames);
+  const holdTimers = useRef<Record<string, number>>({});
+  const longPressed = useRef(false);
+  const clearHold = (iso: string) => {
+    const timer = holdTimers.current[iso];
+    if (timer) window.clearTimeout(timer);
+    delete holdTimers.current[iso];
+  };
   return (
     <div className="space-y-3.5">
       {days.map((d, i) => {
         const iso = d.format("YYYY-MM-DD");
         const evs = eventsByDay[iso] || [];
-        const hours = evs.reduce((sum, e) => sum + durationH(e), 0);
+        // This is the week overview's workload number, not a count of every
+        // shared calendar item. Other users' schedules must not make the
+        // viewer's day look overloaded.
+        const hours = evs
+          .filter((event) => !isSharedEvent(event) && isTimedEvent(event) && !event.cancelled)
+          .reduce((sum, e) => sum + durationH(e), 0);
         const special = specialDayLabel(userProfile, d, language);
         const span = spanByDay.get(iso);
         // Show the span's name once, on the first day of its run in this list — every
@@ -1522,11 +1603,28 @@ function WeekOverview({
           <Tap
             key={iso}
             haptic="selection"
-            onClick={() => onOpenDay(iso)}
+            onPointerDown={() => {
+              if (!onLongPressDay) return;
+              clearHold(iso);
+              longPressed.current = false;
+              holdTimers.current[iso] = window.setTimeout(() => {
+                longPressed.current = true;
+                haptics.impact("medium");
+                onLongPressDay(iso);
+              }, 560);
+            }}
+            onPointerUp={() => clearHold(iso)}
+            onPointerCancel={() => clearHold(iso)}
+            onPointerLeave={() => clearHold(iso)}
+            onClick={() => {
+              clearHold(iso);
+              if (longPressed.current) { longPressed.current = false; return; }
+              onOpenDay(iso);
+            }}
             className="w-full text-left glass rounded-3xl p-5"
             style={{
-              border: iso === selected ? "1.5px solid var(--accent)" : span ? `1px solid color-mix(in srgb, ${span.color || "var(--accent)"} 45%, transparent)` : "1px solid var(--card-border)",
-              background: span ? `color-mix(in srgb, ${span.color || "var(--accent)"} 12%, var(--bg-soft))` : undefined,
+              border: iso === selected ? "1.5px solid var(--accent)" : span ? `1px solid color-mix(in srgb, ${resolveEventColor(span, "var(--accent)")} 45%, transparent)` : "1px solid var(--card-border)",
+              background: span ? `color-mix(in srgb, ${resolveEventColor(span, "var(--accent)")} 12%, var(--bg-soft))` : undefined,
             }}
           >
             <div className="flex items-center justify-between gap-3">
@@ -1535,8 +1633,8 @@ function WeekOverview({
                   <div className="text-[18px] font-bold">{d.format("dddd")}</div>
                   {special && <span className="rounded-md px-1.5 py-0.5 text-[10px] font-bold" style={{ background: "color-mix(in srgb, var(--accent) 14%, transparent)", color: "var(--accent-soft)" }}>{special}</span>}
                   {span && (isSpanStart
-                    ? <span className="rounded-md px-1.5 py-0.5 text-[10px] font-black text-white truncate max-w-[9rem]" style={{ background: span.color || "var(--accent)" }}>{span.title}</span>
-                    : <span className="w-2 h-2 rounded-full shrink-0" style={{ background: span.color || "var(--accent)" }} aria-hidden="true" />
+                    ? <span className="rounded-md px-1.5 py-0.5 text-[10px] font-black text-white truncate max-w-[9rem]" style={{ background: resolveEventColor(span, "var(--accent)") }}>{span.title}</span>
+                    : <span className="w-2 h-2 rounded-full shrink-0" style={{ background: resolveEventColor(span, "var(--accent)") }} aria-hidden="true" />
                   )}
                 </div>
                 <div className="text-[13.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>{d.format("MMM D")} · {evs.length} {t(evs.length === 1 ? "cal.event" : "cal.events")} · {Math.round(hours * 10) / 10}h</div>
@@ -1645,8 +1743,8 @@ function MonthOverview({
   };
 
   return (
-    <motion.div layout className="month-calendar-shell">
-      <motion.div layout className="mb-3 flex items-center justify-between gap-3">
+    <motion.div layout={!isAndroidNative} className="month-calendar-shell">
+      <motion.div layout={!isAndroidNative} className="mb-3 flex items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="text-[11px] font-bold uppercase" style={{ color: "var(--text-dim)" }}>{t("cal.month")}</div>
           <div className="text-[13px] font-semibold truncate" style={{ color: "var(--text)" }}>
@@ -1690,7 +1788,7 @@ function MonthOverview({
         } : undefined}
       >
         <div className="month-calendar-content">
-          <motion.div layout className={`grid grid-cols-7 ${expanded ? "gap-[1px]" : "gap-1.5"} mb-2`}>
+          <motion.div layout={!isAndroidNative} className={`grid grid-cols-7 ${expanded ? "gap-[1px]" : "gap-1.5"} mb-2`}>
             {weekdays.map((d) => (
               <div key={d.format("dd")} className="text-center font-semibold text-[10px]" style={{ color: "var(--text-dim)" }}>{d.format("dd")[0]}</div>
             ))}
@@ -1707,14 +1805,14 @@ function MonthOverview({
                         <div
                           key={`${seg.span.id}-${weekIndex}`}
                           className="rounded-full px-2 py-1 text-[9.5px] font-black text-white truncate flex items-center justify-center"
-                          style={{ gridColumn: `${seg.startCol + 1} / span ${seg.colCount}`, background: seg.span.color || "var(--accent)" }}
+                          style={{ gridColumn: `${seg.startCol + 1} / span ${seg.colCount}`, background: resolveEventColor(seg.span, "var(--accent)") }}
                         >
                           {seg.span.title}
                         </div>
                       ))}
                     </div>
                   )}
-                  <motion.div layout className={`grid grid-cols-7 ${expanded ? "gap-[1px]" : "gap-1.5"}`}>
+                  <motion.div layout={!isAndroidNative} className={`grid grid-cols-7 ${expanded ? "gap-[1px]" : "gap-1.5"}`}>
                     {week.map((d) => {
                       const iso = d.format("YYYY-MM-DD");
                       const evs = eventsByDay[iso] || [];
@@ -1851,13 +1949,13 @@ function MonthDayCell({
           : isSelected
             ? "color-mix(in srgb, var(--accent) 14%, transparent)"
             : span
-              ? `color-mix(in srgb, ${span.color || "var(--accent)"} 22%, var(--fill))`
+              ? `color-mix(in srgb, ${resolveEventColor(span, "var(--accent)")} 22%, var(--fill))`
               : "var(--fill)",
         border: isInlineOpen
           ? "1.5px solid var(--accent)"
           : isSelected
             ? "1px solid color-mix(in srgb, var(--accent) 55%, transparent)"
-            : span ? `1px solid color-mix(in srgb, ${span.color || "var(--accent)"} 45%, transparent)` : "1px solid var(--card-border)",
+            : span ? `1px solid color-mix(in srgb, ${resolveEventColor(span, "var(--accent)")} 45%, transparent)` : "1px solid var(--card-border)",
         opacity: inMonth ? 1 : 0.38,
       }}
     >
@@ -1952,7 +2050,7 @@ function MonthInlineDayPanel({
   const sorted = [...events].sort((a, b) => (a.allDay ? "" : a.start || "").localeCompare(b.allDay ? "" : b.start || ""));
 
   return (
-    <motion.div layout initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.2 }} className="overflow-hidden">
+    <motion.div layout={!isAndroidNative} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.2 }} className="overflow-hidden">
       <div className="mt-1.5 mb-1.5 rounded-2xl overflow-hidden" style={{ background: "var(--fill)", border: "1.5px solid var(--accent)" }}>
         <Tap haptic="light" onClick={() => onOpenDay(iso)} className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5">
           <span className="text-[13px] font-bold">{day.format("dddd, MMM D")}</span>

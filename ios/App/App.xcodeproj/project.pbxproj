@@ -7,40 +7,91 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		210970A02DE28910ADA235C5 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 318598F29F7F97B70D7DE28A /* SwiftUI.framework */; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
+		4416B69898EF666ED4C96FD2 /* FastiWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80A746C304BBAF0FF181A8A3 /* FastiWidgets.swift */; };
+		448FFC92592761C04253AC5B /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 62A51F418369123C47361A7D /* Foundation.framework */; };
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
-		FSTPUSHB000000000000001 /* FastiPushBridgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = FSTPUSHF000000000000001 /* FastiPushBridgePlugin.swift */; };
-		FSTATTRB00000000000001 /* FastiAttributionPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = FSTATTRF00000000000001 /* FastiAttributionPlugin.swift */; };
 		504EC30D1FED79650016851F /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30B1FED79650016851F /* Main.storyboard */; };
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
-		A1B2C3D4E5F60718293A4B5C /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5D /* PrivacyInfo.xcprivacy */; };
+		82D30EE5829A06B8A7E7E998 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = ACE4DA86710DAFF44A364F51 /* WidgetKit.framework */; };
+		889194CB254A5C4F9D4FCC78 /* FastiWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 1AB86DD3841ABD4726754B17 /* FastiWidgets.appex */; };
+		8F9835666723E6E29ACD337A /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2063ADCC046D506B982A40A7 /* AppIntents.framework */; };
 		A084ECDBA7D38E1E42DFC39D /* Pods_App.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */; };
+		A1B2C3D4E5F60718293A4B5C /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5D /* PrivacyInfo.xcprivacy */; };
+		A8373EAF86BA246A17321524 /* PomodoroLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3405C0EF74F2AD2535F586FF /* PomodoroLiveActivity.swift */; };
+		B6453449CDE802540E33CD03 /* ActivityKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 581DAF8FD1ACD156D14829EA /* ActivityKit.framework */; };
 		B9FE57312FE3013E00212691 /* StoreKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B9FE57302FE3013E00212691 /* StoreKit.framework */; };
+		D07E7D67F5BEC585A4470D14 /* WidgetBridgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C6ED85FEE5C5E50A68D25D8 /* WidgetBridgePlugin.swift */; };
+		F57A1A2B3C4D5E6F708192A3 /* PomodoroWidgetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = F57A1A2B3C4D5E6F708192A5 /* PomodoroWidgetIntents.swift */; };
+		F57A1A2B3C4D5E6F708192A4 /* PomodoroWidgetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = F57A1A2B3C4D5E6F708192A5 /* PomodoroWidgetIntents.swift */; };
 		FBC0DE0000000000000B11D1 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = FBC0DE0000000000000F11E1 /* GoogleService-Info.plist */; };
+		FC9667379335E862B10FA14F /* ActivityKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 581DAF8FD1ACD156D14829EA /* ActivityKit.framework */; };
+		FDB1727ABE7D2551B8396974 /* PomodoroLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3405C0EF74F2AD2535F586FF /* PomodoroLiveActivity.swift */; };
+		FSTATTRB00000000000001 /* FastiAttributionPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = FSTATTRF00000000000001 /* FastiAttributionPlugin.swift */; };
+		FSTICONB000000000000001 /* ThemeIconBridgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = FSTICONF000000000000001 /* ThemeIconBridgePlugin.swift */; };
+		FSTPUSHB000000000000001 /* FastiPushBridgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = FSTPUSHF000000000000001 /* FastiPushBridgePlugin.swift */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		22CF305932EAB6F285F728B3 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5AC1F38AD71E444D5CA9D749;
+			remoteInfo = FastiWidgets;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		89C8D1DED16CDA202AD84D50 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				889194CB254A5C4F9D4FCC78 /* FastiWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		1AB86DD3841ABD4726754B17 /* FastiWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = FastiWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		2063ADCC046D506B982A40A7 /* AppIntents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppIntents.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/AppIntents.framework; sourceTree = DEVELOPER_DIR; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
+		318598F29F7F97B70D7DE28A /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/SwiftUI.framework; sourceTree = DEVELOPER_DIR; };
+		3405C0EF74F2AD2535F586FF /* PomodoroLiveActivity.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PomodoroLiveActivity.swift; sourceTree = "<group>"; };
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
-		FSTPUSHF000000000000001 /* FastiPushBridgePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FastiPushBridgePlugin.swift; sourceTree = "<group>"; };
-		FSTATTRF00000000000001 /* FastiAttributionPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FastiAttributionPlugin.swift; sourceTree = "<group>"; };
 		504EC30C1FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
 		504EC30E1FED79650016851F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		504EC3131FED79650016851F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		504EC3191FED79650016851F /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
+		581DAF8FD1ACD156D14829EA /* ActivityKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ActivityKit.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/ActivityKit.framework; sourceTree = DEVELOPER_DIR; };
+		62A51F418369123C47361A7D /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
+		6C6ED85FEE5C5E50A68D25D8 /* WidgetBridgePlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WidgetBridgePlugin.swift; sourceTree = "<group>"; };
+		80A746C304BBAF0FF181A8A3 /* FastiWidgets.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = FastiWidgets.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B5D /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		ACE4DA86710DAFF44A364F51 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/WidgetKit.framework; sourceTree = DEVELOPER_DIR; };
 		AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_App.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		AF51FD2D460BCFE21FA515B2 /* Pods-App.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-App.release.xcconfig"; path = "Pods/Target Support Files/Pods-App/Pods-App.release.xcconfig"; sourceTree = "<group>"; };
 		B9FE57302FE3013E00212691 /* StoreKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = StoreKit.framework; path = System/Library/Frameworks/StoreKit.framework; sourceTree = SDKROOT; };
+		D8A3BF1EB0D96ABE67338BFB /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		E3E4142775558A6C33F494C2 /* FastiWidgets.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = FastiWidgets.entitlements; sourceTree = "<group>"; };
+		F57A1A2B3C4D5E6F708192A5 /* PomodoroWidgetIntents.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PomodoroWidgetIntents.swift; sourceTree = "<group>"; };
 		FBC0DE0000000000000F11E1 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
 		FC68EB0AF532CFC21C3344DD /* Pods-App.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-App.debug.xcconfig"; path = "Pods/Target Support Files/Pods-App/Pods-App.debug.xcconfig"; sourceTree = "<group>"; };
+		FSTATTRF00000000000001 /* FastiAttributionPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FastiAttributionPlugin.swift; sourceTree = "<group>"; };
+		FSTICONF000000000000001 /* ThemeIconBridgePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeIconBridgePlugin.swift; sourceTree = "<group>"; };
+		FSTPUSHF000000000000001 /* FastiPushBridgePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FastiPushBridgePlugin.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -50,17 +101,42 @@
 			files = (
 				A084ECDBA7D38E1E42DFC39D /* Pods_App.framework in Frameworks */,
 				B9FE57312FE3013E00212691 /* StoreKit.framework in Frameworks */,
+				FC9667379335E862B10FA14F /* ActivityKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E2905A91E409B6C8ED374281 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				448FFC92592761C04253AC5B /* Foundation.framework in Frameworks */,
+				82D30EE5829A06B8A7E7E998 /* WidgetKit.framework in Frameworks */,
+				210970A02DE28910ADA235C5 /* SwiftUI.framework in Frameworks */,
+				8F9835666723E6E29ACD337A /* AppIntents.framework in Frameworks */,
+				B6453449CDE802540E33CD03 /* ActivityKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		11FB2C57F0AD89DB3E50664F /* FastiWidgets */ = {
+			isa = PBXGroup;
+			children = (
+				80A746C304BBAF0FF181A8A3 /* FastiWidgets.swift */,
+				D8A3BF1EB0D96ABE67338BFB /* Info.plist */,
+				E3E4142775558A6C33F494C2 /* FastiWidgets.entitlements */,
+			);
+			name = FastiWidgets;
+			path = FastiWidgets;
+			sourceTree = "<group>";
+		};
 		27E2DDA53C4D2A4D1A88CE4A /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
 				B9FE57302FE3013E00212691 /* StoreKit.framework */,
 				AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */,
+				8AE2177F7F67D12C241E9CB1 /* iOS */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -72,6 +148,8 @@
 				504EC3051FED79650016851F /* Products */,
 				7F8756D8B27F46E3366F6CEA /* Pods */,
 				27E2DDA53C4D2A4D1A88CE4A /* Frameworks */,
+				11FB2C57F0AD89DB3E50664F /* FastiWidgets */,
+				572CB56D775393259CF3CF33 /* Shared */,
 			);
 			sourceTree = "<group>";
 		};
@@ -79,6 +157,7 @@
 			isa = PBXGroup;
 			children = (
 				504EC3041FED79650016851F /* App.app */,
+				1AB86DD3841ABD4726754B17 /* FastiWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -99,8 +178,20 @@
 				FBC0DE0000000000000F11E1 /* GoogleService-Info.plist */,
 				2FAD9762203C412B000D30F8 /* config.xml */,
 				50B271D01FEDC1A000F3C39B /* public */,
+				6C6ED85FEE5C5E50A68D25D8 /* WidgetBridgePlugin.swift */,
+				FSTICONF000000000000001 /* ThemeIconBridgePlugin.swift */,
 			);
 			path = App;
+			sourceTree = "<group>";
+		};
+		572CB56D775393259CF3CF33 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				3405C0EF74F2AD2535F586FF /* PomodoroLiveActivity.swift */,
+				F57A1A2B3C4D5E6F708192A5 /* PomodoroWidgetIntents.swift */,
+			);
+			name = Shared;
+			path = Shared;
 			sourceTree = "<group>";
 		};
 		7F8756D8B27F46E3366F6CEA /* Pods */ = {
@@ -110,6 +201,18 @@
 				AF51FD2D460BCFE21FA515B2 /* Pods-App.release.xcconfig */,
 			);
 			name = Pods;
+			sourceTree = "<group>";
+		};
+		8AE2177F7F67D12C241E9CB1 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				62A51F418369123C47361A7D /* Foundation.framework */,
+				ACE4DA86710DAFF44A364F51 /* WidgetKit.framework */,
+				318598F29F7F97B70D7DE28A /* SwiftUI.framework */,
+				2063ADCC046D506B982A40A7 /* AppIntents.framework */,
+				581DAF8FD1ACD156D14829EA /* ActivityKit.framework */,
+			);
+			name = iOS;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -125,15 +228,34 @@
 				504EC3011FED79650016851F /* Frameworks */,
 				504EC3021FED79650016851F /* Resources */,
 				9592DBEFFC6D2A0C8D5DEB22 /* [CP] Embed Pods Frameworks */,
+				89C8D1DED16CDA202AD84D50 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				CB1D4CB71B62B50D916D1026 /* PBXTargetDependency */,
 			);
 			name = App;
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
 			productType = "com.apple.product-type.application";
+		};
+		5AC1F38AD71E444D5CA9D749 /* FastiWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 12B7C120430D94FFFCE3B28B /* Build configuration list for PBXNativeTarget "FastiWidgets" */;
+			buildPhases = (
+				C9AA9AC64F989F9F874FB07F /* Sources */,
+				E2905A91E409B6C8ED374281 /* Frameworks */,
+				89AFC614564868AF69FCA23C /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FastiWidgets;
+			productName = FastiWidgets;
+			productReference = 1AB86DD3841ABD4726754B17 /* FastiWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -149,13 +271,17 @@
 						LastSwiftMigration = 1100;
 						ProvisioningStyle = Automatic;
 						SystemCapabilities = {
-							com.apple.SignInWithApple = {
-								enabled = 1;
-							};
 							com.apple.Push = {
 								enabled = 1;
 							};
+							com.apple.SignInWithApple = {
+								enabled = 1;
+							};
 						};
+					};
+					5AC1F38AD71E444D5CA9D749 = {
+						CreatedOnToolsVersion = 26.0;
+						ProvisioningStyle = Manual;
 					};
 				};
 			};
@@ -173,6 +299,7 @@
 			projectRoot = "";
 			targets = (
 				504EC3031FED79650016851F /* App */,
+				5AC1F38AD71E444D5CA9D749 /* FastiWidgets */,
 			);
 		};
 /* End PBXProject section */
@@ -190,6 +317,13 @@
 				50379B232058CBB4000EE86E /* capacitor.config.json in Resources */,
 				504EC30D1FED79650016851F /* Main.storyboard in Resources */,
 				2FAD9763203C412B000D30F8 /* config.xml in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		89AFC614564868AF69FCA23C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -254,10 +388,33 @@
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				FSTPUSHB000000000000001 /* FastiPushBridgePlugin.swift in Sources */,
 				FSTATTRB00000000000001 /* FastiAttributionPlugin.swift in Sources */,
+				D07E7D67F5BEC585A4470D14 /* WidgetBridgePlugin.swift in Sources */,
+				FSTICONB000000000000001 /* ThemeIconBridgePlugin.swift in Sources */,
+				FDB1727ABE7D2551B8396974 /* PomodoroLiveActivity.swift in Sources */,
+				F57A1A2B3C4D5E6F708192A3 /* PomodoroWidgetIntents.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C9AA9AC64F989F9F874FB07F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4416B69898EF666ED4C96FD2 /* FastiWidgets.swift in Sources */,
+				A8373EAF86BA246A17321524 /* PomodoroLiveActivity.swift in Sources */,
+				F57A1A2B3C4D5E6F708192A4 /* PomodoroWidgetIntents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		CB1D4CB71B62B50D916D1026 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = FastiWidgets;
+			target = 5AC1F38AD71E444D5CA9D749 /* FastiWidgets */;
+			targetProxy = 22CF305932EAB6F285F728B3 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXVariantGroup section */
 		504EC30B1FED79650016851F /* Main.storyboard */ = {
@@ -279,6 +436,60 @@
 /* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
+		0CF43223421DD56750F55E2A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = FastiWidgets/FastiWidgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 75;
+				DEFINES_MODULE = YES;
+				DEVELOPMENT_TEAM = YFRGT73H75;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = FastiWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				MARKETING_VERSION = 1.7.15;
+				PRODUCT_BUNDLE_IDENTIFIER = com.getfasti.app.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		409A48D9BCF0B186F15E12A0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = FastiWidgets/FastiWidgets.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Distribution";
+				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 75;
+				DEFINES_MODULE = YES;
+				DEVELOPMENT_TEAM = YFRGT73H75;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = FastiWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				MARKETING_VERSION = 1.7.15;
+				PRODUCT_BUNDLE_IDENTIFIER = com.getfasti.app.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "Fasti Widgets App Store Profile";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 		504EC3141FED79650016851F /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -392,14 +603,15 @@
 			buildSettings = {
 				APS_ENVIRONMENT = development;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 58;
+				CURRENT_PROJECT_VERSION = 75;
 				DEVELOPMENT_TEAM = YFRGT73H75;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 1.7.4;
+				MARKETING_VERSION = 1.7.15;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = com.getfasti.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -415,15 +627,16 @@
 			buildSettings = {
 				APS_ENVIRONMENT = production;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Distribution: Nathanael Essousse (YFRGT73H75)";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 58;
+				CURRENT_PROJECT_VERSION = 75;
 				DEVELOPMENT_TEAM = YFRGT73H75;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 1.7.4;
+				MARKETING_VERSION = 1.7.15;
 				PRODUCT_BUNDLE_IDENTIFIER = com.getfasti.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "Fasti App Store Profile 2026-08-04";
@@ -436,6 +649,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		12B7C120430D94FFFCE3B28B /* Build configuration list for PBXNativeTarget "FastiWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				409A48D9BCF0B186F15E12A0 /* Release */,
+				0CF43223421DD56750F55E2A /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		504EC2FF1FED79650016851F /* Build configuration list for PBXProject "App" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

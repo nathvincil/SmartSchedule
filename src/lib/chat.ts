@@ -112,8 +112,11 @@ export function proposalMessageForViewer(message: SocialChatMessage, uid: string
   };
 }
 
-export async function markChatRead(chatId: string): Promise<void> {
-  await peopleHubApi("/api/chat/read", { method: "POST", body: JSON.stringify({ chatId }) });
+export async function markChatRead(chatId: string, readThroughAt?: string): Promise<void> {
+  await peopleHubApi("/api/chat/read", {
+    method: "POST",
+    body: JSON.stringify({ chatId, ...(readThroughAt ? { ts: readThroughAt } : {}) }),
+  });
 }
 
 export const CHAT_REACTION_EMOJI = ["❤️", "👍", "👎", "😂", "😮", "😢", "🎉"] as const;

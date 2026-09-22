@@ -1,7 +1,13 @@
 export const GEMINI_MODEL_DEFAULTS = {
-  general: "gemini-3.5-flash",
+  // 3.6 Flash is the strong/general production candidate. Keep the Lite
+  // tiers separate: they are intentionally optimized for cheap first-pass
+  // extraction and fallback work.
+  general: "gemini-3.6-flash",
   fast: "gemini-3.5-flash-lite",
-  strong: "gemini-3.5-flash",
+  strong: "gemini-3.6-flash",
+  // Keep flashcards on 3.5 while the 3.6 quality-gate replay is tuned. In the
+  // current workload, 3.6 occasionally triggers a second full deck request.
+  flashcard: "gemini-3.5-flash",
   fallback: "gemini-3.1-flash-lite",
 } as const;
 
@@ -25,6 +31,7 @@ export type GeminiRuntimeConfig = {
   plannerFastModel: string;
   plannerStrongModel: string;
   plannerFallbackModel: string;
+  flashcardModel: string;
   extractModel: string;
   extractGridModel: string;
   extractFallbackModel: string;
@@ -118,6 +125,13 @@ export function resolveGeminiRuntimeConfig(env: Environment = process.env): Gemi
     GEMINI_MODEL_DEFAULTS.fallback,
     migrations,
   );
+  const flashcardModel = configuredModel(
+    env,
+    "FLASHCARD_MODEL",
+    env.FLASHCARD_MODEL,
+    GEMINI_MODEL_DEFAULTS.flashcard,
+    migrations,
+  );
   const extractFastModel = configuredModel(
     env,
     "EXTRACT_FAST_MODEL",
@@ -153,6 +167,7 @@ export function resolveGeminiRuntimeConfig(env: Environment = process.env): Gemi
     plannerFastModel,
     plannerStrongModel,
     plannerFallbackModel,
+    flashcardModel,
     extractModel,
     extractGridModel,
     extractFallbackModel,

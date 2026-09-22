@@ -1,4 +1,6 @@
 import { Capacitor } from "@capacitor/core";
+import { GROWTH_EXPERIENCE_VERSION } from "./growthCopy";
+import { analyticsSafeUrl } from "./analyticsPrivacy";
 import { apiHeadersAsync } from "./ai";
 import { API_BASE, fetchWithTimeout } from "./apiBase";
 
@@ -94,7 +96,7 @@ function cleanText(value: unknown, max = 140): string {
 
 function currentPath(): string {
   try {
-    return `${location.pathname || "/"}${location.hash || ""}`.slice(0, 240);
+    return analyticsSafeUrl(location.pathname || "/").slice(0, 240);
   } catch {
     return "/";
   }
@@ -102,7 +104,7 @@ function currentPath(): string {
 
 function currentUrlPath(): string {
   try {
-    return `${location.pathname || "/"}${location.search || ""}${location.hash || ""}`.slice(0, 320);
+    return analyticsSafeUrl(location.pathname || "/").slice(0, 320);
   } catch {
     return "/";
   }
@@ -239,7 +241,7 @@ function clientContext() {
     country: localeCountry(locale),
     timezone: cleanText(timezone, 80),
     viewport: typeof window !== "undefined" ? `${window.innerWidth}x${window.innerHeight}` : "",
-    referrer: cleanText(typeof document !== "undefined" ? document.referrer : "", 240),
+    referrer: cleanText(analyticsSafeUrl(typeof document !== "undefined" ? document.referrer : ""), 240),
     userAgent: cleanText(typeof navigator !== "undefined" ? navigator.userAgent : "", 300),
     environment: analyticsEnvironment,
   };
@@ -344,6 +346,10 @@ export function setAnalyticsScreen(screen: string) {
 export function trackAnalyticsEvent(input: AnalyticsEventInput) {
   const name = cleanText(input.name, 80).replace(/[^\w:.-]/g, "_");
   if (!name) return;
+  // Reserve the version's place before the metadata cap, even for richly
+  // attributed sessions. Caller metadata must not relabel this experience.
+  const meta = { experienceVersion: GROWTH_EXPERIENCE_VERSION, ...input.meta, ...currentAttribution() };
+  meta.experienceVersion = GROWTH_EXPERIENCE_VERSION;
   const event = {
     name,
     at: new Date().toISOString(),
@@ -351,8 +357,8 @@ export function trackAnalyticsEvent(input: AnalyticsEventInput) {
     feature: cleanText(input.feature || input.screen || currentScreen, 80),
     screen: cleanText(input.screen || currentScreen, 80),
     target: cleanText(input.target || "", 120),
-    path: cleanText(input.path || currentPath(), 240),
-    meta: cleanMeta({ ...currentAttribution(), ...input.meta }),
+    path: cleanText(analyticsSafeUrl(input.path || currentPath()), 240),
+    meta: cleanMeta(meta),
   };
   queue.push(event);
   sendGoogleAnalyticsEvent(event);

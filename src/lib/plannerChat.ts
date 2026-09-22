@@ -39,6 +39,15 @@ type PlannerChatEventContext = Pick<SchedEvent,
   linkedCourseItem: boolean;
 };
 
+/** The planner's action context is intentionally rich but bounded. Availability
+ * uses this separate minimal shape so a long local calendar cannot be truncated
+ * before free/busy calculation, while titles/notes never leave the device just
+ * to answer a time question. */
+type PlannerAvailabilityEvent = Pick<SchedEvent,
+  "id" | "date" | "start" | "end" | "allDay" | "reminder" | "cancelled" | "endDate"
+  | "recurrence" | "recurrenceEnd" | "recurrenceStepDays" | "exDates" | "rotationCycleId" | "rotationDayIndex"
+>;
+
 export type PlannerChatResult = {
   reply: string;
   message: SocialChatMessage;
@@ -69,10 +78,36 @@ export function plannerSelfActionsWithSharedPlanIdentity(
 export const PLANNER_CHAT_CLIENT_TIMEOUT_MS = 60_000;
 
 export async function runChatPlanner(chatId: string, message: string, lang?: string): Promise<PlannerChatResult> {
-  const myEvents = useStore.getState().events.map(plannerChatEventContext);
+  const state = useStore.getState();
+  const myEvents = state.events.map(plannerChatEventContext);
+  const availabilityEvents: PlannerAvailabilityEvent[] = state.events.map((event) => ({
+    id: event.id,
+    date: event.date,
+    start: event.start,
+    end: event.end,
+    allDay: !!event.allDay,
+    reminder: !!event.reminder,
+    cancelled: !!event.cancelled,
+    ...(event.endDate ? { endDate: event.endDate } : {}),
+    recurrence: event.recurrence || "none",
+    ...(event.recurrenceEnd ? { recurrenceEnd: event.recurrenceEnd } : {}),
+    ...(event.recurrenceStepDays ? { recurrenceStepDays: event.recurrenceStepDays } : {}),
+    ...(event.exDates?.length ? { exDates: event.exDates.slice(0, 120) } : {}),
+    ...(event.rotationCycleId ? { rotationCycleId: event.rotationCycleId } : {}),
+    ...(Number.isInteger(event.rotationDayIndex) ? { rotationDayIndex: event.rotationDayIndex } : {}),
+  }));
   const request = () => peopleHubApi<{ ok: true } & PlannerChatResult>("/api/chat/planner", {
     method: "POST",
-    body: JSON.stringify({ chatId, message, today: todayISO(), lang, myEvents }),
+    body: JSON.stringify({
+      chatId,
+      message,
+      today: todayISO(),
+      lang,
+      myEvents,
+      availabilityEvents,
+      rotationCycles: state.rotationCycles,
+      breaks: state.breaks,
+    }),
   }, PLANNER_CHAT_CLIENT_TIMEOUT_MS);
   let res: { ok: true } & PlannerChatResult;
   try {

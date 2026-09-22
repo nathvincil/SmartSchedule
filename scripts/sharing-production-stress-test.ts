@@ -509,7 +509,7 @@ for (let i = 0; i < 5_000; i++) {
   const chatId = sent.body.thread.chatId;
   assert.equal(listChatMessagesInMemory(chat, { uid: a, tier: "free" }, { chatId }, groups).status, 200);
   assert.equal(social.inbox.get(a)?.unreadByChat?.[chatId], 1, "a group message increments each recipient once");
-  assert.equal(applyChatReadInMemory(social, chat, { uid: a, tier: "free" }, { chatId }, "2026-07-18T12:00:00.000Z", groups).status, 200);
+  assert.equal(applyChatReadInMemory(social, chat, { uid: a, tier: "free" }, { chatId }, undefined, groups).status, 200);
   assert.equal(social.inbox.get(a)?.unreadByChat?.[chatId], undefined, "reading a group chat clears only that member's unread marker");
   const groupReadUpdatedAt = chat.threads.get(chatId)?.updatedAt;
   const repeatedGroupRead = applyChatReadInMemory(social, chat, { uid: a, tier: "free" }, { chatId }, "2026-07-18T12:01:00.000Z", groups);

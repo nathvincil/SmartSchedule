@@ -23,6 +23,15 @@ export const PROFILES_PER_CATEGORY = 100;
  *  activity can never exceed what a real account could legitimately earn. */
 export const DAILY_XP_CAP = XP_DAILY_CAP;
 
+const SYNTHETIC_FIRST_NAMES = [
+  "Alex", "Sam", "Jordan", "Taylor", "Morgan", "Casey", "Riley", "Jamie", "Avery", "Quinn",
+  "Drew", "Reese", "Skyler", "Rowan", "Elliot", "Emerson", "Finley", "Harper", "Kai", "Logan",
+  "Maya", "Noah", "Olivia", "Priya", "Ravi", "Sofia", "Wei", "Yuki", "Zara", "Aiden",
+  "Bianca", "Carlos", "Dana", "Ethan", "Farah", "Grace", "Hana", "Ibrahim", "Jasmine", "Kevin",
+  "Lucas", "Mei", "Nina", "Omar", "Paige", "Quentin", "Rosa", "Tariq", "Uma",
+] as const;
+const SYNTHETIC_LAST_INITIALS = ["A.", "B.", "C.", "D.", "E.", "F.", "G.", "H.", "J.", "K.", "L.", "M.", "N.", "P.", "R.", "S.", "T.", "V.", "W.", "Z."] as const;
+
 export type SyntheticGrant = {
   id: string;
   uid: string;
@@ -57,6 +66,32 @@ function mulberry32(seed: number): () => number {
 
 function seedFrom(value: string): number {
   return parseInt(sha256(value).slice(0, 8), 16);
+}
+
+/**
+ * Stable, privacy-safe display data for seeded leaderboard rows. Keeping this next to the
+ * top-up generator means a fresh database cannot end up with a board full of "Fasti student"
+ * fallbacks before the one-off seed script has run. It is deterministic, so retries never
+ * rename a synthetic person or make the board look like a different population.
+ */
+export function syntheticProfileFor(categoryKey: string, index: number, cohortKey: string, updatedAt: string) {
+  const rng = mulberry32(seedFrom(`${categoryKey}:${index}:profile`));
+  const displayName = `${SYNTHETIC_FIRST_NAMES[Math.floor(rng() * SYNTHETIC_FIRST_NAMES.length)]} ${SYNTHETIC_LAST_INITIALS[Math.floor(rng() * SYNTHETIC_LAST_INITIALS.length)]}`;
+  const handle = `${displayName.toLowerCase().replace(/[^a-z]/g, "")}${index}`;
+  const revealAcademicDetail = rng() < 0.12;
+  return {
+    displayName,
+    handle,
+    optedOutOfLeaderboard: false,
+    revealAcademicDetail,
+    categoryKeys: [categoryKey],
+    cohortKeys: [cohortKey],
+    gpa: revealAcademicDetail ? Math.round((2.5 + rng() * 1.5) * 100) / 100 : null,
+    avgGrade: revealAcademicDetail ? Math.round(62 + rng() * 35) : null,
+    badges: [],
+    updatedAt,
+    synthetic: true,
+  };
 }
 
 export function syntheticUidFor(categoryKey: string, index: number): string {

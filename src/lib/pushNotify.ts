@@ -97,9 +97,9 @@ export async function registerForPushNotifications(): Promise<void> {
         /* best-effort — push is additive, never surfaced as a user-facing error */
       });
       await PushNotifications.addListener("pushNotificationActionPerformed", (action) => {
-        const data = (action.notification?.data || {}) as { kind?: string };
+        const data = (action.notification?.data || {}) as { kind?: string; chatId?: string };
         if (typeof data.kind === "string" && data.kind.startsWith("sharing:")) {
-          window.dispatchEvent(new CustomEvent("fasti-open-people"));
+          window.dispatchEvent(new CustomEvent("fasti-open-people", { detail: data.chatId ? { chatId: data.chatId } : undefined }));
         }
       });
     }

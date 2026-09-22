@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import dayjs from "dayjs";
 import { computeWeek } from "../src/lib/diagnostics";
-import { buildFirstWeekLoop, computeWeekHealth } from "../src/lib/retention";
+import { actionableConflicts, buildFirstWeekLoop, computeWeekHealth, enumerateConflicts } from "../src/lib/retention";
 import { buildWeeklyReviewDiagnosis, semanticScheduleSignature } from "../src/lib/weeklyReview";
 import { overlapInvolvesShared } from "../src/lib/shareSync";
 import { overlapRatio } from "../src/lib/date";
@@ -100,6 +100,25 @@ const overlapLoop = buildFirstWeekLoop({
 const conflictAction = overlapLoop.actions.find((action) => action.intent === "fixConflict");
 assert.match(conflictAction?.body || "", /by 5h 22min\./, "conflict cards should use a readable hour-and-minute duration");
 assert.doesNotMatch(conflictAction?.body || "", /322 min/, "conflict cards must not expose raw long minute totals");
+const conflictPairs = enumerateConflicts(overlapEvents);
+assert.equal(conflictPairs.length, 1, "the same overlap should be represented by one stable pair");
+const conflictKey = conflictPairs[0].key;
+assert.equal(actionableConflicts(overlapEvents, { completedActionIds: [], dismissedActionIds: [], streakDates: [], conflictReminders: { [conflictKey]: dayjs("2026-07-01").valueOf() } }, dayjs("2026-06-29T08:00:00").valueOf()).length, 0, "a snoozed conflict must not reappear before its reminder time");
+assert.equal(actionableConflicts(overlapEvents, { completedActionIds: [], dismissedActionIds: [], streakDates: [], conflictNeverAsk: [conflictKey] }, dayjs("2026-06-29T08:00:00").valueOf()).length, 0, "never-ask conflicts must stay suppressed");
+const launchDismissedLoop = buildFirstWeekLoop({
+  events: overlapEvents,
+  goals,
+  persona: "student",
+  areas: [],
+  metrics: computeWeek(overlapEvents, goals, dayjs("2026-06-29")),
+  checkIns: [],
+  importJobs: [],
+  onboardedAt: dayjs("2026-06-29").valueOf(),
+  progress: { completedActionIds: [], dismissedActionIds: [], streakDates: [], launchWeekDismissedDate: "2026-06-29" },
+  now: dayjs("2026-06-29T08:00:00"),
+});
+assert.equal(launchDismissedLoop.actions.length, 0, "dismissing Launch Week must close its actions for the current day");
+assert.equal(actionableConflicts(overlapEvents, { completedActionIds: [], dismissedActionIds: [], streakDates: [], conflictReminders: { [conflictKey]: dayjs("2026-06-28").valueOf() } }, dayjs("2026-06-29T08:00:00").valueOf()).length, 1, "expired conflict reminders must become actionable again");
 const overlapHealth = computeWeekHealth(
   computeWeek(overlapEvents, goals, dayjs("2026-06-29")),
   goals,
@@ -120,6 +139,19 @@ const sharedOverlapEvents: SchedEvent[] = [
   event({ id: "long-block", title: "Lab", date: "2026-06-29", start: "09:00", end: "15:22" }),
   sharedOverlapEvent,
 ];
+const ownOnlyOverlapEvents = [sharedOverlapEvents[0]];
+const ownOnlyMetrics = computeWeek(ownOnlyOverlapEvents, goals, dayjs("2026-06-29"));
+const ownOnlyHealth = computeWeekHealth(
+  ownOnlyMetrics,
+  goals,
+  ownOnlyOverlapEvents,
+  { completedActionIds: [], dismissedActionIds: [], streakDates: [] },
+);
+assert.deepEqual(
+  computeWeek(sharedOverlapEvents, goals, dayjs("2026-06-29")),
+  ownOnlyMetrics,
+  "received shared projections must not change personal weekly load, pay, or balance metrics",
+);
 const sharedOverlapReview = buildWeeklyReviewDiagnosis({
   events: sharedOverlapEvents,
   goals,
@@ -127,6 +159,23 @@ const sharedOverlapReview = buildWeeklyReviewDiagnosis({
   anchor: dayjs("2026-06-29"),
   now: dayjs("2026-06-29T10:00:00"),
 });
+const sharedOverlapPastWeekReview = buildWeeklyReviewDiagnosis({
+  events: sharedOverlapEvents,
+  goals,
+  metrics: computeWeek(sharedOverlapEvents, goals, dayjs("2026-06-29")),
+  anchor: dayjs("2026-06-29"),
+  now: dayjs("2026-07-06T10:00:00"),
+});
+assert.match(
+  sharedOverlapPastWeekReview.summary,
+  /1 timed block/,
+  "weekly review counts must exclude another user's shared block",
+);
+assert.doesNotMatch(
+  sharedOverlapPastWeekReview.summary,
+  /2 timed blocks/,
+  "weekly review must not present shared blocks as personal workload",
+);
 const sharedOverlapLoop = buildFirstWeekLoop({
   events: sharedOverlapEvents,
   goals,
@@ -160,8 +209,8 @@ assert.equal(
 );
 assert.equal(
   sharedOverlapHealth.score,
-  overlapHealth.score + 5,
-  "removing the shared-only conflict should remove exactly the conflict penalty",
+  ownOnlyHealth.score,
+  "received shared projections must not change the user's personal week-health score",
 );
 const sharedInterleavedOwnEvents: SchedEvent[] = [
   event({ id: "own-long", title: "Lab", date: "2026-06-29", start: "09:00", end: "15:22" }),

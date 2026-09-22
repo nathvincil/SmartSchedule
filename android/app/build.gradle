@@ -19,8 +19,8 @@ android {
         applicationId "com.getfasti.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 55
-        versionName "1.7.4"
+        versionCode 73
+        versionName "1.7.15"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -43,8 +43,12 @@ android {
             if (hasReleaseSigning) {
                 signingConfig signingConfigs.release
             }
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            // Ship an optimized, obfuscated release. The Play Console was
+            // reporting only 5% obfuscation because release builds previously
+            // skipped R8 entirely. Keep manifest/plugin entry points below.
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 
@@ -127,6 +131,7 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation "androidx.core:core:1.15.0"
     implementation "androidx.work:work-runtime:2.10.0"
     implementation "androidx.concurrent:concurrent-futures:1.2.0"
     // The app-level FCM bridge reads the registration token so it can be

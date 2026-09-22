@@ -30,9 +30,23 @@
   <div class="promo">
     <img class="logo" src="../web/icon-512.png" alt="Fasti app icon" />
     <div class="name">Fasti</div>
-    <div class="tag">Your classes, shifts, money, and <span class="g">plans with people</span> in one calm schedule.</div>
-    <div class="foot">Schedule planner for iPhone and Android</div>
+    <div class="tag" id="promo-tag">Your classes, shifts, money, and <span class="g">plans with people</span> in one calm schedule.</div>
+    <div class="foot" id="promo-foot">Schedule planner for iPhone and Android</div>
   </div>
 </div>
+<script>
+  const promos = {
+    "en-US": { lang: "en", before: "Your classes, shifts, money, and ", emphasis: "plans with people", after: " in one calm schedule.", foot: "Schedule planner for iPhone and Android" },
+    "fr-FR": { lang: "fr", before: "Cours, travail, budget et ", emphasis: "projets à plusieurs", after: " dans un seul agenda clair.", foot: "Agenda intelligent pour iPhone et Android" },
+    "es-ES": { lang: "es", before: "Clases, turnos, dinero y ", emphasis: "planes con otras personas", after: " en un horario claro.", foot: "Planificador para iPhone y Android" },
+    "de-DE": { lang: "de", before: "Kurse, Schichten, Geld und ", emphasis: "gemeinsame Pläne", after: " in einem ruhigen Kalender.", foot: "Stundenplaner für iPhone und Android" },
+    "pt-PT": { lang: "pt", before: "Aulas, turnos, dinheiro e ", emphasis: "planos com outras pessoas", after: " num horário simples.", foot: "Agenda inteligente para iPhone e Android" },
+  };
+  const locale = new URLSearchParams(location.search).get("locale") || "en-US";
+  const copy = promos[locale] || promos["en-US"];
+  document.documentElement.lang = copy.lang;
+  document.getElementById("promo-tag").innerHTML = `${copy.before}<span class="g">${copy.emphasis}</span>${copy.after}`;
+  document.getElementById("promo-foot").textContent = copy.foot;
+</script>
 </body>
 </html>

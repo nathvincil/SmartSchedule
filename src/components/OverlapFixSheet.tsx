@@ -9,6 +9,7 @@ import { toMin, fromMin, fmtTime } from "../lib/date";
 import { haptics } from "../lib/haptics";
 import { CATEGORY_META } from "../lib/theme";
 import { useT } from "../lib/useT";
+import { isSharedEvent } from "../lib/shareSync";
 
 /**
  * Resolve a time overlap between two consecutive events. Pre-fills a recommended
@@ -30,15 +31,17 @@ export default function OverlapFixSheet({
 }) {
   const t = useT();
   const updateEvent = useStore((s) => s.updateEvent);
-  const deleteEvent = useStore((s) => s.deleteEvent);
+  const combineEvents = useStore((s) => s.combineEvents);
   const tier = useStore((s) => s.tier);
   const limits = TIERS[tier].limits;
   const [endA, setEndA] = useState("");
   const [startB, setStartB] = useState("");
   const [paywall, setPaywall] = useState(false);
+  const [allOccurrences, setAllOccurrences] = useState(false);
 
   useEffect(() => {
     if (!open || !first || !second) return;
+    setAllOccurrences(false);
     // recommended boundary = midpoint of the overlap region
     const mid = fromMin(Math.round((toMin(second.start) + toMin(first.end)) / 2));
     setEndA(mid);
@@ -50,8 +53,10 @@ export default function OverlapFixSheet({
   const stillOverlaps = !!endA && !!startB && toMin(endA) > toMin(startB);
   const mA = CATEGORY_META[first.category] || CATEGORY_META.other;
   const mB = CATEGORY_META[second.category] || CATEGORY_META.other;
+  const needsSourceEditor = !!(first.combinedSources?.length || second.combinedSources?.length || isSharedEvent(first) || isSharedEvent(second));
 
   const apply = (ea = endA, sb = startB) => {
+    if (needsSourceEditor) return; // Aggregate times must never overwrite one original or bypass shared approval.
     if (toMin(ea) > toMin(first.start)) updateEvent(first.id, { end: ea });
     if (toMin(second.end) > toMin(sb)) updateEvent(second.id, { start: sb });
     haptics.success();
@@ -70,22 +75,7 @@ export default function OverlapFixSheet({
   };
 
   const mergeEvents = () => {
-    const start = toMin(first.start) <= toMin(second.start) ? first.start : second.start;
-    const end = toMin(first.end) >= toMin(second.end) ? first.end : second.end;
-    const title = first.title === second.title ? first.title : `${first.title} + ${second.title}`;
-    const notes = [
-      first.notes,
-      second.notes && second.notes !== first.notes ? second.notes : undefined,
-      first.title !== second.title ? `Merged with: ${second.title}` : undefined,
-    ].filter(Boolean).join("\n\n");
-    updateEvent(first.id, {
-      title,
-      start,
-      end,
-      location: first.location || second.location,
-      notes: notes || undefined,
-    });
-    if (second.id !== first.id) deleteEvent(second.id);
+    combineEvents([first, second], allOccurrences);
     haptics.success();
     onApplied?.();
     onClose();
@@ -100,6 +90,7 @@ export default function OverlapFixSheet({
             <p className="text-[13px] leading-snug" style={{ color: "var(--text-dim)" }}>{t("overlap.sub")}</p>
           </div>
 
+          {!needsSourceEditor && <>
           {/* first event — end time */}
           <div>
             <div className="flex items-center gap-2 mb-2">
@@ -127,16 +118,20 @@ export default function OverlapFixSheet({
           </div>
 
           <PrimaryButton onClick={() => apply()} disabled={!endA || !startB}>{t("overlap.apply")}</PrimaryButton>
+          </>}
 
           <Tap haptic="medium" onClick={mergeEvents} className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl text-[13px] font-semibold"
             style={{ background: "color-mix(in srgb, var(--accent) 14%, var(--fill))", border: "1px solid color-mix(in srgb, var(--accent) 28%, transparent)", color: "var(--accent-soft)" }}>
-            <GitMerge size={15} /> Merge into one event
+            <GitMerge size={15} /> {t("calendar.combine")}
           </Tap>
+          <p className="text-xs" style={{ color: "var(--text-dim)" }}>{t("calendar.combineHelp")}</p>
+          {([first, second].some((event) => event.recurrence && event.recurrence !== "none")) &&
+            <label className="flex gap-2 items-center text-sm"><input type="checkbox" checked={allOccurrences} onChange={(e) => setAllOccurrences(e.target.checked)}/>{t("calendar.combineSeries")}</label>}
 
-          <Tap haptic="light" onClick={aiFix} className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl text-[13px] font-semibold"
+          {!needsSourceEditor && <Tap haptic="light" onClick={aiFix} className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl text-[13px] font-semibold"
             style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
             <Check size={15} /> {t("overlap.aiFix")}{!limits.aiEdits && <span className="text-[10px] px-1.5 py-0.5 rounded-full" style={{ background: "var(--fill-2)" }}>{t("paywall.plus")}</span>}
-          </Tap>
+          </Tap>}
         </div>
         <style>{`.ovl-input{width:100%;background:var(--fill);border:1px solid var(--card-border);border-radius:14px;padding:12px 14px;color:var(--text);font-size:15px;outline:none}.ovl-input:focus{border-color:var(--accent)}`}</style>
       </Sheet>

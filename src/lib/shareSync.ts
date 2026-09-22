@@ -1,7 +1,11 @@
 import { collection, doc, onSnapshot, query, where, type DocumentData, type QueryDocumentSnapshot, type Unsubscribe } from "firebase/firestore";
 import type { User } from "firebase/auth";
 import { API_BASE, fetchWithTimeout } from "./apiBase";
-import { apiHeadersAsync } from "./ai";
+import { apiHeadersAsync, currentFirebaseAuthToken } from "./ai";
+import { retryUnauthorizedOnce } from "./authRetry";
+import { createAccountRefresh } from "./accountRefresh";
+import { startVisiblePolling } from "./visiblePolling";
+import { reprojectContent, shareInboxContent, stableContent } from "./shareRefreshPolicy";
 import { friendlyApiError } from "./apiErrors";
 import { auth, authenticatedFirestoreSubscription, db } from "./firebase";
 import { mergeSharedEventDeviceState, sharedEventStoreKey, useStore } from "./store";
@@ -29,11 +33,12 @@ export function setShareOfferChangeListener(listener: (() => void) | null): void
 }
 
 let mineCache: { uid: string; at: number; owned: ShareGrantSummary[]; received: ShareGrantSummary[] } | null = null;
-let mineRequest: { uid: string; promise: Promise<ShareMineResponse> } | null = null;
-let eventsRequest: { uid: string; promise: Promise<number> } | null = null;
 const grantCache = new Map<string, ShareGrantSummary>();
 const ownerProfileCache = new Map<string, SocialProfile>();
 let reprojectTimer: ReturnType<typeof setTimeout> | null = null;
+let reprojectRequest: Promise<void> | null = null;
+let reprojectAgain: User | null = null;
+let lastReproject: { uid: string; content: string } | null = null;
 type SharedMutationSnapshot = { key: string; previous?: SharedSchedEvent };
 
 function sharedCapabilitiesFromGrant(grant: ShareGrantSummary | undefined): SharedSchedEvent["shareCapabilities"] | undefined {
@@ -71,7 +76,10 @@ function syncSharedEventPermissionsFromGrantCache(): void {
   const patched: SharedSchedEvent[] = [];
   for (const event of Object.values(current)) {
     const grant = grantCache.get(event.shareId);
-    if (!grant?.permissions) continue;
+    if (!grant || grant.status !== "active" || (grant.ownerUid !== mineCache?.uid && grant.offerStatus !== "accepted")) {
+      useStore.getState().removeSharedEvents([sharedEventStoreKey(event.shareId, event.id)]);
+      continue;
+    }
     const shareCapabilities = sharedCapabilitiesFromGrant(grant);
     if (
       JSON.stringify(grant.permissions) !== JSON.stringify(event.sharePermissions)
@@ -83,22 +91,24 @@ function syncSharedEventPermissionsFromGrantCache(): void {
   if (patched.length) useStore.getState().setSharedEvents(patched);
 }
 
-export async function fetchShareMine(user: User | null = auth?.currentUser || null): Promise<ShareMineResponse> {
-  if (!user) throw new Error("Sign in before loading shares");
-  if (mineRequest?.uid === user.uid) return mineRequest.promise;
-  const request = (async () => {
-    const res = await fetchWithTimeout(`${API_BASE}/api/share/mine`, {
-      headers: await apiHeadersAsync(),
-    }, 20_000);
-    if (!res.ok) throw new Error(`share mine ${res.status}`);
-    return rememberMine(user.uid, await res.json() as ShareMineResponse);
-  })();
-  mineRequest = { uid: user.uid, promise: request };
-  try {
-    return await request;
-  } finally {
-    if (mineRequest?.promise === request) mineRequest = null;
-  }
+const mineRefresh = createAccountRefresh<ShareMineResponse>(() => auth?.currentUser?.uid || "", async () => {
+  const res = await retryUnauthorizedOnce(async (forceRefreshAuth) => fetchWithTimeout(`${API_BASE}/api/share/mine`, {
+    headers: await apiHeadersAsync({}, { forceRefreshAuth }),
+  }, 20_000), () => currentFirebaseAuthToken(true).then(Boolean).catch(() => false));
+  if (!res.ok) throw Object.assign(new Error(`share mine ${res.status}`), { status: res.status });
+  return await res.json() as ShareMineResponse;
+}, (data, uid) => { rememberMine(uid, data); });
+
+/** Supersede reads already in flight, including projections fetched under old permissions. */
+export function invalidateShareData(): void {
+  mineCache = null;
+  mineRefresh.invalidate();
+  eventsRefresh.invalidate();
+}
+
+export function fetchShareMine(user: User | null = auth?.currentUser || null): Promise<ShareMineResponse> {
+  if (!user || user.uid !== auth?.currentUser?.uid) return Promise.reject(new Error("Sign in before loading shares"));
+  return mineRefresh.get();
 }
 
 async function ensureShareMine(user: User): Promise<ShareMineResponse> {
@@ -356,15 +366,14 @@ export function startShareListeners(uid: string): Unsubscribe {
   repairLeakedSharedEvents();
   const firestore = db;
   if (!firestore || !uid) return () => {};
-  const bootstrap = async () => {
-    await fetchShareMine().catch(() => {});
-    await fetchSharedEventsFromApi().catch(() => {});
-  };
-  void bootstrap();
-
-  const poll = window.setInterval(() => {
-    void fetchSharedEventsFromApi().catch(() => {});
-  }, 60_000);
+  let disposed = false;
+  const current = () => !disposed && auth?.currentUser?.uid === uid;
+  const poll = startVisiblePolling(async () => {
+    if (!current()) return;
+    // A fallback must also repair permission-only edits if realtime was lost.
+    invalidateShareData();
+    await fetchSharedEventsFromApi();
+  }, { minMs: 60_000, maxMs: 5 * 60_000 });
   const stopRealtime = authenticatedFirestoreSubscription(uid, () => {
     const inboxRef = doc(firestore, "social_inbox", uid);
     const tombstonesQuery = query(collection(firestore, "share_tombstones"), where("recipientUids", "array-contains", uid));
@@ -378,32 +387,72 @@ export function startShareListeners(uid: string): Unsubscribe {
     // server bumps this private per-user document whenever a projection changes.
     // The API then performs the authoritative grant/offer checks before returning
     // events. This keeps revocation immediate without weakening Firestore rules.
-    const unsubInbox = onSnapshot(inboxRef, () => {
+    let inboxContent: string | null = null;
+    const unsubInbox = onSnapshot(inboxRef, (snapshot) => {
+      if (!current()) return;
+      const next = shareInboxContent(snapshot.data());
+      if (next === inboxContent) return;
+      inboxContent = next;
+      invalidateShareData();
       void fetchSharedEventsFromApi().catch(() => {});
       onShareOfferChanged?.();
     }, (err) => {
       console.warn("[shareSync] social_inbox listener error", err);
     });
     const unsubTombstones = onSnapshot(tombstonesQuery, (snap) => {
+      if (!current()) return;
+      // Prevent an older API response from resurrecting deleted projections.
+      eventsRefresh.invalidate();
       removeSharedEventsForTombstones(snap.docs);
     }, (err) => {
       console.warn("[shareSync] share_tombstones listener error", err);
     });
-    const unsubOffers = onSnapshot(offersQuery, () => {
-      void fetchShareMine().catch(() => {});
+    let offerContent: string | null = null;
+    const unsubOffers = onSnapshot(offersQuery, (snap) => {
+      if (!current()) return;
+      const next = stableContent(snap.docs.map((entry) => [entry.id, entry.data()]));
+      if (next === offerContent) return;
+      offerContent = next;
+      invalidateShareData();
       void fetchSharedEventsFromApi().catch(() => {});
       onShareOfferChanged?.();
     }, (err) => {
       console.warn("[shareSync] share_offers listener error", err);
     });
-    const onGrantChange = () => {
-      void fetchShareMine().catch(() => {});
-      onShareOfferChanged?.();
+    const onGrantChange = (recipient: boolean) => {
+      let content: string | null = null;
+      return (snap: import("firebase/firestore").QuerySnapshot) => {
+        if (!current()) return;
+        const next = stableContent(snap.docs.map((entry) => [entry.id, entry.data()]));
+        if (next === content) return;
+        content = next;
+        invalidateShareData();
+        for (const change of snap.docChanges()) {
+          const raw = change.doc.data();
+          const shareId = String(raw.shareId || change.doc.id);
+          if (raw.status === "revoked" || (recipient && change.type === "removed")) {
+            grantCache.delete(shareId);
+            removeShareLocally(shareId);
+          } else {
+            const previous = grantCache.get(shareId);
+            if (previous) grantCache.set(shareId, { ...previous, permissions: raw.permissions || { edit: false, del: false }, filter: raw.filter || {} });
+          }
+        }
+        // Apply permission reductions synchronously; authoritative API refresh below
+        // handles acceptance, removal, and updates that have no event tombstones.
+        for (const event of Object.values(useStore.getState().sharedEvents)) {
+          const grant = grantCache.get(event.shareId);
+          if (grant) useStore.getState().setSharedEvents([{ ...event, sharePermissions: grant.permissions, shareCapabilities: sharedCapabilitiesFromGrant(grant) }]);
+        }
+        void fetchSharedEventsFromApi().catch(() => {});
+        onShareOfferChanged?.();
+        pingReproject();
+      };
     };
-    const unsubGrantsRecipient = onSnapshot(grantsAsRecipientQuery, onGrantChange, (err) => {
+    const unsubGrantsRecipient = onSnapshot(grantsAsRecipientQuery, onGrantChange(true), (err) => {
       console.warn("[shareSync] share_grants(recipient) listener error", err);
     });
-    const unsubGrantsOwner = onSnapshot(grantsAsOwnerQuery, onGrantChange, (err) => {
+    const unsubGrantsOwner = onSnapshot(grantsAsOwnerQuery, onGrantChange(false), (err) => {
       console.warn("[shareSync] share_grants(owner) listener error", err);
     });
     return () => {
@@ -415,30 +464,33 @@ export function startShareListeners(uid: string): Unsubscribe {
     };
   });
   return () => {
-    window.clearInterval(poll);
+    disposed = true;
+    poll.stop();
+    invalidateShareData();
+    grantCache.clear();
+    ownerProfileCache.clear();
+    lastReproject = null;
+    if (reprojectTimer) clearTimeout(reprojectTimer);
+    reprojectAgain = null;
     stopRealtime();
   };
 }
 
-export async function fetchSharedEventsFromApi(): Promise<number> {
-  const user = auth?.currentUser;
-  if (!user) throw new Error("Sign in before loading shared events");
-  if (eventsRequest?.uid === user.uid) return eventsRequest.promise;
-  const request = (async () => {
-    await fetchShareMine(user).catch(() => null);
+const eventsRefresh = createAccountRefresh<unknown[]>(() => auth?.currentUser?.uid || "", async (uid) => {
+    const user = auth?.currentUser;
+    if (!user || user.uid !== uid) throw new Error("Account changed during share refresh");
+    await ensureShareMine(user);
+    if (auth?.currentUser?.uid !== uid) throw new Error("Account changed during share refresh");
     const res = await fetchWithTimeout(`${API_BASE}/api/share/events`, {
       headers: await apiHeadersAsync(),
     }, 25_000);
     if (!res.ok) throw new Error(`share events ${res.status}`);
     const data = await res.json() as { ok?: boolean; events?: unknown[] };
-    return applySharedEventsPayload(Array.isArray(data.events) ? data.events : []).length;
-  })();
-  eventsRequest = { uid: user.uid, promise: request };
-  try {
-    return await request;
-  } finally {
-    if (eventsRequest?.promise === request) eventsRequest = null;
-  }
+    return Array.isArray(data.events) ? data.events : [];
+}, (events) => { applySharedEventsPayload(events); });
+
+export async function fetchSharedEventsFromApi(): Promise<number> {
+  return (await eventsRefresh.get()).length;
 }
 
 export async function refreshSharedEventsNow(uid?: string): Promise<number> {
@@ -447,18 +499,36 @@ export async function refreshSharedEventsNow(uid?: string): Promise<number> {
 }
 
 async function runReproject(user: User): Promise<void> {
+  if (user.uid !== auth?.currentUser?.uid) return;
+  if (reprojectRequest) { reprojectAgain = user; return; }
+  const request = (async () => {
   const mine = await ensureShareMine(user).catch(() => null);
+  if (user.uid !== auth?.currentUser?.uid) return;
   if (!mine?.owned?.some((grant) => grant.status === "active" && grant.autoSync)) return;
   const events = useStore.getState().events;
-  await fetchWithTimeout(`${API_BASE}/api/share/reproject`, {
+  const content = reprojectContent(user.uid, mine.owned, events);
+  if (lastReproject?.uid === user.uid && lastReproject.content === content) return;
+  const headers = await apiHeadersAsync({ "Content-Type": "application/json" });
+  if (user.uid !== auth?.currentUser?.uid) return;
+  const response = await fetchWithTimeout(`${API_BASE}/api/share/reproject`, {
     method: "POST",
-    headers: await apiHeadersAsync({ "Content-Type": "application/json" }),
+    headers,
     body: JSON.stringify({ all: true, events }),
-  }, 30_000).catch(() => {});
+  }, 30_000);
+  if (response.ok && user.uid === auth?.currentUser?.uid) lastReproject = { uid: user.uid, content };
+  })();
+  reprojectRequest = request;
+  try { await request; } catch { /* Leave unsuccessful content retryable. */ }
+  finally {
+    reprojectRequest = null;
+    const again = reprojectAgain;
+    reprojectAgain = null;
+    if (again) void runReproject(again);
+  }
 }
 
 export function pingReproject(user: User | null = auth?.currentUser || null): void {
-  if (!user) return;
+  if (!user || user.uid !== auth?.currentUser?.uid) return;
   if (reprojectTimer) clearTimeout(reprojectTimer);
   reprojectTimer = setTimeout(() => {
     reprojectTimer = null;

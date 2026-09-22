@@ -39,7 +39,7 @@ export type TaskPreviewDelta = {
 const INTERNAL_EVENT_FIELDS = new Set([
   "id", "extId", "deviceSyncIds", "deviceDirty", "deviceLocalEditAt",
   "deviceLocalRevision", "deviceDeletePending", "deviceRemoteModifiedAt",
-  "deviceSyncBaseline", "origin",
+  "deviceSyncBaseline", "deviceObservedContent", "calendarKeepSeparate", "importBaseline", "importLatestJobId", "importRevisionHistory", "combinationSource", "combinationNativeSource", "combinationMemberships", "combinedSources", "combinedGroupIds", "origin",
   "seriesKey", "confidence", "shareId", "shareOwnerUid", "shareOwnerName",
   "shareOwnerHandle", "shareSourceUid", "shareSourceEventId", "shareRev",
   "sharePermissions", "courseAutoLinkSuppressed",

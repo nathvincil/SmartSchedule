@@ -4,6 +4,7 @@ import type { WeekMetrics } from "./diagnostics";
 import { durationH, expandEvents, isTimedEvent, overlapMinutes, toMin } from "./date";
 import { compareEventTimes } from "./eventSanitize";
 import { overlapInvolvesShared } from "./shareSync";
+import { isReceivedSharedProjection } from "./sharedEventIdentity";
 
 type ReviewTone = "open" | "light" | "balanced" | "focused" | "heavy";
 
@@ -50,8 +51,12 @@ export function buildWeeklyReviewDiagnosis(args: {
   const anchor = args.anchor || now;
   const start = anchor.startOf("week");
   const end = start.add(6, "day");
+  // Shared calendars remain visible in the calendar itself, but this is a personal
+  // workload review. Including another user's blocks here makes the headline,
+  // counts, and overload language misleading (and can make a shared block look
+  // like something the viewer should fix).
   const expanded = expandEvents(args.events, start, end)
-    .filter((event) => !event.cancelled && !event.deviceDeletePending);
+    .filter((event) => !event.cancelled && !event.deviceDeletePending && !isReceivedSharedProjection(event));
   const timed = expanded.filter(isTimedEvent).sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
   const allDayOrReminders = expanded.filter((event) => !isTimedEvent(event));
   const isCurrentWeek = now.startOf("week").isSame(start, "day");

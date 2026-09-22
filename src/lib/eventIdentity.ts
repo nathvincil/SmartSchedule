@@ -13,11 +13,11 @@ function minOf(hhmm?: string | null): number {
 function durationMin(e: Pick<SchedEvent, "start" | "end">): number {
   const start = minOf(e.start);
   const end = minOf(e.end);
-  return Math.max(0, end - start);
+  return end < start ? end + 1440 - start : end - start;
 }
 
 function overlapMin(a: Pick<SchedEvent, "start" | "end">, b: Pick<SchedEvent, "start" | "end">): number {
-  return Math.max(0, Math.min(minOf(a.end), minOf(b.end)) - Math.max(minOf(a.start), minOf(b.start)));
+  return Math.max(0, Math.min(minOf(a.start) + durationMin(a), minOf(b.start) + durationMin(b)) - Math.max(minOf(a.start), minOf(b.start)));
 }
 
 function isFullDayShape(e: Pick<SchedEvent, "start" | "end" | "allDay">): boolean {
@@ -69,6 +69,10 @@ export function eventTitleSimilarity(a?: string, b?: string): number {
 }
 
 function hasDifferentCourseIdentity(a: SchedEvent, b: SchedEvent): boolean {
+  const component = (title: string) => title.match(/\b(lec(?:ture)?|tut(?:orial)?|lab(?:oratory)?)\b/i)?.[1].toLowerCase().slice(0, 3);
+  const aComponent = component(a.title);
+  const bComponent = component(b.title);
+  if (aComponent && bComponent && aComponent !== bComponent) return true;
   if (a.courseId && b.courseId && a.courseId === b.courseId && a.courseComponent && b.courseComponent && a.courseComponent !== b.courseComponent) {
     return true;
   }
@@ -107,7 +111,6 @@ function isUserAuthoredStandaloneReminder(e: SchedEvent): boolean {
  *  added (e.g. two "Take medication" reminders, or "Lunch" then "Lunch with Sam"). */
 function isHandAuthored(e: SchedEvent): boolean {
   return !isDeviceMirror(e) &&
-    !hasOwnDeviceIdentity(e) &&
     !e.sharedPlanId &&
     !e.sourceProposalId &&
     !e.importJobId &&
@@ -134,8 +137,16 @@ function isLikelyAllDayTimedCalendarTwin(a: SchedEvent, b: SchedEvent, titleScor
 
 export function isDuplicateLikeEvent(a: SchedEvent, b: SchedEvent): boolean {
   if (!a || !b || a.id === b.id) return false;
+  if (a.combinationSource || b.combinationSource) return false;
   if (a.sharedPlanId && b.sharedPlanId && a.sharedPlanId === b.sharedPlanId) return true;
-  if (sameDeviceIdentity(a, b)) return true;
+  if (sameDeviceIdentity(a, b)) {
+    // A dirty native mirror may contain user edits that are not present on the
+    // canonical event. Keep it separate until calendar reconciliation can protect
+    // those edits; silently merging it here would erase the work before review.
+    if ((a.deviceDirty && isDeviceMirror(a)) || (b.deviceDirty && isDeviceMirror(b))) return false;
+    return true;
+  }
+  if (a.calendarKeepSeparate || b.calendarKeepSeparate) return false;
   // Two events that EACH link to a (different) native calendar entry are distinct entries the
   // device itself holds separately — never collapse them. Merging drops one native id, so the
   // next pull re-adds it and the dedupe merges again: the merge↔split oscillation. (A true twin
@@ -180,6 +191,49 @@ export function isDuplicateLikeEvent(a: SchedEvent, b: SchedEvent): boolean {
   if (startDiff <= 15 && endDiff <= 30 && overlapRatio >= 0.75) return titleScore >= 0.86;
   if (titleScore >= 0.96 && startDiff <= 30 && overlapRatio >= 0.65) return true;
   return titleScore >= 0.9 && overlapRatio >= 0.86;
+}
+
+/**
+ * Match a native calendar mirror to the canonical Fasti event it represents, even when
+ * both records still carry links from different devices.  `isDuplicateLikeEvent` deliberately
+ * refuses that case: two linked records may be two real native entries.
+ * Callers must separately verify native identities and uniqueness against a live device read.
+ * This is only a content candidate, never permission to delete or merge a record.
+ *
+ * This helper is intentionally one-way: at least one side must be marked as a device mirror.
+ * Two hand-authored events, or two independent native calendar entries, can therefore never
+ * be collapsed by this rule.
+ */
+export function isCrossDeviceCalendarTwin(a: SchedEvent, b: SchedEvent): boolean {
+  if (!a || !b || a.id === b.id) return false;
+  if (a.calendarKeepSeparate || b.calendarKeepSeparate) return false;
+  const aDevice = isDeviceMirror(a);
+  const bDevice = isDeviceMirror(b);
+  if (aDevice === bDevice) return false;
+  if (a.date !== b.date || hasDifferentCourseIdentity(a, b)) return false;
+
+  const titleScore = eventTitleSimilarity(a.title, b.title);
+  if (titleScore < 0.86) return false;
+
+  const aAllDay = isFullDayShape(a);
+  const bAllDay = isFullDayShape(b);
+  if (aAllDay || bAllDay) {
+    if (aAllDay && bAllDay) return true;
+    return isLikelyAllDayTimedCalendarTwin(a, b, titleScore);
+  }
+  if (a.reminder || b.reminder) {
+    return !!a.reminder === !!b.reminder
+      && Math.abs(minOf(a.start) - minOf(b.start)) <= 15
+      && titleScore >= 0.9;
+  }
+
+  const aDur = durationMin(a);
+  const bDur = durationMin(b);
+  if (aDur <= 0 || bDur <= 0) return false;
+  const startDiff = Math.abs(minOf(a.start) - minOf(b.start));
+  const endDiff = Math.abs(minOf(a.end) - minOf(b.end));
+  const overlapRatio = overlapMin(a, b) / Math.max(1, Math.min(aDur, bDur));
+  return startDiff <= 15 && endDiff <= 30 && overlapRatio >= 0.75;
 }
 
 function eventQuality(e: SchedEvent, originalIndex: number): number {
@@ -284,7 +338,7 @@ export function mergeDuplicateEventPair(a: SchedEvent, b: SchedEvent): { event: 
     allDay,
     reminder: allDay ? false : !!(primary.reminder || secondary.reminder),
     origin: primary.origin === "device" && secondary.origin === "device" ? "device" : undefined,
-    extId: primary.extId || secondary.extId,
+    extId: primary.recurrence && primary.recurrence !== "none" ? undefined : primary.extId || secondary.extId,
     deviceSyncIds: hasSyncIds ? mergedSyncIds : undefined,
     deviceDirty: !!(primary.deviceDirty || secondary.deviceDirty) || undefined,
     deviceDeletePending: !!(primary.deviceDeletePending || secondary.deviceDeletePending) || undefined,
@@ -292,6 +346,7 @@ export function mergeDuplicateEventPair(a: SchedEvent, b: SchedEvent): { event: 
     deviceLocalRevision: Math.max(primary.deviceLocalRevision || 0, secondary.deviceLocalRevision || 0) || undefined,
     deviceRemoteModifiedAt: Math.max(primary.deviceRemoteModifiedAt || 0, secondary.deviceRemoteModifiedAt || 0) || undefined,
     deviceSyncBaseline: primary.deviceSyncBaseline || secondary.deviceSyncBaseline,
+    deviceObservedContent: { ...secondary.deviceObservedContent, ...primary.deviceObservedContent },
     cancelled: !!primary.cancelled && !!secondary.cancelled,
     done: !!primary.done || !!secondary.done || undefined,
     doneDates: uniqueStrings(primary.doneDates, secondary.doneDates),

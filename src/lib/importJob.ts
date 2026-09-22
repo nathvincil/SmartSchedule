@@ -1,4 +1,5 @@
 import type { Category, ExtractedEvent, Recurrence } from "./types";
+import type { FlashcardFocus } from "./flashcards";
 import dayjs from "dayjs";
 
 export type ImportKind = "schedule" | "syllabus";
@@ -117,6 +118,7 @@ export type ImportJobMeta = {
   rotationWeeks?: 1 | 2;
   rotationCount?: 2 | 3;
   resumable?: boolean;
+  sourceFingerprint?: string;
   serverJobId?: string;
   attempts?: number;
   lastStartedAt?: number;
@@ -135,6 +137,8 @@ export interface ImportJob extends ImportJobMeta {
   messageKey?: string;
   accepted?: boolean; // events applied to the calendar
   addedCount?: number; // how many events were added on accept
+  updateTargetId?: string;
+  updatedCount?: number;
   dismissed?: boolean; // notification deactivated — no longer shown in the floating badge
 }
 
@@ -149,5 +153,24 @@ export interface CourseImportJob {
   status: "reading" | "done" | "error";
   count?: number; // course items found on success
   createdAt: number;
+  dismissed?: boolean;
+}
+
+/** A flashcard request that keeps running while the student moves around the
+ *  app. This state is deliberately transient: an app reload or force-quit must
+ *  never revive a request whose browser/native process was interrupted. */
+export interface FlashcardGenerationJob {
+  id: string;
+  courseId: string;
+  sourceId?: string;
+  courseLabel: string;
+  requestedCount: number;
+  scope?: FlashcardFocus;
+  status: "generating" | "done" | "error";
+  count?: number;
+  createdAt: number;
+  startedAt?: number;
+  attempts?: number;
+  lastError?: string;
   dismissed?: boolean;
 }

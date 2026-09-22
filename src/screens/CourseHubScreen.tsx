@@ -26,7 +26,6 @@ import {
   TrendingUp,
   Trophy,
   WalletCards,
-  Sparkles,
   Trash2,
   Unlink2,
   Upload,
@@ -38,16 +37,20 @@ import {
 import { useStore } from "../lib/store";
 import type { Badge, Course, CourseComponent, CourseItem, CourseItemStatus, CourseItemType, CoursePriority, CourseSource, CourseSourceType, Flashcard, Recurrence, SchedEvent } from "../lib/types";
 import { COURSE_COLORS, cleanCourseCode, courseItemToEvent, courseLabel, extractCourseItems, reconcileSyllabusItems, syllabusItemToCourseItem, buildStudyPlan, gradingContractFromText, normalizeGradingContract } from "../lib/course";
-import { classifyCourse, extractSyllabus, generateFlashcards, isQuotaError } from "../lib/ai";
-import { applyAutomaticCourseCategory, COURSE_LEVELS, COURSE_SUBJECTS, validateCourseCategoryResponse } from "../lib/courseCategory";
+import { classifyCourse, extractSyllabus } from "../lib/ai";
+import { applyAutomaticCourseCategory, COURSE_LEVELS, COURSE_SUBJECTS, courseCategoryConflictsWithIdentity, courseIdentitySubjectHint, courseSpecializations, courseSubcategories, defaultCourseTaxonomy, hasCompleteCourseTaxonomy, leaderboardCategoryForCourse, leaderboardCategoryKeyForCourse, validateCourseCategoryResponse } from "../lib/courseCategory";
 import { todayISO } from "../lib/date";
 import { notifPermission, sendImportDoneNotification } from "../lib/notify";
-import type { CourseImportJob } from "../lib/importJob";
+import type { CourseImportJob, FlashcardGenerationJob } from "../lib/importJob";
+import { startFlashcardGeneration } from "../lib/flashcardGeneration";
+import { flashcardSessionXp, usefulFlashcards, type FlashcardFocus } from "../lib/flashcards";
 import { pageTransition, playfulSpring, PrimaryButton, Sheet, Spinner, Tap, spring } from "../components/ui";
 import PersonSheet from "../components/PersonSheet";
 import Paywall from "../components/Paywall";
 import GradesSheet from "../components/GradesSheet";
 import FlashcardReview from "../components/FlashcardReview";
+import FlashcardEditSheet from "../components/FlashcardEditSheet";
+import ExamModeSetup from "../components/ExamModeSetup";
 import PomodoroTimer, { PomodoroRingButton } from "../components/PomodoroTimer";
 import PerformanceAnalytics from "../components/PerformanceAnalytics";
 import XpLevelSummary from "../components/XpLevelSummary";
@@ -56,6 +59,7 @@ import EventEditor from "../components/EventEditor";
 import { haptics } from "../lib/haptics";
 import { TIERS } from "../lib/tiers";
 import { trackAnalyticsEvent } from "../lib/analytics";
+import { isAndroidNative } from "../lib/platform";
 import { buildCourseStudyBrief, buildWorkspaceStudyQueue, type CourseStudyBrief, type StudyRecommendation } from "../lib/academicPlan";
 import { xpForCourseItemCompletion } from "../lib/xp";
 import { deriveMilestones, reconcileEarnedBadges, type MilestoneSummary } from "../lib/milestones";
@@ -68,6 +72,7 @@ import type { XpWindow } from "../lib/xp";
 import { auth } from "../lib/firebase";
 import type { PaywallContext } from "../lib/paywallContext";
 import { useT } from "../lib/useT";
+import { submitFlashcardFeedback } from "../lib/feedback";
 import { WORKSPACE_NAV_ITEMS, type WorkspaceView } from "../lib/workspaceNavigation";
 
 const ITEM_TYPES: CourseItemType[] = ["deadline", "exam", "quiz", "lecture", "lab", "officeHours", "reading", "topic", "grading"];
@@ -124,7 +129,9 @@ async function classifyCourseOnce(courseId: string) {
   if (courseClassificationInFlight.has(courseId)) return;
   const startingState = useStore.getState();
   const course = startingState.courses.find((candidate) => candidate.id === courseId);
-  if (!course || course.category || course.categorySource === "manual") return;
+  const identityHint = course ? courseIdentitySubjectHint({ code: course.code, name: course.name }) : null;
+  const categoryNeedsReview = !!course && courseCategoryConflictsWithIdentity({ code: course.code, name: course.name }, course.category);
+  if (!course || (hasCompleteCourseTaxonomy(course.category) && !categoryNeedsReview) || course.categorySource === "manual") return;
   courseClassificationInFlight.add(courseId);
   try {
     const topics = startingState.courseItems
@@ -132,12 +139,30 @@ async function classifyCourseOnce(courseId: string) {
       .flatMap((item) => item.topics?.length ? item.topics : [item.title])
       .map((topic) => topic.trim())
       .filter(Boolean);
-    const category = validateCourseCategoryResponse(await classifyCourse({ code: course.code, name: course.name, topics }));
+    const courseSources = startingState.courseSources.filter((source) => source.courseId === courseId);
+    const syllabusText = courseSources
+      .filter((source) => source.type === "syllabus" && !!source.rawText?.trim())
+      .map((source) => source.rawText!.trim())
+      .join("\n\n")
+      .slice(0, 18_000);
+    const category = validateCourseCategoryResponse(await classifyCourse({
+      code: course.code,
+      name: course.name,
+      topics,
+      syllabusText,
+      materialTitles: courseSources.map((source) => `${source.type}: ${source.title}`),
+    }));
     if (!category) return;
+    // A strong, recognisable course-code prefix outranks a stale or contradictory
+    // model result. Keep the model's level when valid, but use the subject's
+    // complete general taxonomy path so an ENGR/COEN course cannot remain Biology.
+    const corrected = identityHint && category.subject !== identityHint
+      ? defaultCourseTaxonomy(identityHint, category.level) || category
+      : category;
     // Re-read after the network call: a manual correction made while AI was running wins.
     const latest = useStore.getState().courses.find((candidate) => candidate.id === courseId);
     if (!latest) return;
-    const classified = applyAutomaticCourseCategory(latest, category);
+    const classified = applyAutomaticCourseCategory(latest, corrected);
     if (classified === latest) return;
     useStore.getState().updateCourse(courseId, { category: classified.category, categorySource: "ai" });
   } catch {
@@ -376,13 +401,19 @@ async function runCourseSyllabusImport(opts: {
     } catch { /* notifications unavailable */ }
   };
   try {
-    const { items, context } = await extractSyllabus({ file, text: text.trim() || undefined }, todayISO(), courseLabelStr);
+    const { items, context, sourceText: extractedSourceText } = await extractSyllabus({ file, text: text.trim() || undefined }, todayISO(), courseLabelStr);
     if (stopIfSourceWasDeleted()) return;
+    // Preserve deterministic text extracted from PDFs alongside the source. This
+    // makes lecture notes, tutorials, assignments, and practice exams available
+    // to the later flashcard-generation pass instead of throwing away everything
+    // except the calendar items found by the syllabus reader.
+    const studySourceText = (text.trim() || extractedSourceText?.trim() || "").slice(0, 8000);
+    if (studySourceText) useStore.getState().updateCourseSource(sourceId, { rawText: studySourceText });
     const reconciledItems = reconcileSyllabusItems(items, text);
     const drafts = reconciledItems.map((it) => syllabusItemToCourseItem(courseId, sourceId, it));
     reconcileExistingSourceItems(drafts);
     useStore.getState().addCourseItems(drafts.length ? drafts : [fallbackTopic]);
-    trackAnalyticsEvent({ name: "workspace_source_ready", category: "feature", feature: "workspace", screen: "courses", meta: { count: drafts.length, fallback: drafts.length === 0 } });
+    trackAnalyticsEvent({ name: "workspace_source_ready", category: "feature", feature: "courses", screen: "courses", meta: { count: drafts.length, fallback: drafts.length === 0 } });
     // enrich the course from context — only fill blanks, never clobber edits (re-read latest)
     const latest = useStore.getState().courses.find((c) => c.id === courseId);
     if (latest && latest.updatedAt === courseUpdatedAtAtStart) {
@@ -437,7 +468,7 @@ async function runCourseSyllabusImport(opts: {
     if (gradingContract && !manualGradingAtStart && latest?.updatedAt === courseUpdatedAtAtStart) {
       useStore.getState().updateCourse(courseId, { gradingContract });
     }
-    trackAnalyticsEvent({ name: "workspace_source_failed", category: "feature", feature: "workspace", screen: "courses", meta: { count: drafts.length, fallback: drafts.length === 0 } });
+    trackAnalyticsEvent({ name: "workspace_source_failed", category: "feature", feature: "courses", screen: "courses", meta: { count: drafts.length, fallback: drafts.length === 0 } });
     useStore.getState().updateCourseImport(jobId, { status: drafts.length ? "done" : "error", count: drafts.length });
     void classifyCourseOnce(courseId);
     void notifyDone(false);
@@ -448,7 +479,17 @@ async function runCourseSyllabusImport(opts: {
  *  see/dismiss reads that are running or just finished (they keep going off-screen). */
 function CourseImportBanner({ imports, onDismiss }: { imports: CourseImportJob[]; onDismiss: (id: string) => void }) {
   const t = useT();
-  const active = imports.filter((j) => !j.dismissed);
+  const grouped = new Map<string, CourseImportJob[]>();
+  for (const job of imports.filter((candidate) => !candidate.dismissed)) {
+    const group = grouped.get(job.courseId) || [];
+    group.push(job);
+    grouped.set(job.courseId, group);
+  }
+  const active = [...grouped.values()].map((group) => {
+    const reading = group.find((job) => job.status === "reading");
+    if (reading) return reading;
+    return [...group].sort((left, right) => right.createdAt - left.createdAt)[0];
+  }).filter(Boolean);
   if (!active.length) return null;
   return (
     <div className="space-y-2">
@@ -494,7 +535,66 @@ function CourseImportBanner({ imports, onDismiss }: { imports: CourseImportJob[]
   );
 }
 
-export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "money") => void }) {
+/** Background deck creation follows the same visible, dismissible status pattern
+ * as syllabus reads, so leaving the course never leaves the student guessing. */
+function FlashcardGenerationBanner({ jobs, onDismiss, onOpen }: { jobs: FlashcardGenerationJob[]; onDismiss: (id: string) => void; onOpen?: (courseId: string) => void }) {
+  const t = useT();
+  const latestByCourse = new Map<string, FlashcardGenerationJob>();
+  for (const job of jobs.filter((candidate) => !candidate.dismissed)) {
+    const previous = latestByCourse.get(job.courseId);
+    if (!previous || job.createdAt > previous.createdAt) latestByCourse.set(job.courseId, job);
+  }
+  const active = [...latestByCourse.values()].sort((left, right) => right.createdAt - left.createdAt);
+  if (!active.length) return null;
+  return (
+    <div className="space-y-2">
+      {active.map((job) => {
+        const generating = job.status === "generating";
+        const error = job.status === "error";
+        return (
+          <motion.div
+            key={job.id}
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={spring}
+            className="rounded-2xl px-4 py-3 flex items-center gap-2.5 text-[12.5px] font-semibold"
+            style={{
+              background: error ? "rgba(255,80,80,0.10)" : "color-mix(in srgb, var(--accent) 12%, var(--fill))",
+              color: error ? "#ff6b6b" : "var(--accent-soft)",
+              border: `1px solid ${error ? "rgba(255,80,80,0.3)" : "color-mix(in srgb, var(--accent) 26%, transparent)"}`,
+            }}
+          >
+            <span className="shrink-0 flex">{generating ? <Spinner size={14} /> : <Check size={15} />}</span>
+            <span className="flex-1 min-w-0 truncate">
+              {generating
+                ? `${t("flashcards.buildingDeck")} ${job.courseLabel}${job.scope?.kind !== "all" && job.scope?.label ? ` · ${job.scope.label}` : ""}`
+                : error
+                  ? `${t("workspace.flashcards.generateError")} ${job.courseLabel}`
+                  : `${t("flashcards.readyNotice", { count: job.count || job.requestedCount })} ${job.courseLabel}`}
+            </span>
+            {!generating && onOpen && (
+              <Tap haptic="light" onClick={() => onOpen(job.courseId)} className="shrink-0 text-[11px] font-black" style={{ color: "var(--accent-soft)" }}>
+                {t("workspace.action.flashcards")}
+              </Tap>
+            )}
+            {!generating && (
+              <button
+                onClick={() => onDismiss(job.id)}
+                aria-label={t("common.dismiss")}
+                className="shrink-0 w-6 h-6 rounded-full flex items-center justify-center"
+                style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </motion.div>
+        );
+      })}
+    </div>
+  );
+}
+
+export default function CourseHubScreen({ onNavigate, initialView, onInitialViewHandled }: { onNavigate: (tab: "money") => void; initialView?: WorkspaceView; onInitialViewHandled?: () => void }) {
   const t = useT();
   const allCourses = useStore((s) => s.courses);
   const activeTerm = useStore((s) => s.activeTerm);
@@ -537,11 +637,12 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
   const addCourseImport = useStore((s) => s.addCourseImport);
   const courseImports = useStore((s) => s.courseImports);
   const dismissCourseImport = useStore((s) => s.dismissCourseImport);
+  const flashcardGenerationJobs = useStore((s) => s.flashcardGenerationJobs);
+  const dismissFlashcardGenerationJob = useStore((s) => s.dismissFlashcardGenerationJob);
   const updateCourseItem = useStore((s) => s.updateCourseItem);
   const deleteCourseItem = useStore((s) => s.deleteCourseItem);
-  const addFlashcards = useStore((s) => s.addFlashcards);
   const reviewFlashcard = useStore((s) => s.reviewFlashcard);
-  const bumpAiAsks = useStore((s) => s.bumpAiAsks);
+  const updateFlashcard = useStore((s) => s.updateFlashcard);
   const freshUsage = useStore((s) => s.freshUsage);
   const linkCourseItemEvents = useStore((s) => s.linkCourseItemEvents);
   const syncCoursesFromSchedule = useStore((s) => s.syncCoursesFromSchedule);
@@ -568,14 +669,25 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
   const [paywallOpen, setPaywallOpen] = useState(false);
   const [paywallContext, setPaywallContext] = useState<PaywallContext>("syllabusAi");
   const [flashcardsOpen, setFlashcardsOpen] = useState(false);
-  const [flashcardsGenerating, setFlashcardsGenerating] = useState(false);
   const [flashcardsError, setFlashcardsError] = useState("");
+  const [flashcardFocus, setFlashcardFocus] = useState<FlashcardFocus>({ kind: "all", label: "All material" });
+  const [editingFlashcard, setEditingFlashcard] = useState<Flashcard | null>(null);
+  const [examSetupOpen, setExamSetupOpen] = useState(false);
+  const [flashcardSession, setFlashcardSession] = useState<{ kind: "review" | "exam"; limit?: number; minutes?: number }>({ kind: "review" });
   const [gradesOpen, setGradesOpen] = useState(false);
   const [gradesCourseId, setGradesCourseId] = useState<string | null>(null);
   const workspaceDirection = workspaceView === "list" ? -1 : 1;
   const syllabusAi = TIERS[tier].limits.syllabusAi;
   const studyTools = TIERS[tier].limits.studyTools;
+  const examMode = TIERS[tier].limits.examMode;
   const openGrades = (courseId: string | null) => { setGradesCourseId(courseId); setGradesOpen(true); haptics.impact("light"); };
+
+  useEffect(() => {
+    if (!initialView) return;
+    setSelectedCourseId(null);
+    setWorkspaceView(initialView);
+    onInitialViewHandled?.();
+  }, [initialView, onInitialViewHandled]);
 
   useEffect(() => {
     const onTourWorkspaceSurface = (event: Event) => {
@@ -622,6 +734,10 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
     return () => window.removeEventListener("fasti-tour-workspace-surface", onTourWorkspaceSurface);
   }, []);
 
+  useEffect(() => {
+    setFlashcardFocus({ kind: "all", label: t("flashcards.focusAll") });
+  }, [selectedCourseId, t]);
+
   const selectedCourse = courses.find((c) => c.id === selectedCourseId) || null;
   const selectedItems = useMemo(
     () => courseItems.filter((item) => item.courseId === selectedCourseId),
@@ -631,14 +747,32 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
     () => courseSources.filter((source) => source.courseId === selectedCourseId),
     [courseSources, selectedCourseId]
   );
+  const flashcardTopics = useMemo(() => {
+    const candidates = selectedItems
+      .filter((item) => item.status !== "dismissed")
+      .flatMap((item) => [
+        ...(item.topics || []),
+        ...(item.type === "topic" || item.type === "lecture" || item.type === "lab" || item.type === "reading" || item.type === "exam" || item.type === "quiz" ? [item.title] : []),
+      ])
+      .map((topic) => topic.trim())
+      .filter((topic) => topic.length >= 3 && topic.length <= 90 && !/\b(?:office hours?|attendance|grading|instructor|professor|course policy|academic integrity|textbook|required materials?|room)\b/i.test(topic));
+    return [...new Set(candidates)].slice(0, 20);
+  }, [selectedItems]);
   const selectedEvents = useMemo(
     () => events.filter((event) => event.courseId === selectedCourseId),
     [events, selectedCourseId]
   );
   const selectedFlashcards = useMemo(
-    () => flashcards.filter((card) => card.courseId === selectedCourseId),
+    () => usefulFlashcards(flashcards.filter((card) => card.courseId === selectedCourseId)),
     [flashcards, selectedCourseId],
   );
+  const selectedFlashcardJob = useMemo(
+    () => flashcardGenerationJobs
+      .filter((job) => job.courseId === selectedCourseId && !job.dismissed)
+      .sort((left, right) => right.createdAt - left.createdAt)[0],
+    [flashcardGenerationJobs, selectedCourseId],
+  );
+  const flashcardsGenerating = selectedFlashcardJob?.status === "generating";
   const pendingCount = courseItems.filter((item) => item.status === "needsReview").length;
   const approvedDated = selectedItems.filter((item) => item.status === "approved" && item.date);
   const nextItems = selectedItems
@@ -679,9 +813,23 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
 
   useEffect(() => {
     for (const course of courses) {
-      if (!course.category && course.categorySource !== "manual") void classifyCourseOnce(course.id);
+      if (course.categorySource === "manual") continue;
+      const identityHint = courseIdentitySubjectHint({ code: course.code, name: course.name });
+      if (identityHint && course.category && course.category.subject !== identityHint) {
+        // A recognisable course-code prefix is stronger than a stale AI label.
+        // Repair the local course immediately so the course list and leaderboard
+        // agree even when classification is offline or still loading.
+        const repaired = defaultCourseTaxonomy(identityHint, course.category.level);
+        if (repaired) {
+          updateCourse(course.id, { category: repaired, categorySource: "ai" });
+          continue;
+        }
+      }
+      if (!hasCompleteCourseTaxonomy(course.category) || courseCategoryConflictsWithIdentity({ code: course.code, name: course.name }, course.category)) {
+        void classifyCourseOnce(course.id);
+      }
     }
-  }, [courses]);
+  }, [courses, updateCourse]);
 
   const openNewCourse = () => {
     setEditingCourse(null);
@@ -705,7 +853,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
     trackAnalyticsEvent({
       name: "workspace_course_saved",
       category: "feature",
-      feature: "workspace",
+      feature: "courses",
       screen: "courses",
       target: editingCourse ? "edit" : "create",
       meta: { priority: course.priority || "normal", weeklyStudyHours: course.weeklyStudyHours || 0 },
@@ -724,11 +872,12 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
       const draft = courseItemToEvent(selectedCourse, item);
       if (!draft) continue;
       const id = addEvent(draft);
+      if (!id) break;
       linkCourseItemEvents(item.id, [id]);
       created += 1;
     }
     setNotice(created ? t("workspace.notice.datesAdded", { count: created }) : t("workspace.notice.nothingNew"));
-    trackAnalyticsEvent({ name: "workspace_events_published", category: "feature", feature: "workspace", screen: "courses", meta: { created } });
+    trackAnalyticsEvent({ name: "workspace_events_published", category: "feature", feature: "courses", screen: "courses", meta: { created } });
     haptics.success();
   };
 
@@ -740,6 +889,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
     for (const draft of drafts) {
       if (limit >= 0 && events.length + created >= limit) break;
       const id = addEvent(draft);
+      if (!id) break;
       if (draft.courseItemId) linkCourseItemEvents(draft.courseItemId, [id]);
       created += 1;
     }
@@ -750,11 +900,11 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
           ? t("workspace.notice.studyPlanCurrent")
           : t("workspace.notice.approveStudyItem")
     );
-    trackAnalyticsEvent({ name: "workspace_study_plan_published", category: "feature", feature: "workspace", screen: "courses", meta: { created } });
+    trackAnalyticsEvent({ name: "workspace_study_plan_published", category: "feature", feature: "courses", screen: "courses", meta: { created } });
     haptics.success();
   };
 
-  const generateSelectedCourseFlashcards = async () => {
+  const generateSelectedCourseFlashcards = () => {
     if (!selectedCourse || flashcardsGenerating) return;
     if (!studyTools) {
       setPaywallContext("studyTools");
@@ -769,62 +919,54 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
       haptics.warning();
       return;
     }
-    const source = selectedSources
-      .filter((candidate) => !!candidate.rawText?.trim())
-      .sort((left, right) => (right.rawText?.length || 0) - (left.rawText?.length || 0))[0];
-    const topics = [...new Set(selectedItems
-      .filter((item) => item.status !== "dismissed")
-      .flatMap((item) => item.topics || [])
-      .map((topic) => topic.trim())
-      .filter(Boolean))];
-    if (!source?.rawText?.trim() && !topics.length) {
+    const jobId = startFlashcardGeneration(selectedCourse.id, flashcardFocus);
+    if (!jobId) {
       setFlashcardsError(t("workspace.flashcards.needSource"));
       haptics.warning();
       return;
     }
-    setFlashcardsGenerating(true);
     setFlashcardsError("");
-    try {
-      const generated = await generateFlashcards({
-        courseId: selectedCourse.id,
-        sourceText: source?.rawText,
-        topics,
-        count: 15,
-      }, todayISO());
-      const cards: Flashcard[] = generated.map((card) => ({
-        ...card,
-        courseId: selectedCourse.id,
-        ...(source ? { sourceId: source.id } : {}),
-      }));
-      addFlashcards(cards);
-      bumpAiAsks();
-      trackAnalyticsEvent({
-        name: "workspace_flashcards_generated",
-        category: "feature",
-        feature: "workspace",
-        screen: "courses",
-        meta: { count: cards.length, grounding: source ? "sourceText" : "topics" },
-      });
-      haptics.success();
-    } catch (error) {
-      if (isQuotaError(error, "planner")) {
-        setPaywallContext(tier === "free" ? "aiAsks" : "aiAsksPro");
-        if (tier !== "pro") setPaywallOpen(true);
-        setFlashcardsError(t("workspace.flashcards.allowanceUsed"));
-      } else {
-        setFlashcardsError(error instanceof Error ? error.message : t("workspace.flashcards.generateError"));
-      }
-      haptics.error();
-    } finally {
-      setFlashcardsGenerating(false);
-    }
+    haptics.impact("medium");
+  };
+
+  const openFlashcardsForCourse = (courseId: string) => {
+    setSelectedCourseId(courseId);
+    setWorkspaceView("list");
+    setFlashcardsError("");
+    setFlashcardFocus({ kind: "all", label: t("flashcards.focusAll") });
+    setFlashcardsOpen(true);
+  };
+
+  const completeFlashcardSession = ({ sessionId, reviewedCount, correctCount, kind }: { sessionId: string; reviewedCount: number; correctCount: number; kind: "review" | "exam" }) => {
+    const course = selectedCourse;
+    const amount = flashcardSessionXp(reviewedCount, correctCount);
+    if (!course || amount <= 0) return;
+    void reportXpEvent({
+      source: "flashcardSession",
+      action: "completed",
+      itemId: sessionId,
+      timestamp: Date.now(),
+      amount,
+      categoryKey: leaderboardCategoryKeyForCourse(course) || undefined,
+      semesterKey: semesterKeyForCourse(course),
+      ...semesterBoundsForItems(course.id, courseItems),
+    }).then(({ grantedXp }) => {
+      if (grantedXp > 0) setNotice(t("workspace.notice.flashcardXp", { amount: grantedXp }));
+    }).catch(() => {});
+    trackAnalyticsEvent({
+      name: "workspace_flashcard_session_completed",
+      category: "feature",
+      feature: "courses",
+      screen: "courses",
+      meta: { reviewedCount, correctCount, kind },
+    });
   };
 
   const removeCourse = () => {
     if (!selectedCourse || !confirm(t("workspace.confirm.deleteWorkspace", { course: courseLabel(selectedCourse) }))) return;
     deleteCourse(selectedCourse.id);
     setSelectedCourseId(null);
-    trackAnalyticsEvent({ name: "workspace_course_deleted", category: "feature", feature: "workspace", screen: "courses" });
+    trackAnalyticsEvent({ name: "workspace_course_deleted", category: "feature", feature: "courses", screen: "courses" });
     haptics.warning();
   };
 
@@ -839,7 +981,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
     });
     setNotice(t("workspace.notice.eventLinked", { event: event.title, course: courseLabel(selectedCourse) }));
     setLinkEventOpen(false);
-    trackAnalyticsEvent({ name: "workspace_event_linked", category: "feature", feature: "workspace", screen: "courses" });
+    trackAnalyticsEvent({ name: "workspace_event_linked", category: "feature", feature: "courses", screen: "courses" });
     haptics.success();
   };
 
@@ -854,7 +996,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
       courseAutoLinkSuppressed: true,
     });
     setNotice(t("workspace.notice.eventUnlinked", { event: event.title, course: courseLabel(selectedCourse) }));
-    trackAnalyticsEvent({ name: "workspace_event_unlinked", category: "feature", feature: "workspace", screen: "courses" });
+    trackAnalyticsEvent({ name: "workspace_event_unlinked", category: "feature", feature: "courses", screen: "courses" });
     haptics.warning();
   };
 
@@ -863,7 +1005,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
     deleteEvent(event.id);
     setEditingEvent(null);
     setNotice(t("workspace.notice.eventDeleted", { event: event.title }));
-    trackAnalyticsEvent({ name: "workspace_event_deleted", category: "feature", feature: "workspace", screen: "courses" });
+    trackAnalyticsEvent({ name: "workspace_event_deleted", category: "feature", feature: "courses", screen: "courses" });
     haptics.warning();
   };
 
@@ -871,7 +1013,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
     const ids = addCourseItems(drafts);
     const now = Date.now();
     const created = drafts.map((draft, index) => ({ ...draft, id: ids[index], createdAt: now }));
-    trackAnalyticsEvent({ name: "workspace_item_saved", category: "feature", feature: "workspace", screen: "courses", target: "draft_batch", meta: { count: drafts.length } });
+    trackAnalyticsEvent({ name: "workspace_item_saved", category: "feature", feature: "courses", screen: "courses", target: "draft_batch", meta: { count: drafts.length } });
     if (selectedCourse) {
       const candidates = findCourseMergeCandidates(t, selectedCourse, created, events);
       if (candidates.length) setMergeCandidates(candidates);
@@ -899,7 +1041,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
         itemId: item.id,
         timestamp: completedAt,
         amount,
-        ...(courseCategoryKey(course?.category) ? { categoryKey: courseCategoryKey(course?.category)! } : {}),
+        ...(leaderboardCategoryKeyForCourse(course) ? { categoryKey: leaderboardCategoryKeyForCourse(course)! } : {}),
         ...(course ? { semesterKey: semesterKeyForCourse(course) } : {}),
         ...semesterBoundsForItems(item.courseId, courseItems),
       }).then(({ grantedXp }) => {
@@ -982,6 +1124,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
           </motion.div>
         )}
         <CourseImportBanner imports={courseImports} onDismiss={dismissCourseImport} />
+        <FlashcardGenerationBanner jobs={flashcardGenerationJobs} onDismiss={dismissFlashcardGenerationJob} onOpen={openFlashcardsForCourse} />
 
         <div className="grid grid-cols-3 gap-2">
           <Metric label={t("workspace.metric.review")} value={selectedItems.filter((item) => item.status === "needsReview").length} />
@@ -998,12 +1141,38 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
           <ActionCard icon={Plus} title={t("workspace.action.addItem")} sub={t("workspace.action.addItemSub")} onClick={() => openCourseItem()} />
           <ActionCard
             icon={BookMarked}
+            tour="tour-workspace-action-flashcards"
             title={t("workspace.action.flashcards")}
-            sub={selectedFlashcards.length ? t("workspace.action.flashcardsCount", { count: selectedFlashcards.length }) : t("workspace.action.flashcardsSub")}
-            onClick={() => { setFlashcardsError(""); setFlashcardsOpen(true); }}
+            sub={flashcardsGenerating
+              ? t("flashcards.buildingDeck")
+              : selectedFlashcards.length
+                ? t("workspace.action.flashcardsCount", { count: selectedFlashcards.length })
+                : t("workspace.action.flashcardsSub")}
+            onClick={() => { setFlashcardSession({ kind: "review" }); setFlashcardsError(""); setFlashcardsOpen(true); }}
+          />
+          <ActionCard
+            icon={ClipboardCheck}
+            title={t("workspace.action.examMode")}
+            sub={examMode ? t("workspace.action.examModeSub") : t("workspace.action.examModeLocked")}
+            onClick={() => {
+              if (!examMode) {
+                setPaywallContext("examMode");
+                setPaywallOpen(true);
+                haptics.warning();
+                return;
+              }
+              if (!selectedFlashcards.length) {
+                setFlashcardSession({ kind: "review" });
+                setFlashcardsError(t("flashcards.examNeedsDeck"));
+                setFlashcardsOpen(true);
+                return;
+              }
+              setExamSetupOpen(true);
+              haptics.impact("light");
+            }}
           />
           {(() => { const g = courseGradeWithContract(selectedItems, selectedCourse.gradingContract); return (
-            <ActionCard icon={GraduationCap} title={t("grades.title")}
+            <ActionCard icon={GraduationCap} tour="tour-workspace-action-grades" title={t("grades.title")}
               sub={g.percent == null ? t("workspace.action.trackGrade") : t("workspace.action.gradeSummary", { percent: Math.round(g.percent * 10) / 10, letter: g.letter || "" })}
               onClick={() => openGrades(selectedCourse.id)} />
           ); })()}
@@ -1184,7 +1353,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
             trackAnalyticsEvent({
               name: "workspace_source_added",
               category: "feature",
-              feature: "workspace",
+              feature: "courses",
               screen: "courses",
               target: source.type,
               meta: { hasFile: !!file, hasText: !!text.trim() },
@@ -1235,7 +1404,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
             trackAnalyticsEvent({
               name: "workspace_item_saved",
               category: "feature",
-              feature: "workspace",
+              feature: "courses",
               screen: "courses",
               target: editingItem ? "edit" : "create",
               meta: { type: patch.type || editingItem?.type || "deadline", status: patch.status || editingItem?.status || "needsReview" },
@@ -1248,7 +1417,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
             deleteCourseItem(editingItem.id);
             setItemSheetOpen(false);
             setEditingItem(null);
-            trackAnalyticsEvent({ name: "workspace_item_deleted", category: "feature", feature: "workspace", screen: "courses", target: editingItem.type });
+            trackAnalyticsEvent({ name: "workspace_item_deleted", category: "feature", feature: "courses", screen: "courses", target: editingItem.type });
             haptics.warning();
           }}
         />
@@ -1282,22 +1451,53 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
           onMerge={mergeCourseCandidate}
           onSkip={skipCourseCandidate}
         />
+        <ExamModeSetup
+          open={examSetupOpen}
+          onClose={() => setExamSetupOpen(false)}
+          courseName={courseLabel(selectedCourse)}
+          availableCards={selectedFlashcards.length}
+          onStart={(limit, minutes) => {
+            setFlashcardSession({ kind: "exam", limit, minutes });
+            setExamSetupOpen(false);
+            setFlashcardsError("");
+            setFlashcardsOpen(true);
+          }}
+        />
         <FlashcardReview
           open={flashcardsOpen}
           courseName={courseLabel(selectedCourse)}
           cards={selectedFlashcards}
           generating={flashcardsGenerating}
-          error={flashcardsError}
+          error={flashcardsError || (selectedFlashcardJob?.status === "error" ? t("workspace.flashcards.generateError") : "")}
           canGenerate={studyTools}
           onClose={() => setFlashcardsOpen(false)}
           onGenerate={generateSelectedCourseFlashcards}
+          focus={flashcardFocus}
+          availableTopics={flashcardTopics}
+          onFocusChange={setFlashcardFocus}
           onUnlock={() => { setPaywallContext("studyTools"); setPaywallOpen(true); haptics.warning(); }}
           onReview={(cardId, correct, reviewedAt) => reviewFlashcard(cardId, correct, reviewedAt)}
+          onEdit={setEditingFlashcard}
+          sessionKind={flashcardSession.kind}
+          sessionLimit={flashcardSession.limit}
+          timeLimitMinutes={flashcardSession.minutes}
+          onSessionComplete={completeFlashcardSession}
+          onNotUseful={(card, reason) => submitFlashcardFeedback({ card, reason, course: selectedCourse }).then(() => undefined)}
+        />
+        <FlashcardEditSheet
+          card={editingFlashcard}
+          onClose={() => setEditingFlashcard(null)}
+          onSave={(patch) => {
+            if (!editingFlashcard) return;
+            updateFlashcard(editingFlashcard.id, patch);
+            setNotice(t("flashcards.cardSaved"));
+            haptics.success();
+          }}
         />
         <Paywall
           open={paywallOpen}
           onClose={() => setPaywallOpen(false)}
-          highlight={paywallContext === "aiAsksPro" || paywallContext === "performanceInsights" ? "pro" : "plus"}
+          highlight={paywallContext === "aiAsksPro" || paywallContext === "performanceInsights" || paywallContext === "examMode" ? "pro" : "plus"}
           source="courses"
           context={paywallContext}
         />
@@ -1399,7 +1599,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
         <Paywall
           open={paywallOpen}
           onClose={() => setPaywallOpen(false)}
-          highlight={paywallContext === "aiAsksPro" || paywallContext === "performanceInsights" ? "pro" : "plus"}
+          highlight={paywallContext === "aiAsksPro" || paywallContext === "performanceInsights" || paywallContext === "examMode" ? "pro" : "plus"}
           source="courses"
           context={paywallContext}
         />
@@ -1424,7 +1624,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
       >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-[26px] font-bold tracking-tight">{t("nav.courses")}</h1>
+          <h1 className="text-[26px] font-bold tracking-tight">{t("workspace.studyTitle")}</h1>
           <p className="text-[13px] mt-1 max-w-[34rem]" style={{ color: "var(--text-dim)" }}>
             {t("workspace.subtitle")}
           </p>
@@ -1450,28 +1650,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
         </motion.div>
       )}
       <CourseImportBanner imports={courseImports} onDismiss={dismissCourseImport} />
-
-      <div className="grid grid-cols-3 gap-2">
-        <Metric label={t("workspace.metric.workspaces")} value={courses.length} />
-        <Metric label={t("workspace.metric.review")} value={pendingCount} />
-        <Metric label={t("workspace.metric.sources")} value={courseSources.length} />
-      </div>
-
-      <WorkspaceTabBar
-        active={workspaceView}
-        onSelectView={setWorkspaceView}
-        onOpenGrades={() => openGrades(null)}
-        onOpenPomodoro={() => setPomodoroOpen(true)}
-        onOpenMoney={() => onNavigate("money")}
-      />
-
-      {workspaceStudyQueue.length > 0 && (
-        <WorkspaceStudyQueue
-          recommendations={workspaceStudyQueue}
-          courses={courses}
-          onOpenCourse={setSelectedCourseId}
-        />
-      )}
+      <FlashcardGenerationBanner jobs={flashcardGenerationJobs} onDismiss={dismissFlashcardGenerationJob} onOpen={openFlashcardsForCourse} />
 
       {/* An import guessed a semester for these courses and nobody has confirmed it yet.
           Asked once per term, then never again — see pendingTermSuggestion. */}
@@ -1525,7 +1704,7 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
                 .filter((item) => item.date && item.status !== "dismissed" && dayjs(item.date).isAfter(dayjs().subtract(1, "day")))
                 .sort((a, b) => (a.date || "").localeCompare(b.date || ""))[0];
               return (
-                <Tap key={course.id} haptic="light" onClick={() => setSelectedCourseId(course.id)} className="w-full text-left glass rounded-3xl p-4 flex gap-3 items-center">
+                <Tap key={course.id} haptic="light" data-tour={`tour-workspace-course-${course.id}`} onClick={() => setSelectedCourseId(course.id)} className="w-full text-left glass rounded-3xl p-4 flex gap-3 items-center">
                   <div className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0" style={{ background: `${course.color}22`, color: course.color }}>
                     <BookOpen size={21} />
                   </div>
@@ -1560,6 +1739,31 @@ export default function CourseHubScreen({ onNavigate }: { onNavigate: (tab: "mon
             })}
           </ExpandableList>
         </Section>
+      )}
+
+      <div className="pt-1">
+        <div className="mb-2 px-1 text-[11px] font-bold uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("workspace.studyTitle")} tools</div>
+        <div className="grid grid-cols-3 gap-2">
+          <Metric label={t("workspace.metric.workspaces")} value={courses.length} />
+          <Metric label={t("workspace.metric.review")} value={pendingCount} />
+          <Metric label={t("workspace.metric.sources")} value={courseSources.length} />
+        </div>
+      </div>
+
+      <WorkspaceTabBar
+        active={workspaceView}
+        onSelectView={setWorkspaceView}
+        onOpenGrades={() => openGrades(null)}
+        onOpenPomodoro={() => setPomodoroOpen(true)}
+        onOpenMoney={() => onNavigate("money")}
+      />
+
+      {workspaceStudyQueue.length > 0 && (
+        <WorkspaceStudyQueue
+          recommendations={workspaceStudyQueue}
+          courses={courses}
+          onOpenCourse={setSelectedCourseId}
+        />
       )}
 
       <CourseFormSheet open={courseSheetOpen} onClose={() => setCourseSheetOpen(false)} initial={editingCourse} onSave={saveCourse}
@@ -1655,8 +1859,9 @@ function MilestonesPanel({ summary, badges, courses, hideHeader }: { summary: Mi
 function LeaderboardPanel({ courses, semesterKey }: { courses: Course[]; semesterKey: string }) {
   const t = useT();
   const categories = useMemo(() => [...new Map(courses.flatMap((course) => {
-    const key = courseCategoryKey(course.category);
-    return key ? [[key, course.category!] as const] : [];
+    const category = leaderboardCategoryForCourse(course);
+    const key = courseCategoryKey(category || undefined);
+    return key && category ? [[key, category] as const] : [];
   })).entries()], [courses]);
   const [categoryKey, setCategoryKey] = useState("");
   const [xpWindow, setXpWindow] = useState<XpWindow>("week");
@@ -1808,7 +2013,7 @@ function LeaderboardPanel({ courses, semesterKey }: { courses: Course[]; semeste
       {error ? <div className="text-[12px] mt-3" style={{ color: "#ff8f9b" }}>{error}</div> : entries.length === 0 && !loading ? (
         <div className="rounded-2xl p-4 text-center text-[12px] mt-3" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>{t("workspace.leaderboard.empty")}</div>
       ) : (
-        <motion.div layout className="grid gap-2 mt-3">
+        <motion.div layout={!isAndroidNative} className="grid gap-2 mt-3">
           <AnimatePresence initial={false}>
             {entries.map((entry, index) => {
               const rank = index + 1;
@@ -1819,7 +2024,7 @@ function LeaderboardPanel({ courses, semesterKey }: { courses: Course[]; semeste
               const oldOffset = own && previousOwnRank ? Math.max(-80, Math.min(80, (previousOwnRank - rank) * 18)) : 0;
               return (
                 <motion.button
-                  layout
+                  layout={!isAndroidNative}
                   key={entry.uid}
                   initial={own && oldOffset ? { opacity: 0.55, y: oldOffset, scale: 0.97 } : { opacity: 0, y: 5 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -1847,6 +2052,7 @@ function LeaderboardPanel({ courses, semesterKey }: { courses: Course[]; semeste
                       {/* Colour alone must not carry the meaning — the icon keeps the
                           friend marker legible for colour-blind users too. */}
                       {isFriend && <UserCheck size={13} color="#30D158" className="shrink-0" aria-label={t("people.connections")} />}
+                      {entry.synthetic && <span className="shrink-0 rounded-md px-1.5 py-0.5 text-[9px] font-bold" style={{ background: "color-mix(in srgb, #fbbf24 15%, transparent)", color: "#fbbf24" }}>{t("workspace.leaderboard.demo")}</span>}
                     </div>
                     {entry.handle && <div className="text-[10.5px] truncate" style={{ color: "var(--text-dim)" }}>@{entry.handle}</div>}
                   </div>
@@ -1873,34 +2079,75 @@ function LeaderboardPanel({ courses, semesterKey }: { courses: Course[]; semeste
 
 function BadgeUnlockCelebration({ badge, courses, onClose }: { badge?: Badge; courses: Course[]; onClose: () => void }) {
   const t = useT();
+  const reduceMotion = useReducedMotion();
+
+  useEffect(() => {
+    if (!badge) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [badge, onClose]);
+
   return (
-    <AnimatePresence>
+    <AnimatePresence mode="wait">
       {badge && (
         <motion.div
-          className="fixed inset-0 z-[140] flex items-center justify-center p-5"
+          key={badge.id}
+          className="fixed inset-0 z-[140] flex items-end sm:items-center justify-center p-4 sm:p-6 overflow-y-auto"
           initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-          style={{ background: "rgba(4,6,14,0.72)", backdropFilter: "blur(12px)" }}
+          transition={{ duration: reduceMotion ? 0.08 : 0.18 }}
+          style={{ background: "rgba(4,6,14,0.58)", backdropFilter: isAndroidNative ? "none" : "blur(5px)" }}
           role="dialog"
           aria-modal="true"
-          aria-label={t("workspace.badge.unlocked")}
+          aria-labelledby="badge-unlock-title"
+          onClick={onClose}
         >
           <motion.div
-            initial={{ opacity: 0, y: 42, scale: 0.72, rotate: -3 }}
-            animate={{ opacity: 1, y: 0, scale: 1, rotate: 0 }}
-            exit={{ opacity: 0, y: -24, scale: 0.9 }}
-            transition={{ type: "spring", stiffness: 330, damping: 22 }}
-            className="w-full max-w-sm rounded-[30px] p-6 text-center relative overflow-hidden"
-            style={{ background: "var(--card)", border: "1px solid color-mix(in srgb, #fbbf24 45%, var(--card-border))", boxShadow: "0 32px 90px -28px rgba(251,191,36,0.72)" }}
+            initial={{ opacity: 0, y: reduceMotion ? 8 : 18, scale: reduceMotion ? 1 : 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: reduceMotion ? 0 : 10, scale: reduceMotion ? 1 : 0.98 }}
+            transition={reduceMotion ? { duration: 0.08 } : { type: "spring", stiffness: 420, damping: 34 }}
+            className="relative w-full max-w-[360px] rounded-[24px] p-5"
+            onClick={(event) => event.stopPropagation()}
+            style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 24px 60px -28px rgba(0,0,0,0.6)" }}
           >
-            <motion.div aria-hidden className="absolute inset-0" initial={{ opacity: 0 }} animate={{ opacity: [0, 0.55, 0.16] }} transition={{ duration: 1.1 }} style={{ background: "radial-gradient(circle at 50% 18%, rgba(251,191,36,0.4), transparent 55%)" }} />
-            <motion.div animate={{ rotate: [0, -8, 8, 0], scale: [1, 1.16, 1] }} transition={{ duration: 0.9, delay: 0.15 }} className="relative w-20 h-20 mx-auto rounded-[26px] flex items-center justify-center" style={{ background: "linear-gradient(145deg,#fbbf24,#f97316)" }}>
-              <Trophy size={38} color="#fff" />
-              <Sparkles size={20} color="#fff" className="absolute -right-2 -top-2" />
-            </motion.div>
-            <div className="relative text-[11px] uppercase tracking-[0.2em] font-black mt-5" style={{ color: "#fbbf24" }}>{t("workspace.badge.unlocked")}</div>
-            <div className="relative text-[23px] leading-tight font-black mt-2">{localizedBadgeLabel(t, badge, courses)}</div>
-            <div className="relative text-[12px] mt-2" style={{ color: "var(--text-dim)" }}>{t("workspace.badge.celebrationSub")}</div>
-            <PrimaryButton onClick={onClose}><span className="inline-flex items-center gap-2"><Sparkles size={15} /> {t("workspace.badge.celebrate")}</span></PrimaryButton>
+            <Tap
+              haptic="light"
+              onClick={onClose}
+              ariaLabel={t("common.close")}
+              className="absolute right-3 top-3 w-9 h-9 rounded-full flex items-center justify-center"
+              style={{ background: "var(--fill)", color: "var(--text-dim)" }}
+            >
+              <X size={17} strokeWidth={2.2} />
+            </Tap>
+            <div className="flex items-start gap-3 pr-9">
+              <motion.div
+                aria-hidden
+                initial={{ scale: reduceMotion ? 1 : 0.88, opacity: reduceMotion ? 1 : 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={reduceMotion ? { duration: 0.08 } : { type: "spring", stiffness: 420, damping: 28, delay: 0.06 }}
+                className="w-[64px] h-[64px] shrink-0 rounded-[20px] flex items-center justify-center"
+                style={{ background: "color-mix(in srgb, var(--accent) 16%, var(--fill))", border: "1px solid color-mix(in srgb, var(--accent) 35%, var(--card-border))" }}
+              >
+                <Trophy size={29} strokeWidth={2.1} color="var(--accent-soft)" />
+              </motion.div>
+              <div className="min-w-0 pt-0.5">
+                <div className="text-[12px] font-semibold" style={{ color: "var(--accent-soft)" }}>{t("workspace.badge.unlocked")}</div>
+                <h2 id="badge-unlock-title" className="text-[22px] leading-tight font-black mt-1 break-words">{localizedBadgeLabel(t, badge, courses)}</h2>
+              </div>
+            </div>
+            <div className="mt-5 pt-4" style={{ borderTop: "1px solid var(--card-border)" }}>
+              <Tap
+                haptic="medium"
+                onClick={onClose}
+                className="w-full min-h-[48px] rounded-2xl px-4 py-3 text-[15px] font-semibold flex items-center justify-center"
+                style={{ background: "var(--accent-control)", color: "#fff", boxShadow: "0 10px 24px -14px var(--accent)" }}
+              >
+                {t("common.done")}
+              </Tap>
+            </div>
           </motion.div>
         </motion.div>
       )}
@@ -1934,6 +2181,8 @@ function CourseFormSheet({
   const [instructor, setInstructor] = useState("");
   const [location, setLocation] = useState("");
   const [categorySubject, setCategorySubject] = useState("");
+  const [categorySubcategory, setCategorySubcategory] = useState("");
+  const [categorySpecialization, setCategorySpecialization] = useState("");
   const [categoryLevel, setCategoryLevel] = useState("");
   const [termIsCustom, setTermIsCustom] = useState(false);
   // Existing semesters + the calendar-derived previous/current/next, newest first. The
@@ -1959,8 +2208,13 @@ function CourseFormSheet({
     setGradeTarget(initial?.gradeTarget || "");
     setInstructor(initial?.instructor || "");
     setLocation(initial?.location || "");
-    setCategorySubject(initial?.category?.subject || "");
-    setCategoryLevel(initial?.category?.level || "");
+    const formCategory = initial?.category && !hasCompleteCourseTaxonomy(initial.category)
+      ? defaultCourseTaxonomy(initial.category.subject, initial.category.level)
+      : initial?.category;
+    setCategorySubject(formCategory?.subject || "");
+    setCategorySubcategory(formCategory?.subcategory || "");
+    setCategorySpecialization(formCategory?.specialization || "");
+    setCategoryLevel(formCategory?.level || "");
   }, [open, initial]);
 
   const disabled = !name.trim() && !code.trim();
@@ -2002,10 +2256,35 @@ function CourseFormSheet({
         </div>
         <div>
           <div className="course-label">{t("workspace.form.category")}</div>
-          <div className="grid grid-cols-2 gap-3">
-            <select value={categorySubject} onChange={(event) => setCategorySubject(event.target.value)} className="course-input" aria-label={t("workspace.form.subjectAria")}>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <select value={categorySubject} onChange={(event) => {
+              setCategorySubject(event.target.value);
+              setCategorySubcategory("");
+              setCategorySpecialization("");
+              if (!event.target.value) setCategoryLevel("");
+            }} className="course-input" aria-label={t("workspace.form.subjectAria")}>
               <option value="">{t("workspace.form.classifyAuto")}</option>
               {COURSE_SUBJECTS.map((subject) => <option key={subject} value={subject}>{subject}</option>)}
+            </select>
+            <select
+              value={categorySubcategory}
+              onChange={(event) => { setCategorySubcategory(event.target.value); setCategorySpecialization(""); }}
+              className="course-input"
+              aria-label={t("workspace.form.subcategoryAria")}
+              disabled={!categorySubject}
+            >
+              <option value="">{t("workspace.form.chooseSubcategory")}</option>
+              {courseSubcategories(categorySubject).map((branch) => <option key={branch.name} value={branch.name}>{branch.name}</option>)}
+            </select>
+            <select
+              value={categorySpecialization}
+              onChange={(event) => setCategorySpecialization(event.target.value)}
+              className="course-input"
+              aria-label={t("workspace.form.specializationAria")}
+              disabled={!categorySubcategory}
+            >
+              <option value="">{t("workspace.form.chooseSpecialization")}</option>
+              {courseSpecializations(categorySubject, categorySubcategory).map((specialization) => <option key={specialization} value={specialization}>{specialization}</option>)}
             </select>
             <select value={categoryLevel} onChange={(event) => setCategoryLevel(event.target.value)} className="course-input" aria-label={t("workspace.form.levelAria")}>
               <option value="">{t("workspace.form.chooseLevel")}</option>
@@ -2048,10 +2327,19 @@ function CourseFormSheet({
           <input value={instructor} onChange={(e) => setInstructor(e.target.value)} placeholder={t("workspace.form.instructorPlaceholder")} className="course-input" />
           <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder={t("workspace.form.locationPlaceholder")} className="course-input" />
         </div>
-        <PrimaryButton disabled={disabled || (!!categorySubject !== !!categoryLevel)} onClick={() => {
-          const category = validateCourseCategoryResponse({ subject: categorySubject, level: categoryLevel }) || undefined;
+        <PrimaryButton disabled={disabled || (!!categorySubject !== !!categoryLevel) || (!!categorySubject && (!categorySubcategory || !categorySpecialization))} onClick={() => {
+          const category = validateCourseCategoryResponse({
+            subject: categorySubject,
+            subcategory: categorySubcategory,
+            specialization: categorySpecialization,
+            level: categoryLevel,
+            evidenceSource: "courseIdentity",
+          }) || undefined;
           const categoryChanged = !!category && (
-            category.subject !== initial?.category?.subject || category.level !== initial?.category?.level
+            category.subject !== initial?.category?.subject
+            || category.subcategory !== initial?.category?.subcategory
+            || category.specialization !== initial?.category?.specialization
+            || category.level !== initial?.category?.level
           );
           onSave({
             code: cleanCourseCode(code),
@@ -3239,9 +3527,9 @@ function WorkspaceTabBar({
   );
 }
 
-function ActionCard({ icon: Icon, title, sub, onClick }: { icon: LucideIcon; title: string; sub: string; onClick: () => void }) {
+function ActionCard({ icon: Icon, title, sub, onClick, tour }: { icon: LucideIcon; title: string; sub: string; onClick: () => void; tour?: string }) {
   return (
-    <Tap haptic="light" onClick={onClick} className="glass rounded-3xl p-4 text-left">
+    <Tap haptic="light" data-tour={tour} onClick={onClick} className="glass rounded-3xl p-4 text-left">
       <div className="w-10 h-10 rounded-2xl flex items-center justify-center mb-3" style={{ background: "var(--fill)" }}>
         <Icon size={18} color="var(--accent-soft)" />
       </div>

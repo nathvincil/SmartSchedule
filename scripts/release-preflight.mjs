@@ -5,14 +5,16 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
+import { loadProductionSecrets } from "./production-secrets.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const EXPECTED_APP_ID = "com.getfasti.app";
 const EXPECTED_APP_GROUP = "group.com.getfasti.app";
 const EXPECTED_URL_SCHEME = "fasti";
-const EXPECTED_MARKETING_VERSION = "1.7.4";
-const EXPECTED_IOS_BUILD_NUMBER = "58";
-const EXPECTED_ANDROID_BUILD_NUMBER = "55";
+const EXPECTED_MARKETING_VERSION = "1.7.15";
+const EXPECTED_IOS_MARKETING_VERSION = "1.7.15";
+const EXPECTED_IOS_BUILD_NUMBER = "75";
+const EXPECTED_ANDROID_BUILD_NUMBER = "73";
 const EXPECTED_PLAY_SIGNING_SHA256 = "11:9C:ED:FE:38:6E:E8:F7:D4:D7:F7:63:F1:22:EA:98:83:F3:8C:F0:40:96:55:4E:54:6F:80:13:FD:82:9E:83";
 const EXPECTED_APP_LINK_HOSTS = ["getfasti.com", "www.getfasti.com"];
 const EXPECTED_APP_LINK_PATHS = ["/p/", "/g/", "/s/"];
@@ -54,16 +56,6 @@ function isWeakSecret(value, minLength = 24) {
   );
 }
 
-function urlOrigin(value) {
-  const clean = cleanEnvValue(value);
-  if (!clean) return "";
-  try {
-    return new URL(clean).origin;
-  } catch {
-    return "";
-  }
-}
-
 async function loadEnv(mode = "production") {
   const files = [".env", ".env.local", `.env.${mode}`, `.env.${mode}.local`];
   const env = {};
@@ -87,6 +79,7 @@ function extractPlistValue(plist, key) {
 
 async function main() {
   const env = await loadEnv("production");
+  loadProductionSecrets();
   const errors = [];
   const warnings = [];
   const platform = targetPlatform();
@@ -95,6 +88,7 @@ async function main() {
   }
   const checkIos = platform !== "android";
   const checkAndroid = platform !== "ios";
+  const checkWeb = platform === "all";
 
   const packageJson = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
   if (packageJson.version !== EXPECTED_MARKETING_VERSION) {
@@ -130,14 +124,35 @@ async function main() {
     errors.push("`VITE_REVENUECAT_ANDROID_KEY` must be a real Android public SDK key (`goog_...`).");
   }
 
+  const webKey = envValue(env, "VITE_REVENUECAT_WEB_KEY");
+  if (checkWeb && !/^rcb_(?!sb_)[A-Za-z0-9]+$/.test(webKey)) {
+    errors.push("`VITE_REVENUECAT_WEB_KEY` must be a production RevenueCat Billing public key (`rcb_...`, not `rcb_sb_...`).");
+  }
+
   const revenueCatSecret = envValue(env, "REVENUECAT_SECRET_API_KEY");
-  if ((checkIos || checkAndroid) && !revenueCatSecret) {
-    warnings.push("`REVENUECAT_SECRET_API_KEY` is unset; paid users need Firebase entitlement claims or they will receive the secure Free API quota.");
-  } else if (/^(appl_|goog_|test_)/.test(revenueCatSecret)) {
+  if (checkIos || checkAndroid || checkWeb) {
+    if (!revenueCatSecret) {
+      errors.push("`REVENUECAT_SECRET_API_KEY` is required for production billing verification; without it paid accounts can fall back to Free API quotas.");
+    }
+  }
+  if (/^(appl_|goog_|test_|rcb_)/.test(revenueCatSecret)) {
     errors.push("`REVENUECAT_SECRET_API_KEY` must be a server secret key, not a public RevenueCat SDK key.");
   }
-  if ((checkIos || checkAndroid) && !envValue(env, "REVENUECAT_WEBHOOK_SECRET")) {
-    warnings.push("`REVENUECAT_WEBHOOK_SECRET` is unset; partner revenue-share dashboards will not update from RevenueCat webhooks until configured.");
+  if (checkIos || checkAndroid || checkWeb) {
+    if (!envValue(env, "REVENUECAT_WEBHOOK_SECRET")) {
+      errors.push("`REVENUECAT_WEBHOOK_SECRET` is required for production purchase/refund webhooks and upload-credit delivery.");
+    }
+  }
+  const revenueCatV2Key = envValue(env, "REVENUECAT_V2_SECRET_API_KEY");
+  const revenueCatProjectId = envValue(env, "REVENUECAT_PROJECT_ID");
+  const revenueCatIosAppId = envValue(env, "REVENUECAT_IOS_APP_ID");
+  const revenueCatAndroidAppId = envValue(env, "REVENUECAT_ANDROID_APP_ID");
+  if (checkIos || checkAndroid || checkWeb) {
+    if (!revenueCatV2Key || !revenueCatProjectId || !revenueCatIosAppId || !revenueCatAndroidAppId) {
+      errors.push("RevenueCat API v2 catalog configuration is required for the theme shop: set `REVENUECAT_V2_SECRET_API_KEY`, `REVENUECAT_PROJECT_ID`, `REVENUECAT_IOS_APP_ID`, and `REVENUECAT_ANDROID_APP_ID`.");
+    } else if (!/^sk_[A-Za-z0-9]+$/.test(revenueCatV2Key)) {
+      errors.push("`REVENUECAT_V2_SECRET_API_KEY` must be a RevenueCat API v2 secret key (`sk_...`).");
+    }
   }
 
   const appKey = envValue(env, "APP_API_KEY");
@@ -177,49 +192,9 @@ async function main() {
     errors.push("`VITE_GOOGLE_MAPS_API_KEY` must not be set; the Google Maps key belongs on the API server only.");
   }
 
-  const webBilling = envValue(env, "WEB_BILLING") || envValue(env, "VITE_WEB_BILLING");
-  const squareConfigured = [
-    "SQUARE_ACCESS_TOKEN",
-    "SQUARE_PLAN_PLUS_MONTHLY",
-    "SQUARE_PLAN_PLUS_YEARLY",
-    "SQUARE_PLAN_PRO_MONTHLY",
-    "SQUARE_PLAN_PRO_YEARLY",
-  ].some((name) => envValue(env, name));
-  if (webBilling && webBilling !== "square") {
-    errors.push("`WEB_BILLING` / `VITE_WEB_BILLING` must be blank or `square`.");
-  }
-  if (webBilling === "square") {
-    errors.push("Square web billing cannot be enabled for release until an entitlement webhook/app unlock path is implemented.");
-    const requiredSquare = [
-      "SQUARE_ACCESS_TOKEN",
-      "SQUARE_PLAN_PLUS_MONTHLY",
-      "SQUARE_PLAN_PLUS_YEARLY",
-      "SQUARE_PLAN_PRO_MONTHLY",
-      "SQUARE_PLAN_PRO_YEARLY",
-    ];
-    for (const name of requiredSquare) {
-      if (!envValue(env, name)) errors.push(`Web billing is enabled but \`${name}\` is missing.`);
-    }
-    const squareEnv = envValue(env, "SQUARE_ENVIRONMENT") || "sandbox";
-    if (!["sandbox", "production"].includes(squareEnv)) {
-      errors.push("`SQUARE_ENVIRONMENT` must be `sandbox` or `production`.");
-    }
-    if (squareEnv !== "production") {
-      warnings.push("Square web billing is enabled with `SQUARE_ENVIRONMENT` not set to `production`.");
-    }
-    const redirect = envValue(env, "SQUARE_CHECKOUT_REDIRECT_URL");
-    const redirectOrigin = urlOrigin(redirect);
-    const webOrigins = (envValue(env, "WEB_ORIGINS") || "https://getfasti.com,https://www.getfasti.com")
-      .split(",")
-      .map((origin) => urlOrigin(origin) || cleanEnvValue(origin).replace(/\/$/, ""))
-      .filter(Boolean);
-    if (!redirectOrigin || !redirect.startsWith("https://")) {
-      errors.push("`SQUARE_CHECKOUT_REDIRECT_URL` must be a valid HTTPS URL for release.");
-    } else if (!webOrigins.includes(redirectOrigin)) {
-      errors.push("`SQUARE_CHECKOUT_REDIRECT_URL` origin must be listed in `WEB_ORIGINS`.");
-    }
-  } else if (squareConfigured) {
-    warnings.push("Square credentials/plan ids are present but web billing is not enabled with `WEB_BILLING=square` or `VITE_WEB_BILLING=square`.");
+  const webBilling = envValue(env, "VITE_WEB_BILLING");
+  if (checkWeb && webBilling) {
+    errors.push("`VITE_WEB_BILLING` must be blank in production; `simulated` is restricted to localhost previews.");
   }
 
   const rootFiles = await readdir(root);
@@ -264,6 +239,9 @@ async function main() {
       "https://geocoding-api.open-meteo.com",
       "https://*.firebaseio.com",
       "wss://*.firebaseio.com",
+      "https://api.revenuecat.com",
+      "https://e.revenue.cat",
+      "https://*.stripe.com",
     ];
     for (const endpoint of requiredWebConnect) {
       if (!csp.includes(endpoint)) {
@@ -339,8 +317,8 @@ async function main() {
     }
     const marketingVersion = extractPlistValue(infoPlist, "CFBundleShortVersionString");
     const buildNumber = extractPlistValue(infoPlist, "CFBundleVersion");
-    if (marketingVersion !== EXPECTED_MARKETING_VERSION || buildNumber !== EXPECTED_IOS_BUILD_NUMBER) {
-      errors.push(`iOS Info.plist version is \`${marketingVersion || "missing"} (${buildNumber || "missing"})\`, expected \`${EXPECTED_MARKETING_VERSION} (${EXPECTED_IOS_BUILD_NUMBER})\`.`);
+    if (marketingVersion !== EXPECTED_IOS_MARKETING_VERSION || buildNumber !== EXPECTED_IOS_BUILD_NUMBER) {
+      errors.push(`iOS Info.plist version is \`${marketingVersion || "missing"} (${buildNumber || "missing"})\`, expected \`${EXPECTED_IOS_MARKETING_VERSION} (${EXPECTED_IOS_BUILD_NUMBER})\`.`);
     }
   } else if (checkIos) {
     errors.push("Missing `ios/App/App/Info.plist`.");
@@ -353,7 +331,7 @@ async function main() {
       errors.push("Xcode target must enable the Sign in with Apple capability, not only declare its entitlement file.");
     }
     for (const [setting, expected] of [
-      ["MARKETING_VERSION", EXPECTED_MARKETING_VERSION],
+      ["MARKETING_VERSION", EXPECTED_IOS_MARKETING_VERSION],
       ["CURRENT_PROJECT_VERSION", EXPECTED_IOS_BUILD_NUMBER],
     ]) {
       const values = [...project.matchAll(new RegExp(`\\b${setting}\\s*=\\s*([^;]+);`, "g"))]
@@ -465,9 +443,9 @@ async function main() {
   }
 
   const iosSubmitScript = await readFile(path.join(root, "scripts", "submit-ios-review.mjs"), "utf8");
-  if (!iosSubmitScript.includes(`IOS_VERSION_STRING || "${EXPECTED_MARKETING_VERSION}"`)
+  if (!iosSubmitScript.includes(`IOS_VERSION_STRING || "${EXPECTED_IOS_MARKETING_VERSION}"`)
       || !iosSubmitScript.includes(`IOS_BUILD_NUMBER || "${EXPECTED_IOS_BUILD_NUMBER}"`)) {
-    errors.push(`iOS review submission defaults must be \`${EXPECTED_MARKETING_VERSION} (${EXPECTED_IOS_BUILD_NUMBER})\`.`);
+    errors.push(`iOS review submission defaults must be \`${EXPECTED_IOS_MARKETING_VERSION} (${EXPECTED_IOS_BUILD_NUMBER})\`.`);
   }
   if (!(await exists(path.join(root, "scripts", "archive-ios.mjs")))
       || !(await exists(path.join(root, "ios", "ExportOptions-AppStore.plist")))

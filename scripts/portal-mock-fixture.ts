@@ -11,11 +11,12 @@
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { buildSubscriptionOutcomes, type SubscriptionOutcomeEvent } from "../src/lib/subscriptionOutcomes";
 
 process.env.PORT = "0";
 process.env.ALLOW_UNAUTHENTICATED_API = "1";
 
-const { buildAnalyticsDashboard, buildRevenueSummary, buildAlerts, classifyAnalyticsEnvironments } = await import("../server.ts");
+const { buildAnalyticsDashboard, buildRevenueSummary, buildAdminFinanceSnapshot, buildAlerts, classifyAnalyticsEnvironments } = await import("../server.ts");
 
 const now = Date.now();
 const DAY = 86_400_000;
@@ -215,22 +216,34 @@ for (const e of events) {
 
 const classifier = classifyAnalyticsEnvironments(events as any, entitlements as any);
 const revenue = buildRevenueSummary(entitlements as any, [], now, new Date(now - 30 * DAY).toISOString());
+// Synthetic lifecycle history exercises mature, pending, cancellation and
+// missing-data states independently of the older entitlement snapshots.
+const fixtureTrial = (id: string, ago: number): SubscriptionOutcomeEvent => ({ id, userIds: [id], transaction: id, type: "INITIAL_PURCHASE", environment: "PRODUCTION", at: now - ago * DAY, purchasedAt: now - ago * DAY, expiresAt: now - (ago - 7) * DAY, period: "TRIAL", trialConversion: false, cancelReason: "", price: 0 });
+const lifecycle = [fixtureTrial("trial-paid", 12), fixtureTrial("trial-cancelled", 12), fixtureTrial("trial-pending", 2)];
+lifecycle.push({ ...lifecycle[0], id: "renewed", type: "RENEWAL", at: now - 5 * DAY, period: "NORMAL", trialConversion: true, price: 4.99 });
+lifecycle.push({ ...lifecycle[1], id: "cancelled", type: "CANCELLATION", at: now - 11.5 * DAY, cancelReason: "UNSUBSCRIBE" });
+revenue.subscriptionOutcomes = { ...buildSubscriptionOutcomes(lifecycle, now - 30 * DAY, now), available: true, truncated: false };
 const webDir = join(dirname(fileURLToPath(import.meta.url)), "..", "web");
 
-// One fixture per segment so the preview toggle re-fetches faithful data
-// (mockApi in portal.js picks the file by ?segment=).
+// One fixture per segment/platform so the preview toggle re-fetches faithful
+// data (mockApi in portal.js picks the file by ?segment=&platform=).
 for (const segment of ["real", "sandbox", "all"] as const) {
-  const dashboard = buildAnalyticsDashboard(events as any, 30, {
-    truncated: false,
-    segment,
-    envOf: classifier.ofEvent,
-    envOfKey: classifier.ofKey,
-  });
-  dashboard.revenue = revenue;
-  dashboard.alerts = buildAlerts(dashboard, revenue);
-  const file = segment === "real" ? "portal-fixture.mock.json" : `portal-fixture.${segment}.mock.json`;
-  writeFileSync(join(webDir, file), JSON.stringify(dashboard, null, 1));
-  console.log(`  ${segment.padEnd(7)} → ${file} (users: ${dashboard.users.length}, real ${dashboard.segments.real.users} / sandbox ${dashboard.segments.sandbox.users} / unknown ${dashboard.segments.unknown.users})`);
+  for (const platform of ["all", "android", "ios", "web"] as const) {
+    const dashboard = buildAnalyticsDashboard(events as any, 30, {
+      truncated: false,
+      segment,
+      platform,
+      envOf: classifier.ofEvent,
+      envOfKey: classifier.ofKey,
+    });
+    dashboard.revenue = revenue;
+    dashboard.finance = buildAdminFinanceSnapshot({ config: undefined as any, expenses: [], updatedAt: new Date(now).toISOString() }, dashboard, now);
+    dashboard.alerts = buildAlerts(dashboard, revenue);
+    const base = segment === "real" ? "portal-fixture" : `portal-fixture.${segment}`;
+    const file = `/${base}${platform === "all" ? "" : `.${platform}`}.mock.json`.slice(1);
+    writeFileSync(join(webDir, file), JSON.stringify(dashboard, null, 1));
+    console.log(`  ${segment.padEnd(7)} ${platform.padEnd(7)} → ${file} (users: ${dashboard.users.length}, real ${dashboard.segments.real.users} / sandbox ${dashboard.segments.sandbox.users} / unknown ${dashboard.segments.unknown.users})`);
+  }
 }
 console.log(`fixtures written to ${webDir} — events: ${events.length}, MRR: CA$${revenue.estMrr}, payers: ${revenue.productionActive}`);
 process.exit(0);

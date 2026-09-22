@@ -5,6 +5,8 @@ import { Children, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { haptics } from "../lib/haptics";
 import { useBackHandler } from "../lib/backButton";
+import { ACCENT_META, themeCssVariables, type Accent } from "../lib/tiers";
+import { isAndroidNative } from "../lib/platform";
 
 export const spring = { type: "spring" as const, stiffness: 380, damping: 30 };
 export const softSpring = { type: "spring" as const, stiffness: 200, damping: 26 };
@@ -24,7 +26,10 @@ export const playfulSpring = { type: "spring" as const, stiffness: 420, damping:
  * Shared by the Today list and the calendar day list so the two never drift apart.
  */
 export const MAX_OVERLAP_TUCK = 16;
-export const pageTransition = { duration: 0.2, ease: [0.22, 1, 0.36, 1] } as const;
+// Tab changes should feel immediate. Keep this to a compositor-friendly opacity
+// fade only; translating/scaling a full screen of cards forces expensive layout
+// and can briefly show the outgoing and incoming surfaces together.
+export const pageTransition = { duration: 0.14, ease: "easeOut" } as const;
 export const fadeUp = {
   hidden: { opacity: 0, y: 14, scale: 0.985 },
   show: { opacity: 1, y: 0, scale: 1 },
@@ -51,13 +56,11 @@ export function MotionStack({
   delay?: number;
 }) {
   const reduceMotion = useReducedMotion();
-  if (reduceMotion) return <div className={className}>{children}</div>;
+  if (reduceMotion || isAndroidNative) return <div className={className}>{children}</div>;
   // Each child animates independently with a manual stagger delay — NO parent-variant
-  // orchestration. The old variant-based stagger silently failed to fire on iOS WKWebView
-  // (content stuck invisible), so it had been disabled on iOS only, leaving Android with an
-  // entrance animation iOS never got. Independent initial/animate is the canonical pattern
-  // used elsewhere in the app and runs reliably on BOTH platforms, restoring parity. The
-  // static opacity:1 keeps the resting state visible regardless.
+  // orchestration. Android uses the same resting layout but skips this entrance work so
+  // a long Home screen does not animate a whole subtree at once on lower-power devices.
+  // The static opacity:1 keeps the resting state visible regardless.
   return (
     <div className={className}>
       {Children.toArray(children).map((child, i) => (
@@ -103,6 +106,7 @@ export function Tap({
   type?: "button" | "submit" | "reset";
 } & Omit<HTMLMotionProps<"button">, "children" | "disabled" | "onClick" | "style" | "type">) {
   const reduceMotion = useReducedMotion();
+  const lightweightPress = reduceMotion || isAndroidNative;
   return (
     <motion.button
       {...buttonProps}
@@ -111,9 +115,9 @@ export function Tap({
       aria-pressed={ariaPressed ?? buttonProps["aria-pressed"]}
       aria-expanded={ariaExpanded ?? buttonProps["aria-expanded"]}
       aria-controls={ariaControls ?? buttonProps["aria-controls"]}
-      whileHover={!disabled && !reduceMotion ? { y: -1 } : undefined}
-      whileTap={disabled ? { scale: 1 } : { scale: 0.94, y: 1, filter: "brightness(0.98)" }}
-      transition={playfulSpring}
+      whileHover={!disabled && !lightweightPress ? { y: -1 } : undefined}
+      whileTap={disabled || lightweightPress ? undefined : { scale: 0.94, y: 1, filter: "brightness(0.98)" }}
+      transition={lightweightPress ? undefined : playfulSpring}
       disabled={disabled}
       style={style}
       onClick={() => {
@@ -160,6 +164,7 @@ export function PrimaryButton({
 }
 
 export function Spinner({ size = 20 }: { size?: number }) {
+  const reduceMotion = useReducedMotion();
   return (
     <span className="inline-flex items-center justify-center">
       <motion.span
@@ -171,8 +176,8 @@ export function Spinner({ size = 20 }: { size?: number }) {
           borderTopColor: "#fff",
           display: "inline-block",
         }}
-        animate={{ rotate: 360 }}
-        transition={{ repeat: Infinity, duration: 0.7, ease: "linear" }}
+        animate={reduceMotion ? undefined : { rotate: 360 }}
+        transition={reduceMotion ? undefined : { repeat: Infinity, duration: 0.7, ease: "linear" }}
       />
     </span>
   );
@@ -184,13 +189,23 @@ export function Sheet({
   onClose,
   children,
   title,
+  headerAction,
   presentation = "default",
+  dragHandleOnly = false,
+  themeMode,
+  themeAccent,
 }: {
   open: boolean;
   onClose: () => void;
   children: ReactNode;
   title?: string;
+  headerAction?: ReactNode;
   presentation?: "default" | "deliberate";
+  /** Keep content gestures available for sheets with horizontal/vertical scrollers. */
+  dragHandleOnly?: boolean;
+  /** Optional local theme scope for previews; normal sheets inherit the app theme. */
+  themeMode?: "light" | "dark";
+  themeAccent?: string;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -203,6 +218,16 @@ export function Sheet({
   const dialogRef = useRef<HTMLDivElement>(null);
   const instanceRef = useRef<symbol>(Symbol("sheet"));
   const onCloseRef = useRef(onClose);
+  const scopedThemeStyle = themeAccent ? themeCssVariables(themeAccent as Accent) : {};
+  const scopedThemeMotion = themeAccent ? ACCENT_META[themeAccent as Accent]?.motion : undefined;
+  const scopedThemePattern = themeAccent ? ACCENT_META[themeAccent as Accent]?.pattern : undefined;
+
+  const handleDragEnd = (_event: unknown, info: { offset: { y: number } }) => {
+    if (info.offset.y > 120) {
+      haptics.impact("light");
+      onCloseRef.current();
+    }
+  };
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -269,7 +294,7 @@ export function Sheet({
         <>
           <motion.div
             className="fixed inset-0"
-            style={{ zIndex: 70, background: "rgba(0,0,0,0.55)", backdropFilter: "blur(4px)" }}
+            style={{ zIndex: 70, background: "rgba(0,0,0,0.55)", backdropFilter: isAndroidNative ? "none" : "blur(4px)" }}
             aria-hidden="true"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -285,11 +310,18 @@ export function Sheet({
             aria-label={title ? undefined : "Dialog"}
             tabIndex={-1}
             className="app-sheet fixed left-0 right-0 bottom-0 mx-auto glass-chrome rounded-t-[28px] overflow-hidden max-w-[100vw]"
+            data-theme={themeMode}
+            data-accent={themeAccent}
+            data-theme-motion={scopedThemeMotion}
+            data-theme-pattern={scopedThemePattern}
             style={{
+              ...scopedThemeStyle,
               maxWidth: "min(var(--sheet-max), calc(100vw - var(--safe-left) - var(--safe-right)))",
               width: "100%",
               zIndex: 80,
               boxSizing: "border-box",
+              background: themeMode === "light" ? "rgba(248, 249, 255, 0.985)" : themeMode === "dark" ? "rgba(10, 10, 15, 0.985)" : undefined,
+              color: themeMode ? "var(--text)" : undefined,
               paddingBottom: "calc(var(--safe-bottom) + 16px)",
               touchAction: "pan-y",
               overscrollBehavior: "contain",
@@ -300,25 +332,40 @@ export function Sheet({
             transition={presentation === "deliberate"
               ? { type: "spring", stiffness: 145, damping: 24, mass: 1.15 }
               : { type: "spring", stiffness: 250, damping: 30, mass: 1.05 }}
-            drag="y"
+            drag={dragHandleOnly ? false : "y"}
             dragConstraints={{ top: 0, bottom: 0 }}
             dragElastic={{ top: 0, bottom: 0.4 }}
-            onDragEnd={(_, info) => {
-              if (info.offset.y > 120) {
-                haptics.impact("light");
-                onClose();
-              }
-            }}
+            onDragEnd={dragHandleOnly ? undefined : handleDragEnd}
           >
-            <div className="flex justify-center pt-3 pb-1">
-              <div className="w-10 h-1.5 rounded-full" style={{ background: "rgba(255,255,255,0.2)" }} />
-            </div>
-            {title && <div id={titleId} className="px-4 sm:px-6 pt-2 pb-1 text-lg font-bold leading-tight break-words min-w-0">{title}</div>}
+            {dragHandleOnly ? (
+              <motion.div
+                className="flex justify-center pt-3 pb-1 cursor-grab active:cursor-grabbing"
+                drag="y"
+                dragConstraints={{ top: 0, bottom: 0 }}
+                dragElastic={{ top: 0, bottom: 0.4 }}
+                onDragEnd={handleDragEnd}
+                style={{ touchAction: "none" }}
+                aria-hidden="true"
+              >
+                <div className="w-10 h-1.5 rounded-full" style={{ background: "rgba(255,255,255,0.2)" }} />
+              </motion.div>
+            ) : (
+              <div className="flex justify-center pt-3 pb-1">
+                <div className="w-10 h-1.5 rounded-full" style={{ background: "rgba(255,255,255,0.2)" }} />
+              </div>
+            )}
+            {(title || headerAction) && (
+              <div className="px-4 sm:px-6 pt-2 pb-1 flex items-start gap-3 min-w-0">
+                {title && <div id={titleId} className="flex-1 min-w-0 text-lg font-bold leading-tight break-words">{title}</div>}
+                {headerAction}
+              </div>
+            )}
             <div
               className="app-sheet-content px-4 sm:px-6 pt-2 overflow-y-auto overflow-x-hidden no-scrollbar min-w-0"
               style={{
                 maxHeight: "min(78dvh, calc(100dvh - var(--safe-top) - var(--safe-bottom) - 76px))",
                 overscrollBehavior: "contain",
+                touchAction: "pan-y",
                 maxWidth: "100%",
               }}
             >

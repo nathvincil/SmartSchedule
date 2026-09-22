@@ -1,0 +1,55 @@
+{
+  "brand": "Fasti",
+  "website": "https://getfasti.com",
+  "timezone": "America/Toronto",
+  "handles": {
+    "instagram": "getfasti",
+    "tiktok": "getfasti"
+  },
+  "platforms": [
+    "instagram",
+    "tiktok"
+  ],
+  "postingTimes": [
+    "12:00",
+    "18:30",
+    "20:00"
+  ],
+  "planningDays": 7,
+  "maxPostsPerDay": 1,
+  "maxRepliesPerDay": 10,
+  "maxRepliesPerAuthorPerDay": 1,
+  "maxIdenticalRepliesPerDay": 2,
+  "replyMaxAgeDays": 7,
+  "minLearningAgeHours": 24,
+  "minLearningViews": 100,
+  "minLearningPosts": 3,
+  "explorationEvery": 4,
+  "conceptGapDays": 2,
+  "lateWindowMinutes": 90,
+  "analyticsIntervalHours": 6,
+  "commentIntervalMinutes": 30,
+  "monitorDays": 30,
+  "autoReplyFaq": true,
+  "captions": {
+    "syllabus-to-calendar": "Your timetable screenshot, turned into a week you can actually see.",
+    "college-planner": "Classes, deadlines, and the rest of your week in one place.",
+    "study-planner": "Find a place for studying before the week fills up.",
+    "assignment-tracker": "See your deadlines alongside the time you have to work on them.",
+    "classmate-sharing": "Make a plan with your classmate without the back-and-forth.",
+    "shift-money": "See how your upcoming shifts add up.",
+    "semester-reset": "Give your semester a home before everything gets busy.",
+    "multi-semester": "A fresh semester without losing the last one."
+  },
+  "questions": {
+    "syllabus-to-calendar": "How many classes are on your timetable this semester?",
+    "college-planner": "What part of your week is hardest to keep track of?",
+    "study-planner": "Do you study better between classes or in the evening?",
+    "assignment-tracker": "Do your deadlines always seem to land in the same week?",
+    "classmate-sharing": "What takes longer: the group project or finding a time to meet?",
+    "shift-money": "How do you fit work shifts around classes?",
+    "semester-reset": "What is the first thing you organize each semester?",
+    "multi-semester": "Do you keep your old semester plans?"
+  },
+  "autoCreateVariants": true
+}

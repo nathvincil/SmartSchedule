@@ -52,6 +52,8 @@ import { parseCourseCategoryKey } from "../lib/courseCategory";
 import { looksLikeFastiScheduleText, safeEventTitleForDisplay, safePersonNameForDisplay, sanitizePlannerChatDisplayText, socialProfileNameForViewer } from "../lib/userFacingText";
 import { chatMessageSenderLabel } from "../lib/notify";
 import { requestPeopleActivityRefresh } from "../lib/peopleActivity";
+import { startVisiblePolling } from "../lib/visiblePolling";
+import { typingPollDelay } from "../lib/shareRefreshPolicy";
 import { useT } from "../lib/useT";
 import { spring, playfulSpring, Spinner, Tap } from "./ui";
 import type { Group } from "../lib/groups";
@@ -68,8 +70,7 @@ import {
   type ModerationReportTarget,
 } from "../lib/moderation";
 
-const POLL_MS = 1500; // typing-indicator poll — Firestore has no realtime signal for typing
-const FALLBACK_POLL_MS = 15_000; // safety net if the onSnapshot listener misses an update
+const FALLBACK_POLL_MS = 30_000; // Firestore remains the immediate delivery path
 const PLANNER_PREVIEW_MAP_KEY = "fasti.chatPlanner.previewMap.v1";
 const MAX_PLANNER_PREVIEW_MAP = 200;
 const celebratedChallengeIds = new Set<string>();
@@ -140,13 +141,14 @@ export default function ChatScreen(props: ChatScreenProps) {
   // the feature is enabled so a non-Pro user gets the coherent Pro paywall on tap,
   // instead of never discovering the feature exists.
   const plannerChatEnabled = sharingConfig?.sharing.plannerChat === true;
-  const myUid0 = auth?.currentUser?.uid || (isMarketingDemo() ? MARKETING_DEMO_UID : "");
+  const [signedInUid, setSignedInUid] = useState(auth?.currentUser?.uid || "");
+  const myUid0 = signedInUid || (isMarketingDemo() ? MARKETING_DEMO_UID : "");
   const contactNicknames = useStore((s) => s.contactNicknames);
   const targetChatId = useMemo(() => {
     if (group) return groupChatId(group.groupId);
     return myUid0 && profile ? dmChatId(myUid0, profile.uid) : null;
   }, [group, myUid0, profile]);
-  const targetKey = group ? `group:${group.groupId}` : `dm:${profile?.uid || ""}`;
+  const targetKey = `${myUid0}:${group ? `group:${group.groupId}` : `dm:${profile?.uid || ""}`}`;
   const targetName = group?.name || socialProfileNameForViewer(profile, contactNicknames, t("people.profile.shareNameFallback"));
   const messageTarget = group ? { groupId: group.groupId } : { toUid: profile?.uid };
   const groupProfiles = useMemo(
@@ -171,6 +173,7 @@ export default function ChatScreen(props: ChatScreenProps) {
   const [shareFlowOpen, setShareFlowOpen] = useState(false);
   const [othersTyping, setOthersTyping] = useState(false);
   const [chatId, setChatId] = useState<string | null>(null);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
   const [conductOpen, setConductOpen] = useState(false);
   const [conductChecked, setConductChecked] = useState(false);
   const [conductBusy, setConductBusy] = useState(false);
@@ -182,7 +185,14 @@ export default function ChatScreen(props: ChatScreenProps) {
   const [reportBusy, setReportBusy] = useState(false);
   const [reportResult, setReportResult] = useState("");
   const listRef = useRef<HTMLDivElement | null>(null);
-  const pollRef = useRef<number | null>(null);
+  const pollRef = useRef<ReturnType<typeof startVisiblePolling> | null>(null);
+  const typingPollRef = useRef<ReturnType<typeof startVisiblePolling> | null>(null);
+  const lastTypingActivityRef = useRef(Date.now());
+  const othersTypingRef = useRef(false);
+  const activeTargetRef = useRef(targetKey);
+  const loadSequenceRef = useRef(0);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const lastTypingPingRef = useRef(0);
   // The signed-in Firebase uid — resolved directly from auth, never guessed
   // from thread membership (which doesn't exist until the first message).
@@ -193,8 +203,26 @@ export default function ChatScreen(props: ChatScreenProps) {
   const longPressTimer = useRef<number | null>(null);
   const lastTapRef = useRef<{ id: string; at: number } | null>(null);
   const appliedPlannerSelfActionMessagesRef = useRef<Set<string>>(new Set());
+  const loadingOlderRef = useRef(false);
+  const historyAnchorRef = useRef<{ height: number; top: number } | null>(null);
+  const followBottomRef = useRef(true);
   const conductAcceptedRef = useRef(hasAcceptedCommunityConduct(myUid0));
   const pendingConductActionRef = useRef<(() => void) | null>(null);
+
+  // The composer is fixed above the native keyboard. When the keyboard opens,
+  // the list viewport shrinks after the textarea receives focus, so a normal
+  // focus scroll can leave the conversation parked on older messages. Always
+  // re-anchor the list to its true bottom after the resize settles.
+  const scrollConversationToLatest = () => {
+    const scroll = () => {
+      const list = listRef.current;
+      if (!list) return;
+      list.scrollTo({ top: list.scrollHeight, behavior: "auto" });
+    };
+    window.requestAnimationFrame(scroll);
+    window.setTimeout(scroll, 120);
+    window.setTimeout(scroll, 260);
+  };
 
   const rememberPlannerPreview = (messageId: string, changeSetId: string) => {
     if (!messageId || !changeSetId) return;
@@ -223,6 +251,11 @@ export default function ChatScreen(props: ChatScreenProps) {
   };
 
   const load = async (initial = false) => {
+    const uid = myUid0;
+    const sequence = ++loadSequenceRef.current;
+    const current = () => activeTargetRef.current === targetKey && sequence === loadSequenceRef.current
+      && (auth?.currentUser?.uid || (isMarketingDemo() ? MARKETING_DEMO_UID : "")) === uid;
+    if (!uid || !current()) return;
     try {
       let id = chatIdRef.current;
       if (!id) {
@@ -231,6 +264,7 @@ export default function ChatScreen(props: ChatScreenProps) {
         else if (myUid && profile) id = dmChatId(myUid, profile.uid);
         if (!id) {
           const threads = await fetchChatThreads();
+          if (!current()) return;
           const existing = profile ? threads.find((th) => th.kind === "dm" && th.memberUids.includes(profile.uid)) : null;
           if (!existing) { if (initial) setLoading(false); return; }
           id = existing.chatId;
@@ -238,23 +272,42 @@ export default function ChatScreen(props: ChatScreenProps) {
       }
       try {
         const res = await fetchChatMessages(id, {});
+        if (!current()) return;
+        const freshMessages = [...res.messages].reverse();
+        const list = listRef.current;
+        followBottomRef.current = !list || list.scrollHeight - list.clientHeight - list.scrollTop < 140;
+        const changed = !sameMessageTimeline(messagesRef.current.filter((message) => !message.pending), freshMessages);
+        if (changed) lastTypingActivityRef.current = Date.now();
         chatIdRef.current = res.thread.chatId;
         setActiveChatId(res.thread.chatId);
         setChatId(res.thread.chatId);
         applyOwnPlannerSelfActionsFromMessages(res.messages);
         setMessages((prev) => {
-          const fresh = [...res.messages].reverse();
+          const fresh = [...res.messages].reverse() as PendingMessage[];
           if (initial) return sameMessageTimeline(prev, fresh) ? prev : fresh;
-          const merged = [...prev.filter((m) => m.pending), ...fresh];
+          // Refreshes add the newest page to the already loaded history. This
+          // prevents a polling tick from discarding messages loaded above.
+          // Keep local pending/failed rows visible until the request is resolved.
+          // A polling refresh must not make a failed send disappear, and a late
+          // server response must be able to replace the optimistic row by its
+          // durable clientMsgId.
+          const merged = [...fresh, ...prev.filter((m) => m.pending || m.failed), ...prev.filter((m) => !m.pending && !m.failed)];
           const byId = new Map<string, PendingMessage>();
-          for (const m of merged) byId.set(m.id, m);
+          for (const m of merged) {
+            const key = m.clientMsgId || m.id;
+            const existing = byId.get(key);
+            if (existing?.pending && !m.pending) byId.set(key, m);
+            else if (!existing || !m.pending) byId.set(key, m);
+          }
           const next = [...byId.values()].sort((a, b) => a.ts.localeCompare(b.ts));
           return sameMessageTimeline(prev, next) ? prev : next;
         });
+        setHasMoreHistory((current) => initial ? res.hasMore : current);
         // A sender can delete the newest message before the recipient opens the
         // thread. The thread watermark still identifies that unread delivery, so
         // acknowledge it even when the filtered message list is empty.
         const newestMessageId = res.messages[0]?.id || String(res.thread.lastMessageAt || "thread");
+        const lastMessageAt = String(res.thread.lastMessageAt || newestMessageId);
         if (
           res.thread.chatId
           && (res.thread.unread || 0) > 0
@@ -266,24 +319,28 @@ export default function ChatScreen(props: ChatScreenProps) {
           requestPeopleActivityRefresh({
             chatRead: {
               chatId: res.thread.chatId,
-              lastMessageAt: String(res.thread.lastMessageAt || newestMessageId),
+              lastMessageAt,
             },
           });
-          void markChatRead(res.thread.chatId)
+          void markChatRead(res.thread.chatId, lastMessageAt)
             .then(() => {
+              if (!current()) return;
               if (readInFlightMessageRef.current !== newestMessageId) return;
               readAcknowledgedMessageRef.current = newestMessageId;
               readInFlightMessageRef.current = "";
-              requestPeopleActivityRefresh();
+              requestPeopleActivityRefresh({ chatRead: { chatId: res.thread.chatId, lastMessageAt } });
             })
             .catch(() => {
+              if (!current()) return;
               if (readInFlightMessageRef.current === newestMessageId) {
                 readInFlightMessageRef.current = "";
                 requestPeopleActivityRefresh({ chatReadFailed: res.thread.chatId });
               }
             });
         }
+        return changed;
       } catch (err) {
+        if (!current()) return;
         // Thread may not exist yet before the first message — that's normal.
         if (initial && err instanceof Error && /chat_not_found|404/i.test(err.message)) {
           if (id) {
@@ -296,14 +353,16 @@ export default function ChatScreen(props: ChatScreenProps) {
         }
       }
     } catch (err) {
-      if (initial) setError(friendlyApiError(err, t));
+      if (initial && current()) setError(friendlyApiError(err, t));
     } finally {
-      if (initial) setLoading(false);
+      if (initial && current()) setLoading(false);
     }
   };
 
   useEffect(() => {
     const unsub = auth?.onAuthStateChanged?.((user) => {
+      setSignedInUid(user?.uid || "");
+      myUidRef.current = user?.uid || "";
       if (user?.uid) {
         myUidRef.current = user.uid;
         conductAcceptedRef.current = hasAcceptedCommunityConduct(user.uid);
@@ -364,41 +423,72 @@ export default function ChatScreen(props: ChatScreenProps) {
   };
 
   const maybePingTyping = () => {
-    if (!targetChatId) return;
+    if (!targetChatId || document.visibilityState === "hidden") return;
     const now = Date.now();
+    const wasIdle = now - lastTypingActivityRef.current >= 15_000;
+    lastTypingActivityRef.current = now;
+    if (wasIdle) typingPollRef.current?.trigger();
     if (now - lastTypingPingRef.current < 2500) return;
     lastTypingPingRef.current = now;
     void pingTyping(targetChatId);
   };
 
   const refreshTyping = async () => {
-    if (!targetChatId) return;
+    if (!targetChatId || document.visibilityState === "hidden") return;
     try {
       const typing = await fetchTyping(targetChatId);
-      setOthersTyping(group
+      if (activeTargetRef.current !== targetKey || document.hidden) return;
+      const active = group
         ? typing.some((uid) => uid !== myUidRef.current)
-        : !!profile && typing.includes(profile.uid));
+        : !!profile && typing.includes(profile.uid);
+      othersTypingRef.current = active;
+      setOthersTyping(active);
+      if (active) lastTypingActivityRef.current = Date.now();
+      return active;
     } catch {
+      if (activeTargetRef.current === targetKey && Date.now() - lastTypingActivityRef.current > 8_000) {
+        othersTypingRef.current = false;
+        setOthersTyping(false);
+      }
       /* best-effort — a missed tick just means the indicator lags one poll */
     }
   };
 
   useEffect(() => {
+    activeTargetRef.current = targetKey;
+    loadSequenceRef.current++;
     chatIdRef.current = null;
     readAcknowledgedMessageRef.current = "";
     readInFlightMessageRef.current = "";
     setChatId(null);
-    void load(true);
-    // Typing has no Firestore signal, so it still needs a fast poll. Message delivery is
-    // covered by the onSnapshot listener below — this interval is just a safety net.
-    pollRef.current = window.setInterval(() => { void load(false); void refreshTyping(); }, FALLBACK_POLL_MS);
-    const typingPoll = window.setInterval(() => void refreshTyping(), POLL_MS);
-    const onVisible = () => { if (document.visibilityState === "visible") { void load(false); void refreshTyping(); } };
-    document.addEventListener("visibilitychange", onVisible);
+    setHasMoreHistory(false);
+    setMessages([]);
+    setOthersTyping(false);
+    othersTypingRef.current = false;
+    lastTypingActivityRef.current = Date.now();
+    setLoading(true);
+    // Opening the conversation is the read action. A user should not have to
+    // send a reply before its badge disappears. Optimistically clear the local
+    // People/Hub indicator immediately, then confirm the same watermark on the
+    // server; a failure lets the normal thread refresh restore the badge.
+    if (targetChatId) {
+      setActiveChatId(targetChatId);
+    }
+    let first = true;
+    pollRef.current = startVisiblePolling(async () => {
+      const changed = await load(first);
+      first = false;
+      return changed;
+    }, { minMs: FALLBACK_POLL_MS, maxMs: 120_000 });
+    typingPollRef.current = startVisiblePolling(refreshTyping, {
+      minMs: 1_500, maxMs: 8_000,
+      delay: () => typingPollDelay(othersTypingRef.current, lastTypingActivityRef.current),
+    });
     return () => {
-      if (pollRef.current) window.clearInterval(pollRef.current);
-      window.clearInterval(typingPoll);
-      document.removeEventListener("visibilitychange", onVisible);
+      activeTargetRef.current = "";
+      loadSequenceRef.current++;
+      pollRef.current?.stop();
+      typingPollRef.current?.stop();
       setActiveChatId(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -414,16 +504,50 @@ export default function ChatScreen(props: ChatScreenProps) {
     const uid = auth?.currentUser?.uid || myUidRef.current;
     if (!uid) return;
     return authenticatedFirestoreSubscription(uid, () => {
-      return onSnapshot(doc(firestore, "social_inbox", uid), () => { void load(false); }, (err) => {
+      return onSnapshot(doc(firestore, "social_inbox", uid), () => { pollRef.current?.trigger(); }, (err) => {
         console.warn("[chat] inbox listener error", err);
       });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatId]);
+  }, [chatId, signedInUid]);
 
   useEffect(() => {
-    listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" });
+    const list = listRef.current;
+    if (!list) return;
+    const anchor = historyAnchorRef.current;
+    if (anchor) {
+      historyAnchorRef.current = null;
+      window.requestAnimationFrame(() => {
+        const delta = list.scrollHeight - anchor.height;
+        list.scrollTop = anchor.top + delta;
+      });
+      return;
+    }
+    if (followBottomRef.current) list.scrollTo({ top: list.scrollHeight, behavior: "auto" });
   }, [messages.length, othersTyping]);
+
+  const loadOlderHistory = async () => {
+    if (loadingOlderRef.current || !hasMoreHistory || !chatIdRef.current) return;
+    const list = listRef.current;
+    const oldest = messagesRef.current.find((message) => !message.pending);
+    if (!list || !oldest) return;
+    loadingOlderRef.current = true;
+    historyAnchorRef.current = { height: list.scrollHeight, top: list.scrollTop };
+    try {
+      const res = await fetchChatMessages(chatIdRef.current, { before: oldest.id });
+      const older = [...res.messages].reverse();
+      setMessages((current) => {
+        const byId = new Map<string, PendingMessage>();
+        for (const message of [...older, ...current]) byId.set(message.id, message);
+        return [...byId.values()].sort((a, b) => a.ts.localeCompare(b.ts));
+      });
+      setHasMoreHistory(res.hasMore);
+    } catch {
+      historyAnchorRef.current = null;
+    } finally {
+      loadingOlderRef.current = false;
+    }
+  };
 
   const runPlanner = async (text: string) => {
     const chatId = chatIdRef.current;
@@ -469,6 +593,7 @@ export default function ChatScreen(props: ChatScreenProps) {
     const clientMsgId = nextClientMsgId();
     const optimistic: PendingMessage = {
       id: `pending:${clientMsgId}`,
+      clientMsgId,
       chatId: chatIdRef.current || "",
       senderUid: myUidRef.current || "me",
       type: "text",
@@ -477,6 +602,7 @@ export default function ChatScreen(props: ChatScreenProps) {
       pending: true,
       ...(replyTo ? { replyToId: replyTo.id, replyPreview: { senderUid: replyTo.senderUid, text: replyTo.text.slice(0, 120) } } : {}),
     };
+    followBottomRef.current = true;
     setMessages((prev) => [...prev, optimistic]);
     setInput("");
     const wasReplyTo = replyTo;
@@ -489,6 +615,32 @@ export default function ChatScreen(props: ChatScreenProps) {
       if (res.message?.chatId) chatIdRef.current = res.message.chatId;
     } catch (err) {
       setMessages((prev) => prev.map((m) => (m.id === optimistic.id ? { ...m, pending: false, failed: true } : m)));
+      setError(friendlyApiError(err, t));
+      haptics.warning();
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const retryFailedMessage = async (message: PendingMessage) => {
+    if (!message.failed || message.pending || sending || !message.clientMsgId) return;
+    setMessages((prev) => prev.map((item) => item.id === message.id ? { ...item, pending: true, failed: false } : item));
+    setSending(true);
+    try {
+      const res = await sendChatMessage({
+        ...messageTarget,
+        text: message.text,
+        clientMsgId: message.clientMsgId,
+        ...(message.replyToId ? { replyToId: message.replyToId } : {}),
+      });
+      setMessages((prev) => prev.map((item) => (
+        item.id === message.id || item.clientMsgId === message.clientMsgId
+          ? (res.message ? { ...res.message } : { ...item, pending: false, failed: res.skipped })
+          : item
+      )));
+      if (res.message?.chatId) chatIdRef.current = res.message.chatId;
+    } catch (err) {
+      setMessages((prev) => prev.map((item) => item.id === message.id ? { ...item, pending: false, failed: true } : item));
       setError(friendlyApiError(err, t));
       haptics.warning();
     } finally {
@@ -547,7 +699,7 @@ export default function ChatScreen(props: ChatScreenProps) {
     }
   };
 
-  const openMessageReport = (message: SocialChatMessage, title = "Report message") => {
+  const openMessageReport = (message: SocialChatMessage, title?: string) => {
     setMenuFor(null);
     const reportableSender = message.senderUid !== myUidRef.current && (
       profile?.uid === message.senderUid || groupProfiles.some((member) => member.uid === message.senderUid)
@@ -555,7 +707,7 @@ export default function ChatScreen(props: ChatScreenProps) {
     setActiveReport({
       target: { type: "message", messageId: message.id },
       ...(reportableSender ? { senderUid: message.senderUid } : {}),
-      title,
+      title: title || t("chat.reportMessage"),
     });
     setReportReason("harassment");
     setReportDetails("");
@@ -572,16 +724,16 @@ export default function ChatScreen(props: ChatScreenProps) {
       if (reportAlsoBlock && activeReport.senderUid) {
         try {
           await blockModerationUser(activeReport.senderUid);
-          setReportResult("Report sent and account blocked. They were not notified.");
+          setReportResult(t("ui.reportSent"));
         } catch {
-          setReportResult("Report sent. We couldn't block the account, so please try from their profile.");
+          setReportResult(t("ui.reportSent"));
         }
       } else {
-        setReportResult("Report sent. They were not notified.");
+        setReportResult(t("ui.reportSent"));
       }
       haptics.success();
     } catch {
-      setReportResult("We couldn't send this report. Try again or contact Safety Support.");
+      setReportResult(t("ui.reportFailed"));
       haptics.error();
     } finally {
       setReportBusy(false);
@@ -761,7 +913,7 @@ export default function ChatScreen(props: ChatScreenProps) {
     contactNicknames,
   );
 
-  return (
+  const chatSurface = (
     <motion.div
       initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 24 }} transition={spring}
       className="fixed inset-0 z-50 flex flex-col" style={{ background: "var(--bg)" }}
@@ -794,7 +946,17 @@ export default function ChatScreen(props: ChatScreenProps) {
         )}
       </div>
 
-      <div ref={listRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-1" onClick={() => setMenuFor(null)}>
+      <div
+        ref={listRef}
+        className="flex-1 overflow-y-auto px-4 py-3 space-y-1"
+        style={{ paddingBottom: "calc(var(--safe-bottom) + 112px)" }}
+        onScroll={(event) => {
+          const list = event.currentTarget;
+          followBottomRef.current = list.scrollHeight - list.clientHeight - list.scrollTop < 140;
+          if (list.scrollTop < 72) void loadOlderHistory();
+        }}
+        onClick={() => setMenuFor(null)}
+      >
         {loading ? (
           <div className="h-full flex items-center justify-center"><Spinner /></div>
         ) : timeline.length === 0 ? (
@@ -828,7 +990,7 @@ export default function ChatScreen(props: ChatScreenProps) {
                     onSelfActionRevert={() => void reviseAppliedSelfActions(item.message, "revert")}
                     onSelfActionRestore={() => void reviseAppliedSelfActions(item.message, "restore")}
                   />
-                  <ReportMessageButton onClick={() => openMessageReport(item.message, "Report planner response")} alignRight={item.message.senderUid === myUidRef.current} />
+                  <ReportMessageButton onClick={() => openMessageReport(item.message)} alignRight={item.message.senderUid === myUidRef.current} />
                 </div>
               );
             }
@@ -881,6 +1043,7 @@ export default function ChatScreen(props: ChatScreenProps) {
                       onDeleteMe={() => { setMenuFor(null); setPendingDelete({ message: m, scope: "me" }); haptics.warning(); }}
                       onDeleteEveryone={() => { setMenuFor(null); setPendingDelete({ message: m, scope: "everyone" }); haptics.warning(); }}
                       onReport={() => openMessageReport(m)}
+                      onRetry={() => void retryFailedMessage(m)}
                       onCloseMenu={() => setMenuFor(null)}
                     />
                   ))}
@@ -916,7 +1079,20 @@ export default function ChatScreen(props: ChatScreenProps) {
         </div>
       )}
 
-      <div className="px-3 pb-[calc(var(--safe-bottom)+10px)] pt-2 shrink-0">
+      {/* Keep the composer visually anchored above the dock. The dock's action
+          button is taller than the tab rail, so the clearance follows the
+          tallest control on compact devices. */}
+      <div
+        className="keyboard-composer-shell fixed left-0 right-0 z-[60] px-3 pt-2"
+        style={{
+          bottom: "var(--safe-bottom)",
+          // ChatScreen is portaled above the app dock. It must sit on the real
+          // bottom safe-area edge; lifting it by the dock height left a large
+          // dead band below the composer and let the last bubble appear behind it.
+          transform: "translate3d(0, 0, 0)",
+          paddingBottom: "10px",
+        }}
+      >
         {replyTo && (
           <div className="flex items-center gap-2 rounded-2xl px-3 py-2 mb-2" style={{ background: "var(--fill)" }}>
             <Reply size={14} style={{ color: "var(--text-dim)" }} className="shrink-0" />
@@ -948,13 +1124,15 @@ export default function ChatScreen(props: ChatScreenProps) {
           {plannerChatEnabled && !editingId && (
             <Tap haptic="selection" onClick={() => { if (tier !== "pro") { haptics.warning(); setPaywall("pro"); return; } setPlannerMode((v) => !v); haptics.selection(); }} ariaLabel={t("people.plannerChat.toggle")}
               className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
-              style={{ background: plannerMode ? "var(--accent)" : "transparent" }}>
+              style={{ background: plannerMode ? "var(--accent-control)" : "transparent" }}>
               <CalendarCheck2 size={18} color={plannerMode ? "#fff" : "var(--accent-soft)"} />
             </Tap>
           )}
           <textarea
+            data-chat-composer="true"
             value={input}
             onChange={(e) => { setInput(e.target.value); maybePingTyping(); }}
+            onFocus={scrollConversationToLatest}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }}
             placeholder={plannerMode ? t("people.plannerChat.placeholder") : t("people.chat.placeholder")}
             rows={1}
@@ -964,7 +1142,7 @@ export default function ChatScreen(props: ChatScreenProps) {
           />
           <Tap haptic="medium" disabled={!input.trim() || sending || screeningPost} onClick={() => void send()}
             className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors"
-            style={{ background: input.trim() && !sending && !screeningPost ? "var(--accent)" : "var(--fill-2)" }}>
+            style={{ background: input.trim() && !sending && !screeningPost ? "var(--accent-control)" : "var(--fill-2)" }}>
             {sending || screeningPost ? <Spinner size={16} /> : <SendHorizontal size={18} color={input.trim() ? "#fff" : "var(--text-dim)"} />}
           </Tap>
         </div>
@@ -991,7 +1169,7 @@ export default function ChatScreen(props: ChatScreenProps) {
             </p>
             <div className="grid grid-cols-2 gap-2">
               <Tap haptic="light" onClick={() => setPendingDelete(null)} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ border: "1px solid var(--card-border)" }}>{t("common.cancel")}</Tap>
-              <Tap haptic="heavy" onClick={() => { const pending = pendingDelete; setPendingDelete(null); void deleteMessage(pending.message, pending.scope); }} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ background: "rgba(255,92,92,0.14)", color: "#ff8f9b", border: "1px solid rgba(255,92,92,0.28)" }}>Delete</Tap>
+            <Tap haptic="heavy" onClick={() => { const pending = pendingDelete; setPendingDelete(null); void deleteMessage(pending.message, pending.scope); }} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ background: "rgba(255,92,92,0.14)", color: "#ff8f9b", border: "1px solid rgba(255,92,92,0.28)" }}>{t("common.delete")}</Tap>
             </div>
           </div>
         </div>
@@ -1014,8 +1192,8 @@ export default function ChatScreen(props: ChatScreenProps) {
             <div className="text-[11.5px] leading-snug" style={{ color: "var(--text-dim)" }}>{t("safety.seeThe")} <a href="https://getfasti.com/privacy" target="_blank" rel="noreferrer" className="font-semibold" style={{ color: "var(--accent-soft)" }}>{t("safety.privacyPolicy")}</a> {t("safety.recordsNote")}</div>
             {conductError && <div className="text-[12px] font-semibold" style={{ color: "#ff8f9b" }}>{conductError}</div>}
             <div className="grid grid-cols-2 gap-2">
-              <Tap haptic="light" onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ border: "1px solid var(--card-border)" }}>Cancel</Tap>
-              <Tap haptic="medium" disabled={!conductChecked || conductBusy} onClick={() => void confirmConduct()} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ background: conductChecked ? "var(--accent)" : "var(--fill)", color: conductChecked ? "#fff" : "var(--text-dim)" }}>{conductBusy ? <Spinner size={14} /> : "Agree and continue"}</Tap>
+            <Tap haptic="light" onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ border: "1px solid var(--card-border)" }}>{t("common.cancel")}</Tap>
+            <Tap haptic="medium" disabled={!conductChecked || conductBusy} onClick={() => void confirmConduct()} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ background: conductChecked ? "var(--accent-control)" : "var(--fill)", color: conductChecked ? "#fff" : "var(--text-dim)" }}>{conductBusy ? <Spinner size={14} /> : t("common.agreeContinue")}</Tap>
             </div>
           </div>
         </div>
@@ -1042,12 +1220,12 @@ export default function ChatScreen(props: ChatScreenProps) {
             {activeReport.senderUid && (
               <label className="flex items-center gap-2.5 text-[12.5px] rounded-[13px] p-3" style={{ background: "var(--fill)" }}><input type="checkbox" checked={reportAlsoBlock} onChange={(event) => setReportAlsoBlock(event.target.checked)} className="w-4 h-4 accent-[var(--accent)]" /><span>{t("chat.alsoBlock")}</span></label>
             )}
-            {reportResult && <div className="text-[12px] font-semibold" style={{ color: reportResult.startsWith("Report sent") ? "var(--accent-soft)" : "#ff8f9b" }}>{reportResult}</div>}
+            {reportResult && <div className="text-[12px] font-semibold" style={{ color: reportResult === t("ui.reportSent") ? "var(--accent-soft)" : "#ff8f9b" }}>{reportResult}</div>}
             <div className="flex items-center justify-between gap-2">
-              <a href={moderationContactHref()} className="min-h-10 px-2 flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: "var(--accent-soft)" }}><Mail size={14} /> Safety Support</a>
+              <a href={moderationContactHref()} className="min-h-10 px-2 flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: "var(--accent-soft)" }}><Mail size={14} /> {t("ui.safetySupport")}</a>
               <div className="flex gap-2">
-                <Tap haptic="light" onClick={() => setActiveReport(null)} className="px-3 py-2.5 rounded-[13px] text-[13px] font-semibold" style={{ border: "1px solid var(--card-border)" }}>{reportResult.startsWith("Report sent") ? "Done" : "Cancel"}</Tap>
-                {!reportResult.startsWith("Report sent") && <Tap haptic="medium" disabled={reportBusy} onClick={() => void submitReport()} className="px-3 py-2.5 rounded-[13px] text-[13px] font-semibold" style={{ background: "var(--accent)", color: "#fff" }}>{reportBusy ? <Spinner size={14} /> : "Send report"}</Tap>}
+                <Tap haptic="light" onClick={() => setActiveReport(null)} className="px-3 py-2.5 rounded-[13px] text-[13px] font-semibold" style={{ border: "1px solid var(--card-border)" }}>{reportResult === t("ui.reportSent") ? t("common.done") : t("common.cancel")}</Tap>
+                {reportResult !== t("ui.reportSent") && <Tap haptic="medium" disabled={reportBusy} onClick={() => void submitReport()} className="px-3 py-2.5 rounded-[13px] text-[13px] font-semibold" style={{ background: "var(--accent-control)", color: "#fff" }}>{reportBusy ? <Spinner size={14} /> : t("common.sendReport")}</Tap>}
               </div>
             </div>
           </div>
@@ -1055,10 +1233,11 @@ export default function ChatScreen(props: ChatScreenProps) {
       )}
     </motion.div>
   );
+  return typeof document === "undefined" ? chatSurface : createPortal(chatSurface, document.body);
 }
 
 function ChatBubble({
-  message, isMine, isLast, senderLabel, myUid, menuOpen, onTap, onPressStart, onPressEnd, onReact, onReply, onCopy, onEdit, onDeleteMe, onDeleteEveryone, onReport, onCloseMenu,
+  message, isMine, isLast, senderLabel, myUid, menuOpen, onTap, onPressStart, onPressEnd, onReact, onReply, onCopy, onEdit, onDeleteMe, onDeleteEveryone, onReport, onRetry, onCloseMenu,
 }: {
   message: PendingMessage;
   isMine: boolean;
@@ -1076,6 +1255,7 @@ function ChatBubble({
   onDeleteMe: () => void;
   onDeleteEveryone: () => void;
   onReport: () => void;
+  onRetry: () => void;
   onCloseMenu: () => void;
 }) {
   const t = useT();
@@ -1100,7 +1280,7 @@ function ChatBubble({
         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
         className="px-3.5 py-2.5 text-[14.5px] leading-relaxed select-none"
         style={isMine
-          ? { background: "var(--accent)", color: "#fff", borderRadius: 19, borderBottomRightRadius: isLast ? 7 : 19 }
+          ? { background: "var(--accent-control)", color: "#fff", borderRadius: 19, borderBottomRightRadius: isLast ? 7 : 19 }
           : { background: "var(--fill)", color: "var(--text)", borderRadius: 19, borderBottomLeftRadius: isLast ? 7 : 19 }}
       >
         {message.replyPreview && (
@@ -1124,6 +1304,12 @@ function ChatBubble({
             </span>
           ))}
         </div>
+      )}
+
+      {message.failed && (
+        <Tap haptic="light" onClick={onRetry} className="mt-1 px-1.5 py-1 text-[10.5px] font-semibold" style={{ color: "#ff8f9b" }}>
+          Failed to send · Retry
+        </Tap>
       )}
 
       {!isMine && (
@@ -1694,7 +1880,7 @@ function ProposalCardView({ message, myUid, senderLabel, onAccept, onDecline, on
             {safeT(t, "people.chat.proposal.cancel", "Cancel request")}
           </Tap>
           {card.canFinalize && (
-            <Tap haptic="medium" onClick={onAccept} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--accent)", color: "#fff" }}>
+            <Tap haptic="medium" onClick={onAccept} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--accent-control)", color: "#fff" }}>
               Finalize
             </Tap>
           )}
@@ -1704,7 +1890,7 @@ function ProposalCardView({ message, myUid, senderLabel, onAccept, onDecline, on
           <Tap haptic="light" onClick={onDecline} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
             {t("people.chat.proposal.decline")}
           </Tap>
-          <Tap haptic="medium" onClick={onAccept} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--accent)", color: "#fff" }}>
+          <Tap haptic="medium" onClick={onAccept} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--accent-control)", color: "#fff" }}>
             {card.acceptAction === "finalize" ? "Finalize" : t("people.chat.proposal.accept")}
           </Tap>
         </div>
@@ -1905,7 +2091,7 @@ function PlannerCardView({
               <Tap haptic="light" onClick={onSelfActionDecline} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--fill)", color: "var(--text-dim)" }}>
                 {safeT(t, "people.chat.proposal.decline", "Decline")}
               </Tap>
-              <Tap haptic="medium" onClick={onSelfActionAccept} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--accent)", color: "#fff" }}>
+              <Tap haptic="medium" onClick={onSelfActionAccept} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--accent-control)", color: "#fff" }}>
                 {safeT(t, "people.chat.proposal.accept", "Accept")}
               </Tap>
             </div>

@@ -5,12 +5,33 @@ process.env.ALLOW_UNAUTHENTICATED_API = "1";
 
 const {
   buildAnalyticsDashboard,
+  buildTrackingHealth,
   buildScheduleUploadSummary,
   scheduleUploadAnalyticsEventId,
+  subscriptionOutcomeFromWebhook,
 } = await import("../server.ts");
+
+const webhook = { id: "fixture-webhook", product_id: "fasti_plus_monthly", app_user_id: "fixture-user", original_app_user_id: "fixture-anonymous", aliases: ["fixture-user", "fixture-alias"], store: "APP_STORE", original_transaction_id: "fixture-transaction", event_timestamp_ms: Date.now(), purchased_at_ms: Date.now() - 1000, expiration_at_ms: Date.now() + 86400000, environment: "PRODUCTION", period_type: "TRIAL", price: 0 };
+const receipt = subscriptionOutcomeFromWebhook(webhook, "INITIAL_PURCHASE")!;
+assert.ok(receipt);
+assert.equal(receipt.userIds.length, 3, "account aliases are preserved as hashes");
+assert.equal(receipt.price, 0, "zero-price trials are valid lifecycle records");
+assert.equal(receipt.id, subscriptionOutcomeFromWebhook(webhook, "INITIAL_PURCHASE")!.id, "webhook retries use the same document");
+assert.equal(receipt.transaction, subscriptionOutcomeFromWebhook({ ...webhook, id: "renewal", app_user_id: "fixture-alias" }, "RENEWAL")!.transaction);
+assert.notEqual(receipt.transaction, subscriptionOutcomeFromWebhook({ ...webhook, store: "PLAY_STORE" }, "INITIAL_PURCHASE")!.transaction);
+assert.ok(!JSON.stringify(receipt).includes("fixture-user"));
+assert.ok(!JSON.stringify(receipt).includes("fixture-transaction"));
+assert.equal(subscriptionOutcomeFromWebhook({ ...webhook, id: undefined }, "INITIAL_PURCHASE"), null);
+assert.equal(subscriptionOutcomeFromWebhook({ ...webhook, product_id: "theme_pack" }, "NON_RENEWING_PURCHASE"), null);
+assert.equal(subscriptionOutcomeFromWebhook({ ...webhook, event_timestamp_ms: "invalid" }, "INITIAL_PURCHASE"), null);
+assert.equal(subscriptionOutcomeFromWebhook({ ...webhook, environment: "SANDBOX" }, "INITIAL_PURCHASE")!.environment, "SANDBOX");
 
 function iso(minutesAgo: number): string {
   return new Date(Date.now() - minutesAgo * 60_000).toISOString();
+}
+
+function secondsAgo(seconds: number): string {
+  return new Date(Date.now() - seconds * 1_000).toISOString();
 }
 
 function daysAgo(days: number, minutes = 0): string {
@@ -100,7 +121,80 @@ assert.equal(uploadSummary.anonymousUploaders, 1);
 assert.equal(uploadSummary.completed, 1);
 assert.equal(uploadSummary.failed, 1);
 assert.equal(uploadSummary.processing, 1);
+assert.equal(uploadSummary.queueFallbacks, 0);
+assert.equal(uploadSummary.recoveredFallbacks, 0);
 assert.equal(uploadSummary.uploaders.find((row) => row.email === "alice@example.com")?.uploads, 2);
+
+const historicalQueueFallback = [
+  event({
+    id: "upload_queue_handoff_failed",
+    name: "schedule_upload_received",
+    feature: "import",
+    screen: "import",
+    createdAt: secondsAgo(20),
+    meta: { status: "error", mode: "schedule", sourceKind: "file", durable: true, identifiedAccount: true },
+  }),
+  event({
+    id: "upload_direct_fallback_done",
+    name: "schedule_upload_received",
+    feature: "import",
+    screen: "import",
+    createdAt: secondsAgo(18),
+    meta: { status: "done", mode: "schedule", sourceKind: "file", durable: false, identifiedAccount: true },
+  }),
+];
+const historicalFallbackSummary = buildScheduleUploadSummary(historicalQueueFallback as any);
+assert.equal(historicalFallbackSummary.uploads, 1, "a historical queue failure and its direct fallback must count once");
+assert.equal(historicalFallbackSummary.completed, 1);
+assert.equal(historicalFallbackSummary.failed, 0, "a recovered infrastructure fallback is not a user-facing failure");
+assert.equal(historicalFallbackSummary.queueFallbacks, 1);
+assert.equal(historicalFallbackSummary.recoveredFallbacks, 1);
+assert.equal(historicalFallbackSummary.uploaders[0]?.uploads, 1);
+assert.equal(historicalFallbackSummary.uploaders[0]?.recoveredFallbacks, 1);
+
+const laterManualRetrySummary = buildScheduleUploadSummary([
+  event({
+    id: "upload_real_failure",
+    name: "schedule_upload_received",
+    createdAt: iso(3),
+    meta: { status: "error", mode: "schedule", sourceKind: "file", durable: true, identifiedAccount: true },
+  }),
+  event({
+    id: "upload_later_manual_retry",
+    name: "schedule_upload_received",
+    createdAt: iso(2),
+    meta: { status: "done", mode: "schedule", sourceKind: "file", durable: false, identifiedAccount: true },
+  }),
+] as any);
+assert.equal(laterManualRetrySummary.uploads, 2, "a later retry remains a separate attempt");
+assert.equal(laterManualRetrySummary.completed, 1);
+assert.equal(laterManualRetrySummary.failed, 1);
+assert.equal(laterManualRetrySummary.queueFallbacks, 0);
+
+const explicitFallbackSummary = buildScheduleUploadSummary([
+  event({
+    id: "upload_single_receipt_fallback",
+    name: "schedule_upload_received",
+    createdAt: iso(2),
+    meta: { status: "done", mode: "schedule", sourceKind: "file", durable: false, queueFallback: true, identifiedAccount: true },
+  }),
+] as any);
+assert.equal(explicitFallbackSummary.uploads, 1, "new clients preserve one receipt throughout fallback");
+assert.equal(explicitFallbackSummary.completed, 1);
+assert.equal(explicitFallbackSummary.failed, 0);
+assert.equal(explicitFallbackSummary.queueFallbacks, 1);
+assert.equal(explicitFallbackSummary.recoveredFallbacks, 1);
+
+const fallbackDashboard = buildAnalyticsDashboard(historicalQueueFallback as any, 30);
+assert.equal(fallbackDashboard.scheduleUploads.uploads, 1);
+assert.equal(fallbackDashboard.funnels.growthSignals.importsStarted.events, 1);
+assert.equal(fallbackDashboard.funnels.growthSignals.importsReady.events, 1);
+assert.equal(fallbackDashboard.productMetrics.periods.monthly.uploads, 1);
+assert.equal(
+  fallbackDashboard.productMetrics.featureUsage.features.find((row) => row.key === "import")?.events,
+  1,
+  "feature usage must not retain the duplicate failed queue receipt",
+);
 
 const uploadDashboard = buildAnalyticsDashboard([
   ...uploadEvents,
@@ -225,20 +319,54 @@ const dashboard = buildAnalyticsDashboard([
     createdAt: iso(2),
   }),
   event({
-    id: "anonymous_web_gate",
-    sessionId: "session_web_gate",
+    id: "anonymous_web_trial",
+    name: "app_open",
+    category: "lifecycle",
+    sessionId: "session_web_trial",
     hasInstallId: true,
-    installHash: "install_web_gate",
+    installHash: "install_web_trial",
     subjectHash: "",
     email: "",
     emailHash: "",
     authSource: "ip",
     platform: "web",
-    feature: "web_access_gate",
-    screen: "web_access_gate",
+    feature: "app",
+    screen: "home",
     country: "CA",
     timezone: "America/Toronto",
-    ipHash: "ip_web_gate",
+    ipHash: "ip_web_trial",
+    createdAt: iso(2),
+  }),
+  event({
+    id: "anonymous_web_ip_only",
+    sessionId: "session_web_ip_only",
+    hasInstallId: false,
+    installHash: "install_web_ip_fallback",
+    subjectHash: "",
+    email: "",
+    emailHash: "",
+    authSource: "ip",
+    platform: "web",
+    country: "CA",
+    timezone: "America/Toronto",
+    ipHash: "ip_web_only",
+    createdAt: iso(2),
+  }),
+  event({
+    id: "marketing_site_view",
+    name: "site_page_view",
+    category: "site",
+    sessionId: "session_marketing_site",
+    hasInstallId: true,
+    installHash: "install_marketing_site",
+    subjectHash: "subject_marketing_site",
+    email: "visitor@example.com",
+    emailHash: "email_marketing_site",
+    authSource: "firebase",
+    platform: "web",
+    feature: "marketing",
+    screen: "marketing",
+    path: "/pricing",
     createdAt: iso(2),
   }),
   event({
@@ -290,22 +418,24 @@ const dashboard = buildAnalyticsDashboard([
   }),
 ], 30);
 
-assert.equal(dashboard.overview.users, 3, "signed-in native, anonymous native, and signed-in web users should count");
+assert.equal(dashboard.overview.users, 4, "signed-in and stable anonymous product users should count on native and Web");
 assert.equal(dashboard.overview.knownUsers, 2, "signed-in native and signed-in web users should count once");
-assert.equal(dashboard.overview.anonymousUsers, 1, "anonymous install should be counted once");
-assert.equal(dashboard.overview.events, 35, "owner, synthetic smoke, and anonymous web-gate traffic are excluded");
+assert.equal(dashboard.overview.anonymousUsers, 2, "stable anonymous native and Web installs should count once");
+assert.equal(dashboard.overview.events, 36, "owner, synthetic smoke, marketing-site, and IP-only Web traffic are excluded");
 assert.deepEqual(dashboard.breakdowns.platforms, [
   { label: "ios", count: 2 },
-  { label: "web", count: 1 },
+  { label: "web", count: 2 },
 ]);
 assert.deepEqual(dashboard.breakdowns.countries, [
-  { label: "CA", count: 1 },
+  { label: "CA", count: 2 },
   { label: "GB", count: 1 },
   { label: "US", count: 1 },
 ]);
 assert.equal(dashboard.users.find((user) => user.email === "a@example.com")?.events, 32);
-assert.equal(dashboard.users.some((user) => user.id === "install:install_web_gate"), false);
-assert.equal(dashboard.breakdowns.features.some((item) => item.label === "web_access_gate"), false);
+assert.equal(dashboard.users.some((user) => user.id === "install:install_web_trial"), true);
+assert.equal(dashboard.users.some((user) => user.id === "install:install_web_ip_fallback"), false);
+assert.equal(dashboard.users.some((user) => user.email === "visitor@example.com"), false);
+assert.equal(dashboard.site.overview.pageViews, 1, "marketing Web signals stay in the separate site aggregate");
 assert.equal(dashboard.users.some((user) => user.email === "essoussena@gmail.com"), false);
 assert.equal(dashboard.users.some((user) => user.platform === "smoke"), false);
 assert.equal(dashboard.users.some((user) => user.country === "FR"), false);
@@ -337,6 +467,53 @@ const moneyFamily = dashboard.tierUsage.find((row) => row.tier === "free")?.fami
 assert.equal(moneyFamily?.users, 1, "one free user saved a money entry");
 assert.equal(dashboard.users.find((user) => user.email === "web@example.com")?.tier, "pro", "user rows carry latest observed tier");
 assert.ok(dashboard.review.prompted === 1, "review prompt view counted");
+assert.ok(dashboard.trackingHealth, "dashboard exposes tracking health");
+assert.equal(dashboard.trackingHealth.unknownEvents, 0, "current fixture event names are fully mapped");
+assert.equal(dashboard.trackingHealth.legacyEvents, 0, "current fixture has no legacy billing events");
+assert.ok(dashboard.trackingHealth.identityCoveragePct! >= 90, "qualified product events retain stable identity coverage");
+assert.ok(dashboard.tierUsage.some((tier) => tier.families.some((family) => family.family === "study")), "study replaces the retired workspace label in admin taxonomy");
+
+const trackingHealth = buildTrackingHealth([
+  event({ id: "health_current", name: "app_open" }),
+  event({ id: "health_legacy", name: "purchase_started" }),
+  event({ id: "health_unknown", name: "retired_workspace_metric" }),
+], { uploads: 0, processing: 0, queueFallbacks: 0 });
+assert.equal(trackingHealth.legacyEvents, 1, "legacy billing events are visible separately from current events");
+assert.equal(trackingHealth.unknownEvents, 1, "unmapped event names are counted");
+assert.equal(trackingHealth.staleEventNames[0]?.label, "retired_workspace_metric");
+assert.equal(trackingHealth.status, "watch", "legacy and unmapped telemetry needs review but does not make the stream critical");
+
+const platformMetricsEvents = [
+  event({ id: "platform_android_open", email: "android@example.com", emailHash: "android", subjectHash: "android", installHash: "android", platform: "android", name: "app_open", category: "lifecycle", feature: "app" }),
+  event({ id: "platform_android_onboarding", email: "android@example.com", emailHash: "android", subjectHash: "android", installHash: "android", platform: "android", name: "onboarding_completed", category: "growth", feature: "onboarding" }),
+  event({ id: "platform_android_upload", email: "android@example.com", emailHash: "android", subjectHash: "android", installHash: "android", platform: "android", name: "schedule_upload_received", category: "growth", feature: "import", meta: { status: "done", mode: "schedule", sourceKind: "file" } }),
+  event({ id: "platform_ios_open", email: "ios@example.com", emailHash: "ios", subjectHash: "ios", installHash: "ios", platform: "ios", name: "app_open", category: "lifecycle", feature: "app" }),
+  event({ id: "platform_web_open", email: "web2@example.com", emailHash: "web2", subjectHash: "web2", installHash: "web2", platform: "web", name: "app_open", category: "lifecycle", feature: "app" }),
+  event({ id: "platform_web_trial_open", email: "", emailHash: "", subjectHash: "", authSource: "ip", installHash: "web_trial", hasInstallId: true, platform: "web", name: "app_open", category: "lifecycle", feature: "app" }),
+  event({ id: "platform_web_trial_onboarding", email: "", emailHash: "", subjectHash: "", authSource: "ip", installHash: "web_trial", hasInstallId: true, platform: "web", name: "onboarding_completed", category: "growth", feature: "onboarding" }),
+  event({ id: "platform_web_site_view", email: "", emailHash: "", subjectHash: "", authSource: "ip", installHash: "web_marketing", hasInstallId: true, platform: "web", name: "site_page_view", category: "site", feature: "marketing" }),
+];
+const allPlatformMetrics = buildAnalyticsDashboard(platformMetricsEvents as any, 30, { segment: "all", platform: "all" });
+assert.equal(allPlatformMetrics.productMetrics.platform, "all");
+assert.equal(allPlatformMetrics.productMetrics.periods.daily.newUsers, 4, "all-platform daily acquisition counts unique new users");
+assert.equal(allPlatformMetrics.productMetrics.periods.daily.activeUsers, 4, "all-platform daily active users count unique users");
+assert.equal(allPlatformMetrics.productMetrics.periods.daily.onboardingFinished, 2, "onboarding completion counts distinct finishers");
+assert.equal(allPlatformMetrics.productMetrics.periods.daily.uploads, 1, "uploads count server upload receipts");
+assert.equal(allPlatformMetrics.productMetrics.featureUsage.mostUsed?.label, "Schedule import", "most-used feature is ranked by unique users");
+const androidPlatformMetrics = buildAnalyticsDashboard(platformMetricsEvents as any, 30, { segment: "all", platform: "android" });
+assert.equal(androidPlatformMetrics.overview.users, 1, "Android filter excludes iOS and Web users");
+assert.equal(androidPlatformMetrics.productMetrics.periods.daily.newUsers, 1, "Android acquisition is platform-scoped");
+assert.equal(androidPlatformMetrics.productMetrics.periods.daily.activeUsers, 1, "Android DAU is platform-scoped");
+assert.equal(androidPlatformMetrics.productMetrics.periods.daily.onboardingFinished, 1, "Android onboarding completion is platform-scoped");
+assert.equal(androidPlatformMetrics.productMetrics.periods.daily.uploads, 1, "Android uploads are platform-scoped");
+const webPlatformMetrics = buildAnalyticsDashboard(platformMetricsEvents as any, 30, { segment: "all", platform: "web" });
+assert.equal(webPlatformMetrics.overview.users, 2, "Web includes signed-in and stable anonymous free-trial users");
+assert.equal(webPlatformMetrics.overview.knownUsers, 1);
+assert.equal(webPlatformMetrics.overview.anonymousUsers, 1);
+assert.equal(webPlatformMetrics.productMetrics.periods.daily.newUsers, 2, "Web acquisition is platform-scoped");
+assert.equal(webPlatformMetrics.productMetrics.periods.daily.activeUsers, 2, "Web active users include anonymous free-trial installs");
+assert.equal(webPlatformMetrics.productMetrics.periods.daily.onboardingFinished, 1, "Web onboarding is wired to the common product funnel");
+assert.equal(webPlatformMetrics.site.overview.pageViews, 1, "Web marketing activity remains separately visible");
 
 const unknownPurchaseCodeDashboard = buildAnalyticsDashboard([
   event({
@@ -521,6 +698,32 @@ assert.equal(testIdentityDashboard.overview.users, 1, "registered internal test 
 assert.equal(testIdentityDashboard.users[0]?.email, "real@example.com", "only the real identity remains after test-install filtering");
 assert.ok(testIdentityDashboard.dataNotes.some((note) => note.includes("App Store Connect First-Time Downloads")), "dashboard identifies the authoritative download metric");
 
+// Runtime probes are operational telemetry, not a product feature or a user
+// activity signal. They remain available under Android health diagnostics.
+const runtimeOnlyDashboard = buildAnalyticsDashboard([
+  event({
+    id: "runtime_probe",
+    name: "runtime_frame_sample",
+    category: "performance",
+    feature: "runtime",
+    screen: "android",
+    platform: "android",
+    email: "",
+    authSource: "ip",
+    meta: { surface: "theme_shop", droppedFrames: 4, maxFrameGapMs: 52 },
+  }),
+] as any, 30);
+assert.equal(runtimeOnlyDashboard.overview.users, 0, "runtime-only probes do not create dashboard users");
+assert.equal(runtimeOnlyDashboard.productMetrics.featureUsage.features.length, 0, "runtime probes do not enter product feature rankings");
+assert.equal(runtimeOnlyDashboard.androidActivity.last7d.activeUsers, 0, "runtime probes do not count as Android active users");
+assert.equal(runtimeOnlyDashboard.androidActivity.last7d.runtime.frameSamples, 1, "runtime probes remain visible in Android health diagnostics");
+
+const markedTestTrafficDashboard = buildAnalyticsDashboard([
+  event({ id: "automated_fixture", meta: { analyticsTest: true } }),
+  event({ id: "real_activity", subjectHash: "real_activity_subject", installHash: "real_activity_install", email: "real@example.com" }),
+] as any, 30);
+assert.equal(markedTestTrafficDashboard.overview.users, 1, "explicitly marked automated test traffic is excluded from users");
+
 // Feature-discovery nudges: computeFeatureNudges is the pure decision function behind
 // GET /api/me/feature-nudges — a user who's never opened an area should be nudged
 // toward it, and never toward one they've already found on their own.
@@ -547,5 +750,22 @@ assert.ok(testIdentityDashboard.dataNotes.some((note) => note.includes("App Stor
   assert.equal(adoptionDash.featureAdoption.totalUsers, 3, "denominator is all qualified users in range, not just adopters");
 }
 
+{
+  const version = "schedule-trust-v1";
+  const signals = ["inline_upgrade_viewed", "inline_upgrade_viewed", "inline_upgrade_selected", "share_claim_succeeded", "schedule_update_reviewed", "schedule_update_applied"];
+  const cohort = signals.map((name) => event({ name, meta: { experienceVersion: version } }));
+  cohort.push(event({ name: "share_recipient_activated", platform: "android", subjectHash: "recipient", installHash: "recipient-install", emailHash: "recipient-email", meta: { experienceVersion: version } }));
+  cohort.push(event({ name: "import_accepted", meta: { experienceVersion: "older-experience" } }));
+  const report = buildAnalyticsDashboard(cohort as any, 30, { segment: "all", platform: "all" });
+  const current = report.funnels.experiences.find((item: any) => item.version === version)!;
+  assert.equal(current.inlineOfferViewers, 1, "repeated views count one user");
+  assert.equal(current.inlineOfferSelectors, 1);
+  assert.equal(current.shareClaimants, 1);
+  assert.equal(current.shareActivated, 1, "loading is distinct from claiming");
+  assert.equal(current.importsAccepted, 0, "other experience is not attributed to this version");
+  assert.equal(current.updateAppliers, 1);
+  const ios = buildAnalyticsDashboard(cohort as any, 30, { segment: "all", platform: "ios" }).funnels.experiences.find((item: any) => item.version === version)!;
+  assert.equal(ios.shareActivated, 0, "experience counts respect dashboard platform filters");
+}
 console.log("analytics self-test passed");
 process.exit(0);

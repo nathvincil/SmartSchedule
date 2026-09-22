@@ -307,7 +307,7 @@ export default function SocialProfileSettings({ user }: { user: User | null }) {
                 {inviteUrl && (
                   <div className="px-3.5 py-3">
                     <div className="text-[10.5px] uppercase tracking-[0.14em] font-semibold" style={{ color: "var(--text-dim)" }}>{t("people.profile.shareLink")}</div>
-                    <div className="text-[13px] font-medium mt-0.5 break-all" style={{ color: "var(--accent)" }}>{inviteUrl}</div>
+                    <div className="text-[13px] font-medium mt-0.5 break-all" style={{ color: "var(--accent-soft)" }}>{inviteUrl}</div>
                   </div>
                 )}
                 {visibleShareLines.map((line) => (
@@ -342,7 +342,7 @@ export default function SocialProfileSettings({ user }: { user: User | null }) {
                   onClick={() => void shareProfileInfo()}
                   ariaLabel={t("people.profile.shareButton")}
                   className="flex-1 h-11 rounded-[14px] flex items-center justify-center gap-2 font-semibold text-[13px]"
-                  style={{ background: "var(--accent)", color: "#fff" }}
+                  style={{ background: "var(--accent-control)", color: "#fff" }}
                 >
                   <Share2 size={16} />
                   {t("people.profile.shareButton")}
@@ -407,7 +407,7 @@ export default function SocialProfileSettings({ user }: { user: User | null }) {
 
           {leaderboardPrefs && (
             <div className="space-y-2 pt-2" style={{ borderTop: "1px solid var(--card-border)" }} data-tour="tour-leaderboard-privacy">
-              <div className="text-[12px] font-semibold px-1">Leaderboard privacy</div>
+              <div className="text-[12px] font-semibold px-1">{t("ui.leaderboardPrivacy")}</div>
               <ToggleRow
                 icon={Eye}
                 label={t("social.showAcademic")}
@@ -521,7 +521,7 @@ function ToggleRow({
         <div className="text-[14px] font-semibold">{label}</div>
         <div className="text-[12px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>{sub}</div>
       </div>
-      <div className="w-11 h-7 rounded-full p-0.5 shrink-0" style={{ background: active ? "var(--accent)" : "var(--fill-2)", border: "1px solid var(--card-border)" }}>
+      <div className="w-11 h-7 rounded-full p-0.5 shrink-0" style={{ background: active ? "var(--accent-control)" : "var(--fill-2)", border: "1px solid var(--card-border)" }}>
         <div className="w-6 h-6 rounded-full bg-white transition-transform" style={{ transform: active ? "translateX(16px)" : "translateX(0)" }} />
       </div>
     </Tap>

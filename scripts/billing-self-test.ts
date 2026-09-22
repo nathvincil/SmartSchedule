@@ -13,7 +13,10 @@ const { useStore } = await import("../src/lib/store");
 const {
   googleTrialDaysFromOption,
   introPriceFromPackage,
+  packageForRevenueCatProduct,
+  productFromRevenueCatPackage,
   pickGoogleTrialOption,
+  revenueCatAccountMatches,
   storeEntitlementFromCustomerInfo,
   trialDaysForPaywall,
 } = await import("../src/lib/billing");
@@ -25,6 +28,12 @@ const {
   shouldPreserveLocalEntitlementWhileIdentityPending,
   shouldRetryAccountBillingSync,
 } = await import("../src/lib/accountBilling");
+
+assert.equal(revenueCatAccountMatches("firebase-user-A", "firebase-user-A"), true, "the exact Firebase UID is accepted as the RevenueCat account identity");
+assert.equal(revenueCatAccountMatches("firebase-user-A", "firebase-user-B"), false, "another Fasti account can never satisfy the purchase identity check");
+assert.equal(revenueCatAccountMatches("firebase-user-A", "$RCAnonymousID:legacy"), false, "anonymous RevenueCat IDs can never own a new Fasti purchase");
+assert.equal(revenueCatAccountMatches("Firebase-User-A", "firebase-user-a"), false, "Firebase UIDs are compared case-sensitively");
+assert.equal(revenueCatAccountMatches("", "firebase-user-A"), false, "a missing expected account fails closed");
 
 function reset() {
   storage.clear();
@@ -85,15 +94,41 @@ assert.equal(trialDaysForPaywall("android", "yearly", null), 14, "Android paywal
 assert.equal(trialDaysForPaywall("android", "monthly", 10), 10, "an eligible offer returned by Play always wins over configured display copy");
 assert.equal(trialDaysForPaywall("ios", "monthly", null), null, "other stores must not advertise an unavailable Android trial");
 
+const webMonthlyProduct = {
+  identifier: "fasti_plus_monthly",
+  price: { formattedPrice: "CA$6.99" },
+  freeTrialPhase: {
+    period: { number: 7, unit: "DAY" },
+    periodDuration: "P7D",
+    price: { amountMicros: 0, formattedPrice: "Free" },
+    cycleCount: 1,
+  },
+};
+const webMonthlyPackage = { identifier: "web-plus-monthly", webBillingProduct: webMonthlyProduct };
+const webThemePackage = {
+  identifier: "web-theme-sunset",
+  webBillingProduct: { identifier: "fasti_theme_sunset", price: { formattedPrice: "CA$5.99" } },
+};
+const webOfferings = {
+  current: { identifier: "default", availablePackages: [webMonthlyPackage] },
+  all: {
+    default: { identifier: "default", availablePackages: [webMonthlyPackage] },
+    themes: { identifier: "themes", availablePackages: [webThemePackage] },
+  },
+};
+assert.equal(productFromRevenueCatPackage(webMonthlyPackage)?.identifier, "fasti_plus_monthly", "browser packages expose their RevenueCat Billing product through webBillingProduct");
+assert.equal(introPriceFromPackage(webMonthlyPackage, "monthly")?.freeTrialDays, 7, "browser trial periods are rendered from RevenueCat Billing product data");
+assert.equal(packageForRevenueCatProduct(webOfferings, "fasti_plus_monthly"), webMonthlyPackage, "web subscriptions exact-match the canonical product ID");
+assert.equal(packageForRevenueCatProduct(webOfferings, "fasti_theme_sunset"), webThemePackage, "web theme products may live in a dedicated RevenueCat offering");
+
 assert.equal(shouldFailClosedForAccountBilling("revenuecat", "synced"), false, "confirmed RevenueCat identity can read account entitlements");
 assert.equal(shouldFailClosedForAccountBilling("revenuecat", "failed"), false, "native RevenueCat identity failure must not destructively downgrade local store access");
 assert.equal(shouldFailClosedForAccountBilling("revenuecat", "unavailable"), false, "native RevenueCat unavailable must leave local store access intact while it retries");
-assert.equal(shouldFailClosedForAccountBilling("square", "unavailable"), false, "web billing does not depend on native RevenueCat identity");
 assert.equal(shouldFailClosedForAccountBilling("simulated", "unavailable"), false, "simulated billing should not lock local dev");
 assert.equal(shouldPreserveLocalEntitlementWhileIdentityPending("revenuecat", "failed"), true, "RevenueCat identity failure keeps local entitlement while the store retries");
 assert.equal(shouldPreserveLocalEntitlementWhileIdentityPending("revenuecat", "unavailable"), true, "RevenueCat unavailable keeps local entitlement while the store retries");
 assert.equal(shouldPreserveLocalEntitlementWhileIdentityPending("revenuecat", "synced"), false, "confirmed identity should read the real account entitlement");
-assert.deepEqual([...ACCOUNT_BILLING_RETRY_DELAYS_MS], [1000, 3000, 8000], "account entitlement recovery uses a short, bounded native retry schedule");
+assert.deepEqual([...ACCOUNT_BILLING_RETRY_DELAYS_MS], [1000, 3000, 8000], "account entitlement recovery uses a short, bounded RevenueCat retry schedule");
 assert.equal(shouldContinueAccountBillingRetry("account-a", "account-a"), true, "billing recovery may continue for the active account");
 assert.equal(shouldContinueAccountBillingRetry("account-a", "account-b"), false, "billing recovery stops after an account switch");
 assert.equal(shouldContinueAccountBillingRetry("account-a", null), false, "billing recovery stops after sign-out");
@@ -105,9 +140,9 @@ assert.equal(
   "a cold RevenueCat identity is retried instead of leaving a returning subscriber on the device tier",
 );
 assert.equal(
-  shouldRetryAccountBillingSync({ ok: false, mode: "square", identity: "unavailable", tier: "free" }),
+  shouldRetryAccountBillingSync({ ok: false, mode: "simulated", identity: "unavailable", tier: "free" }),
   false,
-  "web billing does not spin a native RevenueCat retry loop",
+  "simulated local billing does not spin a RevenueCat retry loop",
 );
 
 reset();
@@ -134,6 +169,27 @@ useStore.getState().applyStoreEntitlement({
 useStore.getState().applyAccountEntitlement("free");
 assert.equal(useStore.getState().tier, "plus", "a free account response cannot revoke an independently valid store purchase");
 assert.equal(useStore.getState().subscription?.source, "store");
+
+reset();
+useStore.getState().applyAccountEntitlement("pro");
+useStore.getState().setAccent("sunset");
+assert.equal(useStore.getState().accent, "sunset", "a paid user can keep an eligible selected theme");
+useStore.getState().applyAccountEntitlement("free", { preserveThemeUntilStoreVerification: true });
+assert.equal(useStore.getState().accent, "sunset", "the account-to-store handoff never flashes an eligible theme to default");
+useStore.getState().applyStoreEntitlement({
+  tier: "pro",
+  productIdentifier: "fasti_pro_monthly",
+  renewsAt: future,
+  willRenew: true,
+});
+assert.equal(useStore.getState().accent, "sunset", "a confirmed native entitlement preserves the selected theme after reconciliation");
+
+reset();
+useStore.getState().applyAccountEntitlement("pro");
+useStore.getState().setAccent("sunset");
+useStore.getState().applyAccountEntitlement("free", { preserveThemeUntilStoreVerification: true });
+useStore.getState().applyStoreEntitlement({ tier: "free", ownedThemes: [] });
+assert.equal(useStore.getState().accent, "default", "a definitive store revocation still clears an ineligible theme");
 
 reset();
 useStore.getState().applyAccountEntitlement("plus");
@@ -164,6 +220,19 @@ assert.equal(androidActiveProductOnly.tier, "pro", "Android active Play subscrip
 assert.equal(androidActiveProductOnly.productIdentifier, "fasti_pro_monthly", "product fallback should preserve the Play product id");
 assert.equal(androidActiveProductOnly.willRenew, true, "product fallback should preserve renewal status");
 assert.ok((androidActiveProductOnly.renewsAt || 0) >= future - 1000, "product fallback should preserve expiry");
+
+const webActiveProductOnly = storeEntitlementFromCustomerInfo({
+  entitlements: { active: {} },
+  activeSubscriptions: new Set(["fasti_plus_yearly"]),
+});
+assert.equal(webActiveProductOnly.tier, "plus", "RevenueCat Web CustomerInfo activeSubscriptions sets resolve the website plan tier");
+
+const webThemeOwnership = storeEntitlementFromCustomerInfo({
+  entitlements: { active: {} },
+  activeSubscriptions: new Set(),
+  nonSubscriptionTransactions: [{ productIdentifier: "fasti_theme_sunset" }],
+});
+assert.deepEqual(webThemeOwnership.ownedThemes, ["sunset"], "RevenueCat Web non-subscription transactions unlock permanent themes");
 
 const androidExpiredProductOnly = storeEntitlementFromCustomerInfo({
   entitlements: { active: {} },

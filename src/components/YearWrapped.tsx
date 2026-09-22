@@ -7,6 +7,7 @@ import { shareCard } from "../lib/shareCard";
 import { useStore } from "../lib/store";
 import { useBackHandler } from "../lib/backButton";
 import { computeWrapped, estimateYearDistanceKm, wrappedIsMeaningful, wrappedSeasonYear, type WrappedStats } from "../lib/stats";
+import { isMarketingDemo } from "../lib/marketingDemo";
 import { geocode } from "../lib/maps";
 import { CATEGORY_META } from "../lib/theme";
 import { CheckInCard } from "./CheckIn";
@@ -18,7 +19,7 @@ import type { SchedEvent } from "../lib/types";
 // QA escape hatch: force the Wrapped open outside the Dec–mid-Jan window. Set
 // VITE_WRAPPED_PREVIEW=true (or run a dev build) to preview it any time of year.
 const _ENV = (import.meta as unknown as { env?: Record<string, string | undefined> & { DEV?: boolean } }).env || {};
-const WRAPPED_PREVIEW = !!_ENV.DEV || _ENV.VITE_WRAPPED_PREVIEW === "true";
+const WRAPPED_PREVIEW = !isMarketingDemo() && (!!_ENV.DEV || _ENV.VITE_WRAPPED_PREVIEW === "true");
 
 // ── slide model ──────────────────────────────────────────────────────────────
 interface Slide {

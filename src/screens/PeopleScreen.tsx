@@ -6,6 +6,7 @@ import { AtSign, Ban, Calendar, Check, ChevronDown, ChevronRight, Contact, LogIn
 import ChatScreen from "../components/ChatScreen";
 import GroupsSection from "../components/GroupsSection";
 import type { Group as ShareGroup } from "../lib/groups";
+import { fetchMyGroups } from "../lib/groups";
 import PersonSheet from "../components/PersonSheet";
 import { MotionStack, PrimaryButton, Spinner, Tap, spring } from "../components/ui";
 import { getDeviceContacts, type DeviceContact } from "../lib/contactMatch";
@@ -16,6 +17,7 @@ import {
   PEOPLE_ACTIVITY_REFRESH_EVENT,
   buildPeopleChatActivityMaps,
   groupUnseenShareUpdatesByOwner,
+  effectiveChatUnread,
   legacyReceivedSharesNeedingBaseline,
   requestPeopleActivityRefresh,
   type PeopleChatActivity,
@@ -29,6 +31,7 @@ import {
   connectSocialProfile,
   fetchShareOfferPreview,
   fetchPeopleHubData,
+  fetchBlockedPeople,
   bootstrapSocialProfile,
   isPeopleHubAuthError,
   lookupSocialProfile,
@@ -45,6 +48,7 @@ import { fetchSharingConfig } from "../lib/sharingConfig";
 import { hashSocialContact } from "../lib/social";
 import { socialProfileInviteUrl } from "../lib/socialProfileInvite";
 import { shareOwnerAccent } from "../lib/shareScope";
+import { resolveEventColor } from "../lib/eventAppearance";
 import { dedupePendingShareOffers } from "../lib/shareOfferDedupe";
 import { socialProfileHandleForDisplay, socialProfileNameForDisplay, socialProfileNameForViewer } from "../lib/userFacingText";
 import { useStore } from "../lib/store";
@@ -83,7 +87,7 @@ function profileMatchesSearch(profile: SocialProfile, query: string): boolean {
       .includes(needle));
 }
 
-export default function PeopleScreen() {
+export default function PeopleScreen({ embedded = false, keyboardOpen = false }: { embedded?: boolean; keyboardOpen?: boolean } = {}) {
   const t = useT();
   const marketingPeopleDemo = isMarketingDemo();
   const sharingConfig = useStore((s) => s.sharingConfig);
@@ -110,6 +114,9 @@ export default function PeopleScreen() {
   const [visibleContactMatches, setVisibleContactMatches] = useState(CONTACT_DIRECTORY_INITIAL_LIMIT);
   const [visibleContactInvites, setVisibleContactInvites] = useState(CONTACT_DIRECTORY_INITIAL_LIMIT);
   const [blockedOpen, setBlockedOpen] = useState(false);
+  useEffect(() => {
+    if (blockedOpen) void fetchPeopleHubData().then(() => fetchBlockedPeople()).catch(() => {});
+  }, [blockedOpen]);
   const blocked = hub.blocked || [];
   const [chatWith, setChatWith] = useState<SocialProfile | null>(null);
   const [chatGroup, setChatGroup] = useState<ShareGroup | null>(null);
@@ -212,6 +219,37 @@ export default function PeopleScreen() {
     return () => { cancelled = true; };
   }, [sharingEnabled, myUid]);
 
+  // Push/local notification taps carry the exact conversation when available.
+  // Resolve it after People mounts so the user lands in the chat, rather than
+  // only on the directory screen.
+  useEffect(() => {
+    const onOpenChat = (event: Event) => {
+      const chatId = (event as CustomEvent<{ chatId?: string }>).detail?.chatId;
+      if (!chatId) return;
+      void fetchChatThreads().then((threads) => {
+        const thread = threads.find((candidate) => candidate.chatId === chatId);
+        if (!thread) return;
+        if (thread.kind === "group") {
+          void fetchMyGroups().then((groups) => {
+            const group = groups.find((candidate) => `group_${candidate.groupId}` === chatId);
+            if (group) {
+              setChatWith(null);
+              setChatGroup(group);
+            }
+          }).catch(() => {});
+          return;
+        }
+        const target = thread.profiles[0];
+        if (target) {
+          setChatGroup(null);
+          setChatWith(target);
+        }
+      }).catch(() => {});
+    };
+    window.addEventListener("fasti-open-chat", onOpenChat);
+    return () => window.removeEventListener("fasti-open-chat", onOpenChat);
+  }, []);
+
   // Resolve every unread thread to the person or group that owns it and retain
   // the latest message type so the row can say what is new rather than showing
   // an unexplained red dot.
@@ -225,7 +263,7 @@ export default function PeopleScreen() {
     const load = async () => {
       try {
         const threads = await fetchChatThreads();
-        const unreadThreads = threads.filter((thread) => (thread.unread || 0) > 0);
+        const unreadThreads = threads.filter((thread) => effectiveChatUnread(thread) > 0);
         const latestByChatId = new Map(await Promise.all(unreadThreads.map(async (thread) => {
           const latest = await fetchChatMessages(thread.chatId, { limit: 1 })
             .then((result) => result.messages[0] || null)
@@ -348,18 +386,12 @@ export default function PeopleScreen() {
     }
   };
 
-  // Match normal messaging behavior: an unread-message row opens the message that
-  // caused the indicator. Schedule updates remain discoverable in the share sheet.
+  // Opening a connection must always show the person sheet first. An unread message
+  // is one piece of activity, not a forced deep-link: the sheet is where people can
+  // still choose Message, Share, Challenge, Report, or Block. ChatScreen owns the
+  // read acknowledgement once the user explicitly opens Message.
   const openConnection = (connection: SocialConnection) => {
     const uid = connection.profile.uid;
-    const chatActivity = chatActivityByUid.get(uid);
-    if (chatActivity) {
-      setSelected(null);
-      setSelectedActivityShareIds([]);
-      setChatGroup(null);
-      setChatWith(connection.profile);
-      return;
-    }
     const shareActivity = shareActivityByUid.get(uid);
     setSelectedActivityShareIds(shareActivity?.shareIds || []);
     setSelected(connection);
@@ -582,6 +614,7 @@ export default function PeopleScreen() {
     try {
       await respondSocialConnection(entry.pairId, "unblock");
       await refresh(false);
+      await fetchBlockedPeople();
       haptics.success();
     } catch {
       haptics.error();
@@ -637,7 +670,7 @@ export default function PeopleScreen() {
     }
   };
 
-  if (!sharingEnabled) return null;
+  if (!sharingEnabled && !embedded) return null;
 
   if (!authReady) {
     return (
@@ -660,7 +693,20 @@ export default function PeopleScreen() {
           </div>
           <div>
             <div className="text-[16px] font-semibold">{t("sync.signedOut")}</div>
-            <div className="text-[12.5px] mt-1" style={{ color: "var(--text-dim)" }}>{t("people.subtitle")}</div>
+            <div className="text-[12.5px] mt-1" style={{ color: "var(--text-dim)" }}>{t("ui.peopleSignIn")}</div>
+          </div>
+          <div className="mx-auto grid w-full max-w-[420px] gap-2 text-left sm:grid-cols-3">
+            {[
+              { icon: Calendar, title: "Share the right scope", detail: "Choose which dates and details another person can see." },
+              { icon: MessageCircle, title: "Plan together", detail: "Keep chats, groups, and schedule context in one place." },
+              { icon: ShieldCheck, title: "Approve changes", detail: "Review proposals before anything changes on your calendar." },
+            ].map(({ icon: Icon, title, detail }) => (
+              <div key={title} className="rounded-2xl p-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+                <Icon size={17} color="var(--accent-soft)" />
+                <div className="mt-2 text-[12.5px] font-bold">{title}</div>
+                <div className="mt-0.5 text-[11px] leading-snug" style={{ color: "var(--text-dim)" }}>{detail}</div>
+              </div>
+            ))}
           </div>
           <div className="mx-auto w-full max-w-[375px] space-y-2">
             {Capacitor.getPlatform() === "ios" && (
@@ -714,7 +760,7 @@ export default function PeopleScreen() {
                 style={{ background: "var(--fill)", color: "var(--text)" }}
               />
             </div>
-            <Tap onClick={() => void lookup()} disabled={busy === "search"} className="w-11 h-11 rounded-[13px] flex items-center justify-center shrink-0" style={{ background: "var(--accent)" }}>
+            <Tap onClick={() => void lookup()} disabled={busy === "search"} className="w-11 h-11 rounded-[13px] flex items-center justify-center shrink-0" style={{ background: "var(--accent-control)" }}>
               {busy === "search" ? <Spinner size={16} /> : <UserPlus size={18} color="#fff" />}
             </Tap>
           </div>
@@ -1092,7 +1138,7 @@ function ShareOfferPreviewDialog({
     >
       <button aria-label={t("common.cancel")} onClick={onClose} disabled={responding} className="absolute inset-0 bg-black/60 backdrop-blur-[2px]" />
       <motion.section
-        className="relative w-full max-w-[520px] max-h-[calc(100dvh-24px)] overflow-y-auto rounded-[22px] p-5 sm:p-6"
+        className="people-offer-card relative w-full max-w-[520px] max-h-[calc(100dvh-24px)] overflow-y-auto rounded-[22px] p-5 sm:p-6"
         initial={{ opacity: 0, y: 20, scale: 0.985 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 20, scale: 0.985 }}
@@ -1122,7 +1168,7 @@ function ShareOfferPreviewDialog({
               <div className="space-y-2">
                 {events.map((event) => (
                   <div key={event.id} className="flex items-center gap-3 rounded-[13px] px-3 py-2.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
-                    <span className="w-1.5 self-stretch min-h-9 rounded-full shrink-0" style={{ background: event.color || "var(--accent)" }} />
+                    <span className="w-1.5 self-stretch min-h-9 rounded-full shrink-0" style={{ background: resolveEventColor(event, "var(--accent)") }} />
                     <div className="min-w-0 flex-1">
                       <div className="text-[14px] font-semibold truncate">{event.title}</div>
                       <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>
@@ -1190,7 +1236,7 @@ function PeopleWelcomeDialog({
 }) {
   return (
     <motion.div
-      className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center p-3 sm:p-5"
+      className="people-welcome-dialog fixed inset-0 z-[110] flex items-center justify-center overflow-y-auto p-3 sm:p-5"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
@@ -1200,7 +1246,7 @@ function PeopleWelcomeDialog({
     >
       <div className="absolute inset-0 bg-black/55 backdrop-blur-[2px]" />
       <motion.section
-        className="relative w-full max-w-[460px] max-h-[calc(100dvh-24px)] overflow-y-auto rounded-[22px] p-5 sm:p-6"
+        className="people-welcome-card relative w-full max-w-[460px] max-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-24px)] overflow-y-auto rounded-[22px] p-5 sm:p-6"
         initial={{ opacity: 0, y: 20, scale: 0.985 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 20, scale: 0.985 }}
@@ -1239,9 +1285,11 @@ function PeopleWelcomeDialog({
         </div>
 
         {message && <p role="alert" className="text-[12px] font-medium mt-3" style={{ color: "#ff8f9b" }}>{message}</p>}
-        <PrimaryButton onClick={onContinue} loading={saving} className="w-full mt-5 h-12 text-[14px]">
-          {t("people.intro.continue")}
-        </PrimaryButton>
+        <div className="sticky bottom-0 pt-3 -mx-1 px-1" style={{ background: "var(--card)" }}>
+          <PrimaryButton onClick={onContinue} loading={saving} className="w-full h-12 text-[14px]">
+            {t("people.intro.continue")}
+          </PrimaryButton>
+        </div>
       </motion.section>
     </motion.div>
   );
@@ -1416,14 +1464,14 @@ function Badge({ children }: { children: React.ReactNode }) {
 function IconButton({ icon: Icon, onClick, busy, danger }: { icon: typeof Check; onClick: () => void; busy?: boolean; danger?: boolean }) {
   return (
     <Tap onClick={onClick} disabled={busy} className="w-9 h-9 rounded-[11px] flex items-center justify-center shrink-0" style={{ border: "1px solid var(--card-border)" }}>
-      {busy ? <Spinner size={15} /> : <Icon size={16} color={danger ? "#ff8f9b" : "var(--accent)"} />}
+      {busy ? <Spinner size={15} /> : <Icon size={16} color={danger ? "#ff8f9b" : "var(--accent-soft)"} />}
     </Tap>
   );
 }
 
 function SmallButton({ label, onClick, busy, icon: Icon = UserPlus }: { label: string; onClick: () => void; busy?: boolean; icon?: typeof UserPlus }) {
   return (
-    <Tap onClick={onClick} disabled={busy} className="h-9 px-3.5 rounded-[11px] flex items-center gap-1.5 text-[12.5px] font-semibold text-white shrink-0" style={{ background: "var(--accent)" }}>
+    <Tap onClick={onClick} disabled={busy} className="h-9 px-3.5 rounded-[11px] flex items-center gap-1.5 text-[12.5px] font-semibold text-white shrink-0" style={{ background: "var(--accent-control)" }}>
       {busy ? <Spinner size={14} /> : <Icon size={14} />} {label}
     </Tap>
   );

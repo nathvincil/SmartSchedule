@@ -2,6 +2,7 @@ import dayjs from "dayjs";
 import type { Break, RotationCycle, SchedEvent } from "./types";
 import { recurringOccurrenceDone } from "./recurrenceScope";
 import { datesForRotationDay, rotationCycleWithBreaks } from "./rotation";
+import { combineOccurrences } from "./eventCombinations";
 
 export interface EventExpansionOptions {
   rotationCycles?: readonly RotationCycle[];
@@ -254,5 +255,5 @@ export function expandEvents(events: SchedEvent[], from: dayjs.Dayjs, to: dayjs.
       cur = cur.add(step, "day");
     }
   }
-  return withoutAllDayTimedCalendarTwins(out.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)));
+  return withoutAllDayTimedCalendarTwins(combineOccurrences(out).sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)));
 }

@@ -75,7 +75,7 @@ export function prepareLocalStateForSignedInAccount(user: Pick<User, "uid">) {
  * The single post-authentication path for the app. It deliberately keeps cloud
  * restoration and entitlement lookup together: a successful Firebase login is
  * not treated as complete until the account data has been reconciled and the
- * native store has been asked for that account's current entitlement.
+ * RevenueCat has been asked for that account's current entitlement.
  *
  * Calls for the same account coalesce so a direct sign-in, Firebase's auth
  * listener, and a redirect completion cannot race each other or apply data
@@ -103,7 +103,7 @@ export function createAccountHydrator(dependencies: AccountHydrationDependencies
         }
       } catch {
         // Cloud data restoration is still useful when a store SDK is temporarily
-        // unavailable. The bounded billing retry above covers the native warm-up
+        // unavailable. The bounded billing retry above covers the SDK warm-up
         // case whenever an initial result was returned.
       }
 

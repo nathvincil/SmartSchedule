@@ -1,108 +1,1043 @@
 {
-  "identifier" : "FASTI_LOCAL_STOREKIT",
-  "nonRenewingSubscriptions" : [],
-  "products" : [],
-  "settings" : {
-    "_applicationInternalID" : "6775918509",
-    "_developerTeamID" : "",
-    "_failTransactionsEnabled" : false,
-    "_lastSynchronizedDate" : 0,
-    "_locale" : "en_CA",
-    "_storefront" : "CAN",
-    "_storeKitErrors" : []
-  },
-  "subscriptionGroups" : [
+  "identifier": "FASTI_LOCAL_STOREKIT",
+  "nonRenewingSubscriptions": [],
+  "products": [
     {
-      "id" : "22129639",
-      "localizations" : [],
-      "name" : "Fasti Plans",
-      "subscriptions" : [
+      "displayPrice": "4.99",
+      "familyShareable": false,
+      "internalID": "60_000_001",
+      "localizations": [
         {
-          "adHocOffers" : [],
-          "codeOffers" : [],
-          "displayPrice" : "6.99",
-          "familyShareable" : false,
-          "groupNumber" : 4,
-          "internalID" : "30000001",
-          "introductoryOffer" : {
-            "internalID" : "40000001",
-            "paymentMode" : "free",
-            "subscriptionPeriod" : "P1W"
+          "description": "Get two extra schedule uploads in Fasti. Upload credits never expire.",
+          "displayName": "Fasti Upload Pack: 2",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_upload_pack_2",
+      "referenceName": "Fasti Upload Pack 2",
+      "type": "Consumable"
+    },
+    {
+      "displayPrice": "3.99",
+      "familyShareable": false,
+      "internalID": "50000001",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Sunset theme in Fasti.",
+          "displayName": "Fasti Theme: Sunset",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_sunset",
+      "referenceName": "Fasti Theme Sunset",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "3.99",
+      "familyShareable": false,
+      "internalID": "50000002",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Ocean theme in Fasti.",
+          "displayName": "Fasti Theme: Ocean",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_ocean",
+      "referenceName": "Fasti Theme Ocean",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "3.99",
+      "familyShareable": false,
+      "internalID": "50000003",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Forest theme in Fasti.",
+          "displayName": "Fasti Theme: Forest",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_forest",
+      "referenceName": "Fasti Theme Forest",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "3.99",
+      "familyShareable": false,
+      "internalID": "50000004",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Rose theme in Fasti.",
+          "displayName": "Fasti Theme: Rose",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_rose",
+      "referenceName": "Fasti Theme Rose",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "3.99",
+      "familyShareable": false,
+      "internalID": "50000005",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Graphite theme in Fasti.",
+          "displayName": "Fasti Theme: Graphite",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_mono",
+      "referenceName": "Fasti Theme Graphite",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "3.99",
+      "familyShareable": false,
+      "internalID": "50000006",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Lavender theme in Fasti.",
+          "displayName": "Fasti Theme: Lavender",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_lavender",
+      "referenceName": "Fasti Theme Lavender",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "3.99",
+      "familyShareable": false,
+      "internalID": "50000007",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Mint theme in Fasti.",
+          "displayName": "Fasti Theme: Mint",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_mint",
+      "referenceName": "Fasti Theme Mint",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "3.99",
+      "familyShareable": false,
+      "internalID": "50000008",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Amber theme in Fasti.",
+          "displayName": "Fasti Theme: Amber",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_amber",
+      "referenceName": "Fasti Theme Amber",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "3.99",
+      "familyShareable": false,
+      "internalID": "50000009",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Midnight theme in Fasti.",
+          "displayName": "Fasti Theme: Midnight",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_midnight",
+      "referenceName": "Fasti Theme Midnight",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "3.99",
+      "familyShareable": false,
+      "internalID": "50000010",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Candy theme in Fasti.",
+          "displayName": "Fasti Theme: Candy",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_candy",
+      "referenceName": "Fasti Theme Candy",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "3.99",
+      "familyShareable": false,
+      "internalID": "50000011",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Lagoon theme in Fasti.",
+          "displayName": "Fasti Theme: Lagoon",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_lagoon",
+      "referenceName": "Fasti Theme Lagoon",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000012",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Northern Lights theme in Fasti.",
+          "displayName": "Fasti Theme: Northern Lights",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_northern_lights",
+      "referenceName": "Fasti Theme Northern Lights",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000013",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Frostline theme in Fasti.",
+          "displayName": "Fasti Theme: Frostline",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_frostline",
+      "referenceName": "Fasti Theme Frostline",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000014",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Snowglobe theme in Fasti.",
+          "displayName": "Fasti Theme: Snowglobe",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_snowglobe",
+      "referenceName": "Fasti Theme Snowglobe",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000015",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Winter Solstice theme in Fasti.",
+          "displayName": "Fasti Theme: Winter Solstice",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_winter_solstice",
+      "referenceName": "Fasti Theme Winter Solstice",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000016",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Cherry Blossom theme in Fasti.",
+          "displayName": "Fasti Theme: Cherry Blossom",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_cherry_blossom",
+      "referenceName": "Fasti Theme Cherry Blossom",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000017",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Spring Meadow theme in Fasti.",
+          "displayName": "Fasti Theme: Spring Meadow",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_spring_meadow",
+      "referenceName": "Fasti Theme Spring Meadow",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000018",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Rainy Day theme in Fasti.",
+          "displayName": "Fasti Theme: Rainy Day",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_rainy_day",
+      "referenceName": "Fasti Theme Rainy Day",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000019",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Garden Party theme in Fasti.",
+          "displayName": "Fasti Theme: Garden Party",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_garden_party",
+      "referenceName": "Fasti Theme Garden Party",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000020",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Midsummer theme in Fasti.",
+          "displayName": "Fasti Theme: Midsummer",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_midsummer",
+      "referenceName": "Fasti Theme Midsummer",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000021",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Beach Day theme in Fasti.",
+          "displayName": "Fasti Theme: Beach Day",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_beach_day",
+      "referenceName": "Fasti Theme Beach Day",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000022",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Firefly theme in Fasti.",
+          "displayName": "Fasti Theme: Firefly",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_firefly",
+      "referenceName": "Fasti Theme Firefly",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000023",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Harvest Moon theme in Fasti.",
+          "displayName": "Fasti Theme: Harvest Moon",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_harvest_moon",
+      "referenceName": "Fasti Theme Harvest Moon",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000024",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Cozy Sweater theme in Fasti.",
+          "displayName": "Fasti Theme: Cozy Sweater",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_cozy_sweater",
+      "referenceName": "Fasti Theme Cozy Sweater",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000025",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Pumpkin Spice theme in Fasti.",
+          "displayName": "Fasti Theme: Pumpkin Spice",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_pumpkin_spice",
+      "referenceName": "Fasti Theme Pumpkin Spice",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000026",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Bonfire theme in Fasti.",
+          "displayName": "Fasti Theme: Bonfire",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_bonfire",
+      "referenceName": "Fasti Theme Bonfire",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000027",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Back to School theme in Fasti.",
+          "displayName": "Fasti Theme: Back to School",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_back_to_school",
+      "referenceName": "Fasti Theme Back to School",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000028",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Exam Season theme in Fasti.",
+          "displayName": "Fasti Theme: Exam Season",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_exam_season",
+      "referenceName": "Fasti Theme Exam Season",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000029",
+      "localizations": [
+        {
+          "description": "Permanently unlock the New Year's Eve theme in Fasti.",
+          "displayName": "Fasti Theme: New Year's Eve",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_new_years_eve",
+      "referenceName": "Fasti Theme New Year's Eve",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000030",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Valentine's theme in Fasti.",
+          "displayName": "Fasti Theme: Valentine's",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_valentines",
+      "referenceName": "Fasti Theme Valentine's",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000031",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Lunar New Year theme in Fasti.",
+          "displayName": "Fasti Theme: Lunar New Year",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_lunar_new_year",
+      "referenceName": "Fasti Theme Lunar New Year",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000032",
+      "localizations": [
+        {
+          "description": "Permanently unlock the St. Patrick's theme in Fasti.",
+          "displayName": "Fasti Theme: St. Patrick's",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_st_patricks",
+      "referenceName": "Fasti Theme St. Patrick's",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000033",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Easter Bloom theme in Fasti.",
+          "displayName": "Fasti Theme: Easter Bloom",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_easter_bloom",
+      "referenceName": "Fasti Theme Easter Bloom",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000034",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Ramadan Lantern theme in Fasti.",
+          "displayName": "Fasti Theme: Ramadan Lantern",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_ramadan_lantern",
+      "referenceName": "Fasti Theme Ramadan Lantern",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000035",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Eid Moon theme in Fasti.",
+          "displayName": "Fasti Theme: Eid Moon",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_eid_moon",
+      "referenceName": "Fasti Theme Eid Moon",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000036",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Earth Day theme in Fasti.",
+          "displayName": "Fasti Theme: Earth Day",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_earth_day",
+      "referenceName": "Fasti Theme Earth Day",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000037",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Pride Spectrum theme in Fasti.",
+          "displayName": "Fasti Theme: Pride Spectrum",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_pride_spectrum",
+      "referenceName": "Fasti Theme Pride Spectrum",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000038",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Canada Day theme in Fasti.",
+          "displayName": "Fasti Theme: Canada Day",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_canada_day",
+      "referenceName": "Fasti Theme Canada Day",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000039",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Independence Day theme in Fasti.",
+          "displayName": "Fasti Theme: Independence Day",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_july_fourth",
+      "referenceName": "Fasti Theme Independence Day",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000040",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Bastille Day theme in Fasti.",
+          "displayName": "Fasti Theme: Bastille Day",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_bastille",
+      "referenceName": "Fasti Theme Bastille Day",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000041",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Diwali Glow theme in Fasti.",
+          "displayName": "Fasti Theme: Diwali Glow",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_diwali",
+      "referenceName": "Fasti Theme Diwali Glow",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000042",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Halloween theme in Fasti.",
+          "displayName": "Fasti Theme: Halloween",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_halloween",
+      "referenceName": "Fasti Theme Halloween",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000043",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Dia de Muertos theme in Fasti.",
+          "displayName": "Fasti Theme: Dia de Muertos",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_dia_de_muertos",
+      "referenceName": "Fasti Theme Dia de Muertos",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000044",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Thanksgiving theme in Fasti.",
+          "displayName": "Fasti Theme: Thanksgiving",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_thanksgiving",
+      "referenceName": "Fasti Theme Thanksgiving",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000045",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Christmas theme in Fasti.",
+          "displayName": "Fasti Theme: Christmas",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_christmas",
+      "referenceName": "Fasti Theme Christmas",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000046",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Hanukkah theme in Fasti.",
+          "displayName": "Fasti Theme: Hanukkah",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_hanukkah",
+      "referenceName": "Fasti Theme Hanukkah",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000047",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Kwanzaa theme in Fasti.",
+          "displayName": "Fasti Theme: Kwanzaa",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_kwanzaa",
+      "referenceName": "Fasti Theme Kwanzaa",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000048",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Boxing Day theme in Fasti.",
+          "displayName": "Fasti Theme: Boxing Day",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_boxing_day",
+      "referenceName": "Fasti Theme Boxing Day",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000049",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Australia Day theme in Fasti.",
+          "displayName": "Fasti Theme: Australia Day",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_australia_day",
+      "referenceName": "Fasti Theme Australia Day",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000050",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Waitangi Day theme in Fasti.",
+          "displayName": "Fasti Theme: Waitangi Day",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_waitangi_day",
+      "referenceName": "Fasti Theme Waitangi Day",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000051",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Republic Day theme in Fasti.",
+          "displayName": "Fasti Theme: Republic Day",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_republic_india",
+      "referenceName": "Fasti Theme Republic Day",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000052",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Union Celebration theme in Fasti.",
+          "displayName": "Fasti Theme: Union Celebration",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_union_britain",
+      "referenceName": "Fasti Theme Union Celebration",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000053",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Republic Day theme in Fasti.",
+          "displayName": "Fasti Theme: Republic Day",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_republic_italy",
+      "referenceName": "Fasti Theme Republic Day",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000054",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Portugal Day theme in Fasti.",
+          "displayName": "Fasti Theme: Portugal Day",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_portugal_day",
+      "referenceName": "Fasti Theme Portugal Day",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000055",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Brazil Independence theme in Fasti.",
+          "displayName": "Fasti Theme: Brazil Independence",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_brazil_independence",
+      "referenceName": "Fasti Theme Brazil Independence",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000056",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Mexico Independence theme in Fasti.",
+          "displayName": "Fasti Theme: Mexico Independence",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_mexico_independence",
+      "referenceName": "Fasti Theme Mexico Independence",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000057",
+      "localizations": [
+        {
+          "description": "Permanently unlock the German Unity theme in Fasti.",
+          "displayName": "Fasti Theme: German Unity",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_german_unity",
+      "referenceName": "Fasti Theme German Unity",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000058",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Spain National Day theme in Fasti.",
+          "displayName": "Fasti Theme: Spain National Day",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_spain_national",
+      "referenceName": "Fasti Theme Spain National Day",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000059",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Japan Culture Day theme in Fasti.",
+          "displayName": "Fasti Theme: Japan Culture Day",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_japan_culture",
+      "referenceName": "Fasti Theme Japan Culture Day",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "5.99",
+      "familyShareable": false,
+      "internalID": "50000060",
+      "localizations": [
+        {
+          "description": "Permanently unlock the Korea Liberation theme in Fasti.",
+          "displayName": "Fasti Theme: Korea Liberation",
+          "locale": "en_CA"
+        }
+      ],
+      "productID": "fasti_theme_korea_liberation",
+      "referenceName": "Fasti Theme Korea Liberation",
+      "type": "NonConsumable"
+    }
+  ],
+  "settings": {
+    "_applicationInternalID": "6775918509",
+    "_developerTeamID": "",
+    "_failTransactionsEnabled": false,
+    "_lastSynchronizedDate": 0,
+    "_locale": "en_CA",
+    "_storefront": "CAN",
+    "_storeKitErrors": []
+  },
+  "subscriptionGroups": [
+    {
+      "id": "22129639",
+      "localizations": [],
+      "name": "Fasti Plans",
+      "subscriptions": [
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "6.99",
+          "familyShareable": false,
+          "groupNumber": 4,
+          "internalID": "30000001",
+          "introductoryOffer": {
+            "internalID": "40000001",
+            "paymentMode": "free",
+            "subscriptionPeriod": "P1W"
           },
-          "localizations" : [
-            { "description" : "More imports, planner help, money tools, calendar & cloud sync.", "displayName" : "Fasti Plus (Monthly)", "locale" : "en_CA" }
+          "localizations": [
+            {
+              "description": "More imports, planner help, money tools, calendar & cloud sync.",
+              "displayName": "Fasti Plus (Monthly)",
+              "locale": "en_CA"
+            }
           ],
-          "productID" : "fasti_plus_monthly",
-          "recurringSubscriptionPeriod" : "P1M",
-          "referenceName" : "Fasti Plus Monthly",
-          "subscriptionGroupID" : "22129639",
-          "type" : "RecurringSubscription"
+          "productID": "fasti_plus_monthly",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Fasti Plus Monthly",
+          "subscriptionGroupID": "22129639",
+          "type": "RecurringSubscription"
         },
         {
-          "adHocOffers" : [],
-          "codeOffers" : [],
-          "displayPrice" : "59.99",
-          "familyShareable" : false,
-          "groupNumber" : 3,
-          "internalID" : "30000002",
-          "introductoryOffer" : {
-            "internalID" : "40000002",
-            "paymentMode" : "free",
-            "subscriptionPeriod" : "P1W"
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "59.99",
+          "familyShareable": false,
+          "groupNumber": 3,
+          "internalID": "30000002",
+          "introductoryOffer": {
+            "internalID": "40000002",
+            "paymentMode": "free",
+            "subscriptionPeriod": "P1W"
           },
-          "localizations" : [
-            { "description" : "Everything in Plus, billed yearly — best value.", "displayName" : "Fasti Plus (Annual)", "locale" : "en_CA" }
+          "localizations": [
+            {
+              "description": "Everything in Plus, billed yearly — best value.",
+              "displayName": "Fasti Plus (Annual)",
+              "locale": "en_CA"
+            }
           ],
-          "productID" : "fasti_plus_yearly",
-          "recurringSubscriptionPeriod" : "P1Y",
-          "referenceName" : "Fasti Plus Yearly",
-          "subscriptionGroupID" : "22129639",
-          "type" : "RecurringSubscription"
+          "productID": "fasti_plus_yearly",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Fasti Plus Yearly",
+          "subscriptionGroupID": "22129639",
+          "type": "RecurringSubscription"
         },
         {
-          "adHocOffers" : [],
-          "codeOffers" : [],
-          "displayPrice" : "13.99",
-          "familyShareable" : false,
-          "groupNumber" : 2,
-          "internalID" : "30000003",
-          "introductoryOffer" : {
-            "internalID" : "40000003",
-            "paymentMode" : "free",
-            "subscriptionPeriod" : "P1W"
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "13.99",
+          "familyShareable": false,
+          "groupNumber": 2,
+          "internalID": "30000003",
+          "introductoryOffer": {
+            "internalID": "40000003",
+            "paymentMode": "free",
+            "subscriptionPeriod": "P1W"
           },
-          "localizations" : [
-            { "description" : "Everything in Plus, plus study game plans, more planner help, and all themes.", "displayName" : "Fasti Pro (Monthly)", "locale" : "en_CA" }
+          "localizations": [
+            {
+              "description": "Everything in Plus, plus study game plans, more planner help, and all themes.",
+              "displayName": "Fasti Pro (Monthly)",
+              "locale": "en_CA"
+            }
           ],
-          "productID" : "fasti_pro_monthly",
-          "recurringSubscriptionPeriod" : "P1M",
-          "referenceName" : "Fasti Pro Monthly",
-          "subscriptionGroupID" : "22129639",
-          "type" : "RecurringSubscription"
+          "productID": "fasti_pro_monthly",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Fasti Pro Monthly",
+          "subscriptionGroupID": "22129639",
+          "type": "RecurringSubscription"
         },
         {
-          "adHocOffers" : [],
-          "codeOffers" : [],
-          "displayPrice" : "119.99",
-          "familyShareable" : false,
-          "groupNumber" : 1,
-          "internalID" : "30000004",
-          "introductoryOffer" : {
-            "internalID" : "40000004",
-            "paymentMode" : "free",
-            "subscriptionPeriod" : "P1W"
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "119.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "30000004",
+          "introductoryOffer": {
+            "internalID": "40000004",
+            "paymentMode": "free",
+            "subscriptionPeriod": "P1W"
           },
-          "localizations" : [
-            { "description" : "Everything in Pro, billed yearly — best value.", "displayName" : "Fasti Pro (Annual)", "locale" : "en_CA" }
+          "localizations": [
+            {
+              "description": "Everything in Pro, billed yearly — best value.",
+              "displayName": "Fasti Pro (Annual)",
+              "locale": "en_CA"
+            }
           ],
-          "productID" : "fasti_pro_yearly",
-          "recurringSubscriptionPeriod" : "P1Y",
-          "referenceName" : "Fasti Pro Yearly",
-          "subscriptionGroupID" : "22129639",
-          "type" : "RecurringSubscription"
+          "productID": "fasti_pro_yearly",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Fasti Pro Yearly",
+          "subscriptionGroupID": "22129639",
+          "type": "RecurringSubscription"
         }
       ]
     }
   ],
-  "version" : { "major" : 3, "minor" : 0 }
+  "version": {
+    "major": 3,
+    "minor": 0
+  }
 }

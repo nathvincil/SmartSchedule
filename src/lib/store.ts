@@ -1,10 +1,13 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import dayjs from "dayjs";
+import { revisionFingerprint, revisionSourceFingerprint, scheduleFields, SCHEDULE_FIELDS, type ScheduleRevisionPlan } from "./scheduleRevision";
 import { sanitizeEventDraft, sanitizeEventEndDate, sanitizeEventTasks, repairEventCollection, type EventRepairResult } from "./eventSanitize";
 import { isReceivedSharedProjection, preferredSharedProjection, sharedProjectionSourceKey } from "./sharedEventIdentity";
+import { annotateCombinations, sanitizeEventCombinations, sourceKey } from "./eventCombinations";
 import type {
   SchedEvent,
+  EventCombination,
   Goals,
   Category,
   Persona,
@@ -43,6 +46,8 @@ import type {
   CourseComponent,
   CoursePriority,
   GradingContract,
+  LmsCourseRef,
+  LmsItemRef,
   CalMatch,
   WorkProfile,
   RotationCycle,
@@ -52,14 +57,15 @@ import type {
   PomodoroTimerState,
   Badge,
   Flashcard,
+  LmsConnection,
 } from "./types";
 import { validateCourseCategoryResponse } from "./courseCategory";
 import { ALL_TERMS, defaultTerm, resolveActiveTerm } from "./terms";
-import { ALL_ACCENTS, TIERS, accentUnlocked, type Tier, type Accent } from "./tiers";
+import { ALL_ACCENTS, TIERS, activeEventCount, accentUnlocked, tierCanAddEvents, type Tier, type Accent, type OwnedTheme } from "./tiers";
 import { LANGS, detectLang, type Lang } from "./i18n";
 import { DEFAULT_INVESTMENT_PROFILE, clampPayCut, safeNonNegative } from "./finance";
 import { normalizePaySchedule } from "./pay";
-import type { ImportJob, ImportJobMeta, CourseImportJob } from "./importJob";
+import type { ImportJob, ImportJobMeta, CourseImportJob, FlashcardGenerationJob } from "./importJob";
 import { deriveCourseGroups, inferTerm, pickCourseColor } from "./courseSync";
 import type { StoreEntitlement } from "./billing";
 import { advanceStreakDay, type RetentionProgress } from "./retention";
@@ -69,9 +75,11 @@ import { wantsPlannerAppMutation } from "./plannerAppRepair";
 import { clearImportReminderOverride, detachReminderImportGroup, pruneImportReminderOverrides, sanitizeReminderImportEvents } from "./reminderGroups";
 import type { PeopleHubData } from "./peopleHub";
 import { normalizeContactNickname } from "./userFacingText";
-import { createPomodoroTimer, DEFAULT_POMODORO_SETTINGS, normalizePomodoroSettings } from "./pomodoro";
+import { createPomodoroTimer, DEFAULT_POMODORO_SETTINGS, normalizePomodoroSettings, pause as pausePomodoro, resume as resumePomodoro, skip as skipPomodoro, startSession as startPomodoroSession } from "./pomodoro";
 import { notifyReferralPromoExpired, referralPromoExpiry, type ReferralPromoExpiry } from "./referralExpiry";
 import { applyFlashcardReview, normalizeFlashcard, normalizeFlashcards } from "./flashcards";
+import type { UpNextSourceSelection } from "./upNextFilter";
+import { normalizeLmsConnections, type LmsNormalizedCourse } from "./lms";
 
 const MAX_IMPORT_JOBS = 12;
 const IMPORT_STALE_MS = 10 * 60 * 1000;
@@ -239,11 +247,18 @@ interface State {
   courses: Course[];
   courseSources: CourseSource[];
   courseItems: CourseItem[];
+  lmsConnections: LmsConnection[];
   flashcards: Flashcard[];
   earnedBadges: Badge[];
   courseImports: CourseImportJob[]; // background syllabus reads in progress / recently done
+  flashcardGenerationJobs: FlashcardGenerationJob[]; // transient background study-deck requests
   pendingCalMatches: CalMatch[]; // calendar-sync look-alikes awaiting a merge decision (transient)
+  eventCombinations: EventCombination[];
+  combineEvents: (events: SchedEvent[], allOccurrences?: boolean) => void;
+  separateEvents: (groupIds: string[]) => void;
+  applyScheduleRevision: (plan: ScheduleRevisionPlan, selected: number[]) => "applied" | "stale" | "limit";
   dismissedMatchKeys: string[]; // pairKeys the user chose to keep separate (transient)
+  calendarMatchUndo?: { match: CalMatch; before: SchedEvent[]; after: SchedEvent[]; sharedBefore?: SharedSchedEvent; sharedAfter?: SharedSchedEvent; linksBefore: EventLink[]; linksAfter: EventLink[] };
   mutedChatIds: string[]; // chat thread ids the user muted (no local notifications, badge dot still shows)
   // preferences
   tier: Tier;
@@ -251,6 +266,15 @@ interface State {
   languageAuto: boolean; // when true, follow device locale + detected region
   themeMode: "light" | "dark" | "system";
   accent: Accent;
+  /** Permanent one-time theme unlocks. Subscription tiers still unlock themes
+   * through the normal tier policy without writing them into this list. */
+  ownedThemes: OwnedTheme[];
+  /** Server-verified contributor reward. It is deliberately account-scoped and
+   * refreshed from the feedback API after every authenticated sign-in. */
+  cofounderThemeGrantedAt: number | null;
+  /** Firebase uid that the verified contributor reward belongs to. */
+  cofounderThemeAccountUid: string | null;
+  cofounderThemeAnnouncedAt: number | null;
   mapsProvider: MapsProvider;
   soundEffectsEnabled: boolean;
   /** Monotonic revision for account-scoped preferences. It lets cloud restore pick
@@ -271,9 +295,13 @@ interface State {
   featurePrompts: Record<string, boolean>;
   retention: RetentionProgress;
   lastOpenedAt: number | null; // last app-open (drives the lapsed win-back notification)
+  whatsNewEnabled: boolean; // account preference: update/discovery cards may be disabled without losing read state
+  whatsNewLastShownDate: string | null; // local calendar day; the discovery card appears once per day
   widgetOrder: string[]; // enabled widget ids, in display order
   todayCards: string[]; // which cards show on the Today tab, in order (customized via Widgets tab)
   todayCardsVersion: number; // one-time layout migrations without re-adding cards the user deliberately hid
+  /** Source selection for the Today tab's event filter. `null` means All. */
+  todaySourceSelection: UpNextSourceSelection;
   tourSeen: boolean; // first-run product-tour prompt has been shown/answered once
   seenFlows: Record<string, boolean>; // guided-tour flow ids the user has completed (for Guide badges)
   pendingImportDemo: boolean; // tour deferred the import walkthrough; run it when the import is ready
@@ -292,9 +320,15 @@ interface State {
   mapsSheetLocation: string | null; // transient (not persisted)
   retentionLaunchActionId: string | null; // transient notification/action deep link
   peopleActivityCount: number; // transient (not persisted): pending requests/offers + unread chats, for the People tab dot
+  /** Stable read watermark for Hub notifications. The underlying queues remain transient,
+   * but this watermark persists so revisiting the app does not resurrect already-seen work. */
+  hubSeenNotificationKeys: string[];
+  hubSeenPeopleActivityCount: number;
   peopleHubData: PeopleHubData | null; // transient (not persisted): reactive mirror of peopleHub.ts's cache, so real-time listeners can push updates to mounted screens
   // actions
-  setPeopleActivityCount: (n: number) => void;
+  setPeopleActivityCount: (n: number, options?: { authoritative?: boolean }) => void;
+  markHubNotificationsSeen: () => void;
+  resetHubNotificationReadState: () => void;
   setPeopleHubData: (data: PeopleHubData) => void;
   setContactNickname: (uid: string, nickname: string) => void;
   completeOnboarding: (areas: Category[], goals: Partial<Goals>, persona?: Persona, profile?: UserProfile) => void;
@@ -309,8 +343,8 @@ interface State {
   setPomodoroSettings: (patch: Partial<PomodoroSettings>) => void;
   setPomodoroTimer: (timer: PomodoroTimerState) => void;
   addPomodoroSession: (session: Omit<PomodoroSession, "id">) => string;
-  addEvent: (e: Omit<SchedEvent, "id">) => string;
-  addEvents: (es: Omit<SchedEvent, "id">[]) => void;
+  addEvent: (e: Omit<SchedEvent, "id">) => string | null;
+  addEvents: (es: Omit<SchedEvent, "id">[], options?: { bypassActiveEventLimit?: boolean }) => void;
   addImportJob: (meta: ImportJobMeta) => string;
   updateImportJob: (id: string, patch: Partial<ImportJob>) => void;
   removeImportJob: (id: string) => void;
@@ -326,20 +360,30 @@ interface State {
   updateCourseSource: (id: string, patch: Partial<CourseSource>) => void;
   deleteCourseSource: (id: string) => void;
   addCourseItems: (items: Omit<CourseItem, "id" | "createdAt">[]) => string[];
+  setLmsConnections: (connections: LmsConnection[]) => void;
+  /** Merge one normalized school-platform course into an existing course, or create it when no
+   * target is supplied. Provider-owned fields are refreshed; user-authored fields are retained. */
+  importLmsCourse: (connection: LmsConnection, incoming: LmsNormalizedCourse, targetCourseId?: string) => string | null;
   updateCourseItem: (id: string, patch: Partial<CourseItem>) => void;
   recordEarnedBadges: (badges: Badge[]) => void;
   deleteCourseItem: (id: string) => void;
   addFlashcards: (cards: Flashcard[]) => void;
+  updateFlashcard: (id: string, patch: Partial<Flashcard>) => void;
   reviewFlashcard: (id: string, correct: boolean, reviewedAt?: number) => void;
   addCourseImport: (meta: { courseId: string; sourceId?: string; courseLabel: string }) => string;
   updateCourseImport: (id: string, patch: Partial<CourseImportJob>) => void;
   dismissCourseImport: (id: string) => void;
+  addFlashcardGenerationJob: (meta: Omit<FlashcardGenerationJob, "id" | "status" | "createdAt">) => string;
+  updateFlashcardGenerationJob: (id: string, patch: Partial<FlashcardGenerationJob>) => void;
+  dismissFlashcardGenerationJob: (id: string) => void;
   addCalMatches: (matches: CalMatch[]) => void;
   resolveCalMatch: (id: string, keep: "mine" | "theirs" | "both") => void;
+  undoCalMatch: () => void;
+  finishCalMatch: () => void;
   dedupeContentEvents: () => void;
   markCourseItems: (ids: string[], status: CourseItemStatus) => void;
   linkCourseItemEvents: (itemId: string, eventIds: string[]) => void;
-  syncCoursesFromSchedule: () => void; // auto-derive/link courses from school events
+  syncCoursesFromSchedule: (eventIds?: string[]) => void; // auto-derive/link courses from school events
 
   updateEvent: (id: string, patch: Partial<SchedEvent>) => void;
   setSharedEventLocalColor: (shareId: string, eventId: string, color?: string) => void;
@@ -367,8 +411,15 @@ interface State {
   setTier: (t: Tier) => void;
   /** Apply a tier verified by the signed-in account API (custom claims, webhook
    * cache, or another trusted server-side grant). Store purchases remain valid
-   * when they outrank this account grant. */
-  applyAccountEntitlement: (tier: Tier) => void;
+   * when they outrank this account grant.
+   *
+   * The preservation flag is only for the short native account-to-store
+   * reconciliation handoff. It keeps the last verified theme visible until
+   * RevenueCat returns the definitive entitlement for this account. */
+  applyAccountEntitlement: (
+    tier: Tier,
+    options?: { preserveThemeUntilStoreVerification?: boolean },
+  ) => void;
   /** Review/promo access grant — unlocks all features for a window, reverting on expiry.
    *  `kind` distinguishes the review code (which also confers admin powers) from referral/beta
    *  rewards (Pro features only, NEVER admin). Absent kind = review, preserving old behavior. */
@@ -387,10 +438,16 @@ interface State {
   dismissFeaturePrompt: (key: string) => void;
   markRetentionAction: (id: string) => void;
   dismissRetentionAction: (id: string) => void;
+  snoozeConflictAlert: (key: string, until?: number) => void;
+  neverAskConflictAgain: (key: string) => void;
+  dismissLaunchWeekForToday: () => void;
   touchRetentionDay: () => void;
   setRetentionLaunchAction: (id: string | null) => void;
+  setWhatsNewEnabled: (enabled: boolean) => void;
+  markWhatsNewShown: (date?: string) => void;
   setWidgetOrder: (ids: string[]) => void;
   setTodayCards: (ids: string[]) => void;
+  setTodaySourceSelection: (selection: UpNextSourceSelection) => void;
   setTourSeen: (v: boolean) => void;
   markFlowSeen: (id: string) => void;
   setPendingImportDemo: (v: boolean) => void;
@@ -407,6 +464,9 @@ interface State {
   syncLanguageFromDevice: (region?: string | null) => void;
   setThemeMode: (m: "light" | "dark" | "system") => void;
   setAccent: (a: Accent) => void;
+  setOwnedThemes: (themes: OwnedTheme[]) => void;
+  setCofounderThemeReward: (grantedAt: number | null, accountUid?: string | null) => void;
+  markCofounderThemeAnnounced: (grantedAt?: number) => void;
   setMapsProvider: (m: MapsProvider) => void;
   setSoundEffectsEnabled: (enabled: boolean) => void;
   bumpUploads: (n?: number) => void;
@@ -434,6 +494,66 @@ interface State {
   reset: () => void;
 }
 
+export function importJobNeedsHubAttention(job: ImportJob): boolean {
+  return !job.accepted && !job.dismissed && (job.status === "ready" || job.status === "error");
+}
+
+export function courseImportNeedsHubAttention(job: CourseImportJob): boolean {
+  return !job.dismissed && (job.status === "done" || job.status === "error");
+}
+
+export function flashcardGenerationNeedsHubAttention(job: FlashcardGenerationJob): boolean {
+  return !job.dismissed && (job.status === "done" || job.status === "error");
+}
+
+type HubAttentionSources = Pick<State, "peopleActivityCount" | "importJobs" | "courseImports" | "flashcardGenerationJobs" | "pendingCalMatches" | "retentionLaunchActionId">;
+type HubAttentionState = HubAttentionSources & Partial<Pick<State, "hubSeenNotificationKeys" | "hubSeenPeopleActivityCount">>;
+
+/** Keys for settled, actionable Hub items. In-progress work must not look like a notification. */
+export function hubAttentionSourceKeys(state: HubAttentionSources): string[] {
+  const keys = [
+    ...state.importJobs.filter(importJobNeedsHubAttention).map((job) => `import:${job.id}:${job.status}:${job.createdAt}`),
+    ...state.courseImports.filter(courseImportNeedsHubAttention).map((job) => `course:${job.id}:${job.status}:${job.createdAt}`),
+    ...state.flashcardGenerationJobs.filter(flashcardGenerationNeedsHubAttention).map((job) => `flashcards:${job.id}:${job.status}:${job.createdAt}`),
+    // pairKey is the durable identity for a reconciliation prompt; the UI id can
+    // be regenerated when a native calendar projection is rebuilt.
+    ...state.pendingCalMatches.map((match) => `calendar:${match.pairKey}`),
+    ...(state.retentionLaunchActionId ? [`retention:${state.retentionLaunchActionId}`] : []),
+  ];
+  return Array.from(new Set(keys));
+}
+
+export function hubUnseenSourceCount(state: HubAttentionState, prefixes?: readonly string[]): number {
+  const seenKeys = new Set(state.hubSeenNotificationKeys || []);
+  return hubAttentionSourceKeys(state).filter((key) => {
+    if (seenKeys.has(key)) return false;
+    return !prefixes?.length || prefixes.some((prefix) => key.startsWith(prefix));
+  }).length;
+}
+
+export function hubUnseenPeopleActivityCount(state: Pick<State, "peopleActivityCount"> & Partial<Pick<State, "hubSeenPeopleActivityCount">>): number {
+  const peopleActivityCount = Math.max(0, Math.trunc(Number(state.peopleActivityCount) || 0));
+  // Hub is an entry point, not the read action for a conversation. Chat badges
+  // clear when the thread is opened/read in People, just like a messenger app.
+  return peopleActivityCount;
+}
+
+/**
+ * Reconciles the People activity read watermark with a count update. Startup
+ * resets are intentionally non-authoritative: they must not erase a persisted
+ * read watermark before the inbox snapshot has loaded.
+ */
+export function reconcileHubPeopleReadWatermark(currentSeen: number, activityCount: number, authoritative = false): number {
+  const seen = Math.max(0, Math.trunc(Number(currentSeen) || 0));
+  const count = Math.max(0, Math.trunc(Number(activityCount) || 0));
+  return authoritative ? Math.min(seen, count) : seen;
+}
+
+/** One source of truth for the Hub badge: only unseen, settled attention is counted. */
+export function hubAttentionCount(state: HubAttentionState): number {
+  return hubUnseenSourceCount(state) + hubUnseenPeopleActivityCount(state);
+}
+
 const DEFAULT_GOALS: Goals = {
   sleepTarget: 7.5,
   maxWorkHours: 24,
@@ -448,6 +568,9 @@ const DEFAULT_RETENTION: RetentionProgress = {
   dismissedActionIds: [],
   streakDates: [],
   streakFreezeDates: [],
+  conflictReminders: {},
+  conflictNeverAsk: [],
+  launchWeekDismissedDate: undefined,
 };
 const DEFAULT_NOTIF_PREFS: NotifPrefs = { enabled: false, eventReminders: true, leadMinutes: 30, dailyCheckin: true, checkinHour: 20, morningSummary: false, summaryHour: 7, predayReminders: true, predayHour: 20 };
 const DEFAULT_CALENDAR_SYNC: CalendarSyncPrefs = { enabled: false, auto: true, lastSync: null };
@@ -472,19 +595,33 @@ const DEFAULT_COLLAPSED_SETTINGS_SECTIONS = [
 const DEFAULT_WIDGET_ORDER = ["health", "today", "next", "ring", "study", "ask"];
 // Toggleable cards on the Today tab, in display order (structural bits like the header and the
 // event list are always shown and not listed here). Customized from the Widgets tab.
-export const ALL_TODAY_CARDS = ["launch", "ring", "upnext", "commute", "money", "weekhealth", "pay", "study", "tips", "goals", "review", "pomodoro"] as const;
-export const TODAY_CARDS_VERSION = 2;
-const DEFAULT_TODAY_CARDS = ["launch", "ring", "upnext", "commute", "tips", "goals"];
+export const ALL_TODAY_CARDS = ["launch", "ring", "upnext", "money", "weekhealth", "pay", "study", "tips", "goals", "review", "pomodoro"] as const;
+export const TODAY_CARDS_VERSION = 5;
+const LEGACY_DEFAULT_TODAY_CARDS = ["launch", "ring", "upnext", "tips", "goals"];
+// Keep the first-run Today layer focused on the product promise: what comes next,
+// then one useful insight. Additional cards remain available from Widgets.
+const DEFAULT_TODAY_CARDS = ["upnext", "launch"];
 function sanitizeTodayCards(ids?: string[]): string[] {
   if (!Array.isArray(ids)) return DEFAULT_TODAY_CARDS; // absent → default; an empty array is respected
-  return uniq(ids.filter((id) => (ALL_TODAY_CARDS as readonly string[]).includes(id)));
+  const normalizedIds = ids.map((id) => id === "commute" ? "upnext" : id);
+  return uniq(normalizedIds.filter((id) => (ALL_TODAY_CARDS as readonly string[]).includes(id)));
 }
 export function migrateTodayCards(ids: string[] | undefined, version = 1): string[] {
+  // Preserve a user's old leave-by choice by replacing the former standalone commute
+  // card with Up next at the same position. Up next now owns that subsection.
   const cards = sanitizeTodayCards(ids);
+  // The old five-card array was the shipped default, not a user choice. Check
+  // it before the v1 migration, which used to prepend Launch Week again.
+  if (version < TODAY_CARDS_VERSION && cards.length === LEGACY_DEFAULT_TODAY_CARDS.length && cards.every((id, index) => id === LEGACY_DEFAULT_TODAY_CARDS[index])) return DEFAULT_TODAY_CARDS;
+  // Also repair the compact default that briefly shipped with Launch Week first.
+  if (version < TODAY_CARDS_VERSION && cards.length === 2 && cards[0] === "launch" && cards[1] === "upnext") return DEFAULT_TODAY_CARDS;
   if (version >= TODAY_CARDS_VERSION) return cards;
   // Launch Week used to be a structural card that every existing user saw. Put it
   // into their widget layout once, then let future saves preserve a deliberate hide.
-  return uniq(["launch", ...cards]);
+  if (version < 2) return uniq(["launch", ...cards]);
+  // Version 2 briefly exposed commute as a separate card. The replacement above keeps
+  // the rest of the layout intact without resetting any other ordering or visibility choices.
+  return cards;
 }
 const VALID_TIERS = new Set<Tier>(["free", "plus", "pro"]);
 let storeEntitlementSyncInFlight: Promise<Tier> | null = null;
@@ -547,7 +684,7 @@ function normalizePomodoroTimerState(value: unknown, settings: PomodoroSettings)
   const status = raw.status === "running" || raw.status === "paused" || raw.status === "idle" ? raw.status : fallback.status;
   const phase = raw.phase === "work" || raw.phase === "shortBreak" || raw.phase === "longBreak" ? raw.phase : fallback.phase;
   const durationMs = Number.isFinite(raw.durationMs) ? Math.max(0, Math.min(24 * 60 * 60_000, Math.round(raw.durationMs!))) : fallback.durationMs;
-  const phaseDurationMs = Number.isFinite(raw.phaseDurationMs) ? Math.max(60_000, Math.min(24 * 60 * 60_000, Math.round(raw.phaseDurationMs!))) : durationMs || fallback.phaseDurationMs;
+  const phaseDurationMs = Number.isFinite(raw.phaseDurationMs) ? Math.max(0, Math.min(24 * 60 * 60_000, Math.round(raw.phaseDurationMs!))) : durationMs;
   return {
     status,
     phase,
@@ -556,6 +693,7 @@ function normalizePomodoroTimerState(value: unknown, settings: PomodoroSettings)
     phaseDurationMs,
     ...(status === "running" && Number.isFinite(raw.startedAt) ? { startedAt: raw.startedAt } : {}),
     ...(status === "paused" ? { pausedRemainingMs: Number.isFinite(raw.pausedRemainingMs) ? Math.max(0, raw.pausedRemainingMs!) : durationMs } : {}),
+    ...(Number.isFinite(raw.updatedAt) ? { updatedAt: Math.max(0, Math.round(raw.updatedAt!)) } : {}),
     ...(typeof raw.linkedEventId === "string" && raw.linkedEventId.trim() ? { linkedEventId: raw.linkedEventId.trim().slice(0, 160) } : {}),
     ...(typeof raw.courseId === "string" && raw.courseId.trim() ? { courseId: raw.courseId.trim().slice(0, 160) } : {}),
   };
@@ -605,6 +743,13 @@ export function normalizeRetention(r?: Partial<RetentionProgress> | null): Reten
       ? { lastStreakTick: base.lastStreakTick }
       : {}),
     ...(typeof base.lastActionAt === "number" ? { lastActionAt: base.lastActionAt } : {}),
+    conflictReminders: base.conflictReminders && typeof base.conflictReminders === "object"
+      ? Object.fromEntries(Object.entries(base.conflictReminders).filter(([, until]) => typeof until === "number" && Number.isFinite(until)).slice(-300))
+      : {},
+    conflictNeverAsk: asArray<string>(base.conflictNeverAsk).filter((key) => typeof key === "string").slice(-300),
+    ...(typeof base.launchWeekDismissedDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(base.launchWeekDismissedDate)
+      ? { launchWeekDismissedDate: base.launchWeekDismissedDate }
+      : {}),
   };
 }
 
@@ -748,6 +893,7 @@ export function mergeSharedEventDeviceState(incoming: SharedSchedEvent, previous
     deviceLocalRevision: changed ? (previous.deviceLocalRevision || 0) + 1 : previous.deviceLocalRevision,
     deviceRemoteModifiedAt: previous.deviceRemoteModifiedAt,
     deviceSyncBaseline: previous.deviceSyncBaseline,
+    deviceObservedContent: previous.deviceObservedContent,
   };
 }
 
@@ -786,6 +932,7 @@ function sharedDeviceLinkPatch(event: SharedSchedEvent): Partial<SchedEvent> {
     deviceLocalRevision: (event.deviceLocalRevision || 0) + 1,
     deviceRemoteModifiedAt: event.deviceRemoteModifiedAt,
     deviceSyncBaseline: event.deviceSyncBaseline,
+    deviceObservedContent: event.deviceObservedContent,
   };
 }
 
@@ -876,10 +1023,17 @@ function sharedEventWithLocalOverride(event: SharedSchedEvent, override?: Shared
 // subscriber — 5 of them in HomeScreen.tsx — re-rendered on literally any store
 // change anywhere in the app, not just when events/sharing actually changed. Keyed
 // on the three input references, which stay stable across unrelated updates.
-let _visibleEventsCache: { events: SchedEvent[]; sharedEvents: Record<string, SharedSchedEvent>; shareView: ShareViewState; result: SchedEvent[] } | null = null;
-export function selectVisibleEvents(state: { events: SchedEvent[]; sharedEvents: Record<string, SharedSchedEvent>; shareView: ShareViewState }): SchedEvent[] {
+let _visibleEventsCache: { events: SchedEvent[]; sharedEvents: Record<string, SharedSchedEvent>; shareView: ShareViewState; eventCombinations?: EventCombination[]; result: SchedEvent[] } | null = null;
+let _ownCombinationCache: { events: SchedEvent[]; groups?: EventCombination[]; result: SchedEvent[] } | null = null;
+export function selectCombinedOwnEvents(state: { events: SchedEvent[]; eventCombinations?: EventCombination[] }): SchedEvent[] {
+  if (_ownCombinationCache?.events === state.events && _ownCombinationCache.groups === state.eventCombinations) return _ownCombinationCache.result;
+  const result = annotateCombinations(state.events, state.eventCombinations);
+  _ownCombinationCache = { events: state.events, groups: state.eventCombinations, result };
+  return result;
+}
+export function selectVisibleEvents(state: { events: SchedEvent[]; sharedEvents: Record<string, SharedSchedEvent>; shareView: ShareViewState; eventCombinations?: EventCombination[] }): SchedEvent[] {
   const cache = _visibleEventsCache;
-  if (cache && cache.events === state.events && cache.sharedEvents === state.sharedEvents && cache.shareView === state.shareView) {
+  if (cache && cache.events === state.events && cache.sharedEvents === state.sharedEvents && cache.shareView === state.shareView && cache.eventCombinations === state.eventCombinations) {
     return cache.result;
   }
   const hiddenShares = new Set(state.shareView.hiddenShareIds);
@@ -906,8 +1060,8 @@ export function selectVisibleEvents(state: { events: SchedEvent[]; sharedEvents:
     byPlan.set(event.sharedPlanId, existing ? preferredSharedProjection(existing, event) : event);
   }
   shared.push(...byPlan.values());
-  const result = [...own, ...shared];
-  _visibleEventsCache = { events: state.events, sharedEvents: state.sharedEvents, shareView: state.shareView, result };
+  const result = annotateCombinations([...own, ...shared], state.eventCombinations);
+  _visibleEventsCache = { events: state.events, sharedEvents: state.sharedEvents, shareView: state.shareView, eventCombinations: state.eventCombinations, result };
   return result;
 }
 
@@ -989,6 +1143,7 @@ const APP_DOMAIN_LABELS: Record<PlannerAppDomain, string> = {
   courseSource: "workspace source",
   workProfile: "job profile",
   investmentProfile: "money profile",
+  pomodoro: "Pomodoro timer",
   settings: "setting",
 };
 
@@ -1365,6 +1520,126 @@ function duplicateCourseSource(sources: CourseSource[], draft: Pick<CourseSource
     && (source.fileName || "").trim().toLowerCase() === fileName);
 }
 
+function sameLmsCourseRef(left: LmsCourseRef | undefined, right: LmsCourseRef): boolean {
+  return !!left && left.provider === right.provider && left.connectionId === right.connectionId && left.externalId === right.externalId;
+}
+
+function lmsItemTitleKey(title: string): string {
+  return title.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function sameLmsItem(item: CourseItem, incoming: LmsNormalizedCourse["items"][number], ref: LmsItemRef): boolean {
+  if (sameLmsCourseRef(item.lmsRef, ref)) return true;
+  return item.type === incoming.type
+    && lmsItemTitleKey(item.title) === lmsItemTitleKey(incoming.title)
+    && (item.date || "") === (incoming.date || "");
+}
+
+function mergeLmsCourseIntoState(
+  state: State,
+  connection: LmsConnection,
+  incoming: LmsNormalizedCourse,
+  requestedCourseId?: string,
+): { state: State; courseId: string | null } {
+  if (!incoming.externalId || !incoming.name) return { state, courseId: null };
+  const courseRef: LmsCourseRef = { provider: connection.provider, connectionId: connection.id, externalId: incoming.externalId };
+  const linked = state.courses.find((course) => course.lmsRefs?.some((ref) => sameLmsCourseRef(ref, courseRef)));
+  const requested = requestedCourseId ? state.courses.find((course) => course.id === requestedCourseId) : undefined;
+  const existing = requested || linked;
+  const now = Date.now();
+  const courseId = existing?.id || uid();
+  const course: Course = existing
+    ? {
+        ...existing,
+        instructor: existing.instructor || incoming.instructor,
+        location: existing.location || incoming.location,
+        credits: existing.credits || incoming.credits,
+        gradingContract: existing.gradingContract || incoming.gradingContract,
+        lmsRefs: Array.from(new Map([...(existing.lmsRefs || []), courseRef].map((ref) => [`${ref.provider}:${ref.connectionId}:${ref.externalId}`, ref])).values()),
+        updatedAt: nextUpdatedAt(existing.updatedAt),
+      }
+    : {
+        id: courseId,
+        code: incoming.code,
+        name: incoming.name,
+        term: incoming.term || inferTerm(dayjs().format("YYYY-MM-DD")),
+        color: pickCourseColor(state.courses.length),
+        priority: "normal",
+        weeklyStudyHours: 3,
+        autoCreated: true,
+        ...(incoming.instructor ? { instructor: incoming.instructor } : {}),
+        ...(incoming.location ? { location: incoming.location } : {}),
+        ...(incoming.credits ? { credits: incoming.credits } : {}),
+        ...(incoming.gradingContract ? { gradingContract: incoming.gradingContract } : {}),
+        lmsRefs: [courseRef],
+        createdAt: now,
+        updatedAt: now,
+      };
+
+  const courses = existing ? state.courses.map((candidate) => candidate.id === courseId ? course : candidate) : [course, ...state.courses];
+  const existingSource = state.courseSources.find((source) => source.courseId === courseId && sameLmsCourseRef(source.lmsRef, courseRef));
+  const sourceId = existingSource?.id || uid();
+  const source: CourseSource = existingSource
+    ? { ...existingSource, title: `${lmsProviderLabel(connection.provider)} sync`, updatedAt: now }
+    : { id: sourceId, courseId, type: "schedule", title: `${lmsProviderLabel(connection.provider)} sync`, lmsRef: courseRef, createdAt: now, updatedAt: now };
+  const courseSources = existingSource
+    ? state.courseSources.map((candidate) => candidate.id === existingSource.id ? source : candidate)
+    : [source, ...state.courseSources];
+
+  const nextItems = [...state.courseItems];
+  for (const incomingItem of incoming.items) {
+    const itemRef: LmsItemRef = { provider: connection.provider, connectionId: connection.id, externalId: incomingItem.externalId };
+    const index = nextItems.findIndex((item) => item.courseId === courseId && sameLmsItem(item, incomingItem, itemRef));
+    if (index >= 0) {
+      const previous = nextItems[index];
+      nextItems[index] = {
+        ...previous,
+        type: incomingItem.type,
+        title: incomingItem.title,
+        ...(incomingItem.date ? { date: incomingItem.date } : {}),
+        ...(incomingItem.start ? { start: incomingItem.start } : {}),
+        ...(incomingItem.end ? { end: incomingItem.end } : {}),
+        ...(incomingItem.weight ? { weight: incomingItem.weight } : {}),
+        ...(incomingItem.score ? { score: incomingItem.score } : {}),
+        ...(incomingItem.notes ? { notes: incomingItem.notes } : {}),
+        sourceId,
+        lmsRef: itemRef,
+        confidence: 1,
+        status: previous.status === "done" ? "done" : "approved",
+        updatedAt: nextUpdatedAt(previous.updatedAt),
+      };
+    } else {
+      nextItems.unshift({
+        id: uid(),
+        courseId,
+        sourceId,
+        type: incomingItem.type,
+        title: incomingItem.title,
+        ...(incomingItem.date ? { date: incomingItem.date } : {}),
+        ...(incomingItem.start ? { start: incomingItem.start } : {}),
+        ...(incomingItem.end ? { end: incomingItem.end } : {}),
+        ...(incomingItem.weight ? { weight: incomingItem.weight } : {}),
+        ...(incomingItem.score ? { score: incomingItem.score } : {}),
+        ...(incomingItem.notes ? { notes: incomingItem.notes } : {}),
+        lmsRef: itemRef,
+        confidence: 1,
+        status: "approved",
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  }
+  const importedCourseIds = Array.from(new Set([...connection.importedCourseIds, courseId])).slice(-500);
+  const lmsConnections = state.lmsConnections.map((candidate) => candidate.id === connection.id
+    ? { ...candidate, status: "connected" as const, lastSyncedAt: now, lastError: undefined, importedCourseIds, updatedAt: nextUpdatedAt(candidate.updatedAt) }
+    : candidate);
+  return { state: { ...state, courses, courseSources, courseItems: nextItems, lmsConnections }, courseId };
+}
+
+function lmsProviderLabel(provider: LmsConnection["provider"]): string {
+  return provider === "studium" ? "StudiUM" : provider[0].toUpperCase() + provider.slice(1);
+}
+
 function sanitizeUserGoal(raw: Record<string, unknown>): Omit<Goal, "id" | "createdAt"> | null {
   const title = textValue(raw.title, 120);
   if (!title) return null;
@@ -1486,7 +1761,7 @@ function settingsPatch(s: State, raw: Record<string, unknown>): Partial<State> {
   const themeMode = textValue(raw.themeMode, 16) as State["themeMode"] | undefined;
   if (themeMode && SAFE_THEME_MODES.has(themeMode)) patch.themeMode = themeMode;
   const accent = textValue(raw.accent, 24) as Accent | undefined;
-  if (accent && (ALL_ACCENTS as readonly string[]).includes(accent) && accentUnlocked(accent, s.tier)) patch.accent = accent;
+  if (accent && (ALL_ACCENTS as readonly string[]).includes(accent) && accentUnlocked(accent, s.tier, s.ownedThemes)) patch.accent = accent;
   const mapsProvider = textValue(raw.mapsProvider, 16) as MapsProvider | undefined;
   if (mapsProvider && SAFE_MAPS_PROVIDERS.has(mapsProvider)) patch.mapsProvider = mapsProvider;
   const sound = boolValue(raw.soundEffectsEnabled);
@@ -1560,6 +1835,7 @@ function appSnapshotValue(s: State, domain: PlannerAppDomain, id?: string): unkn
       events: s.events.filter((event) => event.sourceId === id || (!!event.courseItemId && itemIds.has(event.courseItemId))).map((event) => ({ ...event })),
     };
   }
+  if (domain === "pomodoro") return { settings: s.pomodoroSettings, timer: s.pomodoroTimer };
   if (domain === "investmentProfile" || domain === "workProfile") return s.investmentProfile;
   return undefined;
 }
@@ -1603,6 +1879,7 @@ function removeAddedSnapshot(s: State, snap: AppChangeSnapshot): State {
       courseSources: s.courseSources.filter((x) => x.courseId !== id),
       courseItems: s.courseItems.filter((x) => x.courseId !== id),
       courseImports: s.courseImports.map((job) => job.courseId === id ? { ...job, dismissed: true } : job),
+      flashcardGenerationJobs: s.flashcardGenerationJobs.map((job) => job.courseId === id ? { ...job, dismissed: true } : job),
       events: s.events.map((e) => e.courseId === id ? { ...e, courseId: undefined, courseItemId: undefined, sourceId: undefined, courseComponent: undefined, courseSection: undefined, courseAutoLinkSuppressed: true } : e),
     };
   }
@@ -1622,6 +1899,7 @@ function removeAddedSnapshot(s: State, snap: AppChangeSnapshot): State {
       courseSources: remainingSources,
       courseItems: s.courseItems.filter((x) => x.sourceId !== id),
       courseImports: s.courseImports.map((job) => job.sourceId === id ? { ...job, dismissed: true } : job),
+      flashcardGenerationJobs: s.flashcardGenerationJobs.map((job) => job.sourceId === id ? { ...job, dismissed: true } : job),
       events: s.events.map((e) => e.sourceId === id || (!!e.courseItemId && itemIds.has(e.courseItemId)) ? { ...e, sourceId: undefined, courseItemId: undefined } : e),
       ...(shouldClearContract ? {
         courses: s.courses.map((course) => course.id === removedSource.courseId && course.gradingContract
@@ -1633,11 +1911,17 @@ function removeAddedSnapshot(s: State, snap: AppChangeSnapshot): State {
   if (snap.domain === "workProfile") {
     return { ...s, investmentProfile: normalizeInvestmentProfile({ ...s.investmentProfile, workProfiles: (s.investmentProfile.workProfiles || []).filter((x) => x.id !== id) }) };
   }
+  if (snap.domain === "pomodoro") return s;
   return s;
 }
 
 function restoreSnapshot(s: State, snap: AppChangeSnapshot): State {
   if (snap.domain === "settings") return { ...s, ...(snap.value as Partial<State>) };
+  if (snap.domain === "pomodoro" && snap.value && typeof snap.value === "object") {
+    const value = snap.value as { settings?: Partial<PomodoroSettings>; timer?: PomodoroTimerState };
+    const settings = normalizePomodoroSettings(value.settings);
+    return { ...s, pomodoroSettings: settings, pomodoroTimer: normalizePomodoroTimerState(value.timer, settings) };
+  }
   if (snap.domain === "investmentProfile" || snap.domain === "workProfile") return { ...s, investmentProfile: normalizeInvestmentProfile(snap.value as InvestmentProfile) };
   if (snap.domain === "expense" && snap.value) {
     const value = snap.value as Expense;
@@ -1700,13 +1984,13 @@ function restoreSnapshot(s: State, snap: AppChangeSnapshot): State {
 // integrity stay behind the existing tested validators (no raw writeback).
 const GENERIC_APP_OPS = new Set<PlannerAppOperation>(["merge", "append", "remove", "toggle", "increment", "setPath"]);
 const LEGACY_APP_OPS = new Set<PlannerAppOperation>(["add", "edit", "delete", "set", "contribute"]);
-const KNOWN_APP_DOMAINS = new Set<PlannerAppDomain>(["expense", "debt", "goal", "course", "courseItem", "courseSource", "workProfile", "investmentProfile", "settings"]);
+const KNOWN_APP_DOMAINS = new Set<PlannerAppDomain>(["expense", "debt", "goal", "course", "courseItem", "courseSource", "workProfile", "investmentProfile", "pomodoro", "settings"]);
 // Roots the generic engine must never write (identity / billing / timestamps /
 // prototype-pollution vectors).
 const FORBIDDEN_GENERIC_KEYS = new Set(["id", "createdAt", "updatedAt", "tier", "billing", "entitlement", "subscription", "productId", "appUserId", "__proto__", "constructor", "prototype"]);
 // Domains whose record is a whole-state singleton (no id lookup). workProfile is
 // NOT here — it is a COLLECTION (investmentProfile.workProfiles[]) addressed by id.
-const SINGLETON_APP_DOMAINS = new Set<PlannerAppDomain>(["investmentProfile", "settings"]);
+const SINGLETON_APP_DOMAINS = new Set<PlannerAppDomain>(["investmentProfile", "pomodoro", "settings"]);
 
 /** Build a nested patch object from a dotted path ("goals.studyTarget" → {goals:{studyTarget:v}}). Depth-capped. */
 function buildNestedPatch(path: string, value: unknown, maxDepth = 6): Record<string, unknown> | null {
@@ -2048,6 +2332,33 @@ function applyPlannerAppChange(s: State, change: PlannerAppChange, before: AppCh
       return removeAddedSnapshot(s, { domain: "courseSource", id: prev.id });
     }
   }
+  if (change.domain === "pomodoro") {
+    if (change.op !== "edit" && change.op !== "set") {
+      failures.push(`[UNKNOWN_OP] I can only update or start the Pomodoro timer.`);
+      return s;
+    }
+    const payload = payloadFor(change);
+    const nested = payload.settings && typeof payload.settings === "object" ? payload.settings as Partial<PomodoroSettings> : {};
+    const settings = normalizePomodoroSettings({ ...s.pomodoroSettings, ...nested, ...payload });
+    const action = String(payload.action || payload.command || "").toLowerCase();
+    const shouldStart = payload.start === true || action === "start" || action === "begin";
+    const now = Date.now();
+    let timer = s.pomodoroTimer;
+    if (shouldStart) {
+      timer = startPomodoroSession(settings, now, {
+        ...(textValue(payload.linkedEventId, 160) ? { linkedEventId: textValue(payload.linkedEventId, 160) } : {}),
+        ...(textValue(payload.courseId, 160) ? { courseId: textValue(payload.courseId, 160) } : {}),
+      });
+    } else if (action === "pause") timer = pausePomodoro(timer, now);
+    else if (action === "resume") timer = resumePomodoro(timer, now);
+    else if (action === "skip") timer = skipPomodoro(timer, settings, now);
+    else if (action === "reset") timer = createPomodoroTimer(settings, now);
+    else if (timer.status === "idle") timer = createPomodoroTimer(settings, now);
+    if (JSON.stringify(settings) === JSON.stringify(s.pomodoroSettings) && timer === s.pomodoroTimer) return s;
+    before.push({ domain: "pomodoro", value: { settings: s.pomodoroSettings, timer: s.pomodoroTimer } });
+    summaries.push(shouldStart ? "Started Pomodoro with your requested settings" : "Updated Pomodoro settings");
+    return { ...s, pomodoroSettings: settings, pomodoroTimer: timer };
+  }
   if (change.domain === "investmentProfile") {
     const patch = investmentPatch(raw);
     if (!Object.keys(patch).length) return s;
@@ -2143,20 +2454,26 @@ function applyEventPatch(event: SchedEvent, patch: Partial<SchedEvent>): SchedEv
     : marksUserMutation
       ? (event.deviceLocalRevision || 0) + 1
       : event.deviceLocalRevision;
-  const merged = { ...event, ...patch, deviceDirty, deviceLocalEditAt, deviceLocalRevision };
-  const tasks = sanitizeEventTasks(merged.tasks);
+  const mergedBase = { ...event, ...patch, deviceDirty, deviceLocalEditAt, deviceLocalRevision };
+  // Completion is an affirmative record that the work happened. If an older
+  // or imported record still carries a stale cancellation flag, completing it
+  // clears that contradiction so paid work remains eligible for revenue.
+  const merged = mergedBase.done === true ? { ...mergedBase, cancelled: false } : mergedBase;
+  const color = normalizeHexColor(merged.color);
+  const normalized = { ...merged, color: color || undefined };
+  const tasks = sanitizeEventTasks(normalized.tasks);
   // A patch can move `date` or `allDay` without touching `endDate` (e.g. dragging
   // an event's start day), which would otherwise leave a multi-day span's endDate
   // stale/invalid — re-derive it the same way a fresh draft would.
-  const endDate = sanitizeEventEndDate(merged.endDate, merged.date, !!merged.allDay);
-  if (tasks) return { ...merged, tasks, endDate };
-  const { tasks: _tasks, ...rest } = merged;
+  const endDate = sanitizeEventEndDate(normalized.endDate, normalized.date, !!normalized.allDay);
+  if (tasks) return { ...normalized, tasks, endDate };
+  const { tasks: _tasks, ...rest } = normalized;
   return { ...rest, endDate } as SchedEvent;
 }
 
-function entitlementPatch(tier: Tier, accent: Accent): Partial<State> {
+function entitlementPatch(tier: Tier, accent: Accent, ownedThemes: OwnedTheme[] = []): Partial<State> {
   const patch: Partial<State> = {};
-  if (!accentUnlocked(accent, tier)) patch.accent = "default";
+  if (!accentUnlocked(accent, tier, ownedThemes)) patch.accent = "default";
   return patch;
 }
 
@@ -2176,6 +2493,7 @@ function comparableEventForRedo(event: SchedEvent): Record<string, unknown> {
     deviceLocalRevision: _deviceLocalRevision,
     deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
     deviceSyncBaseline: _deviceSyncBaseline,
+    deviceObservedContent: _deviceObservedContent,
     ...rest
   } = event;
   return rest as Record<string, unknown>;
@@ -2255,6 +2573,7 @@ function detachCalendarEvent(e: SchedEvent): SchedEvent {
     deviceLocalRevision: _deviceLocalRevision,
     deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
     deviceSyncBaseline: _deviceSyncBaseline,
+    deviceObservedContent: _deviceObservedContent,
     origin: _origin,
     ...rest
   } = e;
@@ -2280,12 +2599,12 @@ function rewireEventLinks(links: EventLink[], repair: EventRepairResult, extraRe
   return out;
 }
 
-function pruneCalMatches(matches: CalMatch[], events: SchedEvent[]): CalMatch[] {
+function pruneCalMatches(matches: CalMatch[], events: SchedEvent[], sharedEvents: Record<string, SharedSchedEvent> = {}): CalMatch[] {
   if (!matches.length) return matches;
   const eventIds = new Set(events.map((event) => event.id));
   const seen = new Set<string>();
   return matches.filter((match) => {
-    if (!eventIds.has(match.localId) || !eventIds.has(match.deviceEventId)) return false;
+    if (!(match.localShareId ? sharedEvents[sharedEventStoreKey(match.localShareId, match.localId)] : eventIds.has(match.localId)) || !eventIds.has(match.deviceEventId)) return false;
     if (seen.has(match.pairKey)) return false;
     seen.add(match.pairKey);
     return true;
@@ -2305,14 +2624,23 @@ function lockedFeaturePatch(tier: Tier, s: State): Partial<State> {
   const patch: Partial<State> = {
     calendarSync: { ...s.calendarSync, enabled: false, lastSync: null },
     pendingCalMatches: [],
+    // A tier change must never rewrite calendar meaning. Existing events—including
+    // past and in-progress events—stay active; the cap only blocks new additions.
     events: repaired.events,
     links: rewireEventLinks(s.links, repaired, dropped),
   };
   return patch;
 }
 
-function tierStatePatch(tier: Tier, s: State): Partial<State> {
-  return { ...entitlementPatch(tier, s.accent), ...lockedFeaturePatch(tier, s) };
+function tierStatePatch(
+  tier: Tier,
+  s: State,
+  options: { preserveAccent?: boolean } = {},
+): Partial<State> {
+  return {
+    ...(options.preserveAccent ? {} : entitlementPatch(tier, s.accent, s.ownedThemes)),
+    ...lockedFeaturePatch(tier, s),
+  };
 }
 
 function normalizeGoals(goals?: Partial<Goals>): Goals {
@@ -2338,6 +2666,20 @@ function normalizeAreas(areas?: Category[]): Category[] {
   const valid = new Set<Category>(["school", "work", "fitness", "personal", "health", "social", "family", "project", "other"]);
   const cleaned = (areas || []).filter((a) => valid.has(a));
   return cleaned.length ? cleaned : ["personal"];
+}
+
+function normalizeOwnedThemes(themes?: unknown): OwnedTheme[] {
+  if (!Array.isArray(themes)) return [];
+  const valid = new Set<OwnedTheme>(ALL_ACCENTS.filter((accent): accent is OwnedTheme => accent !== "default"));
+  return Array.from(new Set(themes.filter((theme): theme is OwnedTheme => typeof theme === "string" && valid.has(theme as OwnedTheme))));
+}
+
+function normalizeTodaySourceSelection(value: unknown): UpNextSourceSelection {
+  if (value === null || value === undefined) return null;
+  if (!Array.isArray(value)) return null;
+  return [...new Set(value
+    .filter((id): id is string => typeof id === "string" && !!id.trim())
+    .map((id) => id.trim()))].slice(0, 200);
 }
 
 function normalizeUserProfile(profile?: Partial<UserProfile> | null): UserProfile {
@@ -2374,6 +2716,7 @@ export const useStore = create<State>()(
       userProfile: {},
       goals: DEFAULT_GOALS,
       events: [],
+      eventCombinations: [],
       rotationCycles: [],
       breaks: [],
       pomodoroSettings: DEFAULT_POMODORO_SETTINGS,
@@ -2391,9 +2734,11 @@ export const useStore = create<State>()(
       courses: [],
       courseSources: [],
       courseItems: [],
+      lmsConnections: [],
       flashcards: [],
       earnedBadges: [],
       courseImports: [],
+      flashcardGenerationJobs: [],
       pendingCalMatches: [],
       dismissedMatchKeys: [],
       mutedChatIds: [],
@@ -2403,6 +2748,10 @@ export const useStore = create<State>()(
       languageAuto: true,
       themeMode: "system",
       accent: "default",
+      ownedThemes: [],
+      cofounderThemeGrantedAt: null,
+      cofounderThemeAccountUid: null,
+      cofounderThemeAnnouncedAt: null,
       mapsProvider: "auto",
       soundEffectsEnabled: true,
       accountPrefsUpdatedAt: 0,
@@ -2421,9 +2770,12 @@ export const useStore = create<State>()(
       featurePrompts: {},
       retention: DEFAULT_RETENTION,
       lastOpenedAt: null,
+      whatsNewEnabled: true,
+      whatsNewLastShownDate: null,
       widgetOrder: DEFAULT_WIDGET_ORDER,
       todayCards: DEFAULT_TODAY_CARDS,
       todayCardsVersion: TODAY_CARDS_VERSION,
+      todaySourceSelection: null,
       tourSeen: false,
       seenFlows: {},
       pendingImportDemo: false,
@@ -2444,11 +2796,29 @@ export const useStore = create<State>()(
       mapsSheetLocation: null,
       retentionLaunchActionId: null,
       peopleActivityCount: 0,
+      hubSeenNotificationKeys: [],
+      hubSeenPeopleActivityCount: 0,
       peopleHubData: null,
-      setPeopleActivityCount: (n) => set((state) => {
-        const peopleActivityCount = Math.max(0, n);
-        return state.peopleActivityCount === peopleActivityCount ? state : { peopleActivityCount };
+      setPeopleActivityCount: (n, options) => set((state) => {
+        const peopleActivityCount = Math.max(0, Math.trunc(Number(n) || 0));
+        // A cold-start/account-listener reset briefly reports zero before the
+        // authoritative inbox snapshot arrives. Do not let that transient value
+        // erase the persisted read watermark; otherwise viewed activity returns
+        // as a Hub badge after every app reboot. Reconcile the watermark only
+        // when the caller has a confirmed server/current-source count.
+        const hubSeenPeopleActivityCount = reconcileHubPeopleReadWatermark(
+          state.hubSeenPeopleActivityCount,
+          peopleActivityCount,
+          options?.authoritative === true,
+        );
+        if (state.peopleActivityCount === peopleActivityCount && state.hubSeenPeopleActivityCount === hubSeenPeopleActivityCount) return state;
+        return { peopleActivityCount, hubSeenPeopleActivityCount };
       }),
+      markHubNotificationsSeen: () => set((state) => ({
+        hubSeenNotificationKeys: hubAttentionSourceKeys(state).slice(-300),
+        hubSeenPeopleActivityCount: Math.max(0, Math.trunc(Number(state.peopleActivityCount) || 0)),
+      })),
+      resetHubNotificationReadState: () => set({ hubSeenNotificationKeys: [], hubSeenPeopleActivityCount: 0 }),
       setPeopleHubData: (data) => set((state) => {
         if (state.peopleHubData === data) return state;
         try {
@@ -2528,7 +2898,26 @@ export const useStore = create<State>()(
         return item ? { breaks: normalizeBreaks(s.breaks.map((entry) => entry.id === id ? item : entry)), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) } : s;
       }),
       deleteBreak: (id) => set((s) => ({ breaks: s.breaks.filter((item) => item.id !== id), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
-      setPomodoroSettings: (patch) => set((s) => ({ pomodoroSettings: normalizePomodoroSettings({ ...s.pomodoroSettings, ...patch }), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      setPomodoroSettings: (patch) => set((s) => {
+        const merged = { ...s.pomodoroSettings, ...patch } as PomodoroSettings;
+        const durationPairs = [
+          ["workSeconds", "workMinutes"],
+          ["shortBreakSeconds", "shortBreakMinutes"],
+          ["longBreakSeconds", "longBreakMinutes"],
+        ] as const;
+        for (const [secondsKey, minutesKey] of durationPairs) {
+          const secondsWasPatched = Object.prototype.hasOwnProperty.call(patch, secondsKey);
+          const minutesWasPatched = Object.prototype.hasOwnProperty.call(patch, minutesKey);
+          if (!secondsWasPatched && minutesWasPatched) {
+            const minutes = Number(patch[minutesKey]);
+            if (Number.isFinite(minutes)) merged[secondsKey] = minutes * 60;
+          } else if (secondsWasPatched && !minutesWasPatched) {
+            const seconds = Number(patch[secondsKey]);
+            if (Number.isFinite(seconds)) merged[minutesKey] = seconds / 60;
+          }
+        }
+        return { pomodoroSettings: normalizePomodoroSettings(merged), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) };
+      }),
       setPomodoroTimer: (timer) => set((s) => ({ pomodoroTimer: normalizePomodoroTimerState(timer, s.pomodoroSettings) })),
       addPomodoroSession: (session) => {
         const id = uid();
@@ -2537,14 +2926,48 @@ export const useStore = create<State>()(
       },
       addEvent: (e) => {
         const id = uid();
-        set((s) => ({ events: [...s.events, { ...sanitizeEventDraft({ ...e, createdAt: e.createdAt ?? Date.now() }), id }] }));
+        const sanitized = sanitizeEventDraft({ ...e, createdAt: e.createdAt ?? Date.now() });
+        let created = false;
+        set((s) => {
+          if (!tierCanAddEvents(s.tier, s.events, sanitized.cancelled || sanitized.deviceDeletePending ? 0 : 1)) return s;
+          created = true;
+          return { events: [...s.events, { ...sanitized, id }] };
+        });
+        if (!created) {
+          if (typeof window !== "undefined") {
+            const limit = TIERS[useStore.getState().tier].limits.activeEvents;
+            window.dispatchEvent(new CustomEvent("fasti-active-event-limit", { detail: { limit } }));
+          }
+          return null;
+        }
         return id;
       },
-      addEvents: (es) =>
+      addEvents: (es, options = {}) => {
+        let blocked = false;
         set((s) => {
-          const repaired = repairEventCollection([...s.events, ...es.map((e) => ({ ...sanitizeEventDraft({ ...e, createdAt: e.createdAt ?? Date.now() }), id: uid() }))]);
+          const limit = TIERS[s.tier].limits.activeEvents;
+          const room = limit < 0 ? Number.POSITIVE_INFINITY : Math.max(0, limit - activeEventCount(s.events));
+          const bypassActiveEventLimit = options.bypassActiveEventLimit === true;
+          let activeAdded = 0;
+          const accepted = es.flatMap((e) => {
+            const sanitized = sanitizeEventDraft({ ...e, createdAt: e.createdAt ?? Date.now() });
+            const consumesRoom = !sanitized.cancelled && !sanitized.deviceDeletePending;
+            if (consumesRoom && !bypassActiveEventLimit && activeAdded >= room) {
+              blocked = true;
+              return [];
+            }
+            if (consumesRoom) activeAdded += 1;
+            return [{ ...sanitized, id: uid() }];
+          });
+          if (!accepted.length) return s;
+          const repaired = repairEventCollection([...s.events, ...accepted]);
           return { events: repaired.events, links: rewireEventLinks(s.links, repaired) };
-        }),
+        });
+        if (blocked && typeof window !== "undefined") {
+          const limit = TIERS[useStore.getState().tier].limits.activeEvents;
+          window.dispatchEvent(new CustomEvent("fasti-active-event-limit", { detail: { limit } }));
+        }
+      },
       addImportJob: (meta) => {
         const id = uid();
         const job: ImportJob = { ...meta, id, createdAt: Date.now(), status: "uploading" };
@@ -2660,6 +3083,7 @@ export const useStore = create<State>()(
             courseItems: s.courseItems.filter((item) => item.courseId !== id),
             flashcards: s.flashcards.filter((card) => card.courseId !== id),
             courseImports: s.courseImports.map((job) => job.courseId === id ? { ...job, dismissed: true } : job),
+            flashcardGenerationJobs: s.flashcardGenerationJobs.map((job) => job.courseId === id ? { ...job, dismissed: true } : job),
             events,
             notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, courses, s.cancelledImportJobIds),
           };
@@ -2707,6 +3131,7 @@ export const useStore = create<State>()(
             courseItems: s.courseItems.filter((item) => item.sourceId !== id),
             flashcards: s.flashcards.filter((card) => card.sourceId !== id),
             courseImports: s.courseImports.map((job) => job.sourceId === id ? { ...job, dismissed: true } : job),
+            flashcardGenerationJobs: s.flashcardGenerationJobs.map((job) => job.sourceId === id ? { ...job, dismissed: true } : job),
             events: s.events.map((e) => (e.sourceId === id || (!!e.courseItemId && removedItemIds.has(e.courseItemId)) ? { ...e, sourceId: undefined, courseItemId: undefined } : e)),
             ...(shouldClearContract ? {
               courses: s.courses.map((course) => course.id === removed.courseId && course.gradingContract
@@ -2742,6 +3167,16 @@ export const useStore = create<State>()(
         });
         return ids;
       },
+      setLmsConnections: (connections) => set({ lmsConnections: normalizeLmsConnections(connections) }),
+      importLmsCourse: (connection, incoming, targetCourseId) => {
+        let courseId: string | null = null;
+        set((s) => {
+          const result = mergeLmsCourseIntoState(s, connection, incoming, targetCourseId);
+          courseId = result.courseId;
+          return result.state;
+        });
+        return courseId;
+      },
       updateCourseItem: (id, patch) =>
         set((s) => ({ courseItems: s.courseItems.map((item) => {
           if (item.id !== id) return item;
@@ -2762,11 +3197,94 @@ export const useStore = create<State>()(
         set((s) => ({ courseImports: s.courseImports.map((j) => (j.id === id ? { ...j, ...patch } : j)) })),
       dismissCourseImport: (id) =>
         set((s) => ({ courseImports: s.courseImports.map((j) => (j.id === id ? { ...j, dismissed: true } : j)) })),
+      addFlashcardGenerationJob: (meta) => {
+        const existing = get().flashcardGenerationJobs.find((job) => job.courseId === meta.courseId && job.status === "generating");
+        if (existing) return existing.id;
+        const id = uid();
+        const job: FlashcardGenerationJob = { ...meta, id, status: "generating", createdAt: Date.now() };
+        set((s) => ({
+          flashcardGenerationJobs: [job, ...s.flashcardGenerationJobs.filter((candidate) => candidate.courseId !== meta.courseId)].slice(0, 8),
+        }));
+        return id;
+      },
+      updateFlashcardGenerationJob: (id, patch) =>
+        set((s) => ({
+          flashcardGenerationJobs: s.flashcardGenerationJobs.map((job) => (job.id === id ? { ...job, ...patch } : job)),
+        })),
+      dismissFlashcardGenerationJob: (id) =>
+        set((s) => ({
+          flashcardGenerationJobs: s.flashcardGenerationJobs.map((job) => (job.id === id ? { ...job, dismissed: true } : job)),
+        })),
+      applyScheduleRevision: (plan, selected) => {
+        let result: "applied" | "stale" | "limit" = "stale";
+        const addedSchoolIds: string[] = [];
+        set((s) => {
+          const job = s.importJobs.find((item) => item.id === plan.jobId);
+          const target = s.importJobs.find((item) => item.id === plan.targetId && item.accepted);
+          if (!job || job.accepted || job.status !== "ready" || !target || target.updateTargetId || target.category !== job.category || target.kind !== "schedule" || job.kind !== "schedule") return s;
+          const originals = s.events.filter((event) => event.importJobId === plan.targetId);
+          const extracted = (job.results || []).filter((event) => event._selected);
+          if (!originals.length || revisionFingerprint(originals) !== plan.fingerprint || revisionSourceFingerprint(extracted) !== plan.sourceFingerprint) return s;
+          const chosen = plan.rows.filter((row) => selected.includes(row.index));
+          if (!chosen.length || chosen.length !== new Set(selected).size || chosen.some((row) => !extracted[row.index] || JSON.stringify(row.incoming) !== JSON.stringify(scheduleFields(extracted[row.index])) || (row.existingId && !originals.some((event) => event.id === row.existingId)))) return s;
+          if (chosen.some((row) => row.status === "ambiguous") || new Set(chosen.flatMap((row) => row.existingId ? [row.existingId] : [])).size !== chosen.filter((row) => row.existingId).length) return s;
+          const additions = chosen.filter((row) => row.status === "added");
+          if (additions.length && !tierCanAddEvents(s.tier, s.events, additions.length)) { result = "limit"; return s; }
+          const changes = new Map(chosen.filter((row) => row.status === "changed").map((row) => [row.existingId!, row]));
+          const events = s.events.map((event) => {
+            const row = changes.get(event.id);
+            if (!row) return event;
+            const patch = Object.fromEntries(SCHEDULE_FIELDS.filter((key) => row.changes.includes(key)).map((key) => [key, row.incoming[key]]));
+            return applyEventPatch(event, { ...patch, importBaseline: row.incoming, importLatestJobId: job.id,
+              importRevisionHistory: [...(Array.isArray(event.importRevisionHistory) ? event.importRevisionHistory : []), { jobId: job.id, at: Date.now(), before: scheduleFields(event), after: row.incoming }].slice(-10) });
+          });
+          for (const row of additions) {
+            const source = extracted[row.index];
+            // A new source row cannot inherit another event's native identity,
+            // sharing authority, combination membership, or completion history.
+            const extras = Object.fromEntries((["notes", "tasks", "reminder", "reminderLeadMinutes", "location", "tags", "priority", "color", "payRate", "commission", "courseComponent", "courseSection"] as const).map((key) => [key, source[key]]));
+            const draft = sanitizeEventDraft({ ...extras, ...row.incoming, category: target.category, importCategory: target.category, importLabel: target.label, importJobId: target.id, importLatestJobId: job.id });
+            const id = uid();
+            events.push({ ...draft, id, importBaseline: scheduleFields(draft) });
+            if (target.category === "school") addedSchoolIds.push(id);
+          }
+          result = "applied";
+          return { events, importJobs: s.importJobs.map((item) => item.id === job.id ? { ...item, accepted: true, dismissed: true, updateTargetId: target.id, addedCount: additions.length, updatedCount: changes.size } : item) };
+        });
+        // Link only newly added classes; revising a title must never reassign
+        // an existing event's course or discard its syllabus attachment.
+        if (addedSchoolIds.length) get().syncCoursesFromSchedule(addedSchoolIds);
+        return result;
+      },
+      combineEvents: (selected, allOccurrences = false) => set((s) => {
+        const sources = [...new Map(selected.flatMap((event) => event.combinedSources || [event]).map((event) => [sourceKey(event), event])).values()];
+        if (sources.length < 2) return s;
+        // Resolve current originals, not a stale or synthesized display card.
+        if (sources.some((event) => isReceivedSharedProjection(event)
+          ? !s.sharedEvents[sharedEventStoreKey(event.shareId, event.id)] : !s.events.some((current) => current.id === event.id))) return s;
+        const members = sources.map((event) => ({ eventId: event.id,
+          ...(isReceivedSharedProjection(event) ? { shareId: event.shareId } : {}),
+          ...(!allOccurrences ? { date: event.date } : {}),
+        })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+        if (s.eventCombinations.some((group) => JSON.stringify([...group.members].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))) === JSON.stringify(members))) return s;
+        const ids = new Set(sources.filter((event) => !isReceivedSharedProjection(event)).map((event) => event.id));
+        return {
+          eventCombinations: [...s.eventCombinations, { id: `combination_${uid()}`, members }],
+          // An explicitly retained native source becomes durable account data. Keep
+          // its existing ID/native linkage; do not schedule a native create or delete.
+          events: s.events.map((event) => ids.has(event.id) ? { ...event, combinationSource: true, combinationNativeSource: event.combinationNativeSource || event.origin === "device", origin: undefined } : event),
+          pendingCalMatches: s.pendingCalMatches.filter((match) => !(sources.some((event) => event.id === match.localId) && sources.some((event) => event.id === match.deviceEventId))),
+        };
+      }),
+      separateEvents: (groupIds) => set((s) => ({
+        eventCombinations: s.eventCombinations.filter((group) => !groupIds.includes(group.id)),
+        // Keep source protection: separation must not be undone by fuzzy hydration.
+      })),
       addCalMatches: (matches) =>
         set((s) => {
           const known = new Set(s.pendingCalMatches.map((m) => m.pairKey));
-          const fresh = pruneCalMatches(matches, s.events).filter((m) => !known.has(m.pairKey) && !s.dismissedMatchKeys.includes(m.pairKey));
-          const pendingCalMatches = pruneCalMatches([...s.pendingCalMatches, ...fresh], s.events);
+          const fresh = pruneCalMatches(matches, s.events, s.sharedEvents).filter((m) => !known.has(m.pairKey) && !s.dismissedMatchKeys.includes(m.pairKey));
+          const pendingCalMatches = pruneCalMatches([...s.pendingCalMatches, ...fresh], s.events, s.sharedEvents);
           return pendingCalMatches.length !== s.pendingCalMatches.length || fresh.length ? { pendingCalMatches } : s;
         }),
       resolveCalMatch: (id, keep) =>
@@ -2774,33 +3292,91 @@ export const useStore = create<State>()(
           const match = s.pendingCalMatches.find((m) => m.id === id);
           if (!match) return s;
           let events = s.events;
+          let sharedEvents = s.sharedEvents;
+          const sharedKey = match.localShareId ? sharedEventStoreKey(match.localShareId, match.localId) : undefined;
+          const sharedBefore = sharedKey ? s.sharedEvents[sharedKey] : undefined;
+          const before = events.filter((event) => event.id === match.deviceEventId || (!sharedKey && event.id === match.localId));
+          const local = sharedBefore || events.find((event) => event.id === match.localId);
+          const mirror = events.find((event) => event.id === match.deviceEventId);
+          if (!local || !mirror || mirror.extId !== match.deviceKey) return s;
+          // Choosing an external version cannot bypass shared approval or delete a whole
+          // recurring series. Those cases offer keep Fasti / keep both in the review sheet.
+          if (keep === "theirs" && (sharedKey || (local.recurrence && local.recurrence !== "none"))) return s;
           if (keep === "mine") {
             // adopt the calendar link onto the user's event, drop the pulled duplicate,
             // and flag it dirty so the next push overwrites the calendar copy with theirs.
             events = events
               .filter((e) => e.id !== match.deviceEventId)
               .map((e) => {
-                if (e.id !== match.localId) return e;
+                if (sharedKey || e.id !== match.localId) return e;
                 if (e.recurrence && e.recurrence !== "none") {
                   const date = match.deviceKey.match(/:(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}$/)?.[1] || e.date;
                   return { ...e, deviceSyncIds: { ...(e.deviceSyncIds || {}), [date]: match.deviceKey }, origin: undefined, deviceDirty: true, deviceLocalEditAt: Date.now(), deviceLocalRevision: (e.deviceLocalRevision || 0) + 1 };
                 }
                 return { ...e, extId: match.deviceKey, origin: undefined, deviceDirty: true, deviceLocalEditAt: Date.now(), deviceLocalRevision: (e.deviceLocalRevision || 0) + 1 };
               });
+            if (sharedKey && sharedBefore) {
+              const date = match.deviceKey.match(/:(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}$/)?.[1] || sharedBefore.date;
+              sharedEvents = { ...sharedEvents, [sharedKey]: {
+                ...sharedBefore,
+                ...(sharedBefore.recurrence && sharedBefore.recurrence !== "none"
+                  ? { deviceSyncIds: { ...(sharedBefore.deviceSyncIds || {}), [date]: match.deviceKey } }
+                  : { extId: match.deviceKey }),
+                deviceDirty: true, deviceLocalEditAt: Date.now(), deviceLocalRevision: (sharedBefore.deviceLocalRevision || 0) + 1,
+              } };
+            }
           } else if (keep === "theirs") {
-            // keep the calendar version, remove the user's near-duplicate.
-            events = events.filter((e) => e.id !== match.localId);
+            // Import the chosen calendar content into the original Fasti identity.
+            // Do not orphan its course/tasks/shares by deleting the canonical record.
+            events = events.filter((e) => e.id !== match.deviceEventId).map((e) => e.id !== local.id ? e : {
+              ...e, title: mirror.title, date: mirror.date, start: mirror.start, end: mirror.end,
+              allDay: mirror.allDay, endDate: mirror.endDate, location: mirror.location, notes: mirror.notes,
+              color: mirror.color ?? e.color, extId: match.deviceKey, origin: undefined,
+              deviceDirty: true, deviceLocalEditAt: Date.now(), deviceLocalRevision: (e.deviceLocalRevision || 0) + 1,
+            });
+          } else {
+            // Keep both means the native copy must become an independent Fasti event,
+            // even when the original Fasti candidate had not claimed its native id yet.
+            // Otherwise the next pull sees the same title/time and silently collapses
+            // the explicitly retained pair back together.
+            events = events.map((e) => e.id !== mirror.id ? e : {
+              ...detachCalendarEvent(e), calendarKeepSeparate: true,
+            });
           }
+          const links = keep === "both" ? s.links : rewireEventLinks(s.links, {
+            events, changed: true, removedIds: [mirror.id], mergedInto: sharedKey ? {} : { [mirror.id]: local.id },
+          });
           return {
             events,
-            pendingCalMatches: pruneCalMatches(s.pendingCalMatches.filter((m) => m.id !== id), events),
+            sharedEvents,
+            links,
+            calendarMatchUndo: { match, before, after: events.filter((event) => before.some((old) => old.id === event.id)), sharedBefore, sharedAfter: sharedKey ? sharedEvents[sharedKey] : undefined, linksBefore: s.links, linksAfter: links },
+            pendingCalMatches: pruneCalMatches(s.pendingCalMatches.filter((m) => m.id !== id), events, sharedEvents),
             dismissedMatchKeys: [...new Set([...s.dismissedMatchKeys, match.pairKey])].slice(-200),
           };
         }),
+      finishCalMatch: () => set({ calendarMatchUndo: undefined }),
+      undoCalMatch: () => set((s) => {
+        const undo = s.calendarMatchUndo;
+        if (!undo) return s;
+        const ids = new Set(undo.before.map((event) => event.id));
+        const current = s.events.filter((event) => ids.has(event.id));
+        const key = undo.match.localShareId ? sharedEventStoreKey(undo.match.localShareId, undo.match.localId) : undefined;
+        // Never overwrite edits made while the review was open.
+        if (JSON.stringify(current) !== JSON.stringify(undo.after) || JSON.stringify(s.links) !== JSON.stringify(undo.linksAfter) || (key && JSON.stringify(s.sharedEvents[key]) !== JSON.stringify(undo.sharedAfter))) return { calendarMatchUndo: undefined };
+        return {
+          events: [...s.events.filter((event) => !ids.has(event.id)), ...undo.before],
+          links: undo.linksBefore,
+          sharedEvents: key && undo.sharedBefore ? { ...s.sharedEvents, [key]: undo.sharedBefore } : s.sharedEvents,
+          calendarMatchUndo: undefined,
+          dismissedMatchKeys: s.dismissedMatchKeys.filter((pair) => pair !== undo.match.pairKey),
+          pendingCalMatches: [undo.match, ...s.pendingCalMatches.filter((match) => match.pairKey !== undo.match.pairKey)],
+        };
+      }),
       dedupeContentEvents: () =>
         set((s) => {
           const repaired = repairEventCollection(s.events);
-          return repaired.changed ? { events: repaired.events, links: rewireEventLinks(s.links, repaired), pendingCalMatches: pruneCalMatches(s.pendingCalMatches, repaired.events) } : s;
+          return repaired.changed ? { events: repaired.events, links: rewireEventLinks(s.links, repaired), pendingCalMatches: pruneCalMatches(s.pendingCalMatches, repaired.events, s.sharedEvents) } : s;
         }),
       deleteCourseItem: (id) =>
         set((s) => ({
@@ -2821,6 +3397,12 @@ export const useStore = create<State>()(
           });
           return accepted.length ? { flashcards: [...accepted, ...s.flashcards] } : s;
         }),
+      updateFlashcard: (id, patch) =>
+        set((s) => ({
+          flashcards: s.flashcards.map((card) => card.id === id
+            ? { ...card, ...patch, updatedAt: Date.now() }
+            : card),
+        })),
       reviewFlashcard: (id, correct, reviewedAt = Date.now()) =>
         set((s) => ({
           flashcards: s.flashcards.map((card) => card.id === id
@@ -2846,9 +3428,10 @@ export const useStore = create<State>()(
             }),
           };
         }),
-      syncCoursesFromSchedule: () =>
+      syncCoursesFromSchedule: (eventIds) =>
         set((s) => {
-          const groups = deriveCourseGroups(s.events, s.courses);
+          const ids = eventIds ? new Set(eventIds) : null;
+          const groups = deriveCourseGroups(ids ? s.events.filter((event) => ids.has(event.id)) : s.events, s.courses);
           if (!groups.length) return s;
           const now = Date.now();
           const newCourses: Course[] = [];
@@ -3074,7 +3657,7 @@ export const useStore = create<State>()(
               ? { ...item, createdEventIds: (item.createdEventIds || []).filter((eventId) => eventId !== id), updatedAt: nextUpdatedAt(item.updatedAt) }
               : item),
             links: s.links.filter((l) => l.dependentId !== id && l.prerequisiteId !== id),
-            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events),
+            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events, s.sharedEvents),
             notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
           };
         }),
@@ -3091,7 +3674,7 @@ export const useStore = create<State>()(
               ? { ...item, createdEventIds: (item.createdEventIds || []).filter((eventId) => !ids.has(eventId)), updatedAt: nextUpdatedAt(item.updatedAt) }
               : item),
             links: s.links.filter((l) => !ids.has(l.dependentId) && !ids.has(l.prerequisiteId)),
-            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events),
+            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events, s.sharedEvents),
             notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
           };
         }),
@@ -3108,7 +3691,7 @@ export const useStore = create<State>()(
               ? { ...item, createdEventIds: (item.createdEventIds || []).filter((eventId) => !ids.has(eventId)), updatedAt: nextUpdatedAt(item.updatedAt) }
               : item),
             links: s.links.filter((l) => !ids.has(l.dependentId) && !ids.has(l.prerequisiteId)),
-            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events),
+            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events, s.sharedEvents),
             notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
           };
         }),
@@ -3175,7 +3758,7 @@ export const useStore = create<State>()(
             ...tierStatePatch(t, s),
           };
         }),
-      applyAccountEntitlement: (tier) =>
+      applyAccountEntitlement: (tier, options = {}) =>
         set((s) => {
           const now = Date.now();
           const promoActive = !!s.promo && now < s.promo.until;
@@ -3183,17 +3766,25 @@ export const useStore = create<State>()(
             (s.subscription.status === "active" || s.subscription.status === "cancelled")
             ? s.subscription
             : null;
+          const themePatch = (effectiveTier: Tier) =>
+            tierStatePatch(effectiveTier, s, {
+              // A server's temporary free response must not make the selected
+              // theme flash to default while native receipt verification is in
+              // flight. The following applyStoreEntitlement call remains the
+              // authoritative point where access is confirmed or revoked.
+              preserveAccent: tier === "free" && options.preserveThemeUntilStoreVerification === true,
+            });
 
           if (tier === "free") {
-            if (promoActive) return { tier: "pro", ...tierStatePatch("pro", s) };
+            if (promoActive) return { tier: "pro", ...themePatch("pro") };
             if (storeSubscription) {
-              return { tier: storeSubscription.tier, subscription: storeSubscription, ...tierStatePatch(storeSubscription.tier, s) };
+              return { tier: storeSubscription.tier, subscription: storeSubscription, ...themePatch(storeSubscription.tier) };
             }
-            return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
+            return { tier: "free", subscription: null, ...themePatch("free") };
           }
 
           if (storeSubscription && PLAN_RANK[storeSubscription.tier] > PLAN_RANK[tier]) {
-            return { tier: storeSubscription.tier, subscription: storeSubscription, ...tierStatePatch(storeSubscription.tier, s) };
+            return { tier: storeSubscription.tier, subscription: storeSubscription, ...themePatch(storeSubscription.tier) };
           }
 
           const existingAccount = s.subscription?.source === "account" ? s.subscription : null;
@@ -3210,7 +3801,7 @@ export const useStore = create<State>()(
               status: "active",
               source: "account",
             },
-            ...tierStatePatch(effectiveTier, s),
+            ...themePatch(effectiveTier),
           };
         }),
       applyPromoGrant: (days, kind = "review") =>
@@ -3253,9 +3844,26 @@ export const useStore = create<State>()(
             .then((m) => m.setAnalyticsEnvironment(entitlement.isSandbox ? "sandbox" : "production"))
             .catch(() => {});
         }
+        // A RevenueCat identity reset means the previously signed-in account has
+        // left this install. Account-earned rewards must never follow it to the
+        // next account, even briefly.
+        if (entitlement.identityReset) {
+          set({ cofounderThemeGrantedAt: null, cofounderThemeAccountUid: null, cofounderThemeAnnouncedAt: null });
+        }
         return set((s) => {
           const now = Date.now();
           const promoActive = !!s.promo && now < s.promo.until;
+          const storeOwnedThemes = entitlement.ownedThemes !== undefined
+            ? normalizeOwnedThemes(entitlement.ownedThemes)
+            : entitlement.identityReset
+              ? []
+              : s.ownedThemes;
+          // Store receipts only know about purchasable themes. Keep a verified
+          // account reward while normal receipt refreshes arrive in the background.
+          const ownedThemes = s.cofounderThemeGrantedAt !== null
+            ? normalizeOwnedThemes([...storeOwnedThemes, "cofounder"])
+            : storeOwnedThemes;
+          const themeState = ownedThemes === s.ownedThemes ? s : { ...s, ownedThemes };
           const existingStoreSub = s.subscription?.source === "store" ? s.subscription : null;
           const existingAccountSub = s.subscription?.source === "account" && s.subscription.status === "active" && s.subscription.renewsAt > now
             ? s.subscription
@@ -3267,15 +3875,15 @@ export const useStore = create<State>()(
           if (entitlement.identityReset && entitlement.tier === "free") {
             if (promoActive) {
               const subscription = s.subscription?.source === "promo" ? s.subscription : null;
-              return { tier: "pro", subscription, ...tierStatePatch("pro", s) };
+              return { tier: "pro", subscription, ownedThemes, ...tierStatePatch("pro", themeState) };
             }
-            return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
+            return { tier: "free", subscription: null, ownedThemes, ...tierStatePatch("free", themeState) };
           }
           if (entitlement.tier === "free") {
             if (promoActive) {
               const subscription =
                 s.subscription?.source === "debug" || s.subscription?.source === "promo" || s.subscription?.source === "store" ? s.subscription : null;
-              return { tier: "pro", subscription, ...tierStatePatch("pro", s) };
+              return { tier: "pro", subscription, ownedThemes, ...tierStatePatch("pro", themeState) };
             }
             // A "free" reading that came from a missing/lagging customerInfo (the listener
             // fired on resume before RevenueCat finished syncing, or no entitlements object
@@ -3291,7 +3899,7 @@ export const useStore = create<State>()(
             // false downgrade in production.
             if (existingStoreSub && (existingStoreSub.status === "active" || existingStoreSub.status === "cancelled")) {
               const tier = normalizeTier(existingStoreSub.tier);
-              return { tier, subscription: existingStoreSub, ...tierStatePatch(tier, s) };
+              return { tier, subscription: existingStoreSub, ownedThemes, ...tierStatePatch(tier, themeState) };
             }
             // A free read may still come from web/debug subscriptions, so keep the older
             // local guard for active non-store plans and clear only when no paid access is
@@ -3301,7 +3909,7 @@ export const useStore = create<State>()(
               s.subscription.status === "active" &&
               s.subscription.renewsAt > now;
             if (localActive) return s;
-            return { tier: "free", subscription: null, ...tierStatePatch("free", s) };
+            return { tier: "free", subscription: null, ownedThemes, ...tierStatePatch("free", themeState) };
           }
           const product = entitlement.productIdentifier?.toLowerCase() || "";
           const interval: BillingInterval =
@@ -3310,7 +3918,7 @@ export const useStore = create<State>()(
           // Until that API is successfully rechecked, a lower store tier must not
           // erase a stronger signed-in account grant.
           if (existingAccountSub && PLAN_RANK[existingAccountSub.tier] > PLAN_RANK[entitlement.tier]) {
-            return { tier: existingAccountSub.tier, subscription: existingAccountSub, ...tierStatePatch(existingAccountSub.tier, s) };
+            return { tier: existingAccountSub.tier, subscription: existingAccountSub, ownedThemes, ...tierStatePatch(existingAccountSub.tier, themeState) };
           }
           if (
             hasActivePendingStoreUpgrade(existingStoreSub, now) &&
@@ -3320,7 +3928,8 @@ export const useStore = create<State>()(
             return {
               tier: existingStoreSub.tier,
               subscription: { ...existingStoreSub, renewsAt },
-              ...tierStatePatch(existingStoreSub.tier, s),
+              ownedThemes,
+              ...tierStatePatch(existingStoreSub.tier, themeState),
             };
           }
           const startedAt = existingStoreSub?.tier === entitlement.tier ? existingStoreSub.startedAt : now;
@@ -3342,7 +3951,8 @@ export const useStore = create<State>()(
               pendingStoreUpgrade: entitlement.pendingStoreUpgrade,
               cancelledAt: status === "cancelled" ? existingStoreSub?.cancelledAt || now : undefined,
             },
-            ...tierStatePatch(effectiveTier, s),
+            ownedThemes,
+            ...tierStatePatch(effectiveTier, themeState),
           };
         });
       },
@@ -3354,6 +3964,15 @@ export const useStore = create<State>()(
             if (billingMode() !== "revenuecat") {
               get().reconcileBilling();
               return get().tier;
+            }
+            // A feature gate can ask for a fresh entitlement while a person is
+            // switching Fasti accounts. Route signed-in calls through the same
+            // Firebase-to-RevenueCat identity boundary as checkout instead of
+            // applying whichever CustomerInfo object the native SDK last held.
+            const { auth } = await import("./firebase");
+            if (auth?.currentUser?.uid) {
+              const { syncAccountBillingIdentity } = await import("./accountBilling");
+              return (await syncAccountBillingIdentity(auth.currentUser)).tier;
             }
             const ent = await currentStoreEntitlement({ forceRefresh: !!opts.force });
             if (ent) get().applyStoreEntitlement(ent);
@@ -3456,7 +4075,13 @@ export const useStore = create<State>()(
         })),
       setCalendarSync: (p) =>
         set((s) => ({
-          calendarSync: { ...s.calendarSync, ...p },
+          calendarSync: {
+            ...s.calendarSync,
+            ...p,
+            ...(Array.isArray(p.sharedOwnerUids)
+              ? { sharedOwnerUids: [...new Set(p.sharedOwnerUids.filter((uid) => typeof uid === "string" && uid.trim()))].slice(0, 500) }
+              : {}),
+          },
           // `auto` is an account preference; native authorization, ids, and sync
           // timestamps are device-local implementation state.
           ...(typeof p.auto === "boolean" && p.auto !== s.calendarSync.auto
@@ -3491,6 +4116,38 @@ export const useStore = create<State>()(
             },
           };
         }),
+      snoozeConflictAlert: (key, until = dayjs().add(1, "day").startOf("day").valueOf()) =>
+        set((s) => {
+          if (!key) return s;
+          const retention = normalizeRetention(s.retention);
+          return {
+            retention: {
+              ...retention,
+              conflictReminders: {
+                ...(retention.conflictReminders || {}),
+                [key]: Math.max(Date.now(), Math.round(until)),
+              },
+            },
+          };
+        }),
+      neverAskConflictAgain: (key) =>
+        set((s) => {
+          if (!key) return s;
+          const retention = normalizeRetention(s.retention);
+          return {
+            retention: {
+              ...retention,
+              conflictNeverAsk: Array.from(new Set([...(retention.conflictNeverAsk || []), key])).slice(-300),
+            },
+          };
+        }),
+      dismissLaunchWeekForToday: () =>
+        set((s) => ({
+          retention: {
+            ...normalizeRetention(s.retention),
+            launchWeekDismissedDate: dayjs().format("YYYY-MM-DD"),
+          },
+        })),
       touchRetentionDay: () =>
         set((s) => {
           const today = dayjs().format("YYYY-MM-DD");
@@ -3504,8 +4161,11 @@ export const useStore = create<State>()(
           };
         }),
       setRetentionLaunchAction: (id) => set({ retentionLaunchActionId: id }),
+      setWhatsNewEnabled: (enabled) => set((s) => ({ whatsNewEnabled: !!enabled, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      markWhatsNewShown: (date) => set({ whatsNewLastShownDate: /^\d{4}-\d{2}-\d{2}$/.test(String(date || "")) ? String(date) : dayjs().format("YYYY-MM-DD") }),
       setWidgetOrder: (ids) => set((s) => ({ widgetOrder: ids, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       setTodayCards: (ids) => set((s) => ({ todayCards: sanitizeTodayCards(ids), todayCardsVersion: TODAY_CARDS_VERSION, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      setTodaySourceSelection: (selection) => set((s) => ({ todaySourceSelection: normalizeTodaySourceSelection(selection), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       setTourSeen: (v) => set((s) => ({ tourSeen: !!v, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       markFlowSeen: (id) => set((s) => ({ seenFlows: { ...s.seenFlows, [id]: true }, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       setPendingImportDemo: (v) => set((s) => ({ pendingImportDemo: !!v, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
@@ -3592,7 +4252,45 @@ export const useStore = create<State>()(
       syncLanguageFromDevice: (region) =>
         set((s) => (s.languageAuto ? { language: detectLang(region ?? s.userProfile.region) } : s)),
       setThemeMode: (m) => set((s) => ({ themeMode: m, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
-      setAccent: (a) => set((s) => ({ accent: a, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      setAccent: (a) =>
+        set((s) => {
+          if (!(ALL_ACCENTS as readonly string[]).includes(a) || !accentUnlocked(a, s.tier, s.ownedThemes)) {
+            return s;
+          }
+          return { accent: a, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) };
+        }),
+      setOwnedThemes: (themes) =>
+        set((s) => {
+          // A feedback reward is account-owned rather than receipt-owned. Keep it
+          // through ordinary receipt/cloud refreshes until the verified reward
+          // lookup explicitly removes it.
+          const ownedThemes = s.cofounderThemeGrantedAt !== null
+            ? normalizeOwnedThemes([...themes, "cofounder"])
+            : normalizeOwnedThemes(themes);
+          return {
+            ownedThemes,
+            ...(accentUnlocked(s.accent, s.tier, ownedThemes) ? {} : { accent: "default" as const }),
+          };
+        }),
+      setCofounderThemeReward: (grantedAt, accountUid) =>
+        set((s) => {
+          const verifiedUid = typeof accountUid === "string" ? accountUid.trim() : "";
+          const normalized = typeof grantedAt === "number" && Number.isFinite(grantedAt) && verifiedUid ? grantedAt : null;
+          const ownerUid = normalized === null ? null : verifiedUid;
+          if (s.cofounderThemeGrantedAt === normalized && s.cofounderThemeAccountUid === ownerUid) return s;
+          const ownedThemes = normalized === null
+            ? s.ownedThemes.filter((theme) => theme !== "cofounder")
+            : normalizeOwnedThemes([...s.ownedThemes, "cofounder"]);
+          return {
+            cofounderThemeGrantedAt: normalized,
+            cofounderThemeAccountUid: ownerUid,
+            cofounderThemeAnnouncedAt: normalized === null ? null : s.cofounderThemeAnnouncedAt,
+            ownedThemes,
+            ...(accentUnlocked(s.accent, s.tier, ownedThemes) ? {} : { accent: "default" as const }),
+          };
+        }),
+      markCofounderThemeAnnounced: (grantedAt) =>
+        set((s) => ({ cofounderThemeAnnouncedAt: grantedAt ?? s.cofounderThemeGrantedAt ?? Date.now() })),
       setMapsProvider: (m) => set((s) => ({ mapsProvider: m, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       setSoundEffectsEnabled: (enabled) => set((s) => ({ soundEffectsEnabled: !!enabled, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       bumpUploads: (n = 1) => set((s) => { const u = rolled(s.usage); return { usage: { ...u, uploads: u.uploads + Math.max(1, n) } }; }),
@@ -3667,7 +4365,7 @@ export const useStore = create<State>()(
         set({
           events,
           links: rewireEventLinks(state.links, repaired),
-          pendingCalMatches: pruneCalMatches(state.pendingCalMatches, events),
+          pendingCalMatches: pruneCalMatches(state.pendingCalMatches, events, state.sharedEvents),
           history: [cs, ...state.history].slice(0, 20),
           notifPrefs: pruneImportReminderOverrides(state.notifPrefs, events, state.importJobs, state.courses, state.cancelledImportJobIds),
         });
@@ -3692,7 +4390,7 @@ export const useStore = create<State>()(
           }
           return {
             events,
-            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events),
+            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, events, s.sharedEvents),
             history: s.history.map((c) => (c.id === id ? { ...c, undone: true } : c)),
             notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
           };
@@ -3723,7 +4421,7 @@ export const useStore = create<State>()(
           return {
             events: repaired.events,
             links: rewireEventLinks(s.links, repaired),
-            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, repaired.events),
+            pendingCalMatches: pruneCalMatches(s.pendingCalMatches, repaired.events, s.sharedEvents),
             history: s.history.map((change) => (change.id === id ? { ...change, undone: false } : change)),
             notifPrefs: pruneImportReminderOverrides(s.notifPrefs, repaired.events, s.importJobs, s.courses, s.cancelledImportJobIds),
           };
@@ -3869,6 +4567,7 @@ export const useStore = create<State>()(
           userProfile: {},
           goals: DEFAULT_GOALS,
           events: [],
+          eventCombinations: [],
           rotationCycles: [],
           breaks: [],
           pomodoroSettings: DEFAULT_POMODORO_SETTINGS,
@@ -3886,14 +4585,21 @@ export const useStore = create<State>()(
           courses: [],
           courseSources: [],
           courseItems: [],
+          lmsConnections: [],
           flashcards: [],
-          earnedBadges: [],
-          courseImports: [],
-          pendingCalMatches: [],
-          dismissedMatchKeys: [],
+      earnedBadges: [],
+      courseImports: [],
+      flashcardGenerationJobs: [],
+      pendingCalMatches: [],
+      dismissedMatchKeys: [],
+      calendarMatchUndo: undefined,
           tier: "free",
           promo: null,
           accent: "default",
+          ownedThemes: [],
+          cofounderThemeGrantedAt: null,
+          cofounderThemeAccountUid: null,
+          cofounderThemeAnnouncedAt: null,
           themeMode: "system",
           mapsProvider: "auto",
           soundEffectsEnabled: true,
@@ -3912,14 +4618,21 @@ export const useStore = create<State>()(
           investmentProfile: DEFAULT_INVESTMENT_PROFILE,
           featurePrompts: {},
           retention: DEFAULT_RETENTION,
+          whatsNewEnabled: true,
+          whatsNewLastShownDate: null,
           widgetOrder: DEFAULT_WIDGET_ORDER,
           todayCards: DEFAULT_TODAY_CARDS,
           todayCardsVersion: TODAY_CARDS_VERSION,
+          todaySourceSelection: null,
           tourSeen: false,
           seenFlows: {},
           pendingImportDemo: false,
           mapsSheetLocation: null,
           retentionLaunchActionId: null,
+          peopleActivityCount: 0,
+          hubSeenNotificationKeys: [],
+          hubSeenPeopleActivityCount: 0,
+          peopleHubData: null,
           bottomTabs: DEFAULT_BOTTOM_TABS,
           peopleDockDefaultApplied: true,
           bottomDockForcedResetApplied: true,
@@ -3935,12 +4648,13 @@ export const useStore = create<State>()(
       name: "smartschedule-v1",
       // never persist transient UI state
       partialize: (s) => {
-        // courseImports is in-flight progress, not data — never persist it, so a
-        // "reading" job whose promise died on app-close doesn't restore as stuck.
+        // Background course reads and flashcard generation are progress, not data —
+        // never persist them, so work whose promise died on app-close never restores
+        // as a misleading stuck request.
         // dismissedMatchKeys IS persisted (below) — once a user merges two events or
         // chooses to keep them separate, that decision must survive an app restart, or
         // the same pair gets re-flagged as a duplicate to fix again on the next launch.
-        const { mapsSheetLocation, retentionLaunchActionId, courseImports, pendingCalMatches, peopleActivityCount, peopleHubData, ...rest } = s;
+        const { mapsSheetLocation, retentionLaunchActionId, courseImports, flashcardGenerationJobs, pendingCalMatches, calendarMatchUndo, peopleActivityCount, peopleHubData, ...rest } = s;
         // only persist settled assistant turns (drop in-flight/empty bubbles, cap length)
         const chatMessages = sanitizeChatMessages(rest.chatMessages);
         return { ...rest, chatMessages } as State;
@@ -3979,6 +4693,7 @@ export const useStore = create<State>()(
         const importJobs = asArray<ImportJob>(p.importJobs ?? current.importJobs);
         const cancelledImportJobIds = asArray<string>(p.cancelledImportJobIds ?? current.cancelledImportJobIds).slice(0, MAX_IMPORT_JOBS * 4);
         const courses = asArray<Course>(p.courses ?? current.courses);
+        const lmsConnections = normalizeLmsConnections(p.lmsConnections ?? current.lmsConnections);
         const sharedEventLocalOverrides = normalizeSharedEventLocalOverrides(p.sharedEventLocalOverrides ?? current.sharedEventLocalOverrides);
         const sharedEvents = normalizeSharedEvents(p.sharedEvents ?? current.sharedEvents);
         for (const [key, event] of Object.entries(sharedEvents)) {
@@ -4066,10 +4781,12 @@ export const useStore = create<State>()(
           expenses: asArray<Expense>(p.expenses ?? current.expenses).map(sanitizeExpense),
           debts: asArray<Debt>(p.debts ?? current.debts).map(sanitizeDebt),
           userGoals: asArray(p.userGoals ?? current.userGoals),
+          eventCombinations: sanitizeEventCombinations(p.eventCombinations ?? current.eventCombinations),
           links,
           history: asArray(p.history ?? current.history),
           appHistory: asArray<AppChangeSet>(p.appHistory ?? current.appHistory).slice(0, APP_HISTORY_LIMIT),
           courses,
+          lmsConnections,
           courseSources: asArray(p.courseSources ?? current.courseSources),
           courseItems: asArray(p.courseItems ?? current.courseItems),
           flashcards: normalizeFlashcards(p.flashcards ?? current.flashcards),
@@ -4078,6 +4795,16 @@ export const useStore = create<State>()(
           tier,
           languageAuto: typeof p.languageAuto === "boolean" ? p.languageAuto : current.languageAuto,
           userProfile: normalizeUserProfile(preferLiveOnboarding ? current.userProfile : p.userProfile ?? current.userProfile),
+          ownedThemes: normalizeOwnedThemes(p.ownedThemes ?? current.ownedThemes),
+          cofounderThemeGrantedAt: typeof p.cofounderThemeGrantedAt === "number" && Number.isFinite(p.cofounderThemeGrantedAt)
+            ? p.cofounderThemeGrantedAt
+            : current.cofounderThemeGrantedAt,
+          cofounderThemeAccountUid: typeof p.cofounderThemeAccountUid === "string" && p.cofounderThemeAccountUid.trim()
+            ? p.cofounderThemeAccountUid.trim()
+            : current.cofounderThemeAccountUid,
+          cofounderThemeAnnouncedAt: typeof p.cofounderThemeAnnouncedAt === "number" && Number.isFinite(p.cofounderThemeAnnouncedAt)
+            ? p.cofounderThemeAnnouncedAt
+            : current.cofounderThemeAnnouncedAt,
           featurePrompts: normalizeFeaturePrompts(p.featurePrompts ?? current.featurePrompts),
           investmentProfile: normalizeInvestmentProfile({ ...DEFAULT_INVESTMENT_PROFILE, ...current.investmentProfile, ...(p.investmentProfile || {}) }),
           soundEffectsEnabled: typeof p.soundEffectsEnabled === "boolean" ? p.soundEffectsEnabled : current.soundEffectsEnabled,
@@ -4085,6 +4812,7 @@ export const useStore = create<State>()(
           widgetOrder,
           todayCards: migrateTodayCards(p.todayCards, persistedTodayCardsVersion),
           todayCardsVersion: TODAY_CARDS_VERSION,
+          todaySourceSelection: normalizeTodaySourceSelection(p.todaySourceSelection),
           tourSeen: !!p.tourSeen,
           seenFlows: p.seenFlows && typeof p.seenFlows === "object" ? (p.seenFlows as Record<string, boolean>) : {},
           pendingImportDemo: !!p.pendingImportDemo,
@@ -4103,7 +4831,20 @@ export const useStore = create<State>()(
             : null,
           calendarSync,
           retentionLaunchActionId: null,
+          hubSeenNotificationKeys: asArray<string>(p.hubSeenNotificationKeys ?? current.hubSeenNotificationKeys)
+            .filter((key) => typeof key === "string" && key.trim())
+            .slice(-300),
+          hubSeenPeopleActivityCount: typeof p.hubSeenPeopleActivityCount === "number" && Number.isFinite(p.hubSeenPeopleActivityCount)
+            ? Math.max(0, Math.trunc(p.hubSeenPeopleActivityCount))
+            : current.hubSeenPeopleActivityCount,
           retention: normalizeRetention(p.retention),
+          lastOpenedAt: typeof p.lastOpenedAt === "number" && Number.isFinite(p.lastOpenedAt)
+            ? p.lastOpenedAt
+            : current.lastOpenedAt,
+          whatsNewEnabled: typeof p.whatsNewEnabled === "boolean" ? p.whatsNewEnabled : current.whatsNewEnabled,
+          whatsNewLastShownDate: typeof p.whatsNewLastShownDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(p.whatsNewLastShownDate)
+            ? p.whatsNewLastShownDate
+            : current.whatsNewLastShownDate,
           chatMessages,
         };
       },

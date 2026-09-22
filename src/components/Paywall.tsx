@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { BadgeCheck, BadgePercent, Check, ShieldCheck } from "lucide-react";
+import { BadgeCheck, BadgePercent, Check, ShieldCheck, Upload, X } from "lucide-react";
 import { Capacitor } from "@capacitor/core";
 import { Sheet, PrimaryButton, Tap, playfulSpring, spring } from "./ui";
 import { TIERS, type Tier, yearlyPerMonth, yearlySavingsPct } from "../lib/tiers";
@@ -8,13 +8,19 @@ import { PAYWALL_CONTEXT_TIER, type PaywallContext } from "../lib/paywallContext
 import { useStore } from "../lib/store";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
-import { billingMode, eligibleTrialDaysForPaywall, getStorePlanPrices, purchaseTier, restorePurchases, manageSubscription, trialDaysForPaywall, type StorePlanPrices } from "../lib/billing";
+import { billingMode, eligibleTrialDaysForPaywall, getStorePlanPrices, getStoreUploadPackPrice, purchaseTier, purchaseUploadPack, restorePurchases, manageSubscription, trialDaysForPaywall, type StorePlanPrices } from "../lib/billing";
 import { storeSettingsLabel } from "../lib/platformStore";
 import type { BillingInterval } from "../lib/types";
 import { trackAnalyticsEvent } from "../lib/analytics";
 import { getTrustStats, visibleScheduleImportCount } from "../lib/trustStats";
+import { usePriorityPanel } from "../lib/panelPriority";
+import { notifyUploadAllowanceChanged } from "../lib/uploadCredits";
+import { defaultRegionFromLocale } from "../lib/region";
+import { pppMonthlyEquivalent, pppPriceFor, pppProfileForRegion, pppUploadPackPriceForRegion } from "../lib/pppPricing";
+import { ONBOARDING_PAYWALL_VERSION } from "../lib/onboardingFlow";
 
 const ORDER: Tier[] = ["plus", "pro"];
+type CatalogState = "idle" | "loading" | "ready" | "error";
 // Shuffling "it's cheaper than…" anchors — reframe the price against trivial daily spends.
 const COMPARISONS = ["paywall.cmpCoffee", "paywall.cmpSnack", "paywall.cmpDrink", "paywall.cmpRide", "paywall.cmpMovie"];
 const TERMS_URL = "https://getfasti.com/terms";
@@ -35,22 +41,45 @@ export default function Paywall({
   source = "other",
   context,
   initialInterval = "yearly",
+  onboardingStatus = "none",
+  onSuccess,
+  intentId,
+  onboardingRecommendation,
 }: {
   open: boolean;
   onClose: () => void;
   highlight?: Tier;
   source?: string;
   initialInterval?: BillingInterval;
+  /** Lets the onboarding offer describe the actual import state instead of
+   * promising a finished week while processing is still running. */
+  onboardingStatus?: "ready" | "uploading" | "error" | "none";
+  /** Continue the originating task after a verified purchase succeeds. */
+  onSuccess?: () => void;
+  intentId?: string;
   /** The specific feature the user just tried to use — drives contextual copy that
    *  explains what's locked and what unlocking it gives, plus auto-selects the tier. */
   context?: PaywallContext;
+  /** Personalizes the first post-preview offer without removing either plan. */
+  onboardingRecommendation?: {
+    tier: Exclude<Tier, "free">;
+    context: PaywallContext;
+  };
 }) {
   const t = useT();
+  const presentedOpen = usePriorityPanel(open, "paywall");
+  const onboardingOffer = source === "onboarding";
+  // Only a feature-specific calendar-sync prompt is intentionally single-plan.
+  // The first onboarding offer must show the user's choice between Plus and Pro.
+  const focusedPlusOffer = context === "calendarSync";
   // When a feature context is given, the tier that unlocks it takes precedence so the
   // right plan is highlighted/pre-selected even if the call site didn't pass `highlight`.
   const contextTier: Tier | undefined = context ? PAYWALL_CONTEXT_TIER[context] : undefined;
-  const effectiveHighlight = highlight || contextTier;
+  const effectiveHighlight = onboardingRecommendation?.tier || highlight || contextTier;
   const tier = useStore((s) => s.tier);
+  const profileRegion = useStore((s) => s.userProfile.region);
+  const pricingRegion = profileRegion || defaultRegionFromLocale();
+  const pppProfile = pppProfileForRegion(pricingRegion);
   const subscription = useStore((s) => s.subscription);
   const subscribe = useStore((s) => s.subscribe);
   const applyStoreEntitlement = useStore((s) => s.applyStoreEntitlement);
@@ -65,15 +94,22 @@ export default function Paywall({
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [buying, setBuying] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [billMsg, setBillMsg] = useState("");
+  const [showAllPerks, setShowAllPerks] = useState(false);
   const [storePrices, setStorePrices] = useState<StorePlanPrices | null>(null);
+  const [catalogState, setCatalogState] = useState<CatalogState>("idle");
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [cmpIdx, setCmpIdx] = useState(0);
   const [trustImportCount, setTrustImportCount] = useState<number | null>(null);
   const mode = billingMode();
+  const [uploadPackPrice, setUploadPackPrice] = useState(() => pppUploadPackPriceForRegion(pricingRegion));
+  const [uploadPackAvailable, setUploadPackAvailable] = useState(mode === "simulated");
+  const [buyingUploadPack, setBuyingUploadPack] = useState(false);
+  const [uploadPackMsg, setUploadPackMsg] = useState("");
   const storeManagedSubscription = subscription?.source === "store" || mode === "revenuecat";
   const wasOpenRef = useRef(false);
   const skipTrackedRef = useRef(false);
-
   const trackPaywall = (name: string, target = "", meta: Record<string, string | number | boolean | null | undefined> = {}) => {
     trackAnalyticsEvent({
       name,
@@ -82,6 +118,7 @@ export default function Paywall({
       screen: "paywall",
       target,
       meta: {
+        intentId,
         tier,
         highlight: highlight || "",
         source,
@@ -89,58 +126,100 @@ export default function Paywall({
         picked,
         interval,
         billingMode: mode,
+        paywallVariant: focusedPlusOffer ? "focused_plus_v2" : "standard",
+        onboardingPaywallVersion: onboardingOffer ? ONBOARDING_PAYWALL_VERSION : "",
+        onboardingRecommendation: onboardingRecommendation?.tier || "",
+        onboardingFocus: onboardingRecommendation?.context || "",
         ...meta,
       },
     });
   };
 
   useEffect(() => {
-    if (open && !wasOpenRef.current) {
+    if (presentedOpen && !wasOpenRef.current) {
       skipTrackedRef.current = false;
       trackPaywall("paywall_view", highlight || picked);
     }
-    wasOpenRef.current = open;
-  }, [open, highlight, picked, tier, interval, mode, source]);
+    wasOpenRef.current = presentedOpen;
+  }, [presentedOpen, highlight, picked, tier, interval, mode, source]);
 
-  // shuffle the price-comparison line while the paywall is open
+  // Price-comparison anchors are intentionally absent from the onboarding offer:
+  // the first upgrade should explain the product, not make the price feel abstract.
   useEffect(() => {
-    if (!open) return;
+    if (!presentedOpen || focusedPlusOffer) return;
     setCmpIdx(Math.floor(Math.random() * COMPARISONS.length));
     const id = window.setInterval(() => setCmpIdx((i) => (i + 1) % COMPARISONS.length), 5500);
     return () => window.clearInterval(id);
-  }, [open]);
+  }, [focusedPlusOffer, presentedOpen]);
 
   useEffect(() => {
-    if (open && effectiveHighlight && effectiveHighlight !== "free") setPicked(effectiveHighlight);
-  }, [effectiveHighlight, open]);
+    if (presentedOpen && effectiveHighlight && effectiveHighlight !== "free") setPicked(effectiveHighlight);
+  }, [effectiveHighlight, presentedOpen]);
 
   useEffect(() => {
-    if (open) setBilling(initialInterval);
-  }, [initialInterval, open]);
+    if (presentedOpen) {
+      setBilling(initialInterval);
+      setShowAllPerks(false);
+    }
+  }, [initialInterval, presentedOpen]);
 
   useEffect(() => {
     let cancelled = false;
-    if (!open || billingMode() !== "revenuecat") return;
+    if (!presentedOpen || billingMode() !== "revenuecat") {
+      setCatalogState("idle");
+      return;
+    }
+    setCatalogState("loading");
+    setStorePrices(null);
     getStorePlanPrices()
       .then((prices) => {
-        if (!cancelled && prices) setStorePrices(prices);
+        if (cancelled) return;
+        if (prices) {
+          setStorePrices(prices);
+          setCatalogState("ready");
+        } else {
+          setCatalogState("error");
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setCatalogState("error");
+      });
     return () => { cancelled = true; };
-  }, [open]);
+  }, [catalogAttempt, presentedOpen]);
 
   useEffect(() => {
     let cancelled = false;
-    if (!open) return;
+    const uploadLimitPaywall = presentedOpen && context === "uploadLimit" && tier === "free";
+    if (!uploadLimitPaywall) {
+      setUploadPackMsg("");
+      setUploadPackAvailable(false);
+      return;
+    }
+    setUploadPackPrice(pppUploadPackPriceForRegion(pricingRegion));
+    setUploadPackAvailable(billingMode() === "simulated");
+    getStoreUploadPackPrice().then((price) => {
+      if (cancelled) return;
+      if (price?.price) {
+        setUploadPackPrice(price.price);
+        setUploadPackAvailable(true);
+      } else if (billingMode() !== "simulated") {
+        setUploadPackMsg("The upload pack is not available from the store yet.");
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [context, presentedOpen, tier, pricingRegion]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!presentedOpen) return;
     getTrustStats().then((stats) => {
       if (!cancelled) setTrustImportCount(visibleScheduleImportCount(stats));
     }).catch(() => { /* trust stats never block the paywall */ });
     return () => { cancelled = true; };
-  }, [open]);
+  }, [presentedOpen]);
 
-  // On mobile, a store subscription can only be cancelled in the App Store / Play
-  // (the app can't do it, and access continues until the period ends). On web /
-  // simulated, cancel immediately in-app.
+  // Store subscriptions are managed at their authoritative surface: App Store,
+  // Google Play, or RevenueCat's web customer portal.
   const openSubscriptionManagement = async () => {
     setBillMsg("");
     trackPaywall("paywall_navigate", "manage_subscription", { action: "manage_subscription" });
@@ -192,6 +271,7 @@ export default function Paywall({
       haptics.success();
       trackPaywall("paywall_purchase_success", picked, { simulated: true });
       skipTrackedRef.current = true;
+      onSuccess?.();
       onClose();
       return;
     }
@@ -205,12 +285,10 @@ export default function Paywall({
         haptics.success();
         trackPaywall("paywall_purchase_success", picked, { resultTier: res.tier });
         skipTrackedRef.current = true;
+        onSuccess?.();
         onClose();
       } else if (res.cancelled) {
         trackPaywall("paywall_purchase_cancelled", picked);
-      } else if (res.pendingWeb) {
-        trackPaywall("paywall_purchase_pending", picked);
-        setBillMsg(t("billing.webPending"));
       } else {
         trackPaywall("paywall_purchase_error", picked, { error: res.error || "billing_failed", errorCode: res.errorCode || "billing_failed" });
         setBillMsg(res.error || t("billing.failed"));
@@ -221,35 +299,73 @@ export default function Paywall({
     }
   };
 
-  const restore = async () => {
-    setBillMsg("");
-    trackPaywall("paywall_navigate", "restore", { action: "restore" });
-    const restored = await restorePurchases();
-    if (restored) {
-      applyStoreEntitlement(restored);
-      if (restored.tier !== "free") {
+  const buyUploadPack = async () => {
+    if (buyingUploadPack || !uploadPackAvailable || context !== "uploadLimit" || tier !== "free") return;
+    trackPaywall("paywall_cta_click", "upload_pack", { action: "buy_upload_pack", price: uploadPackPrice });
+    setUploadPackMsg("");
+    setBuyingUploadPack(true);
+    try {
+      const result = await purchaseUploadPack({ pricingRegion });
+      if (result.purchased) {
+        notifyUploadAllowanceChanged();
         haptics.success();
-        trackPaywall("paywall_restore_success", "restore", { resultTier: restored.tier });
-        skipTrackedRef.current = true;
-        onClose();
-      } else {
-        trackPaywall("paywall_restore_empty", "restore");
-        setBillMsg(t("billing.nothingToRestore"));
+        trackPaywall("paywall_purchase_success", "upload_pack", { price: result.price || uploadPackPrice, simulated: !!result.simulated });
+        setUploadPackMsg(t("uploadPack.success"));
+        if (onSuccess) { skipTrackedRef.current = true; onSuccess(); onClose(); }
+      } else if (!result.cancelled) {
+        trackPaywall("paywall_purchase_error", "upload_pack", { error: result.error || "upload_pack_failed", errorCode: result.errorCode || "upload_pack_failed" });
+        setUploadPackMsg(result.error || t("billing.failed"));
+        haptics.error();
       }
-    } else {
-      trackPaywall("paywall_restore_empty", "restore");
-      setBillMsg(t("billing.nothingToRestore"));
+    } finally {
+      setBuyingUploadPack(false);
+    }
+  };
+
+  const restore = async () => {
+    if (restoring) return;
+    setRestoring(true);
+    setBillMsg("");
+    try {
+      trackPaywall("paywall_navigate", "restore", { action: "restore" });
+      const restored = await restorePurchases();
+      if (restored.entitlement) {
+        applyStoreEntitlement(restored.entitlement);
+        if (restored.entitlement.tier !== "free" || restored.entitlement.ownedThemes?.length) {
+          haptics.success();
+          trackPaywall("paywall_restore_success", "restore", { resultTier: restored.entitlement.tier, restoredThemes: restored.entitlement.ownedThemes?.length || 0 });
+          skipTrackedRef.current = true;
+          if (restored.entitlement.tier !== "free") onSuccess?.();
+          onClose();
+        } else {
+          trackPaywall("paywall_restore_empty", "restore");
+          setBillMsg(t("billing.nothingToRestore"));
+        }
+      } else {
+        trackPaywall("paywall_restore_error", "restore", { error: restored.error || "restore_failed", errorCode: restored.errorCode || "restore_failed" });
+        setBillMsg(restored.error || t("billing.nothingToRestore"));
+        haptics.error();
+      }
+    } finally {
+      setRestoring(false);
     }
   };
 
   const storePriceFor = (key: Tier, iv: BillingInterval = interval) =>
     key === "free" ? null : storePrices?.[key as "plus" | "pro"]?.[iv];
   const fullPriceFor = (key: Tier, iv: BillingInterval = interval) =>
-    storePriceFor(key, iv)?.price || (iv === "yearly" ? TIERS[key].priceYearly : TIERS[key].priceMonthly);
+    storePriceFor(key, iv)?.price || (key === "free"
+      ? TIERS[key].priceMonthly
+      : mode === "revenuecat" ? "—" : pppPriceFor(key, iv, pricingRegion));
   const cardPriceFor = (key: Tier) =>
-    interval === "yearly" ? storePriceFor(key, "yearly")?.pricePerMonth || yearlyPerMonth(key) : fullPriceFor(key, "monthly");
+    interval === "yearly"
+      ? storePriceFor(key, "yearly")?.pricePerMonth || (key === "free" ? yearlyPerMonth(key) : mode === "revenuecat" ? "—" : pppMonthlyEquivalent(key, pricingRegion))
+      : fullPriceFor(key, "monthly");
   const subscribePrice = `${fullPriceFor(picked)}${interval === "yearly" ? t("paywall.perYear") : t("paywall.perMonth")}`;
   const selectedPlan = storePriceFor(picked);
+  const subscribeUnavailable = mode === "revenuecat" && picked !== "free" && !selectedPlan?.price;
+  const catalogLoading = mode === "revenuecat" && catalogState === "loading";
+  const catalogError = mode === "revenuecat" && catalogState === "error";
   const freeTrialDays = selectedPlan?.introPrice?.freeTrialDays || null;
   const freeTrialLabel = freeTrialDays ? t("billing.freeTrialDays", { days: freeTrialDays }) : "";
   const displayTrialDays = source === "referral_expired" ? eligibleTrialDaysForPaywall : trialDaysForPaywall;
@@ -259,12 +375,26 @@ export default function Paywall({
   const displayedTrialLabel = displayedTrialDays ? t("billing.freeTrialDays", { days: displayedTrialDays }) : "";
   const hasFreeTrial = picked !== "free" && !!freeTrialDays;
   const storeSettings = storeSettingsLabel();
-  const subscribeLabel = hasFreeTrial
+  const subscribeLabel = catalogLoading
+    ? t("billing.loadingPrices")
+    : catalogError
+    ? t("billing.retryPrices")
+    : subscribeUnavailable
+    ? t("billing.failed")
+    : hasFreeTrial
     ? t("billing.startTrial", { trial: freeTrialLabel, price: subscribePrice })
     : t("billing.subscribe", { price: subscribePrice });
   const billingDisclosure = hasFreeTrial
     ? t("billing.trialDisclosure", { trial: freeTrialLabel, price: subscribePrice, store: storeSettings })
-    : `${TIERS[picked].name} — ${subscribePrice}. Payment is charged at confirmation of purchase and renews automatically at the same price unless cancelled at least 24 hours before the period ends. Manage or cancel anytime in ${storeSettings}.`;
+    : t("billing.renewalDisclosure", { plan: TIERS[picked].name, price: subscribePrice, store: storeSettings });
+  const primaryAction = () => {
+    if (catalogError) {
+      setCatalogAttempt((attempt) => attempt + 1);
+      trackPaywall("paywall_catalog_retry", picked, { action: "retry_prices" });
+      return;
+    }
+    void activate();
+  };
   const confirmCancel = () => {
     trackPaywall("paywall_navigate", "cancel_confirm", { action: "cancel_confirm", hasReason: !!cancelReason.trim() });
     cancelSubscription(cancelReason);
@@ -287,11 +417,17 @@ export default function Paywall({
 
   return (
     <>
-    <Sheet open={open} onClose={() => closePaywall("sheet_close")} title={t("paywall.title")} presentation="deliberate">
+    <Sheet
+      open={presentedOpen}
+      onClose={() => closePaywall("sheet_close")}
+      title={onboardingOffer ? t("billing.onboardingTitle") : t("paywall.title")}
+      presentation="deliberate"
+      headerAction={<Tap ariaLabel={t("common.close")} haptic="light" onClick={() => closePaywall("close_button")} className="w-11 h-11 -mt-2 rounded-full flex items-center justify-center" style={{ background: "var(--fill)" }}><X size={18} /></Tap>}
+    >
       <motion.div
         variants={paywallStagger}
         initial="hidden"
-        animate={open ? "show" : "hidden"}
+        animate={presentedOpen ? "show" : "hidden"}
         className="pb-1"
       >
       {context ? (
@@ -321,7 +457,38 @@ export default function Paywall({
               <ShieldCheck size={22} color="var(--accent-soft)" />
             </motion.span>
           </div>
-          <p className="text-[14px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("paywall.sub")}</p>
+          <div>
+            <p className="text-[15px] font-bold leading-tight">{onboardingOffer
+              ? onboardingStatus === "ready" ? t("onboard.value.unlockTitle") : onboardingStatus === "uploading" ? t("onboard.value.processingTitle") : t("onboard.value.unlockTitle")
+              : t("paywall.sub")}</p>
+            <p className="text-[13px] leading-relaxed mt-1" style={{ color: "var(--text-dim)" }}>
+              {onboardingOffer
+                ? onboardingStatus === "ready" || onboardingStatus === "none" ? t("onboard.value.unlockBody") : onboardingStatus === "uploading" ? t("onboard.value.processingBody") : t("onboard.value.failedBody")
+                : t("paywall.sub")}
+            </p>
+          </div>
+        </motion.div>
+      )}
+
+      {onboardingOffer && onboardingRecommendation && (
+        <motion.div variants={paywallItem} transition={playfulSpring} className="rounded-2xl p-3.5 mb-4" style={{ background: "color-mix(in srgb, var(--accent) 9%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 22%, transparent)" }}>
+          <div className="flex items-center gap-2 mb-1">
+            <BadgeCheck size={15} color="var(--accent-soft)" />
+            <span className="text-[11px] font-bold uppercase tracking-[0.08em]" style={{ color: "var(--accent-soft)" }}>{t("billing.onboardingRecommended")}</span>
+          </div>
+          <div className="text-[14px] font-bold leading-tight">{t(`paywall.ctx.${onboardingRecommendation.context}.title`)}</div>
+          <div className="text-[12px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>{t(`paywall.ctx.${onboardingRecommendation.context}.body`)}</div>
+        </motion.div>
+      )}
+
+      {onboardingOffer && (
+        <motion.div variants={paywallItem} transition={playfulSpring} className="grid grid-cols-3 gap-2 mb-4">
+          {["billing.onboarding.keep", "billing.onboarding.updates", "billing.onboarding.cancel"].map((key) => (
+            <div key={key} className="rounded-2xl px-2 py-2.5 text-center text-[11px] font-semibold leading-tight" style={{ background: "var(--fill)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}>
+              <Check size={14} className="mx-auto mb-1" color="var(--accent-soft)" />
+              {t(key)}
+            </div>
+          ))}
         </motion.div>
       )}
 
@@ -329,6 +496,12 @@ export default function Paywall({
         <motion.div variants={paywallItem} transition={playfulSpring} className="flex items-center justify-center gap-2 -mt-1 mb-4 text-[12.5px] font-semibold" style={{ color: "var(--accent-soft)" }}>
           <BadgeCheck size={15} aria-hidden="true" />
           <span>{t("trust.importedThisMonth", { n: trustImportCount.toLocaleString() })}</span>
+        </motion.div>
+      )}
+
+      {pppProfile.adjusted && picked === "plus" && mode === "simulated" && (
+        <motion.div variants={paywallItem} transition={playfulSpring} className="mb-4 rounded-xl px-3 py-2 text-center text-[12px] font-semibold" style={{ background: "color-mix(in srgb, var(--accent) 10%, transparent)", color: "var(--accent-soft)", border: "1px solid color-mix(in srgb, var(--accent) 22%, transparent)" }}>
+          {t("billing.pppApplied", { region: pppProfile.region })}
         </motion.div>
       )}
 
@@ -382,11 +555,11 @@ export default function Paywall({
       )}
 
       <div className="space-y-3 pb-2">
-        {ORDER.map((key) => {
+        {(focusedPlusOffer ? (["plus"] as Tier[]) : ORDER).map((key) => {
           const info = TIERS[key];
           const active = picked === key;
           const isCurrent = tier === key;
-          const popular = key === "plus";
+          const popular = key === (onboardingRecommendation?.tier || "plus");
           const eligiblePlanTrialDays = key === "free" ? null : storePriceFor(key)?.introPrice?.freeTrialDays || null;
           const planTrialDays = key === "free"
             ? null
@@ -394,9 +567,14 @@ export default function Paywall({
           const planTrialLabel = planTrialDays ? t("billing.freeTrialDays", { days: planTrialDays }) : "";
           return (
             <motion.div key={key} variants={paywallItem} transition={playfulSpring} whileTap={{ scale: 0.975 }}>
-	              <Tap haptic="selection" onClick={() => { if (key !== picked) trackPaywall("paywall_navigate", `plan_${key}`, { action: "plan_select", value: key }); setPicked(key); }} className="w-full text-left rounded-3xl p-4 relative overflow-hidden block"
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => { if (key !== picked) trackPaywall("paywall_navigate", `plan_${key}`, { action: "plan_select", value: key }); setPicked(key); }}
+                onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (key !== picked) trackPaywall("paywall_navigate", `plan_${key}`, { action: "plan_select", value: key }); setPicked(key); } }}
+                className="w-full text-left rounded-3xl p-4 relative overflow-hidden block"
                 style={{ background: active ? "color-mix(in srgb, var(--accent) 12%, transparent)" : "var(--fill)", border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}` }}>
-                {popular && <div className="absolute top-3 right-3 text-[10px] font-bold px-2 py-1 rounded-full inline-flex items-center gap-1" style={{ background: "var(--grad)", color: "#fff" }}><BadgeCheck size={10} /> {t("paywall.popular")}</div>}
+                {popular && <div className="absolute top-3 right-3 text-[10px] font-bold px-2 py-1 rounded-full inline-flex items-center gap-1" style={{ background: "var(--grad)", color: "#fff" }}><BadgeCheck size={10} /> {t("paywall.recommended")}</div>}
                 <div className="flex items-baseline justify-between pr-24">
                   <div className="flex items-center gap-2">
                     <span className="text-[17px] font-bold">{info.name}</span>
@@ -428,9 +606,9 @@ export default function Paywall({
                     {t("billing.trialIncluded", { trial: planTrialLabel })}
                   </div>
                 )}
-                <div className="text-[12.5px] mt-0.5 mb-3" style={{ color: "var(--text-dim)" }}>{t(info.tagline)}</div>
+                <div className="text-[12.5px] mt-0.5 mb-3" style={{ color: "var(--text-dim)" }}>{onboardingOffer || focusedPlusOffer ? t("billing.onboardingTagline") : t(info.tagline)}</div>
                 <div className="space-y-1.5">
-                  {info.perks.map((p) => (
+                  {(showAllPerks ? info.perks : info.perks.slice(0, context ? 3 : 4)).map((p) => (
                     <div key={p} className="flex items-center gap-2 text-[13px]">
                       <div className="w-4 h-4 rounded-full flex items-center justify-center shrink-0" style={{ background: active ? "var(--grad)" : "var(--fill-2)" }}>
                         <Check size={10} color={active ? "#fff" : "var(--text-dim)"} strokeWidth={3} />
@@ -439,7 +617,17 @@ export default function Paywall({
                     </div>
                   ))}
                 </div>
-              </Tap>
+                {!showAllPerks && info.perks.length > (context ? 3 : 4) && (
+                  <button
+                    type="button"
+                    onClick={(event) => { event.stopPropagation(); haptics.selection(); setShowAllPerks(true); }}
+                    className="mt-3 min-h-11 w-full rounded-xl px-3 text-[12px] font-bold"
+                    style={{ background: "var(--fill-2)", color: "var(--accent-soft)" }}
+                  >
+                    {t("paywall.seeAllFeatures", { count: info.perks.length })}
+                  </button>
+                )}
+              </div>
             </motion.div>
           );
         })}
@@ -451,7 +639,7 @@ export default function Paywall({
         className="sticky bottom-0 z-10 -mx-6 px-6 pt-3 pb-1"
         style={{ background: "var(--bg)", boxShadow: "0 -12px 24px color-mix(in srgb, var(--bg) 94%, transparent)" }}
       >
-        {picked !== "free" && picked !== tier && (
+        {!focusedPlusOffer && !onboardingOffer && picked !== "free" && picked !== tier && (
           <div className="h-4 mb-1.5 flex items-center justify-center overflow-hidden">
             <AnimatePresence mode="wait">
               <motion.span key={cmpIdx} initial={{ opacity: 0, y: 7 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -7 }} transition={{ duration: 0.3 }}
@@ -464,7 +652,7 @@ export default function Paywall({
         {picked === tier && picked !== "free" ? (
           <PrimaryButton disabled>{t("paywall.current")}</PrimaryButton>
         ) : (
-          <PrimaryButton onClick={activate} loading={buying} disabled={buying}>
+          <PrimaryButton onClick={primaryAction} loading={buying || catalogLoading} disabled={buying || catalogLoading || (subscribeUnavailable && !catalogError)}>
             <span className="inline-flex items-center gap-2 min-w-0">
               <Check size={16} />
               <span className="truncate">
@@ -472,6 +660,24 @@ export default function Paywall({
               </span>
             </span>
           </PrimaryButton>
+        )}
+        {catalogError && <div className="mt-2 text-center text-[12px]" style={{ color: "var(--text-dim)" }}>{t("billing.pricesUnavailable")}</div>}
+        {context === "uploadLimit" && tier === "free" && (
+          <div className="mt-3 rounded-2xl p-3" style={{ background: "color-mix(in srgb, var(--accent) 9%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 24%, transparent)" }}>
+            <div className="flex items-center gap-2">
+              <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl" style={{ background: "color-mix(in srgb, var(--accent) 18%, transparent)" }}>
+                <Upload size={15} color="var(--accent-soft)" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-bold">{t("uploadPack.title")}</div>
+                <div className="text-[11.5px] leading-snug" style={{ color: "var(--text-dim)" }}>{t("uploadPack.body")}</div>
+              </div>
+            </div>
+            <Tap haptic="medium" disabled={buyingUploadPack || !uploadPackAvailable} onClick={() => { void buyUploadPack(); }} className="mt-2.5 flex min-h-11 w-full items-center justify-center rounded-xl px-3 text-[13px] font-bold disabled:opacity-60" style={{ background: "var(--fill-2)", color: "var(--accent-soft)" }}>
+              {buyingUploadPack ? t("uploadPack.processing") : uploadPackAvailable ? t("uploadPack.cta", { price: uploadPackPrice }) : t("uploadPack.unavailable")}
+            </Tap>
+            {uploadPackMsg && <p className="mt-2 text-center text-[11.5px] leading-snug" style={{ color: "var(--accent-soft)" }}>{uploadPackMsg}</p>}
+          </div>
         )}
         {billMsg && <p className="text-center text-[11.5px] mt-2" style={{ color: "var(--accent-soft)" }}>{billMsg}</p>}
         <p className="text-center text-[11.5px] mt-2" style={{ color: "var(--text-dim)" }}>
@@ -488,12 +694,12 @@ export default function Paywall({
         </div>
         {tier === "free" && (
 	          <Tap haptic="light" onClick={() => closePaywall("continue_free")} className="w-full text-center text-[13px] font-semibold mt-3" style={{ color: "var(--text-dim)" }}>
-            {t("common.continue")}
+            {t("billing.continueFree")}
           </Tap>
         )}
         {mode === "revenuecat" && (
-          <Tap haptic="light" onClick={restore} className="w-full text-center text-[12px] mt-2" style={{ color: "var(--accent-soft)" }}>
-            {t("billing.restore")}
+          <Tap haptic="light" onClick={restore} disabled={restoring || buying || buyingUploadPack} aria-busy={restoring} className="w-full text-center text-[12px] mt-2 disabled:opacity-60" style={{ color: "var(--accent-soft)" }}>
+            {Capacitor.isNativePlatform() ? t("billing.restore") : t("billing.syncPurchases")}
           </Tap>
         )}
         {subscription?.status === "active" && (

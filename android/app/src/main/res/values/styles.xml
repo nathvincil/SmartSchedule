@@ -12,7 +12,9 @@
     <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
-        <item name="android:background">@null</item>
+        <!-- Avoid a white flash if Android has released the native splash before
+             Capacitor's first frame. The WebView itself uses the same base color. -->
+        <item name="android:background">#0a0a0f</item>
         <!-- match the app's dark background so the nav bar isn't a pure-black strip -->
         <item name="android:navigationBarColor">#0a0a0f</item>
         <item name="android:statusBarColor">#0a0a0f</item>
@@ -20,6 +22,23 @@
 
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
-        <item name="android:background">@drawable/splash</item>
+        <!-- Android 12+ keeps this only until the WebView activity is ready. Without
+             postSplashScreenTheme, deep links from a widget can remain on the
+             platform splash instead of returning to Fasti's activity theme. -->
+        <item name="windowSplashScreenBackground">#0a0a0f</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
+    </style>
+
+    <style name="FastiWidgetEvent">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_marginTop">5dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textSize">13sp</item>
     </style>
 </resources>

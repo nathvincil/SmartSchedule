@@ -1,4 +1,9 @@
-import { useEffect, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { Pencil, MapPin, Navigation, Clock, FileText, Repeat, Lock, Check, ListChecks, CalendarClock, EyeOff, LogOut, X, Share2, Palette, ChevronDown, type LucideIcon } from "lucide-react";
 import dayjs from "dayjs";
 import { Sheet, PrimaryButton, Tap } from "./ui";
@@ -25,7 +30,100 @@ import { leaveShare } from "../lib/peopleHub";
 import { proposeReschedule, proposeSharedEventEdit } from "../lib/proposals";
 import { extraEventDetails } from "../lib/eventDetailFields";
 import { IOS_CALENDAR_COLOR_PALETTE, normalizeHexColor } from "../lib/calendarColors";
-import { EXTENDED_EVENT_COLORS } from "../lib/eventAppearance";
+import { EXTENDED_EVENT_COLORS, resolveEventColor } from "../lib/eventAppearance";
+import { setSubtaskProgress, setTaskProgress, taskProgress, taskTracksProgress, taskWeight, toggleSubtaskProgress, toggleTaskProgress } from "../lib/taskProgress";
+
+const PROGRESS_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
+
+function TaskProgressRange({
+  value,
+  label,
+  compact = false,
+  onCommit,
+}: {
+  value: number;
+  label: string;
+  compact?: boolean;
+  onCommit: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState<number | null>(null);
+  const activeGesture = useRef(false);
+  const draftRef = useRef(value);
+  const shown = draft ?? value;
+
+  useEffect(() => {
+    if (!activeGesture.current) {
+      draftRef.current = value;
+      setDraft(null);
+    }
+  }, [value]);
+
+  const normalizeProgressValue = (next: number) => Number.isFinite(next) ? Math.max(0, Math.min(100, next)) : 0;
+  const targetProgressValue = (target: EventTarget | null) => normalizeProgressValue(
+    target instanceof HTMLInputElement ? target.valueAsNumber : Number.NaN,
+  );
+  const begin = (next: number) => {
+    activeGesture.current = true;
+    draftRef.current = normalizeProgressValue(next);
+    // Do not set state here. Replacing a controlled range on pointer-down can
+    // cancel WebKit's native drag and has caused iOS render/crash loops.
+  };
+  const preview = (nextValue: number) => {
+    const next = normalizeProgressValue(nextValue);
+    draftRef.current = next;
+    setDraft(next);
+  };
+  const finish = (nextValue: number) => {
+    if (!activeGesture.current) return;
+    activeGesture.current = false;
+    const next = normalizeProgressValue(nextValue);
+    draftRef.current = next;
+    setDraft(null);
+    if (next !== value) onCommit(next);
+  };
+  const commitDraft = (nextValue: number) => {
+    const next = normalizeProgressValue(nextValue);
+    activeGesture.current = false;
+    draftRef.current = next;
+    setDraft(null);
+    if (next !== value) onCommit(next);
+  };
+  const cancel = () => {
+    activeGesture.current = false;
+    draftRef.current = value;
+    setDraft(null);
+  };
+
+  return (
+    <div className="task-progress-shell">
+      <input
+        type="range"
+        min="0"
+        max="100"
+        step="5"
+        value={shown}
+        data-home-swipe-lock="true"
+        onClick={(event) => event.stopPropagation()}
+        onPointerDown={(event) => { event.stopPropagation(); begin(targetProgressValue(event.target)); }}
+        onPointerMove={(event) => event.stopPropagation()}
+        onPointerUp={(event) => { event.stopPropagation(); finish(targetProgressValue(event.target)); }}
+        onPointerCancel={(event) => { event.stopPropagation(); cancel(); }}
+        onInput={(event) => { event.stopPropagation(); preview(targetProgressValue(event.target)); }}
+        onKeyUp={(event) => {
+          event.stopPropagation();
+          if (PROGRESS_KEYS.has(event.key)) commitDraft(targetProgressValue(event.target));
+        }}
+        onBlur={(event) => {
+          if (draft !== null || activeGesture.current) commitDraft(targetProgressValue(event.target));
+        }}
+        className="task-progress-range flex-1 min-w-0"
+        style={{ "--task-progress": `${shown}%` } as CSSProperties}
+        aria-label={label}
+      />
+      <span className={`task-progress-value${compact ? " task-progress-value-compact" : ""}`}>{shown}%</span>
+    </div>
+  );
+}
 
 function proposalErrorMessage(error: unknown, t: (key: string) => string): string {
   const code = error instanceof Error ? error.message : "";
@@ -42,7 +140,34 @@ function proposalErrorMessage(error: unknown, t: (key: string) => string): strin
 }
 
 /** Read-only summary card for an event. Edit opens the full editor. */
-export default function EventDetailSheet({
+export default function EventDetailSheet(props: { event: SchedEvent | null; onClose: () => void; onEdit: (event: SchedEvent) => void }) {
+  const t = useT();
+  const [selected, setSelected] = useState<SchedEvent | null>(null);
+  const separate = useStore((s) => s.separateEvents);
+  const own = useStore((s) => s.events);
+  const shared = useStore((s) => s.sharedEvents);
+  useEffect(() => { setSelected(null); }, [props.event]);
+  if (props.event?.combinedSources?.length && !selected) {
+    return <Sheet open onClose={props.onClose} title={t("calendar.combinedSources")}>
+      <div className="space-y-3 pb-3">
+        <p className="text-sm" style={{ color: "var(--text-dim)" }}>{t("calendar.combineHelp")}</p>
+        {props.event.combinedSources.map((source) => {
+          const current = isSharedEvent(source) ? shared[sharedEventStoreKey(source.shareId, source.id)] : own.find((event) => event.id === source.id);
+          if (!current) return null;
+          const occurrence = { ...current, date: source.date };
+          return <Tap key={`${isSharedEvent(source) ? source.shareId : "own"}:${source.id}`} onClick={() => setSelected(occurrence)} className="w-full rounded-2xl p-4 text-left" style={{ background: "var(--fill)" }}>
+            <div className="font-semibold">{current.title}</div>
+            <div className="text-xs mt-1" style={{ color: "var(--text-dim)" }}>{source.date} · {fmtTime(current.start)}–{fmtTime(current.end)}{isSharedEvent(current) ? ` · ${current.shareOwnerName || t("ui.calendar")}` : ""}</div>
+          </Tap>;
+        })}
+        <Tap onClick={() => { separate(props.event?.combinedGroupIds || []); props.onClose(); }} className="w-full py-3 text-center">{t("calendar.separate")}</Tap>
+      </div>
+    </Sheet>;
+  }
+  return <SingleEventDetailSheet event={selected || props.event} onClose={selected ? () => setSelected(null) : props.onClose} onEdit={props.onEdit}/>;
+}
+
+function SingleEventDetailSheet({
   event: initialEvent,
   onClose,
   onEdit,
@@ -141,7 +266,7 @@ export default function EventDetailSheet({
   const shared = !!sharedEvent;
   const sharedEditable = sharedEvent ? canEditShared(sharedEvent) : false;
   const sharedAccent = sharedEvent ? shareOwnerAccent(sharedEvent.shareOwnerUid) : null;
-  const eventColor = event.color || sharedAccent?.border || m.color;
+  const eventColor = resolveEventColor(event, sharedAccent?.border || m.color);
   const target = resolveProvider(mapsProvider);
   const when = dayjs(`${event.date}T${event.start}`);
   // Distance from the user right now (all tiers) — drives the "you're already here" state.
@@ -201,26 +326,25 @@ export default function EventDetailSheet({
   };
   const toggleTask = (taskId: string) => {
     const patch = {
-      tasks: tasks.map((task) => task.id === taskId
-        ? task.progress !== undefined
-          ? { ...task, progress: task.progress >= 100 ? 0 : 100, done: task.progress < 100 }
-          : { ...task, done: !task.done }
-        : task),
+      tasks: tasks.map((task) => task.id === taskId ? toggleTaskProgress(task) : task),
     };
     commitTaskPatch(patch, taskId);
   };
   const toggleSubtask = (taskId: string, subtaskId: string) => {
     const patch = {
       tasks: tasks.map((task) => task.id === taskId ? {
-        ...task,
-        subtasks: task.subtasks?.map((subtask) => subtask.id === subtaskId
-          ? subtask.progress !== undefined
-            ? { ...subtask, progress: subtask.progress >= 100 ? 0 : 100, done: subtask.progress < 100 }
-            : { ...subtask, done: !subtask.done }
-          : subtask),
+        ...toggleSubtaskProgress(task, subtaskId),
       } : task),
     };
     commitTaskPatch(patch, subtaskId);
+  };
+  const setTaskProgressDirect = (taskId: string, progress: number) => {
+    if (shared) return;
+    applyScopedPatch({ tasks: tasks.map((task) => task.id === taskId ? setTaskProgress(task, progress) : task) });
+  };
+  const setSubtaskProgressDirect = (taskId: string, subtaskId: string, progress: number) => {
+    if (shared) return;
+    applyScopedPatch({ tasks: tasks.map((task) => task.id === taskId ? setSubtaskProgress(task, subtaskId, progress) : task) });
   };
   const applyPatchScope = (scope: "this" | "series") => {
     if (!scopedPatch) return;
@@ -242,13 +366,13 @@ export default function EventDetailSheet({
         setDoneScopePrompt(false);
         return;
       }
-      const patch = recurringDonePatchForScope(series, event.date, nextDone, scope);
+      const patch = { ...recurringDonePatchForScope(series, event.date, nextDone, scope), ...(nextDone ? { cancelled: false } : {}) };
       void proposeSharedEventEdit({ shareId: sharedEvent.shareId, eventId: sharedEvent.id, patch }).catch(() => haptics.error());
       setDoneScopePrompt(false);
       haptics.success();
       return;
     }
-    updateEvent(event.id, recurringDonePatchForScope(series, event.date, nextDone, scope));
+    updateEvent(event.id, { ...recurringDonePatchForScope(series, event.date, nextDone, scope), ...(nextDone ? { cancelled: false } : {}) });
     setDoneScopePrompt(false);
     haptics.success();
   };
@@ -332,7 +456,7 @@ export default function EventDetailSheet({
             <div className="rounded-2xl p-3.5 space-y-2.5" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
               <div className="flex items-center gap-2 text-[13px] font-semibold" style={{ color: "var(--accent-soft)" }}>
                 <Palette size={15} />
-                <span>Color</span>
+                <span>{t("workspace.form.color")}</span>
                 <span className="ml-auto text-[11px] font-medium" style={{ color: "var(--text-dim)" }}>{t("eventDetail.onlyYouColor")}</span>
               </div>
               <div className="grid grid-cols-6 gap-2">
@@ -412,9 +536,11 @@ export default function EventDetailSheet({
                 haptics.warning();
                 setDoneScopePrompt(true);
               } else if (shared) {
-                void proposeSharedEventEdit({ shareId: sharedEvent.shareId, eventId: sharedEvent.id, patch: { done: !event.done } }).catch(() => haptics.error());
+                const nextDone = !event.done;
+                void proposeSharedEventEdit({ shareId: sharedEvent.shareId, eventId: sharedEvent.id, patch: { done: nextDone, ...(nextDone ? { cancelled: false } : {}) } }).catch(() => haptics.error());
               } else {
-                updateEvent(event.id, { done: !event.done });
+                const nextDone = !event.done;
+                updateEvent(event.id, { done: nextDone, completedAt: nextDone ? Date.now() : undefined });
               }
             }}
               className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 text-2xl relative"
@@ -511,6 +637,14 @@ export default function EventDetailSheet({
           )}
 
           {/* notes */}
+          {Array.isArray(event.importRevisionHistory) && !!event.importRevisionHistory.length && <details className="growth-surface">
+            <summary className="min-h-11 cursor-pointer font-semibold">{t("growth.history")}</summary>
+            {[...event.importRevisionHistory].filter((revision) => revision?.before && revision?.after).reverse().map((revision, index) => <div key={`${revision.jobId}:${index}`} className="growth-review-row mt-2">
+              <strong className="text-sm">{t("growth.updatedAt", { date: new Date(revision.at).toLocaleString() })}</strong>
+              <p className="growth-secondary mt-1">{revision.before.title} · {revision.before.date} · {revision.before.start}–{revision.before.end}</p>
+              <p className="growth-secondary">→ {revision.after.title} · {revision.after.date} · {revision.after.start}–{revision.after.end}</p>
+            </div>)}
+          </details>}
           {event.notes?.trim() && (
             <div className="glass rounded-2xl p-3.5 flex items-start gap-3">
               <FileText size={18} color="var(--accent-soft)" className="shrink-0 mt-0.5" />
@@ -539,36 +673,62 @@ export default function EventDetailSheet({
                 {taskProposal?.state === "sent" && <span className="text-[11px]">{t("people.proposal.sent")}</span>}
                 {taskProposal?.state === "failed" && <span className="text-[11px]" style={{ color: "#ff8f9b" }}>{t("people.proposal.failed")}</span>}
               </div>
-              {tasks.map((task) => (
-                <div key={task.id} className="rounded-xl overflow-hidden" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", opacity: task.done ? 0.72 : 1 }}>
-                  <Tap haptic="selection" disabled={taskProposal?.state === "sending"} onClick={() => toggleTask(task.id)}
-                    className="w-full flex items-start gap-2 p-2 text-left">
-                    <span className="w-8 h-6 rounded-lg flex items-center justify-center shrink-0 text-[9px] font-bold" style={{ background: task.done ? "var(--grad)" : "var(--fill-2)", color: task.done ? "#fff" : "var(--accent-soft)" }}>
-                      {task.progress !== undefined ? `${task.progress}%` : task.done ? <Check size={13} color="#fff" strokeWidth={3} /> : null}
-                    </span>
-                    <span className="flex-1 min-w-0">
-                      <span className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[13.5px] flex-1 min-w-0 truncate" style={{ textDecoration: task.done ? "line-through" : "none" }}>{task.text}</span>
-                        {task.type && <span className="px-1.5 py-0.5 rounded-md text-[9px] font-bold uppercase shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 14%, transparent)", color: "var(--accent-soft)" }}>{t(`task.type.${task.type}`)}</span>}
+              {tasks.map((task) => {
+                const percent = taskProgress(task);
+                const complete = percent >= 100;
+                const tracksProgress = taskTracksProgress(task);
+                return (
+                  <div key={task.id} className="rounded-xl overflow-hidden" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", opacity: complete ? 0.72 : 1 }}>
+                    <Tap haptic="selection" disabled={taskProposal?.state === "sending"} onClick={() => toggleTask(task.id)}
+                      className="w-full flex items-start gap-2 p-2 text-left">
+                      <span className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0" style={{ background: complete ? "var(--grad)" : "var(--fill-2)", border: complete ? "1px solid transparent" : "1px solid var(--card-border)", color: complete ? "#fff" : "var(--accent-soft)" }}>
+                        {complete && <Check size={13} strokeWidth={3} />}
                       </span>
-                      {task.progress !== undefined && <span className="block mt-1.5 h-1.5 rounded-full overflow-hidden" style={{ background: "var(--fill-2)" }}><span className="block h-full rounded-full" style={{ width: `${task.progress}%`, background: "var(--grad)" }} /></span>}
-                    </span>
-                  </Tap>
-                  {!!task.subtasks?.length && (
-                    <div className="px-2 pb-2 pl-12 space-y-1">
-                      {task.subtasks.map((subtask) => (
-                        <Tap key={subtask.id} haptic="selection" disabled={taskProposal?.state === "sending"} onClick={() => toggleSubtask(task.id, subtask.id)} className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left" style={{ background: "var(--fill-2)" }}>
-                          <span className="w-5 h-5 rounded-md flex items-center justify-center shrink-0 text-[8px] font-bold" style={{ background: subtask.done ? "var(--grad)" : "var(--fill)", color: subtask.done ? "#fff" : "var(--accent-soft)" }}>
-                            {subtask.progress !== undefined ? `${subtask.progress}%` : subtask.done ? <Check size={10} color="#fff" strokeWidth={3} /> : null}
-                          </span>
-                          <span className="text-[12px] flex-1 min-w-0 truncate" style={{ textDecoration: subtask.done ? "line-through" : "none" }}>{subtask.text}</span>
-                          {subtask.type && <span className="px-1 py-0.5 rounded text-[8px] font-bold uppercase shrink-0" style={{ color: "var(--accent-soft)" }}>{t(`task.type.${subtask.type}`)}</span>}
-                        </Tap>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
+                      <span className="flex-1 min-w-0">
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[13.5px] flex-1 min-w-0 truncate" style={{ textDecoration: complete ? "line-through" : "none" }}>{task.text}</span>
+                          {task.type && <span className="px-1.5 py-0.5 rounded-md text-[9px] font-bold uppercase shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 14%, transparent)", color: "var(--accent-soft)" }}>{t(`task.type.${task.type}`)}</span>}
+                        </span>
+                      </span>
+                    </Tap>
+                    {!shared && tracksProgress && <div className="px-2 pb-2 pl-10">
+                      <TaskProgressRange
+                        value={percent}
+                        label={`${t("task.progress")}: ${task.text}`}
+                        onCommit={(next) => setTaskProgressDirect(task.id, next)}
+                      />
+                    </div>}
+                    {!!task.subtasks?.length && (
+                      <div className="px-2 pb-2 pl-12 space-y-1">
+                        {task.subtasks.map((subtask) => {
+                          const subPercent = taskProgress(subtask);
+                          const subComplete = subPercent >= 100;
+                          return (
+                            <div key={subtask.id} className="rounded-lg px-2 py-1.5" style={{ background: "var(--fill-2)" }}>
+                              <Tap haptic="selection" disabled={taskProposal?.state === "sending"} onClick={() => toggleSubtask(task.id, subtask.id)} className="w-full flex items-center gap-2 text-left">
+                                <span className="w-5 h-5 rounded-md flex items-center justify-center shrink-0" style={{ background: subComplete ? "var(--grad)" : "var(--fill)", border: subComplete ? "1px solid transparent" : "1px solid var(--card-border)", color: subComplete ? "#fff" : "var(--accent-soft)" }}>
+                                  {subComplete && <Check size={11} strokeWidth={3} />}
+                                </span>
+                                <span className="text-[12px] flex-1 min-w-0 truncate" style={{ textDecoration: subComplete ? "line-through" : "none" }}>{subtask.text}</span>
+                                <span className="text-[9px] tabular-nums shrink-0" style={{ color: "var(--text-dim)" }}>×{taskWeight(subtask)}</span>
+                                {subtask.type && <span className="px-1 py-0.5 rounded text-[8px] font-bold uppercase shrink-0" style={{ color: "var(--accent-soft)" }}>{t(`task.type.${subtask.type}`)}</span>}
+                              </Tap>
+                              {!shared && tracksProgress && <div className="mt-1">
+                                <TaskProgressRange
+                                  value={subPercent}
+                                  compact
+                                  label={`${t("task.progress")}: ${subtask.text}`}
+                                  onCommit={(next) => setSubtaskProgressDirect(task.id, subtask.id, next)}
+                                />
+                              </div>}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 

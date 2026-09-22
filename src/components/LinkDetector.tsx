@@ -3,7 +3,6 @@ import { motion } from "motion/react";
 import { Link2, ArrowRight, X } from "lucide-react";
 import { useStore, aiAddedIds } from "../lib/store";
 import { localSuggestLinks, key } from "../lib/links";
-import { detectLinks } from "../lib/ai";
 import type { LinkSuggestion, SchedEvent } from "../lib/types";
 import { CATEGORY_META } from "../lib/theme";
 import { Sheet, Tap } from "./ui";
@@ -12,7 +11,8 @@ import { haptics } from "../lib/haptics";
 
 /**
  * Watches for newly added events and proposes dependency links
- * (instant local heuristic + planner service). Mounted once in App.
+ * using instant local heuristics. Deeper analysis belongs to an explicit
+ * planner request; adding an event must not silently start a paid generation.
  */
 export default function LinkDetector() {
   const t = useT();
@@ -60,21 +60,6 @@ export default function LinkDetector() {
       haptics.impact("light");
     }
 
-    // 2) deeper planner service detection (does not consume the user's planner quota)
-    let cancelled = false;
-    detectLinks(newEvents, events)
-      .then((ai) => {
-        if (cancelled) return;
-        const merged = mergeUnique([...local, ...ai.filter(valid)]);
-        if (merged.length) {
-          setSuggestions(merged);
-          setOpen(true);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [events]);
 
@@ -146,16 +131,4 @@ function EventChip({ ev }: { ev: SchedEvent }) {
       <span className="text-[12.5px] font-medium truncate">{ev.title}</span>
     </div>
   );
-}
-
-function mergeUnique(list: LinkSuggestion[]): LinkSuggestion[] {
-  const seen = new Set<string>();
-  const out: LinkSuggestion[] = [];
-  for (const s of list.sort((a, b) => b.confidence - a.confidence)) {
-    const k = key(s.dependentId, s.prerequisiteId);
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push(s);
-  }
-  return out;
 }

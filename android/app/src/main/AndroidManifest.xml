@@ -24,11 +24,6 @@
             android:exported="true">
 
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-
-            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
 
                 <category android:name="android.intent.category.DEFAULT" />
@@ -53,6 +48,876 @@
 
         </activity>
 
+        <!-- FASTI_THEME_ICON_ALIASES_START -->
+        <activity-alias
+            android:name=".launcher.DefaultLauncherAlias"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_sunset"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_sunset"
+            android:roundIcon="@mipmap/fasti_theme_sunset"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_ocean"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_ocean"
+            android:roundIcon="@mipmap/fasti_theme_ocean"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_forest"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_forest"
+            android:roundIcon="@mipmap/fasti_theme_forest"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_rose"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_rose"
+            android:roundIcon="@mipmap/fasti_theme_rose"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_mono"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_mono"
+            android:roundIcon="@mipmap/fasti_theme_mono"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_lavender"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_lavender"
+            android:roundIcon="@mipmap/fasti_theme_lavender"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_mint"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_mint"
+            android:roundIcon="@mipmap/fasti_theme_mint"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_amber"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_amber"
+            android:roundIcon="@mipmap/fasti_theme_amber"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_midnight"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_midnight"
+            android:roundIcon="@mipmap/fasti_theme_midnight"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_candy"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_candy"
+            android:roundIcon="@mipmap/fasti_theme_candy"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_lagoon"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_lagoon"
+            android:roundIcon="@mipmap/fasti_theme_lagoon"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_northernLights"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_northern_lights"
+            android:roundIcon="@mipmap/fasti_theme_northern_lights"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_frostline"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_frostline"
+            android:roundIcon="@mipmap/fasti_theme_frostline"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_snowglobe"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_snowglobe"
+            android:roundIcon="@mipmap/fasti_theme_snowglobe"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_winterSolstice"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_winter_solstice"
+            android:roundIcon="@mipmap/fasti_theme_winter_solstice"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_cherryBlossom"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_cherry_blossom"
+            android:roundIcon="@mipmap/fasti_theme_cherry_blossom"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_springMeadow"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_spring_meadow"
+            android:roundIcon="@mipmap/fasti_theme_spring_meadow"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_rainyDay"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_rainy_day"
+            android:roundIcon="@mipmap/fasti_theme_rainy_day"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_gardenParty"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_garden_party"
+            android:roundIcon="@mipmap/fasti_theme_garden_party"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_midsummer"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_midsummer"
+            android:roundIcon="@mipmap/fasti_theme_midsummer"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_beachDay"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_beach_day"
+            android:roundIcon="@mipmap/fasti_theme_beach_day"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_firefly"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_firefly"
+            android:roundIcon="@mipmap/fasti_theme_firefly"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_harvestMoon"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_harvest_moon"
+            android:roundIcon="@mipmap/fasti_theme_harvest_moon"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_cozySweater"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_cozy_sweater"
+            android:roundIcon="@mipmap/fasti_theme_cozy_sweater"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_pumpkinSpice"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_pumpkin_spice"
+            android:roundIcon="@mipmap/fasti_theme_pumpkin_spice"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_bonfire"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_bonfire"
+            android:roundIcon="@mipmap/fasti_theme_bonfire"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_backToSchool"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_back_to_school"
+            android:roundIcon="@mipmap/fasti_theme_back_to_school"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_examSeason"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_exam_season"
+            android:roundIcon="@mipmap/fasti_theme_exam_season"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_newYearsEve"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_new_years_eve"
+            android:roundIcon="@mipmap/fasti_theme_new_years_eve"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_valentines"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_valentines"
+            android:roundIcon="@mipmap/fasti_theme_valentines"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_lunarNewYear"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_lunar_new_year"
+            android:roundIcon="@mipmap/fasti_theme_lunar_new_year"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_stPatricks"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_st_patricks"
+            android:roundIcon="@mipmap/fasti_theme_st_patricks"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_easterBloom"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_easter_bloom"
+            android:roundIcon="@mipmap/fasti_theme_easter_bloom"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_ramadanLantern"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_ramadan_lantern"
+            android:roundIcon="@mipmap/fasti_theme_ramadan_lantern"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_eidMoon"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_eid_moon"
+            android:roundIcon="@mipmap/fasti_theme_eid_moon"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_earthDay"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_earth_day"
+            android:roundIcon="@mipmap/fasti_theme_earth_day"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_prideSpectrum"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_pride_spectrum"
+            android:roundIcon="@mipmap/fasti_theme_pride_spectrum"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_canadaDay"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_canada_day"
+            android:roundIcon="@mipmap/fasti_theme_canada_day"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_julyFourth"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_july_fourth"
+            android:roundIcon="@mipmap/fasti_theme_july_fourth"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_bastille"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_bastille"
+            android:roundIcon="@mipmap/fasti_theme_bastille"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_diwali"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_diwali"
+            android:roundIcon="@mipmap/fasti_theme_diwali"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_halloween"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_halloween"
+            android:roundIcon="@mipmap/fasti_theme_halloween"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_diaDeMuertos"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_dia_de_muertos"
+            android:roundIcon="@mipmap/fasti_theme_dia_de_muertos"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_thanksgiving"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_thanksgiving"
+            android:roundIcon="@mipmap/fasti_theme_thanksgiving"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_christmas"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_christmas"
+            android:roundIcon="@mipmap/fasti_theme_christmas"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_hanukkah"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_hanukkah"
+            android:roundIcon="@mipmap/fasti_theme_hanukkah"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_kwanzaa"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_kwanzaa"
+            android:roundIcon="@mipmap/fasti_theme_kwanzaa"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_boxingDay"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_boxing_day"
+            android:roundIcon="@mipmap/fasti_theme_boxing_day"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_australiaDay"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_australia_day"
+            android:roundIcon="@mipmap/fasti_theme_australia_day"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_waitangiDay"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_waitangi_day"
+            android:roundIcon="@mipmap/fasti_theme_waitangi_day"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_republicIndia"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_republic_india"
+            android:roundIcon="@mipmap/fasti_theme_republic_india"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_unionBritain"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_union_britain"
+            android:roundIcon="@mipmap/fasti_theme_union_britain"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_republicItaly"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_republic_italy"
+            android:roundIcon="@mipmap/fasti_theme_republic_italy"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_portugalDay"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_portugal_day"
+            android:roundIcon="@mipmap/fasti_theme_portugal_day"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_brazilIndependence"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_brazil_independence"
+            android:roundIcon="@mipmap/fasti_theme_brazil_independence"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_mexicoIndependence"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_mexico_independence"
+            android:roundIcon="@mipmap/fasti_theme_mexico_independence"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_germanUnity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_german_unity"
+            android:roundIcon="@mipmap/fasti_theme_german_unity"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_spainNational"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_spain_national"
+            android:roundIcon="@mipmap/fasti_theme_spain_national"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_japanCulture"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_japan_culture"
+            android:roundIcon="@mipmap/fasti_theme_japan_culture"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_koreaLiberation"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_korea_liberation"
+            android:roundIcon="@mipmap/fasti_theme_korea_liberation"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Theme_cofounder"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/fasti_theme_cofounder"
+            android:roundIcon="@mipmap/fasti_theme_cofounder"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <!-- FASTI_THEME_ICON_ALIASES_END -->
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -67,6 +932,51 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
+
+        <service
+            android:name=".PomodoroForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps a user-started Pomodoro timer visible with pause, skip, and reset controls." />
+        </service>
+
+        <receiver android:name=".FastiUpNextWidget" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_up_next_info" />
+        </receiver>
+        <receiver android:name=".FastiTodayWidget" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_today_info" />
+        </receiver>
+        <receiver android:name=".FastiFocusWidget" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.getfasti.app.widget.START_FOCUS" />
+                <action android:name="com.getfasti.app.widget.TOGGLE_FOCUS" />
+                <action android:name="com.getfasti.app.widget.SKIP_FOCUS" />
+                <action android:name="com.getfasti.app.widget.RESET_FOCUS" />
+                <action android:name="com.getfasti.app.widget.REFRESH_POMODORO" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_focus_info" />
+        </receiver>
+        <receiver android:name=".FastiHeadsUpWidget" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_heads_up_info" />
+        </receiver>
+        <receiver android:name=".FastiProgressWidget" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_progress_info" />
+        </receiver>
     </application>
 
     <!-- Permissions -->
@@ -77,6 +987,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- Two-way device-calendar sync -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
@@ -98,6 +1011,5 @@
 
     <!-- Finish a schedule import in the background even if the user leaves the app
          (expedited WorkManager upload runs as a short data-sync foreground service). -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 </manifest>

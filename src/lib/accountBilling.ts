@@ -13,7 +13,7 @@ export interface AccountBillingSyncResult {
   tier: Tier;
 }
 
-/** A native store can be warming up while Firebase finishes restoring a session.
+/** A RevenueCat client can be warming up while Firebase finishes restoring a session.
  * Retry in the background instead of treating that short gap as a free account. */
 export const ACCOUNT_BILLING_RETRY_DELAYS_MS = [1_000, 3_000, 8_000] as const;
 const billingRetryByUser = new Map<string, Promise<AccountBillingSyncResult>>();
@@ -32,7 +32,10 @@ async function verifiedAccountStatus(user: AccountBillingUser): Promise<WebBilli
   }
 }
 
-function applyVerifiedAccountStatus(status: WebBillingStatus | null): Tier | null {
+function applyVerifiedAccountStatus(
+  status: WebBillingStatus | null,
+  options?: { preserveThemeUntilStoreVerification?: boolean },
+): Tier | null {
   if (!status) return null;
   const referralUntil = status.entitlementSource === "referral"
     ? Date.parse(status.entitlementExpiresAt || "")
@@ -41,7 +44,7 @@ function applyVerifiedAccountStatus(status: WebBillingStatus | null): Tier | nul
     useStore.getState().applyPromoGrantUntil(referralUntil, "referral");
     return "pro";
   }
-  useStore.getState().applyAccountEntitlement(status.tier);
+  useStore.getState().applyAccountEntitlement(status.tier, options);
   return status.tier;
 }
 
@@ -67,7 +70,7 @@ export function shouldRetryAccountBillingSync(result: AccountBillingSyncResult):
  */
 export async function syncAccountBillingIdentity(user: AccountBillingUser): Promise<AccountBillingSyncResult> {
   const mode = billingMode();
-  // These are independent trusted sources. Read them together so native and web
+  // These are independent trusted sources. Read them together so every platform
   // cannot disagree merely because RevenueCat has no purchase for an account-level
   // grant (owner access, support grant, web subscription, or fresh custom claim).
   const [identity, accountStatus] = await Promise.all([
@@ -85,7 +88,12 @@ export async function syncAccountBillingIdentity(user: AccountBillingUser): Prom
 
   if (shouldPreserveLocalEntitlementWhileIdentityPending(mode, identity)) {
     const store = useStore.getState();
-    if (accountStatus) applyVerifiedAccountStatus(accountStatus);
+    if (accountStatus) {
+      // Firebase may know only about an account-level grant while RevenueCat is
+      // still restoring the signed-in store customer. Keep the local appearance
+      // steady until the store receipt gives us the final answer.
+      applyVerifiedAccountStatus(accountStatus, { preserveThemeUntilStoreVerification: accountStatus.tier === "free" });
+    }
     else store.applyStoreEntitlement({ tier: "free", transientEmpty: true });
     store.reconcileBilling();
     return { ok: false, mode, identity, tier: useStore.getState().tier };
@@ -98,7 +106,9 @@ export async function syncAccountBillingIdentity(user: AccountBillingUser): Prom
       // Do not authoritatively apply "free" when RevenueCat has not returned a
       // readable customer record yet. This is the exact launch/account-switch
       // window that used to leave a paid user stuck on the old device tier.
-      if (accountStatus) applyVerifiedAccountStatus(accountStatus);
+      if (accountStatus) {
+        applyVerifiedAccountStatus(accountStatus, { preserveThemeUntilStoreVerification: accountStatus.tier === "free" });
+      }
       else store.applyStoreEntitlement({ tier: "free", transientEmpty: true });
       store.reconcileBilling();
       return { ok: accountTier === "plus" || accountTier === "pro", mode, identity, tier: useStore.getState().tier };
@@ -108,7 +118,12 @@ export async function syncAccountBillingIdentity(user: AccountBillingUser): Prom
     } else {
       // A successful account lookup tells us an older account grant can be
       // discarded before the equal-or-stronger store entitlement is applied.
-      if (accountTier !== null) store.applyAccountEntitlement("free");
+      if (accountTier !== null) {
+        // This clears an older account grant immediately before the authoritative
+        // store result is applied. Do not reset the chosen theme in that tiny
+        // handoff window; applyStoreEntitlement resolves it synchronously next.
+        store.applyAccountEntitlement("free", { preserveThemeUntilStoreVerification: true });
+      }
       store.applyStoreEntitlement(entitlement);
     }
     store.reconcileBilling();

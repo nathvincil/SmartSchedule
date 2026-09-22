@@ -97,8 +97,10 @@ function testEventReminderOverrides() {
 // header item and a multi-day span. A span should instead name its length; a plain
 // all-day item should just drop the fake time rather than show a wrong one.
 function testAllDayAndMultiDayReminderCopy() {
-  const date = dayjs().add(1, "day").format("YYYY-MM-DD");
-  const endDate = dayjs().add(5, "day").format("YYYY-MM-DD");
+  // Keep the reminder comfortably in the future even when the suite runs late
+  // at night; a next-day 00:00 reminder is already elapsed after 23:30.
+  const date = dayjs().add(2, "day").format("YYYY-MM-DD");
+  const endDate = dayjs().add(6, "day").format("YYYY-MM-DD");
   const plan = buildPlan(
     [
       event("timed", { date, title: "Timed class", start: "09:00", end: "10:00" }),

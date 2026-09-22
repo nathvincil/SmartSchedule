@@ -1,5 +1,6 @@
 import { Capacitor } from "@capacitor/core";
-import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers, CalendarSyncPrefs, PlannerAppChange, PlannerAppDomain, PlannerAppOperation, CommuteMethod, EventPriority, EventTask, Recurrence, PlannerReply, PlannerReplyKind, PlannerReplyOption, PlannerReplyStep, PlannerReplyChip, Flashcard } from "./types";
+import type { ExtractedEvent, Diagnosis, Recommendation, SchedEvent, LinkSuggestion, EventChange, Category, CheckInAnswers, CalendarSyncPrefs, PlannerAppChange, PlannerAppDomain, PlannerAppOperation, CommuteMethod, EventPriority, EventTask, Recurrence, PlannerReply, PlannerReplyKind, PlannerReplyOption, PlannerReplyStep, PlannerReplyChip, Flashcard, RotationCycle, Break, CourseCategory } from "./types";
+import type { FlashcardFocus } from "./flashcards";
 import { API_BASE, fetchWithTimeout } from "./apiBase";
 import { getNativeBackgroundUpload, NATIVE_UPLOAD_PREFIX } from "./backgroundUpload";
 import { compressImageForUpload } from "./imageCompress";
@@ -58,7 +59,7 @@ function sanitizeTags(value: unknown): string[] | undefined {
 // and import-provenance fields owned by the import pipeline.
 const FORBIDDEN_CALENDAR_FIELDS = new Set([
   "id", "extId", "deviceSyncIds", "deviceDirty", "deviceLocalEditAt", "deviceLocalRevision",
-  "deviceDeletePending", "deviceSyncBaseline", "origin", "importJobId", "importLabel",
+  "deviceDeletePending", "deviceSyncBaseline", "deviceObservedContent", "calendarKeepSeparate", "importBaseline", "importLatestJobId", "importRevisionHistory", "combinationSource", "combinationNativeSource", "combinationMemberships", "combinedSources", "combinedGroupIds", "origin", "importJobId", "importLabel",
   "importCategory", "seriesKey", "confidence", "shareId", "shareOwnerUid",
   "shareOwnerName", "shareOwnerHandle", "shareSourceUid", "shareSourceEventId",
   "shareRev", "sharePermissions", "courseId", "courseItemId", "sourceId",
@@ -133,7 +134,8 @@ function sanitizePlannerTasks(value: unknown): EventTask[] | undefined {
       text: text.slice(0, 180),
       done: !!bag.done,
       ...(typeof bag.type === "string" ? { type: bag.type as EventTask["type"] } : {}),
-      ...(typeof bag.progress === "number" ? { progress: bag.progress } : {}),
+      ...(bag.trackProgress === true ? { trackProgress: true } : {}),
+      ...(bag.trackProgress === true && typeof bag.progress === "number" ? { progress: bag.progress } : {}),
       ...(Array.isArray(bag.subtasks) ? { subtasks: bag.subtasks as EventTask[] } : {}),
     });
     if (tasks.length >= 20) break;
@@ -302,6 +304,7 @@ function mapAppChanges(raw: any[]): PlannerAppChange[] {
 }
 
 export function plannerEventSummary(e: SchedEvent) {
+  const shared = e as SchedEvent & { shareId?: string; shareOwnerUid?: string };
   const calendarLinked = !!e.extId || Object.keys(e.deviceSyncIds || {}).length > 0;
   const kind = e.reminder ? "reminder" : e.allDay ? "all-day" : "timed";
   return {
@@ -318,6 +321,8 @@ export function plannerEventSummary(e: SchedEvent) {
     recurrence: e.recurrence || "none",
     recurrenceEnd: e.recurrenceEnd || "",
     recurrenceStepDays: e.recurrenceStepDays || null,
+    rotationCycleId: e.rotationCycleId || "",
+    rotationDayIndex: Number.isInteger(e.rotationDayIndex) ? e.rotationDayIndex : null,
     cancelled: !!e.cancelled,
     done: !!e.done,
     doneDates: e.doneDates || [],
@@ -336,6 +341,9 @@ export function plannerEventSummary(e: SchedEvent) {
     courseSection: e.courseSection || "",
     sourceId: e.sourceId || "",
     seriesKey: e.seriesKey || "",
+    sharedPlanId: e.sharedPlanId || "",
+    shareId: shared.shareId || "",
+    shareOwnerUid: shared.shareOwnerUid || "",
     reminderLeadMinutes: e.reminderLeadMinutes ?? null,
     commuteMethod: e.commuteMethod || "",
     payRate: e.payRate ?? null,
@@ -563,12 +571,12 @@ async function responseError(res: Response, label: string): Promise<ApiError> {
   return new ApiError(data?.message || data?.error || `${label} ${res.status}`, res.status, data);
 }
 
-async function postJSON<T>(path: string, body: unknown): Promise<T> {
+async function postJSON<T>(path: string, body: unknown, timeoutMs = 95_000): Promise<T> {
   const res = await fetchWithTimeout(`${API_BASE}${path}`, {
     method: "POST",
     headers: await apiHeadersAsync({ "Content-Type": "application/json" }),
     body: JSON.stringify(body),
-  }, 95_000); // AI/planner calls can be slow (the server retries up to 3x on cold/slow model attempts); must never hang forever
+  }, timeoutMs); // Every caller is bounded; lighter surfaces may choose a shorter budget than full planner operations.
   if (!res.ok) throw await responseError(res, path);
   return res.json() as Promise<T>;
 }
@@ -612,7 +620,7 @@ function isTransientExtractError(err: unknown): boolean {
   return true; // TypeError (network) or AbortError (timeout)
 }
 
-async function postExtract(build: () => FormData): Promise<ExtractResult> {
+async function postExtract(build: () => FormData, clientJobKey?: string): Promise<ExtractResult> {
   let lastErr: unknown;
   for (let attempt = 0; attempt <= EXTRACT_RETRIES; attempt++) {
     const controller = new AbortController();
@@ -620,7 +628,10 @@ async function postExtract(build: () => FormData): Promise<ExtractResult> {
     try {
       const res = await fetch(`${API_BASE}/api/extract`, {
         method: "POST",
-        headers: await apiHeadersAsync(),
+        // When this is a queue-unavailable fallback, preserve the durable job
+        // key. The server then updates the same analytics receipt to the final
+        // direct outcome instead of reporting one failed + one completed upload.
+        headers: await apiHeadersAsync(clientJobKey ? { "X-SS-Job-Key": clientJobKey } : undefined),
         body: build(),
         signal: controller.signal,
       });
@@ -678,7 +689,7 @@ async function startExtractJob(clientJobKey: string, build: () => FormData): Pro
     // route cleans up/refunds before returning this exact error, so a direct extraction
     // is safe and does not race a queued worker or double-charge the upload.
     if (shouldFallbackToDirectExtractJob(error)) {
-      const result = await postExtract(build);
+      const result = await postExtract(build, clientJobKey);
       return {
         id: `direct_${clientJobKey}`,
         status: "done",
@@ -816,7 +827,7 @@ export async function extractSyllabus(
   input: { file?: File; text?: string },
   today: string,
   courseHint?: string
-): Promise<{ items: SyllabusItem[]; context: SyllabusContext }> {
+): Promise<{ items: SyllabusItem[]; context: SyllabusContext; sourceText?: string }> {
   const fd = new FormData();
   if (input.file) fd.append("file", input.file);
   if (input.text) fd.append("text", input.text);
@@ -825,19 +836,38 @@ export async function extractSyllabus(
   const res = await fetch(`${API_BASE}/api/syllabus`, { method: "POST", headers: await apiHeadersAsync(), body: fd });
   if (!res.ok) throw await responseError(res, "syllabus");
   const data = await res.json();
-  return { items: (data.items || []) as SyllabusItem[], context: (data.context || {}) as SyllabusContext };
+  return {
+    items: (data.items || []) as SyllabusItem[],
+    context: (data.context || {}) as SyllabusContext,
+    ...(typeof data.sourceText === "string" && data.sourceText.trim() ? { sourceText: data.sourceText.trim() } : {}),
+  };
 }
 
 /** Generate a bounded set of study cards from course content already stored by the app. */
 export async function generateFlashcards(
-  input: { courseId: string; sourceText?: string; topics?: string[]; count?: number },
+  input: {
+    generationId?: string;
+    courseId: string;
+    courseCode?: string;
+    courseName?: string;
+    subject?: string;
+    subcategory?: string;
+    specialization?: string;
+    exerciseProfile?: string;
+    level?: string;
+    sourceText?: string;
+    topics?: string[];
+    assessmentLabels?: string[];
+    focus?: FlashcardFocus;
+    count?: number;
+  },
   today: string,
 ): Promise<Flashcard[]> {
-  const res = await fetch(`${API_BASE}/api/course/flashcards`, {
+  const res = await fetchWithTimeout(`${API_BASE}/api/course/flashcards`, {
     method: "POST",
     headers: await apiHeadersAsync({ "Content-Type": "application/json" }),
     body: JSON.stringify({ ...input, today }),
-  });
+  }, 150_000);
   if (!res.ok) throw await responseError(res, "flashcards");
   const data = await res.json();
   return (data.flashcards || []) as Flashcard[];
@@ -856,8 +886,8 @@ export async function generatePerformanceInsights(input: PerformanceInsightsPayl
 }
 
 /** Classify a course through the server-side syllabus AI infrastructure. */
-export async function classifyCourse(input: { code?: string; name?: string; topics?: string[] }): Promise<{ subject: string; level: string }> {
-  const data = await postJSON<{ category: { subject: string; level: string } }>("/api/course/classify", input);
+export async function classifyCourse(input: { code?: string; name?: string; topics?: string[]; syllabusText?: string; materialTitles?: string[] }): Promise<CourseCategory> {
+  const data = await postJSON<{ category: CourseCategory }>("/api/course/classify", input);
   return data.category;
 }
 
@@ -1001,13 +1031,15 @@ export async function generateGamePlan(args: {
   events: unknown;
   goals: unknown;
   calendarSync?: CalendarSyncPrefs;
+  rotationCycles?: readonly RotationCycle[];
+  breaks?: readonly Break[];
   today: string;
   lang: string;
 }): Promise<{ reply: string; courseName?: string; midtermDate?: string; changes: EventChange[] }> {
   const events = eventArray(args.events);
   const data = await postJSON<{ reply: string; courseName?: string; midtermDate?: string; changes?: any[] }>("/api/gameplan", {
     ...args,
-    events: compactPlannerEventContext(args.events, { today: args.today, max: 140 }),
+    events: compactPlannerEventContext(args.events, { today: args.today, max: 220 }),
     calendarSync: plannerSyncContext(events, args.calendarSync).deviceCalendarSync,
   });
   return { reply: data.reply, courseName: data.courseName, midtermDate: data.midtermDate, changes: mapChanges(data.changes || []) };
@@ -1019,17 +1051,19 @@ export async function checkinSuggest(args: {
   events: unknown;
   goals: unknown;
   calendarSync?: CalendarSyncPrefs;
+  rotationCycles?: readonly RotationCycle[];
+  breaks?: readonly Break[];
   today: string;
   lang: string;
-}): Promise<{ reply: string; changes: EventChange[] }> {
+}): Promise<{ reply: string; changes: EventChange[]; unsafe: boolean }> {
   const events = eventArray(args.events);
-  const data = await postJSON<{ reply: string; changes?: any[] }>("/api/checkin", {
+  const data = await postJSON<{ reply: string; changes?: any[]; unsafe?: boolean }>("/api/checkin", {
     ...args,
     dayEvents: compactPlannerEventContext(args.dayEvents, { today: args.today, max: 50 }),
-    events: compactPlannerEventContext(args.events, { today: args.today, max: 120 }),
+    events: compactPlannerEventContext(args.events, { today: args.today, max: 220 }),
     calendarSync: plannerSyncContext(events, args.calendarSync).deviceCalendarSync,
-  });
-  return { reply: data.reply, changes: mapChanges(data.changes || []) };
+  }, 30_000);
+  return { reply: data.reply, changes: mapChanges(data.changes || []), unsafe: !!data.unsafe };
 }
 
 export async function diagnoseWeek(

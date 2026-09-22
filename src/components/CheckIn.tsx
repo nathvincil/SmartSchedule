@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import dayjs from "dayjs";
 import { Moon, Check, X, Lock, ChevronRight, RefreshCw, CheckCircle2, CalendarPlus } from "lucide-react";
 import { useStore } from "../lib/store";
-import { computeWeek } from "../lib/diagnostics";
 import { checkinSuggest, isQuotaError } from "../lib/ai";
-import { expandEvents, todayISO, fmtTime } from "../lib/date";
+import { durationH, expandEvents, fmtTime, todayISO } from "../lib/date";
 import { CATEGORY_META } from "../lib/theme";
 import { TIERS } from "../lib/tiers";
 import type { CheckInAnswers, SchedEvent } from "../lib/types";
@@ -15,8 +14,11 @@ import Paywall from "./Paywall";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
 import { maybeRequestReviewAfterCheckin } from "../lib/review";
-import { recurringOccurrenceDonePatch } from "../lib/recurrenceScope";
 import type { PaywallContext } from "../lib/paywallContext";
+import { reportXpEvent } from "../lib/leaderboard";
+import { XP_DAILY_CHECKIN } from "../lib/xp";
+import { validatePlannerChanges } from "../lib/scheduleSafety";
+import { areCheckInSuggestedChangesAllowed, buildCheckInEventPlan, isCheckInTrackableEvent, isValidCheckInMoveDate } from "../lib/checkInPlan";
 
 /** The card shown on Today that opens the end-of-day reflection.
  *  `forceShow` keeps it visible even when not "due" (e.g. as a swipe pane next to
@@ -35,29 +37,35 @@ export function CheckInCard({ events, forceShow = false }: { events: SchedEvent[
   // Without this the "tune in for check-in" button only switched tabs without
   // surfacing the actual check-in flow.
   useEffect(() => {
-    const onOpen = () => setOpen(true);
+    const onOpen = () => {
+      if (!doneToday) setOpen(true);
+    };
     window.addEventListener("fasti-open-checkin", onOpen);
     window.addEventListener("fasti-open-checkin-sheet", onOpen);
     return () => {
       window.removeEventListener("fasti-open-checkin", onOpen);
       window.removeEventListener("fasti-open-checkin-sheet", onOpen);
     };
-  }, []);
+  }, [doneToday]);
 
   const due = useMemo(() => {
     if (doneToday) return false;
     const now = dayjs();
-    const todays = expandEvents(events, now.startOf("day"), now.endOf("day"), { rotationCycles, breaks }).filter((e) => e.date === iso);
+    const todays = expandEvents(events, now.startOf("day"), now.endOf("day"), { rotationCycles, breaks })
+      .filter((e) => e.date === iso && isCheckInTrackableEvent(e));
     const hasPast = todays.some((e) => dayjs(`${e.date}T${e.end}`).isBefore(now));
     return now.hour() >= 16 || hasPast;
   }, [breaks, doneToday, events, iso, rotationCycles]);
 
-  if (!due && !forceShow) return null;
+  // Saving the reflection makes `doneToday` true immediately. Keep the card
+  // mounted until its open sheet closes so the result, XP, preview, and undo
+  // controls cannot disappear mid-flow.
+  if (!due && !forceShow && !open) return null;
 
   const subtitle = doneToday ? t("checkin.doneToday") : t("checkin.cta");
   return (
     <>
-      <Tap haptic="light" onClick={() => setOpen(true)} className="w-full text-left">
+      <Tap haptic="light" disabled={doneToday} onClick={() => setOpen(true)} className="w-full text-left">
         <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={spring}
           className="rounded-3xl p-4 flex items-center gap-3" style={{ background: "linear-gradient(135deg, color-mix(in srgb,var(--accent) 20%,transparent), color-mix(in srgb,var(--accent-2) 12%,transparent))", border: "1px solid color-mix(in srgb,var(--accent) 35%,transparent)" }}>
           <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--grad)" }}>
@@ -67,10 +75,10 @@ export function CheckInCard({ events, forceShow = false }: { events: SchedEvent[
             <div className="text-[15px] font-bold">{t("checkin.title")}</div>
             <div className="text-[12.5px]" style={{ color: "var(--text-dim)" }}>{subtitle}</div>
           </div>
-          <ChevronRight size={18} color="var(--accent-soft)" />
+          {!doneToday && <ChevronRight size={18} color="var(--accent-soft)" />}
         </motion.div>
       </Tap>
-      <CheckInSheet open={open} onClose={() => setOpen(false)} />
+      <CheckInSheet key={open ? "checkin-open" : "checkin-closed"} open={open} onClose={() => setOpen(false)} />
     </>
   );
 }
@@ -78,14 +86,10 @@ export function CheckInCard({ events, forceShow = false }: { events: SchedEvent[
 function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   const t = useT();
   const events = useStore((s) => s.events);
-  const goals = useStore((s) => s.goals);
   const rotationCycles = useStore((s) => s.rotationCycles);
   const breaks = useStore((s) => s.breaks);
   const tier = useStore((s) => s.tier);
-  const language = useStore((s) => s.language);
-  const calendarSync = useStore((s) => s.calendarSync);
   const addCheckIn = useStore((s) => s.addCheckIn);
-  const updateEvent = useStore((s) => s.updateEvent);
   const applyChanges = useStore((s) => s.applyChanges);
   const undoChangeSet = useStore((s) => s.undoChangeSet);
   const redoChangeSet = useStore((s) => s.redoChangeSet);
@@ -96,52 +100,130 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
   const iso = todayISO();
 
   const todays = useMemo(
-    () => expandEvents(events, dayjs(iso).startOf("day"), dayjs(iso).endOf("day"), { rotationCycles, breaks }).filter((e) => e.date === iso).sort((a, b) => a.start.localeCompare(b.start)),
+    () => expandEvents(events, dayjs(iso).startOf("day"), dayjs(iso).endOf("day"), { rotationCycles, breaks })
+      .filter((e) => e.date === iso && isCheckInTrackableEvent(e))
+      .sort((a, b) => a.start.localeCompare(b.start)),
     [breaks, events, iso, rotationCycles]
   );
 
   const [step, setStep] = useState(0);
   const [manageable, setManageable] = useState<CheckInAnswers["manageable"]>(null);
-  const [commuteIssue, setCommuteIssue] = useState(false);
+  const [commuteIssue, setCommuteIssue] = useState<boolean | null>(null);
   const [doneIds, setDoneIds] = useState<Set<string>>(new Set(todays.map((e) => e.id)));
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ reply: string; changeSetId?: string } | null>(null);
+  const [result, setResult] = useState<{ reply: string; changeSetIds: string[] } | null>(null);
+  const [xpGranted, setXpGranted] = useState(0);
   const [paywall, setPaywall] = useState(false);
   const [paywallContext, setPaywallContext] = useState<PaywallContext | undefined>(undefined);
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
   const [rescheduleDate, setRescheduleDate] = useState(() => dayjs().add(1, "day").format("YYYY-MM-DD"));
+  const finalizeRef = useRef(false);
+  const knownEventIdsRef = useRef(new Set(todays.map((event) => event.id)));
 
-  const reset = () => { setStep(0); setManageable(null); setCommuteIssue(false); setDoneIds(new Set(todays.map((e) => e.id))); setText(""); setResult(null); setRescheduleOpen(false); setRescheduleDate(dayjs().add(1, "day").format("YYYY-MM-DD")); };
+  const plannedHours = useMemo(
+    () => todays.reduce((sum, event) => sum + durationH(event), 0),
+    [todays],
+  );
 
-  const close = () => { onClose(); setTimeout(reset, 300); };
+  // Calendar/account hydration may complete after the sheet first mounts.
+  // Preserve explicit choices, but never let a newly synced row silently enter
+  // the checklist as "missed" and become eligible for an automatic move.
+  useEffect(() => {
+    const liveIds = todays.map((event) => event.id);
+    if (step < 2) {
+      knownEventIdsRef.current = new Set(liveIds);
+      setDoneIds(new Set(liveIds));
+      return;
+    }
+    const newlyHydrated = liveIds.filter((id) => !knownEventIdsRef.current.has(id));
+    for (const id of liveIds) knownEventIdsRef.current.add(id);
+    if (newlyHydrated.length > 0) {
+      setDoneIds((selected) => new Set([...selected, ...newlyHydrated]));
+    }
+  }, [step, todays]);
+
+  const close = onClose;
 
   const buildAnswers = (): CheckInAnswers => ({
-    manageable, commuteIssue,
+    manageable, commuteIssue: commuteIssue === true,
     doneIds: [...doneIds],
     missedIds: todays.filter((e) => !doneIds.has(e.id)).map((e) => e.id),
     text: text.trim() || undefined,
   });
 
   const finalizeCheckIn = async (rescheduleMissed: boolean) => {
-    const answers: CheckInAnswers = {
-      ...buildAnswers(),
-      rescheduleMissedTo: rescheduleMissed ? rescheduleDate : undefined,
-    };
-    for (const e of todays) {
-      // Check-in is about today only, so recurring series receive a per-date override.
-      const recurs = (!!e.recurrence && e.recurrence !== "none") || (!!e.rotationCycleId && Number.isInteger(e.rotationDayIndex));
-      const isDone = doneIds.has(e.id);
-      if (recurs) {
-        const series = events.find((x) => x.id === e.id) || e;
-        updateEvent(e.id, recurringOccurrenceDonePatch(series, e.date, isDone));
-      } else if (isDone) {
-        updateEvent(e.id, { done: true });
-      } else {
-        updateEvent(e.id, { done: false, ...(rescheduleMissed ? { date: rescheduleDate } : {}) });
+    if (finalizeRef.current) return;
+    finalizeRef.current = true;
+    setBusy(true);
+    setStep(99);
+    const latestBeforeCheckIn = useStore.getState();
+    // Notifications and hydrated screens can outlive the card that opened this
+    // sheet. Refuse to run calendar actions twice for the same local day even if
+    // stale UI or a rapid second tap reaches finalization.
+    if (latestBeforeCheckIn.checkIns.some((checkIn) => checkIn.date === iso)) {
+      setResult({ reply: t("checkin.doneToday"), changeSetIds: [] });
+      setBusy(false);
+      finalizeRef.current = false;
+      return;
+    }
+    let localChangeSetIds: string[] = [];
+    let localWarning = "";
+    let answers = buildAnswers();
+    let reflectionSaved = false;
+    try {
+      const localPlan = buildCheckInEventPlan({
+        events: latestBeforeCheckIn.events,
+        occurrences: todays,
+        doneIds,
+        moveMissedTo: rescheduleMissed ? rescheduleDate : undefined,
+        expansionOptions: { rotationCycles: latestBeforeCheckIn.rotationCycles, breaks: latestBeforeCheckIn.breaks },
+      });
+      const localChangeSetId = localPlan.changes.length > 0
+        ? applyChanges(localPlan.changes, t("checkin.planLabel")).id
+        : undefined;
+      localChangeSetIds = localChangeSetId ? [localChangeSetId] : [];
+      localWarning = rescheduleMissed && localPlan.rescheduleSafety && !localPlan.rescheduleApplied
+        ? t("checkin.rescheduleUnsafe")
+        : "";
+      answers = {
+        ...answers,
+        rescheduleMissedTo: localPlan.rescheduleApplied ? rescheduleDate : undefined,
+      };
+      addCheckIn(iso, answers);
+      reflectionSaved = true;
+    } catch (error) {
+      console.error("[checkin] local save failed", error);
+      // The reflection is valuable even if a calendar mutation fails. Retry it
+      // without claiming that unfinished work moved, then leave the user with a
+      // normal completion screen instead of a permanent spinner.
+      answers = buildAnswers();
+      try {
+        addCheckIn(iso, answers);
+        reflectionSaved = true;
+      } catch {
+        // A later retry remains possible because no same-day record was saved.
       }
     }
-    addCheckIn(iso, answers);
+    const withLocalWarning = (reply: string) => localWarning ? `${reply} ${localWarning}` : reply;
+    if (!reflectionSaved) {
+      setRescheduleOpen(false);
+      setResult({ reply: withLocalWarning(t("checkin.thanks")), changeSetIds: localChangeSetIds });
+      setBusy(false);
+      finalizeRef.current = false;
+      return;
+    }
+    void reportXpEvent({
+      source: "checkIn",
+      action: "completed",
+      itemId: `daily-reset:${iso}`,
+      timestamp: Date.now(),
+      amount: XP_DAILY_CHECKIN,
+    }).then((xp) => {
+      if (xp.grantedXp > 0) setXpGranted(xp.grantedXp);
+    }).catch(() => {
+      // XP is a reward, not a reason to block a saved check-in when offline.
+    });
     setRescheduleOpen(false);
     haptics.success();
     // ask for a review after the first check-in, then at most weekly (OS-throttled)
@@ -150,38 +232,90 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
     let planTier = tier;
     let planLimits = limits;
     if (!planLimits.aiEdits || (planLimits.aiAsksPerMonth >= 0 && freshUsage().aiAsks >= planLimits.aiAsksPerMonth)) {
-      planTier = await syncStoreEntitlement({ force: true });
-      planLimits = TIERS[planTier].limits;
+      try {
+        planTier = await syncStoreEntitlement({ force: true });
+        planLimits = TIERS[planTier].limits;
+      } catch {
+        // The reflection is already saved. Keep the local tier so an entitlement
+        // outage cannot strand the check-in sheet in its loading state.
+      }
     }
-    if (!planLimits.aiEdits) { setResult({ reply: t("checkin.thanks") }); setStep(99); return; }
-    if (planLimits.aiAsksPerMonth >= 0 && freshUsage().aiAsks >= planLimits.aiAsksPerMonth) { setPaywallContext(planTier === "free" ? "aiAsks" : "aiAsksPro"); setPaywall(true); setResult({ reply: t("checkin.thanks") }); setStep(99); return; }
+    if (!planLimits.aiEdits) {
+      setResult({ reply: withLocalWarning(t("checkin.thanks")), changeSetIds: localChangeSetIds });
+      setBusy(false);
+      finalizeRef.current = false;
+      return;
+    }
+    if (planLimits.aiAsksPerMonth >= 0 && freshUsage().aiAsks >= planLimits.aiAsksPerMonth) {
+      setPaywallContext(planTier === "free" ? "aiAsks" : "aiAsksPro");
+      setPaywall(true);
+      setResult({ reply: withLocalWarning(t("checkin.thanks")), changeSetIds: localChangeSetIds });
+      setBusy(false);
+      finalizeRef.current = false;
+      return;
+    }
 
-    setBusy(true);
-    setStep(99);
     try {
-      const res = await checkinSuggest({ answers, dayEvents: todays, events, goals, calendarSync, today: iso, lang: language });
+      const current = useStore.getState();
+      const currentDayEvents = expandEvents(
+        current.events,
+        dayjs(iso).startOf("day"),
+        dayjs(iso).endOf("day"),
+        { rotationCycles: current.rotationCycles, breaks: current.breaks },
+      ).filter((event) => event.date === iso && isCheckInTrackableEvent(event));
+      const res = await checkinSuggest({
+        answers,
+        dayEvents: currentDayEvents,
+        events: current.events,
+        goals: current.goals,
+        calendarSync: current.calendarSync,
+        rotationCycles: current.rotationCycles,
+        breaks: current.breaks,
+        today: iso,
+        lang: current.language,
+      });
       bumpAiAsks();
-      if (res.changes.length > 0) {
+      const latestEvents = useStore.getState().events;
+      const latestState = useStore.getState();
+      const safety = validatePlannerChanges(latestEvents, res.changes, {
+        maxBufferDayMinutes: 12 * 60,
+        expansionOptions: { rotationCycles: latestState.rotationCycles, breaks: latestState.breaks },
+      });
+      const policySafe = areCheckInSuggestedChangesAllowed(res.changes, {
+        events: latestEvents,
+        expansionOptions: { rotationCycles: latestState.rotationCycles, breaks: latestState.breaks },
+        lockedEventIds: answers.rescheduleMissedTo ? new Set(answers.missedIds) : undefined,
+      });
+      if (res.unsafe || !policySafe) {
+        setResult({ reply: withLocalWarning(t("checkin.unsafePlan")), changeSetIds: localChangeSetIds });
+      } else if (res.changes.length > 0 && safety.safe) {
         const cs = applyChanges(res.changes, t("checkin.planLabel"));
-        setResult({ reply: res.reply, changeSetId: cs.id });
+        setResult({ reply: withLocalWarning(res.reply), changeSetIds: [...localChangeSetIds, cs.id] });
+      } else if (res.changes.length > 0) {
+        setResult({ reply: withLocalWarning(t("checkin.unsafePlan")), changeSetIds: localChangeSetIds });
       } else {
-        setResult({ reply: res.reply });
+        setResult({ reply: withLocalWarning(res.reply), changeSetIds: localChangeSetIds });
       }
       haptics.success();
     } catch (err) {
       if (isQuotaError(err, "planner")) {
-        const freshTier = await syncStoreEntitlement({ force: true });
-        const freshLimits = TIERS[freshTier].limits;
-        const currentTier = freshTier || planTier;
-        const currentLimits = freshLimits || planLimits;
+        let currentTier = planTier;
+        let currentLimits = planLimits;
+        try {
+          currentTier = await syncStoreEntitlement({ force: true });
+          currentLimits = TIERS[currentTier].limits;
+        } catch {
+          // Keep the last verified entitlement when the store cannot refresh.
+        }
         if (currentTier !== "pro") { setPaywallContext(currentTier === "free" ? "aiAsks" : "aiAsksPro"); setPaywall(true); }
-        setResult({ reply: t("limit.aiBody", { n: currentLimits.aiAsksPerMonth, tier: TIERS[currentTier].name }) });
+        setResult({ reply: withLocalWarning(t("limit.aiBody", { n: currentLimits.aiAsksPerMonth, tier: TIERS[currentTier].name })), changeSetIds: localChangeSetIds });
         haptics.warning();
       } else {
-        setResult({ reply: t("checkin.thanks") });
+        setResult({ reply: withLocalWarning(t("checkin.thanks")), changeSetIds: localChangeSetIds });
       }
     } finally {
       setBusy(false);
+      finalizeRef.current = false;
     }
   };
 
@@ -196,8 +330,17 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
   };
 
   const STEPS = 4;
-  const changeSet = useStore((s) => (result?.changeSetId ? s.history.find((c) => c.id === result.changeSetId) : undefined));
+  const history = useStore((s) => s.history);
+  const changeSets = useMemo(
+    () => (result?.changeSetIds || []).flatMap((id) => {
+      const changeSet = history.find((candidate) => candidate.id === id);
+      return changeSet ? [changeSet] : [];
+    }),
+    [history, result?.changeSetIds],
+  );
   const missedEvents = todays.filter((e) => !doneIds.has(e.id));
+  const tomorrow = dayjs(iso).add(1, "day").format("YYYY-MM-DD");
+  const moveDateIsFuture = isValidCheckInMoveDate(rescheduleDate, iso);
 
   return (
     <Sheet open={open} onClose={close} title={t("checkin.title")}>
@@ -212,6 +355,10 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
       <AnimatePresence mode="wait">
         {step === 0 && (
           <Step key="0">
+            <div className="rounded-2xl px-3.5 py-3 mb-4" style={{ background: "color-mix(in srgb, var(--accent) 9%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 22%, transparent)" }}>
+              <div className="text-[13px] font-semibold">{t("checkin.dayContext", { count: todays.length, hours: Number.isInteger(plannedHours) ? plannedHours.toFixed(0) : plannedHours.toFixed(1) })}</div>
+              <div className="text-[11.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("checkin.dayContextHint")}</div>
+            </div>
             <Q text={t("checkin.q1")} />
             <div className="space-y-2.5">
               {(["good", "tight", "rough"] as const).map((v) => (
@@ -227,10 +374,10 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
           <Step key="1">
             <Q text={t("checkin.q2")} />
             <div className="space-y-2.5">
-              <Choice active={commuteIssue} emoji="🚗" label={t("checkin.commuteYes")} onClick={() => { setCommuteIssue(true); haptics.selection(); }} />
-              <Choice active={!commuteIssue && manageable !== null} emoji="👍" label={t("checkin.commuteNo")} onClick={() => { setCommuteIssue(false); haptics.selection(); }} />
+              <Choice active={commuteIssue === true} emoji="🚗" label={t("checkin.commuteYes")} onClick={() => { setCommuteIssue(true); haptics.selection(); }} />
+              <Choice active={commuteIssue === false} emoji="👍" label={t("checkin.commuteNo")} onClick={() => { setCommuteIssue(false); haptics.selection(); }} />
             </div>
-            <Nav onBack={() => setStep(0)} onNext={() => setStep(2)} t={t} />
+            <Nav onBack={() => setStep(0)} onNext={() => setStep(2)} nextDisabled={commuteIssue === null} t={t} />
           </Step>
         )}
 
@@ -265,7 +412,7 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
         {step === 3 && (
           <Step key="3">
             <Q text={t("checkin.q4")} />
-            <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder={t("checkin.textPh")} rows={3}
+            <textarea value={text} maxLength={1000} onChange={(e) => setText(e.target.value)} placeholder={t("checkin.textPh")} rows={3}
               className="w-full rounded-2xl p-3.5 text-[14px] outline-none resize-none glass" style={{ color: "var(--text)" }} />
             <div className="mt-4"><PrimaryButton onClick={submit}>{t("checkin.submit")}</PrimaryButton></div>
             <Tap haptic="light" onClick={() => setStep(2)} className="w-full text-center py-3 text-[13px] mt-1" style={{ color: "var(--text-dim)" }}>{t("common.back")}</Tap>
@@ -287,7 +434,15 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
                   <div className="w-9 h-9 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--grad)" }}><CheckCircle2 size={17} color="#fff" /></div>
                   <p className="text-[14px] leading-relaxed pt-1">{result?.reply}</p>
                 </div>
-                {changeSet && <SchedulePreview changeSet={changeSet} onRewind={() => undoChangeSet(changeSet.id)} onRestore={() => redoChangeSet(changeSet.id)} />}
+                {xpGranted > 0 && <div className="text-[12px] font-semibold mt-3" style={{ color: "var(--accent-soft)" }}>{t("checkin.xpEarned", { n: xpGranted })}</div>}
+                {changeSets.map((changeSet) => (
+                  <SchedulePreview
+                    key={changeSet.id}
+                    changeSet={changeSet}
+                    onRewind={() => undoChangeSet(changeSet.id)}
+                    onRestore={() => redoChangeSet(changeSet.id)}
+                  />
+                ))}
                 {!limits.aiEdits && (
                   <Tap haptic="medium" onClick={() => { setPaywallContext(tier === "free" ? "aiAsks" : "aiAsksPro"); setPaywall(true); }} className="mt-3 w-full flex items-center gap-2 rounded-2xl p-3"
                     style={{ background: "color-mix(in srgb, var(--accent) 12%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 35%, transparent)" }}>
@@ -304,16 +459,16 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
       </AnimatePresence>
 
       <Paywall open={paywall} onClose={() => { setPaywall(false); setPaywallContext(undefined); }} highlight={tier === "free" ? "plus" : "pro"} source="check_in" context={paywallContext} />
-      <Sheet open={rescheduleOpen} onClose={() => setRescheduleOpen(false)} title="Reschedule missed events?">
+      <Sheet open={rescheduleOpen} onClose={() => setRescheduleOpen(false)} title={t("checkin.rescheduleTitle")}>
         <div className="space-y-4 pb-2">
           <div className="rounded-2xl p-3.5 flex items-start gap-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
             <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 14%, transparent)" }}>
               <CalendarPlus size={17} color="var(--accent-soft)" />
             </div>
             <div className="min-w-0">
-              <div className="text-[14px] font-bold">You marked {missedEvents.length} as not done.</div>
+              <div className="text-[14px] font-bold">{t("checkin.missedCount", { count: missedEvents.length })}</div>
               <div className="text-[12px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>
-                Move them to another day, or keep them as missed in today&apos;s check-in.
+                {t("checkin.rescheduleHint")}
               </div>
             </div>
           </div>
@@ -326,10 +481,11 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
             ))}
           </div>
           <label className="block">
-            <div className="text-xs font-semibold mb-2 uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>Move to</div>
+            <div className="text-xs font-semibold mb-2 uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("checkin.moveTo")}</div>
             <input
               type="date"
               value={rescheduleDate}
+              min={tomorrow}
               onChange={(e) => setRescheduleDate(e.target.value)}
               className="w-full rounded-2xl p-3 text-[14px] outline-none"
               style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }}
@@ -337,10 +493,10 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
           </label>
           <div className="flex gap-3">
             <Tap haptic="light" onClick={() => void finalizeCheckIn(false)} className="flex-1 py-3.5 rounded-2xl text-[13px] font-semibold text-center glass">
-              Keep missed
+              {t("checkin.keepMissed")}
             </Tap>
             <div className="flex-1">
-              <PrimaryButton onClick={() => void finalizeCheckIn(true)}>Move them</PrimaryButton>
+              <PrimaryButton disabled={!moveDateIsFuture} onClick={() => void finalizeCheckIn(true)}>{t("checkin.moveThem")}</PrimaryButton>
             </div>
           </div>
         </div>

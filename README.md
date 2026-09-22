@@ -114,9 +114,9 @@ go ✨"* and **auto-fulfils the original request** (with the usual before/after 
 re-typing.
 
 ### Tiering (drives conversion without frustrating)
-- **Free**: chat *answers* (5 planner asks/mo), 1 smart import/mo, daily check-in reflection, manual reschedule.
-- **Plus**: **CA$6.99/mo** or **CA$59.99/yr**; the copilot *edits your calendar* from chat, planner fixes from check-ins, 10 smart imports/mo, 100 asks/mo.
-- **Pro**: **CA$13.99/mo** or **CA$119.99/yr**; study **game plans**, 30 smart imports/mo, 300 planner asks/mo. Locked features show an inline upgrade nudge at the
+- **Free**: chat *answers* (5 planner asks/mo), 2 starter schedule imports, daily check-in reflection, manual reschedule. After those are used, a non-expiring pack of 2 extra uploads is available for CA$4.99. AI syllabus import starts with Plus.
+- **Plus**: **CA$6.99/mo** or **CA$59.99/yr**; the copilot *edits your calendar* from chat, planner fixes from check-ins, 60 imports/mo, 100 asks/mo, and AI syllabus import.
+- **Pro**: **CA$13.99/mo** or **CA$119.99/yr**; study **game plans**, 200 imports/mo, 300 planner asks/mo. Locked features show an inline upgrade nudge at the
   exact moment of value rather than a hard wall.
 
 ## Today tab, Time ring & drag-to-swap
@@ -193,13 +193,27 @@ Open http://localhost:5173
 ## Planning Service Configuration
 All in `.env` (see `.env.example`):
 - `GOOGLE_CLOUD_PROJECT` — your configured provider project
+- `GOOGLE_CLOUD_BILLING_EXPORT_TABLE` — optional full Standard/Detailed Cloud Billing BigQuery table ID; this powers the live Google Cloud cost panel in the admin Finance tab
+- `GOOGLE_CLOUD_BILLING_PROJECT_ID` — project ID to include in the export query (defaults to `GOOGLE_CLOUD_PROJECT`)
+- `GOOGLE_CLOUD_BILLING_QUERY_PROJECT` — project that runs the BigQuery query (defaults to the export table's project)
 - `GOOGLE_CLOUD_LOCATION` — Cloud Run / Cloud Tasks region
 - `VERTEX_LOCATION` — Gemini Enterprise endpoint (`us`, `eu`, or `global`)
-- `PLANNING_MODEL` — default planning model (`gemini-3.5-flash`)
+- `PLANNING_MODEL` — default planning model (`gemini-3.6-flash`)
 - `PLANNER_FAST_MODEL` / `EXTRACT_FAST_MODEL` — latency-sensitive model (`gemini-3.5-flash-lite`)
-- `PLANNER_STRONG_MODEL` / `EXTRACT_MODEL` — quality-sensitive model (`gemini-3.5-flash`)
+- `PLANNER_STRONG_MODEL` / `EXTRACT_MODEL` — quality-sensitive model (`gemini-3.6-flash`)
+- `FLASHCARD_MODEL` — flashcard generation model; defaults to full `gemini-3.5-flash` for predictable latency while its 3.6 quality-gate path is tuned
 - Auth: Application Default Credentials (local) **or** `GOOGLE_APPLICATION_CREDENTIALS`
   (service-account JSON, recommended for Cloud Run / production).
+
+### Live Google Cloud costs
+
+The admin Finance tab reads actual net charges from the Cloud Billing Standard or
+Detailed usage export in BigQuery. Enable the export in Cloud Billing, grant the
+Cloud Run service account BigQuery Job User on the query project and BigQuery Data
+Viewer on the export dataset, then set the three `GOOGLE_CLOUD_BILLING_*` values
+above. The panel refreshes every five minutes and on demand. “Real time” here means
+near-real-time: Google documents that cost reporting and BigQuery export latency
+varies by service, commonly up to a day.
 
 ## Build for mobile
 ```bash

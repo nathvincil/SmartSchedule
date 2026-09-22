@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <TextView
+        android:id="@+id/widget_label"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="sans-serif-medium"
+        android:letterSpacing="0.08"
+        android:maxLines="1"
+        android:text="TODAY"
+        android:textSize="11sp" />
+
+    <TextView
+        android:id="@+id/widget_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:ellipsize="end"
+        android:fontFamily="sans-serif-medium"
+        android:maxLines="1"
+        android:text="A clear day"
+        android:textSize="19sp" />
+
+    <TextView
+        android:id="@+id/widget_meta"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="Make some room for yourself"
+        android:textSize="11sp" />
+
+    <TextView
+        android:id="@+id/widget_event_1"
+        style="@style/FastiWidgetEvent" />
+    <TextView
+        android:id="@+id/widget_event_2"
+        style="@style/FastiWidgetEvent" />
+    <TextView
+        android:id="@+id/widget_event_3"
+        style="@style/FastiWidgetEvent" />
+    <TextView
+        android:id="@+id/widget_event_4"
+        style="@style/FastiWidgetEvent" />
+</LinearLayout>

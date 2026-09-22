@@ -734,18 +734,18 @@ function runMultiDaySharedNoOverlap200(): void {
     });
     assert.equal(rescheduleConflict, null, `rescheduling onto a day the span covers is not a conflict with the span (i=${i})`);
 
-    // Free/busy engine (group "when are we free"): the span contributes zero
-    // busy minutes on any of its days, even though it's a multi-day event.
+    // Free/busy engine (group "when are we free"): the span reserves every covered
+    // day for availability, while overlap/conflict checks still treat all-day items
+    // as header items that do not clash with a timed proposal.
     const busy = eventBusyIntervals([span, { date: middleDate, start: "09:00", end: "10:00", allDay: false }]);
-    assert.equal(busy.length, 1, `the all-day span itself contributes no busy interval (i=${i})`);
-    assert.equal(busy[0].date, middleDate);
+    assert.equal(busy.length, spanDays + 2, `the all-day span reserves each covered day (i=${i})`);
+    assert.ok(busy.some((interval: any) => interval.date === middleDate && interval.start === "00:00" && interval.end === "24:00"), `the middle trip day is unavailable (i=${i})`);
 
     const slots = findCommonFreeSlots(busy, { fromDate: startDate, days: spanDays + 1, workStart: "07:00", workEnd: "22:00", minDurationMin: 30, maxSlots: 20 });
     const middleDaySlots = slots.filter((slot: any) => slot.date === middleDate);
-    assert.ok(middleDaySlots.some((slot: any) => slot.start === "07:00"), `a day inside the trip still opens free at the work day start, proving the span itself isn't read as busy (i=${i})`);
-    assert.ok(middleDaySlots.every((slot: any) => !(slot.start < "10:00" && slot.end > "09:00")), `free slots still correctly route around the one real timed event, proving the engine isn't just ignoring the whole day (i=${i})`);
+    assert.equal(middleDaySlots.length, 0, `a day inside the trip is unavailable even before the timed event (i=${i})`);
     const firstAndLastDaySlots = slots.filter((slot: any) => slot.date === startDate || slot.date === endDateVal);
-    assert.ok(firstAndLastDaySlots.some((slot: any) => slot.start === "07:00" && slot.end === "22:00"), `the span's own start/end days are fully free — the span never marks them busy (i=${i})`);
+    assert.equal(firstAndLastDaySlots.length, 0, `the span's own start/end days are unavailable (i=${i})`);
 
     count("multi_day_shared_no_overlap");
   }

@@ -14,6 +14,7 @@ import type { SocialConnection } from "../lib/types";
 import type { PeopleChatActivity } from "../lib/peopleActivity";
 import { useT } from "../lib/useT";
 import { watchCloudUser } from "../lib/cloudSync";
+import { startVisiblePolling } from "../lib/visiblePolling";
 import { socialProfileNameForViewer } from "../lib/userFacingText";
 import { auth, authenticatedFirestoreSubscription, db } from "../lib/firebase";
 import {
@@ -81,47 +82,58 @@ export default function GroupsSection({
   const conductAcceptedRef = useRef(hasAcceptedCommunityConduct(auth?.currentUser?.uid || ""));
   const pendingConductActionRef = useRef<(() => void) | null>(null);
   const totalUnread = [...activityByGroupId.values()].reduce((sum, activity) => sum + activity.unread, 0);
+  const loadVersion = useRef(0);
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
 
   const load = useCallback(async (silent = false) => {
+    const uid = auth?.currentUser?.uid;
+    const version = ++loadVersion.current;
+    if (!uid) return false;
     if (!silent) setLoading(true);
     if (!silent) setError("");
     try {
       const nextGroups = await fetchMyGroups();
+      if (uid !== auth?.currentUser?.uid || version !== loadVersion.current) return false;
+      const changed = !sameGroups(groupsRef.current, nextGroups);
+      groupsRef.current = nextGroups;
       setGroups((current) => sameGroups(current, nextGroups) ? current : nextGroups);
       setLoaded(true);
+      return changed;
     } catch {
-      if (!silent) setError(t("people.groups.loadFailed"));
+      if (!silent && version === loadVersion.current) setError(t("people.groups.loadFailed"));
     } finally {
-      if (!silent) setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   }, [t]);
 
   useEffect(() => {
-    if (open && !loaded) void load();
-  }, [open, loaded, load]);
-
-  useEffect(() => {
     if (!open) return;
     let unsubGroups: (() => void) | null = null;
+    const poll = startVisiblePolling(() => load(true), { minMs: 30_000, maxMs: 5 * 60_000, immediate: false });
     const unsubUser = watchCloudUser((user) => {
+      loadVersion.current++;
+      groupsRef.current = [];
+      setGroups([]);
+      setLoaded(false);
+      setLoading(!!user?.uid);
+      setConnections(cachedPeopleHubData()?.connections || []);
       if (user?.uid) conductAcceptedRef.current = hasAcceptedCommunityConduct(user.uid);
       unsubGroups?.();
       unsubGroups = null;
+      if (user?.uid) poll.trigger();
       const firestore = db;
       if (!firestore || !user?.uid) return;
       unsubGroups = authenticatedFirestoreSubscription(user.uid, () => {
         const mine = query(collection(firestore, "share_groups"), where("memberUids", "array-contains", user.uid));
-        return onSnapshot(mine, () => void load(true), (err) => {
+        return onSnapshot(mine, () => poll.trigger(), (err) => {
           console.warn("[groups] realtime listener error", err);
         });
       });
     });
-    const poll = window.setInterval(() => void load(true), 30_000);
-    const onVisible = () => { if (document.visibilityState === "visible") void load(true); };
-    document.addEventListener("visibilitychange", onVisible);
     return () => {
-      window.clearInterval(poll);
-      document.removeEventListener("visibilitychange", onVisible);
+      loadVersion.current++;
+      poll.stop();
       unsubGroups?.();
       unsubUser();
     };
@@ -326,10 +338,10 @@ export default function GroupsSection({
     setReportResult("");
     try {
       await submitModerationReport({ type: "group", groupId: reportGroupId }, reportReason, reportDetails);
-      setReportResult("Report sent. Group members were not notified.");
+      setReportResult(t("ui.reportSent"));
       haptics.success();
     } catch {
-      setReportResult("We couldn't send this report. Try again or contact Safety Support.");
+      setReportResult(t("ui.reportFailed"));
       haptics.error();
     } finally {
       setReportBusy(false);
@@ -427,16 +439,16 @@ export default function GroupsSection({
                                 <div className="text-[13.5px] font-semibold">{t("groups.report")}</div>
                                 <div className="text-[11.5px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>{t("groups.reportNote")}</div>
                               </div>
-                              <Tap haptic="light" onClick={() => setReportGroupId(null)} ariaLabel="Close report" className="w-7 h-7 rounded-full flex items-center justify-center shrink-0"><X size={14} /></Tap>
+                              <Tap haptic="light" onClick={() => setReportGroupId(null)} ariaLabel={t("common.closeReport")} className="w-7 h-7 rounded-full flex items-center justify-center shrink-0"><X size={14} /></Tap>
                             </div>
                             <select value={reportReason} onChange={(event) => setReportReason(event.target.value as ModerationReportReason)} aria-label={t("safety.reasonAria")} className="w-full rounded-[12px] px-3 py-2.5 text-[13px] outline-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }}>
                               {REPORT_REASON_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                             </select>
                             <textarea value={reportDetails} onChange={(event) => setReportDetails(event.target.value)} maxLength={MAX_REPORT_DETAILS_LENGTH} rows={3} aria-label={t("safety.detailsAria")} placeholder={t("safety.optionalContextPh")} className="w-full rounded-[12px] px-3 py-2.5 text-[13px] outline-none resize-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }} />
-                            {reportResult && <div className="text-[11.5px] font-semibold" style={{ color: reportResult.startsWith("Report sent") ? "var(--accent-soft)" : "#ff8f9b" }}>{reportResult}</div>}
+                            {reportResult && <div className="text-[11.5px] font-semibold" style={{ color: reportResult === t("ui.reportSent") ? "var(--accent-soft)" : "#ff8f9b" }}>{reportResult}</div>}
                             <div className="flex items-center justify-between gap-2">
-                              <a href={moderationContactHref()} className="min-h-9 flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: "var(--accent-soft)" }}><Mail size={13} /> Safety Support</a>
-                              {!reportResult.startsWith("Report sent") && <Tap haptic="medium" disabled={reportBusy} onClick={() => void reportGroup()} className="px-3 py-2 rounded-[11px] text-[12.5px] font-semibold" style={{ background: "var(--accent)", color: "#fff" }}>{reportBusy ? <Spinner size={13} /> : "Send report"}</Tap>}
+                              <a href={moderationContactHref()} className="min-h-9 flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: "var(--accent-soft)" }}><Mail size={13} /> {t("ui.safetySupport")}</a>
+                              {reportResult !== t("ui.reportSent") && <Tap haptic="medium" disabled={reportBusy} onClick={() => void reportGroup()} className="px-3 py-2 rounded-[11px] text-[12.5px] font-semibold" style={{ background: "var(--accent-control)", color: "#fff" }}>{reportBusy ? <Spinner size={13} /> : t("common.sendReport")}</Tap>}
                             </div>
                           </div>
                         )}
@@ -475,7 +487,7 @@ export default function GroupsSection({
                               <Tap haptic="light" onClick={() => setEditingId(null)} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "transparent", border: "1px solid var(--card-border)", color: "var(--text)" }}>
                                 {t("common.back")}
                               </Tap>
-                              <Tap haptic="medium" disabled={!editName.trim() || busy === `edit:${group.groupId}`} onClick={() => void submitEdit(group.groupId)} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--accent)", color: "#fff" }}>
+                              <Tap haptic="medium" disabled={!editName.trim() || busy === `edit:${group.groupId}`} onClick={() => void submitEdit(group.groupId)} className="py-2 rounded-[11px] text-[12.5px] font-semibold text-center" style={{ background: "var(--accent-control)", color: "#fff" }}>
                                 {busy === `edit:${group.groupId}` ? <Spinner size={13} /> : t("people.groups.save")}
                               </Tap>
                             </div>
@@ -505,7 +517,7 @@ export default function GroupsSection({
                                     {socialProfileNameForViewer(c.profile, contactNicknames, "F").trim().charAt(0).toUpperCase() || "F"}
                                   </div>
                                   <div className="min-w-0 flex-1 text-[13px] font-semibold truncate">{socialProfileNameForViewer(c.profile, contactNicknames, t("people.profile.shareNameFallback"))}</div>
-                                  {busy === `add:${group.groupId}:${c.otherUid}` ? <Spinner size={13} /> : <UserPlus size={14} color="var(--accent)" />}
+                                  {busy === `add:${group.groupId}:${c.otherUid}` ? <Spinner size={13} /> : <UserPlus size={14} color="var(--accent-soft)" />}
                                 </Tap>
                               ));
                             })()}
@@ -515,10 +527,10 @@ export default function GroupsSection({
                             {group.isOwner && (
                               <>
                                 <Tap haptic="light" onClick={() => void openAdd(group.groupId)} className="py-2.5 rounded-[14px] text-[12.5px] font-semibold text-center flex items-center justify-center gap-1.5" style={{ background: "transparent", border: "1px solid var(--card-border)", color: "var(--text)" }}>
-                                  <UserPlus size={13} color="var(--accent)" /> {t("people.groups.addFriend")}
+                                  <UserPlus size={13} color="var(--accent-soft)" /> {t("people.groups.addFriend")}
                                 </Tap>
                                 <Tap haptic="light" onClick={() => { setEditingId(group.groupId); setEditName(group.name); setEditPhotoRef(group.photoRef || ""); }} className="py-2.5 rounded-[14px] text-[12.5px] font-semibold text-center flex items-center justify-center gap-1.5" style={{ background: "transparent", border: "1px solid var(--card-border)", color: "var(--text)" }}>
-                                  <Pencil size={13} color="var(--accent)" /> {t("people.groups.edit")}
+                                  <Pencil size={13} color="var(--accent-soft)" /> {t("people.groups.edit")}
                                 </Tap>
                               </>
                             )}
@@ -554,7 +566,7 @@ export default function GroupsSection({
                       className="flex-1 min-w-0 rounded-[13px] px-3 py-2 text-[13px] outline-none" style={{ background: "var(--fill-2)", color: "var(--text)" }} />
                     <Tap haptic="light" onClick={() => { setCreating(false); setNewName(""); }} className="w-8 h-8 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}><X size={14} /></Tap>
                   </div>
-                  <Tap haptic="medium" disabled={!newName.trim() || busy === "create"} onClick={() => void submitCreate()} className="w-full py-2.5 rounded-[14px] text-[13px] font-semibold text-center" style={{ background: "var(--accent)", color: "#fff" }}>
+                  <Tap haptic="medium" disabled={!newName.trim() || busy === "create"} onClick={() => void submitCreate()} className="w-full py-2.5 rounded-[14px] text-[13px] font-semibold text-center" style={{ background: "var(--accent-control)", color: "#fff" }}>
                     {busy === "create" ? <Spinner size={14} /> : t("people.groups.create")}
                   </Tap>
                 </div>
@@ -565,7 +577,7 @@ export default function GroupsSection({
                       className="flex-1 min-w-0 rounded-[13px] px-3 py-2 text-[13px] outline-none" style={{ background: "var(--fill-2)", color: "var(--text)" }} />
                     <Tap haptic="light" onClick={() => { setJoining(false); setJoinToken(""); }} className="w-8 h-8 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}><X size={14} /></Tap>
                   </div>
-                  <Tap haptic="medium" disabled={!joinToken.trim() || busy === "join"} onClick={() => void submitJoin()} className="w-full py-2.5 rounded-[14px] text-[13px] font-semibold text-center" style={{ background: "var(--accent)", color: "#fff" }}>
+                  <Tap haptic="medium" disabled={!joinToken.trim() || busy === "join"} onClick={() => void submitJoin()} className="w-full py-2.5 rounded-[14px] text-[13px] font-semibold text-center" style={{ background: "var(--accent-control)", color: "#fff" }}>
                     {busy === "join" ? <Spinner size={14} /> : t("people.groups.join")}
                   </Tap>
                 </div>
@@ -626,8 +638,8 @@ export default function GroupsSection({
             <div className="text-[11.5px] leading-snug" style={{ color: "var(--text-dim)" }}>{t("safety.seeThe")} <a href="https://getfasti.com/privacy" target="_blank" rel="noreferrer" className="font-semibold" style={{ color: "var(--accent-soft)" }}>{t("safety.privacyPolicy")}</a> {t("safety.recordsNote")}</div>
             {conductError && <div className="text-[12px] font-semibold" style={{ color: "#ff8f9b" }}>{conductError}</div>}
             <div className="grid grid-cols-2 gap-2">
-              <Tap haptic="light" onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ border: "1px solid var(--card-border)" }}>Cancel</Tap>
-              <Tap haptic="medium" disabled={!conductChecked || conductBusy} onClick={() => void confirmConduct()} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ background: conductChecked ? "var(--accent)" : "var(--fill)", color: conductChecked ? "#fff" : "var(--text-dim)" }}>{conductBusy ? <Spinner size={14} /> : "Agree and continue"}</Tap>
+              <Tap haptic="light" onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ border: "1px solid var(--card-border)" }}>{t("common.cancel")}</Tap>
+              <Tap haptic="medium" disabled={!conductChecked || conductBusy} onClick={() => void confirmConduct()} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ background: conductChecked ? "var(--accent-control)" : "var(--fill)", color: conductChecked ? "#fff" : "var(--text-dim)" }}>{conductBusy ? <Spinner size={14} /> : t("common.agreeContinue")}</Tap>
             </div>
           </div>
         </div>

@@ -119,7 +119,7 @@ export default function CommuteActionPrompt() {
               style={{ background: "color-mix(in srgb, var(--accent) 12%, var(--fill))", border: "1px solid color-mix(in srgb, var(--accent) 32%, transparent)" }}>
               <Navigation size={17} color="var(--accent-soft)" />
               <div className="min-w-0">
-                <div className="text-[13px] font-semibold">Faster option available</div>
+                <div className="text-[13px] font-semibold">{t("ui.fasterOption")}</div>
                 <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>Switch to {t(`commute.${prompt.faster}`)} to leave later.</div>
               </div>
             </Tap>

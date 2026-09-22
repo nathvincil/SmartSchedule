@@ -14,7 +14,6 @@ assert.match(appleButton, /aria-label=\{label\}/, "Apple sign-in must keep an ac
 assert.doesNotMatch(appleButton, /max-w-\[375px\]/, "Button width must be owned by its provider stack so Apple and Google stay equal");
 
 for (const relative of [
-  "src/App.tsx",
   "src/screens/Onboarding.tsx",
   "src/components/AccountSyncSettings.tsx",
   "src/screens/PeopleScreen.tsx",
@@ -24,9 +23,12 @@ for (const relative of [
   assert.match(source, /mx-auto w-full max-w-\[375px\] space-y-2/, `${relative} must keep Apple and Google controls the same width on larger screens`);
 }
 
+const settings = await read("src/screens/SettingsScreen.tsx");
+assert.match(settings, /<AccountSyncSettings\s*\/>/, "Settings must expose the shared account sign-in controls");
+
 const onboarding = await read("src/screens/Onboarding.tsx");
 assert.match(onboarding, /setAuthOpen\(false\);\s*setAuthSuccessNotice/, "A successful first sign-in must close the authentication sheet");
-assert.match(onboarding, /setStep\(\(current\) => current === STEP\.welcome \? STEP\.storyImport : current\)/, "A first sign-in must advance into onboarding instead of trapping the user in auth");
+assert.match(onboarding, /setStep\(\(current\) => current === STEP\.welcome \? STEP\.import : current\)/, "A first sign-in must advance directly to import instead of trapping the user in auth");
 assert.match(onboarding, /appleAvailable=\{Capacitor\.getPlatform\(\) !== "android"\}/, "Apple sign-in must not be offered by the Android onboarding flow");
 
 for (const locale of ["en_US", "es_ES", "fr_FR", "de_DE", "pt_PT"]) {

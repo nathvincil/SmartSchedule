@@ -124,7 +124,7 @@ async function ensureIosColorCalendar(c: any, requestedColor?: string): Promise<
   return promise;
 }
 
-async function ensureFastiSharedCalendar(c: any, requestedColor?: string): Promise<string | null> {
+async function ensureFastiSharedCalendar(c: any, requestedColor?: string, selectedCalendarId?: string): Promise<string | null> {
   if (sharedCalendarInflight) return sharedCalendarInflight;
   sharedCalendarInflight = (async () => {
     const color = normalizeHexColor(requestedColor) || "#7657ff";
@@ -135,6 +135,8 @@ async function ensureFastiSharedCalendar(c: any, requestedColor?: string): Promi
     const usable = (calendar: any) => !!calendar?.id && calendar?.allowsContentModifications !== false && calendar?.isImmutable !== true;
     let cachedId = "";
     try { cachedId = localStorage.getItem(FASTI_SHARED_CALENDAR_CACHE_KEY) || ""; } catch { /* cache is optional */ }
+    const selected = calendars.find((calendar) => usable(calendar) && selectedCalendarId && String(calendar.id) === selectedCalendarId);
+    if (selected?.id) return String(selected.id);
     const existing = calendars.find((calendar) => usable(calendar) && calendar.id === cachedId)
       || calendars.find((calendar) => usable(calendar) && calendar.title === FASTI_SHARED_CALENDAR_TITLE);
     if (existing?.id) {
@@ -187,6 +189,38 @@ export function deviceCalendarName(): string {
   if (platform === "ios") return "Apple Calendar";
   if (platform === "android") return "Google Calendar";
   return "my calendar";
+}
+
+export interface DeviceCalendar {
+  id: string;
+  title: string;
+  color?: string;
+  allowsContentModifications?: boolean;
+  isImmutable?: boolean;
+  accountName?: string;
+  ownerAccount?: string;
+}
+
+/** Return writable calendars the user can choose as the destination for shared events. */
+export async function listDeviceCalendars(): Promise<DeviceCalendar[] | null> {
+  const wrapped = await plugin();
+  const c = wrapped?.p;
+  if (!c) return null;
+  const result = await callCalendar<any>(c, "listCalendars", undefined, 10000, null);
+  if (result === null) return null;
+  const calendars: any[] = Array.isArray(result) ? result : result?.result ?? result?.calendars ?? [];
+  return calendars
+    .filter((calendar) => calendar?.id && calendar?.title && calendar.allowsContentModifications !== false && calendar.isImmutable !== true)
+    .map((calendar) => ({
+      id: String(calendar.id),
+      title: String(calendar.title),
+      ...(normalizeHexColor(calendar.color) ? { color: normalizeHexColor(calendar.color)! } : {}),
+      ...(typeof calendar.allowsContentModifications === "boolean" ? { allowsContentModifications: calendar.allowsContentModifications } : {}),
+      ...(typeof calendar.isImmutable === "boolean" ? { isImmutable: calendar.isImmutable } : {}),
+      ...(calendar.accountName ? { accountName: String(calendar.accountName) } : {}),
+      ...(calendar.ownerAccount ? { ownerAccount: String(calendar.ownerAccount) } : {}),
+    }))
+    .sort((a, b) => a.title.localeCompare(b.title));
 }
 
 /** Request full calendar access. Returns true if granted. */
@@ -323,14 +357,16 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
 }
 
 /** Create an event in the OS calendar. Returns its native id (or null). */
-export async function createDeviceEvent(e: { title: string; startMs: number; endMs: number; location?: string; notes?: string; allDay?: boolean; color?: string; calendarColor?: string; calendarKind?: "shared" }): Promise<string | null> {
+export async function createDeviceEvent(e: { title: string; startMs: number; endMs: number; location?: string; notes?: string; allDay?: boolean; color?: string; calendarColor?: string; calendarKind?: "shared"; calendarId?: string }): Promise<string | null> {
   const wrapped = await plugin();
   const c = wrapped?.p;
   if (!c) return null;
-  const color = normalizeHexColor(e.color);
-  const calendarId = e.calendarKind === "shared"
-    ? await ensureFastiSharedCalendar(c, e.calendarColor || color)
-    : await ensureIosColorCalendar(c, e.calendarColor || color);
+  // Android does not reliably inherit a calendar color when an event is created
+  // with `auto`; always send a concrete fallback so it cannot render black.
+  const color = normalizeHexColor(e.color) || normalizeHexColor(e.calendarColor) || "#7c5cff";
+  const calendarId = e.calendarId || (e.calendarKind === "shared"
+    ? await ensureFastiSharedCalendar(c, e.calendarColor || color, e.calendarId)
+    : await ensureIosColorCalendar(c, e.calendarColor || color));
   const r = await callCalendar<any>(c, "createEvent", {
     title: e.title,
     calendarId: calendarId || undefined,
@@ -357,15 +393,16 @@ export async function commitCalendarChanges(): Promise<void> {
 /** Update an existing OS calendar event. Returns false on unsupported/missing events or timeout. */
 export async function modifyDeviceEvent(
   id: string,
-  e: { title: string; startMs: number; endMs: number; location?: string; notes?: string; allDay?: boolean; color?: string; calendarColor?: string; calendarKind?: "shared" }
+  e: { title: string; startMs: number; endMs: number; location?: string; notes?: string; allDay?: boolean; color?: string; calendarColor?: string; calendarKind?: "shared"; calendarId?: string }
 ): Promise<boolean> {
   const wrapped = await plugin();
   const c = wrapped?.p;
   if (!c) return false;
-  const color = normalizeHexColor(e.color);
-  const calendarId = e.calendarKind === "shared"
-    ? await ensureFastiSharedCalendar(c, e.calendarColor || color)
-    : await ensureIosColorCalendar(c, e.calendarColor || color);
+  // Keep updates consistent with creates, including legacy events whose color is `auto`.
+  const color = normalizeHexColor(e.color) || normalizeHexColor(e.calendarColor) || "#7c5cff";
+  const calendarId = e.calendarId || (e.calendarKind === "shared"
+    ? await ensureFastiSharedCalendar(c, e.calendarColor || color, e.calendarId)
+    : await ensureIosColorCalendar(c, e.calendarColor || color));
   const r = await callCalendar<void | null>(c, "modifyEvent", {
     id,
     title: e.title,

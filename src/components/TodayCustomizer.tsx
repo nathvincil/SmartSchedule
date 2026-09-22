@@ -13,7 +13,6 @@ const CARD_KEY: Record<CardId, string> = {
   launch: "tcard.launch",
   ring: "tcard.ring",
   upnext: "tcard.upnext",
-  commute: "tcard.commute",
   money: "tcard.money",
   weekhealth: "tcard.weekhealth",
   pay: "tcard.pay",
@@ -64,9 +63,9 @@ export default function TodayCustomizer(_props: { onNavigate?: (t: any) => void 
                   <div className="text-[14px] font-semibold leading-tight">{t(CARD_KEY[id])}</div>
                   <div className="text-[11.5px] leading-snug mt-0.5 truncate" style={{ color: "var(--text-dim)" }}>{t(`${CARD_KEY[id]}.d`)}</div>
                 </div>
-                <Tap ariaLabel={`Move ${t(CARD_KEY[id])} up`} disabled={i === 0} haptic="selection" onClick={() => move(i, -1)} className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 disabled:opacity-40" style={{ background: "var(--fill)" }}><ChevronUp size={16} color="var(--text)" /></Tap>
-                <Tap ariaLabel={`Move ${t(CARD_KEY[id])} down`} disabled={i === shown.length - 1} haptic="selection" onClick={() => move(i, 1)} className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 disabled:opacity-40" style={{ background: "var(--fill)" }}><ChevronDown size={16} color="var(--text)" /></Tap>
-                <Tap ariaLabel={`Hide ${t(CARD_KEY[id])}`} haptic="light" onClick={() => remove(id)} className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0" style={{ background: "rgba(255,80,80,0.12)" }}><X size={15} color="#ff6b6b" /></Tap>
+                <Tap ariaLabel={`Move ${t(CARD_KEY[id])} up`} disabled={i === 0} haptic="selection" onClick={() => move(i, -1)} className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 disabled:opacity-40" style={{ background: "var(--fill)" }}><ChevronUp size={17} color="var(--text)" /></Tap>
+                <Tap ariaLabel={`Move ${t(CARD_KEY[id])} down`} disabled={i === shown.length - 1} haptic="selection" onClick={() => move(i, 1)} className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 disabled:opacity-40" style={{ background: "var(--fill)" }}><ChevronDown size={17} color="var(--text)" /></Tap>
+                <Tap ariaLabel={`Hide ${t(CARD_KEY[id])}`} haptic="light" onClick={() => remove(id)} className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0" style={{ background: "rgba(255,80,80,0.12)" }}><X size={16} color="#ff6b6b" /></Tap>
               </motion.div>
             ))}
           </AnimatePresence>
@@ -88,7 +87,7 @@ export default function TodayCustomizer(_props: { onNavigate?: (t: any) => void 
                   <div className="text-[14px] font-semibold leading-tight" style={{ color: "var(--accent-soft)" }}>{t(CARD_KEY[id])}</div>
                   <div className="text-[11.5px] leading-snug mt-0.5 truncate" style={{ color: "var(--text-dim)" }}>{t(`${CARD_KEY[id]}.d`)}</div>
                 </div>
-                <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}><Plus size={16} color="var(--accent-soft)" /></div>
+                <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}><Plus size={17} color="var(--accent-soft)" /></div>
               </Tap>
             ))}
           </div>

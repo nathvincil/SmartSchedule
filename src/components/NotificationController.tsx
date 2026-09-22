@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { useStore, normalizeRetention } from "../lib/store";
+import { useStore, normalizeRetention, selectCombinedOwnEvents } from "../lib/store";
 import { buildRetentionNotificationPlan, syncNotifications } from "../lib/notify";
 import { checkLocation, getCurrentLocation } from "../lib/permissions";
 import { TIERS } from "../lib/tiers";
@@ -8,7 +8,7 @@ import { buildFirstWeekLoop } from "../lib/retention";
 
 /** Keeps device-scheduled notifications in sync with events + prefs (debounced). */
 export default function NotificationController() {
-  const events = useStore((s) => s.events);
+  const events = useStore(selectCombinedOwnEvents);
   const goals = useStore((s) => s.goals);
   const prefs = useStore((s) => s.notifPrefs);
   const language = useStore((s) => s.language);
@@ -48,7 +48,9 @@ export default function NotificationController() {
           // A tapped sharing notification (new message/proposal) opens the People hub.
           if (typeof extra?.kind === "string" && extra.kind.startsWith("sharing:")) {
             useStore.getState().touchRetentionDay();
-            window.dispatchEvent(new CustomEvent("fasti-open-people"));
+            window.dispatchEvent(new CustomEvent("fasti-open-people", {
+              detail: typeof extra.chatId === "string" && extra.chatId ? { chatId: extra.chatId } : undefined,
+            }));
             return;
           }
           if (extra?.kind !== "retention") return;
@@ -110,6 +112,7 @@ export default function NotificationController() {
       do {
         syncPending.current = false;
         const st = useStore.getState();
+        const combinedEvents = selectCombinedOwnEvents(st);
         const enableCommuteAlerts = TIERS[st.tier].limits.travelWarnings;
         let currentOrigin: string | null = null;
         if (enableCommuteAlerts && st.notifPrefs.enabled && st.notifPrefs.eventReminders && (await checkLocation()) === "granted") {
@@ -118,7 +121,7 @@ export default function NotificationController() {
         }
         const metrics = computeWeek(st.events, st.goals, st.investmentProfile, undefined, { rotationCycles: st.rotationCycles, breaks: st.breaks });
         const loop = buildFirstWeekLoop({
-          events: st.events,
+          events: combinedEvents,
           goals: st.goals,
           persona: st.persona,
           areas: st.areas,
@@ -133,7 +136,7 @@ export default function NotificationController() {
         const retentionPlan = buildRetentionNotificationPlan(loop.actions).filter((item) =>
           !(st.notifPrefs.dailyCheckin && item.extra?.intent === "checkIn")
         );
-        await syncNotifications(st.events, st.goals, st.notifPrefs, st.language, {
+        await syncNotifications(combinedEvents, st.goals, st.notifPrefs, st.language, {
           enableCommuteAlerts,
           enableWeatherAlerts: true,
           currentOrigin,

@@ -1,7 +1,8 @@
 (function () {
   var API_BASE = (window.FASTI_API_BASE || "https://smartschedule-api-896231089376.us-central1.run.app").replace(/\/$/, "");
   var APP_STORE_URL = "https://apps.apple.com/app/id6775917727";
-  var ANDROID_URL = "/android-beta";
+  var ANDROID_URL = "https://play.google.com/store/apps/details?id=com.getfasti.app";
+  var MOBILE_STORE_URL = /Android/i.test(navigator.userAgent || "") ? ANDROID_URL : APP_STORE_URL;
   var content = document.getElementById("content");
 
   function escapeHtml(value) {
@@ -24,7 +25,7 @@
     content.innerHTML =
       '<h1>This invite is no longer available.</h1>' +
       '<p>The group owner may have revoked it, the invite may be full, or it may have expired.</p>' +
-      '<div class="actions"><a class="btn" href="' + APP_STORE_URL + '">Download Fasti</a><a class="btn secondary" href="' + ANDROID_URL + '">Android beta</a></div>';
+      '<div class="actions"><a class="btn" href="' + APP_STORE_URL + '">Download Fasti</a><a class="btn secondary" href="' + ANDROID_URL + '">Get it on Google Play</a></div>';
   }
 
   function renderError(message) {
@@ -48,14 +49,14 @@
       '<div class="actions">' +
       '<a class="btn" data-open-app href="' + deepLink + '">Open in Fasti</a>' +
       '<a class="btn secondary" href="' + APP_STORE_URL + '">Download on iPhone</a>' +
-      '<a class="btn secondary" href="' + ANDROID_URL + '">Android beta</a>' +
+      '<a class="btn secondary" href="' + ANDROID_URL + '">Get it on Google Play</a>' +
       '</div>';
 
     var opener = content.querySelector("[data-open-app]");
     if (opener) {
       opener.addEventListener("click", function () {
         setTimeout(function () {
-          if (!document.hidden) location.href = APP_STORE_URL;
+          if (!document.hidden) location.href = MOBILE_STORE_URL;
         }, 900);
       });
     }

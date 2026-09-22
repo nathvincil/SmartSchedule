@@ -6,9 +6,21 @@
 // guardKey, making a repeat run an overwrite rather than an addition.
 
 import assert from "node:assert/strict";
-import { DAILY_XP_CAP, grantsForCategoryDay, grantsForDay, syntheticUidFor } from "../src/lib/syntheticXp";
+import { COURSE_LEVELS, COURSE_SUBJECTS } from "../src/lib/courseCategory";
+import { DAILY_XP_CAP, grantsForCategoryDay, grantsForDay, PROFILES_PER_CATEGORY, syntheticProfileFor, syntheticUidFor } from "../src/lib/syntheticXp";
 
 const base = { categoryKey: "Computer Science|Intermediate", semesterKey: "summer 2026", semesterStart: "2026-05-01", semesterEnd: "2026-08-31" };
+
+// Every supported subject/level gets a complete, named cohort. This guards the user-facing
+// promise that a leaderboard never feels empty just because a category is less common.
+assert.equal(COURSE_SUBJECTS.length * COURSE_LEVELS.length, 72);
+for (const subject of COURSE_SUBJECTS) for (const level of COURSE_LEVELS) {
+  const categoryKey = `${subject}|${level}`;
+  const profile = syntheticProfileFor(categoryKey, 0, `${categoryKey}::fall 2026`, "2026-09-14T00:00:00.000Z");
+  assert.equal(profile.categoryKeys[0], categoryKey);
+  assert.ok(profile.displayName && profile.handle);
+}
+assert.equal(PROFILES_PER_CATEGORY, 100);
 
 // ── Determinism / retry-safety.
 const first = grantsForDay({ ...base, index: 3, dayISO: "2026-08-06" });

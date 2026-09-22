@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
-import { Bell, BellRing, CalendarClock, MessageCircle, Moon, Sunrise, Send, Trash2 } from "lucide-react";
+import { Bell, BellRing, CalendarClock, ChevronDown, MessageCircle, Moon, Sunrise, Send, Trash2 } from "lucide-react";
 import { useStore } from "../lib/store";
 import { notifPermission, sendTestNotification, buildPlan } from "../lib/notify";
 import { checkNotifications } from "../lib/permissions";
@@ -11,6 +11,8 @@ import { haptics } from "../lib/haptics";
 
 const LEAD_OPTIONS = [10, 15, 30, 60];
 const IMPORT_LEAD_OPTIONS: (number | null | undefined)[] = [undefined, null, 15, 30, 60];
+const IMPORT_GROUP_INITIAL_LIMIT = 3;
+const IMPORT_GROUP_PAGE_SIZE = 3;
 
 export default function NotificationSettings() {
   const t = useT();
@@ -25,9 +27,12 @@ export default function NotificationSettings() {
   const language = useStore((s) => s.language);
   const sharingConfig = useStore((s) => s.sharingConfig);
   const [granted, setGranted] = useState<boolean | null>(null);
+  const [visibleImportGroups, setVisibleImportGroups] = useState(IMPORT_GROUP_INITIAL_LIMIT);
 
   const planCount = buildPlan(events, goals, prefs, language).length;
   const importGroups = eventReminderGroups(events, importJobs, courses, cancelledImportJobIds);
+  const shownImportGroups = importGroups.slice(0, visibleImportGroups);
+  const hiddenImportGroupCount = Math.max(0, importGroups.length - shownImportGroups.length);
 
   useEffect(() => {
     let cancelled = false;
@@ -48,6 +53,10 @@ export default function NotificationSettings() {
     const pruned = pruneImportReminderOverrides(prefs, events, importJobs, courses, cancelledImportJobIds);
     if (pruned !== prefs) setNotifPrefs({ importReminderOverrides: pruned.importReminderOverrides });
   }, [cancelledImportJobIds, courses, events, importJobs, prefs, setNotifPrefs]);
+
+  useEffect(() => {
+    setVisibleImportGroups((current) => Math.min(Math.max(IMPORT_GROUP_INITIAL_LIMIT, current), Math.max(IMPORT_GROUP_INITIAL_LIMIT, importGroups.length)));
+  }, [importGroups.length]);
 
   const setImportReminder = (label: string, value: number | null | undefined) => {
     const next = { ...(prefs.importReminderOverrides || {}) };
@@ -112,7 +121,7 @@ export default function NotificationSettings() {
                 {importGroups.length > 0 && (
                   <div className="space-y-2">
                     <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("notif.importGroups")}</div>
-                    {importGroups.map((g) => (
+                    {shownImportGroups.map((g) => (
                       <ImportReminderRow
                         key={g.label}
                         label={g.label}
@@ -121,6 +130,24 @@ export default function NotificationSettings() {
                         onDelete={() => deleteImportReminderGroup(g.label)}
                       />
                     ))}
+                    {importGroups.length > IMPORT_GROUP_INITIAL_LIMIT && (
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-[10.5px] tabular-nums" style={{ color: "var(--text-dim)" }}>
+                          {shownImportGroups.length} / {importGroups.length}
+                        </span>
+                        <Tap
+                          haptic="selection"
+                          onClick={() => setVisibleImportGroups((current) => current >= importGroups.length ? IMPORT_GROUP_INITIAL_LIMIT : Math.min(importGroups.length, current + IMPORT_GROUP_PAGE_SIZE))}
+                          className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-[11px] font-semibold"
+                          style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}
+                        >
+                          <span>{hiddenImportGroupCount > 0 ? t("notif.showMore", { n: Math.min(IMPORT_GROUP_PAGE_SIZE, hiddenImportGroupCount) }) : t("notif.showLess")}</span>
+                          <motion.span animate={{ rotate: hiddenImportGroupCount > 0 ? 0 : 180 }} transition={spring}>
+                            <ChevronDown size={13} />
+                          </motion.span>
+                        </Tap>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

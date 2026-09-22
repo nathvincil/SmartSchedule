@@ -1,10 +1,11 @@
 import dayjs from "dayjs";
 import type { SchedEvent, Goals, Category, InvestmentProfile } from "./types";
 import { isBufferEvent } from "./eventMeta";
-import { durationH, expandEvents, minutes, toMin, weekRange, type EventExpansionOptions } from "./date";
+import { durationH, expandEvents, isTimedEvent, minutes, toMin, weekRange, type EventExpansionOptions } from "./date";
 import { compareEventTimes } from "./eventSanitize";
 import { CATEGORY_META } from "./theme";
 import { commissionForEvent, grossPayForEvent, hourlyPayForEvent, isPayEvent, safeNonNegative } from "./finance";
+import { isReceivedSharedProjection } from "./sharedEventIdentity";
 
 const STUDY_MULTIPLIER = 1.7; // outside-study hours per class hour (uni default)
 
@@ -42,7 +43,7 @@ export function computeWeek(
   const profile = dayjs.isDayjs(profileOrAnchor) ? undefined : profileOrAnchor;
   const anchor = dayjs.isDayjs(profileOrAnchor) ? profileOrAnchor : anchorArg || dayjs();
   const { start, end, days } = weekRange(anchor);
-  const wk = expandEvents(events, start, end, options).filter((e) => !e.cancelled);
+  const wk = expandEvents(events, start, end, options).filter((e) => !e.cancelled && !isReceivedSharedProjection(e));
 
   let classHours = 0;
   let workHours = 0;
@@ -85,7 +86,9 @@ export function computeWeek(
   const tightTransitions: WeekMetrics["tightTransitions"] = [];
   for (const d of days) {
     const iso = d.format("YYYY-MM-DD");
-    const dayEvents = wk.filter((e) => e.date === iso).sort((a, b) => compareEventTimes(a.start, b.start));
+    const dayEvents = wk
+      .filter((e) => e.date === iso && isTimedEvent(e) && !e.cancelled && !isReceivedSharedProjection(e))
+      .sort((a, b) => compareEventTimes(a.start, b.start));
     for (let i = 0; i < dayEvents.length - 1; i++) {
       const a = dayEvents[i];
       const b = dayEvents[i + 1];
@@ -214,7 +217,7 @@ function insertInterval(occupied: Array<[number, number]>, next: [number, number
 export function timeBudget(events: SchedEvent[], goals: Goals, anchor = dayjs(), options: EventExpansionOptions = {}): TimeBudget {
   const m = computeWeek(events, goals, anchor, undefined, options);
   const { start, end } = weekRange(anchor);
-  const wk = expandEvents(events, start, end, options).filter((e) => !e.cancelled);
+  const wk = expandEvents(events, start, end, options).filter((e) => !e.cancelled && !isReceivedSharedProjection(e));
 
   const byCat = categoryHoursWithoutDoubleCounting(wk);
 
@@ -256,7 +259,7 @@ export function timeBudget(events: SchedEvent[], goals: Goals, anchor = dayjs(),
  */
 export function dayBudget(events: SchedEvent[], goals: Goals, dateISO: string, options: EventExpansionOptions = {}): TimeBudget {
   const day = dayjs(dateISO);
-  const dayEvents = expandEvents(events, day.startOf("day"), day.endOf("day"), options).filter((e) => e.date === dateISO && !e.cancelled);
+  const dayEvents = expandEvents(events, day.startOf("day"), day.endOf("day"), options).filter((e) => e.date === dateISO && !e.cancelled && !isReceivedSharedProjection(e));
 
   const byCat = categoryHoursWithoutDoubleCounting(dayEvents);
 
@@ -289,7 +292,7 @@ export function monthBudget(events: SchedEvent[], goals: Goals, anchor = dayjs()
   const start = anchor.startOf("month");
   const end = anchor.endOf("month");
   const days = end.date();
-  const monthEvents = expandEvents(events, start, end, options).filter((e) => !e.cancelled);
+  const monthEvents = expandEvents(events, start, end, options).filter((e) => !e.cancelled && !isReceivedSharedProjection(e));
 
   const byCat = categoryHoursWithoutDoubleCounting(monthEvents);
 

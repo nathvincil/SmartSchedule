@@ -20,6 +20,8 @@ import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
 import { useStore } from "../lib/store";
 import { selectSchedulePreviewWorkProfiles } from "../lib/storeSelectors";
+import { resolveEventColor } from "../lib/eventAppearance";
+import { taskProgress, taskWeight } from "../lib/taskProgress";
 
 const MiniMap = lazy(() => import("./MiniMap"));
 
@@ -182,7 +184,7 @@ function MiniDay({ events, minM, maxM, height, changedIds }: { events: SchedEven
 
 function MiniEvent({ event, changed, top, height }: { event: SchedEvent; changed: boolean; top: number; height: number }) {
   const meta = CATEGORY_META[event.category] || CATEGORY_META.other;
-  const color = event.color || meta.color;
+  const color = resolveEventColor(event, meta.color);
   return (
     <motion.div
       layout
@@ -225,7 +227,7 @@ function EventChangeCard({ pair, activeView }: { pair: EventPreviewPair; activeV
     : event.allDay ? "All day" : event.reminder ? `Reminder · ${fmtTime(event.start)}` : `${fmtTime(event.start)}–${fmtTime(event.end)}`;
   return (
     <motion.div layout className="rounded-xl overflow-hidden" style={{ background: "color-mix(in srgb, var(--fill) 82%, transparent)", border: "1px solid var(--card-border)" }}>
-      <div className="flex items-center gap-2 px-2.5 py-2" style={{ borderLeft: `3px solid ${event.color || meta.color}` }}>
+      <div className="flex items-center gap-2 px-2.5 py-2" style={{ borderLeft: `3px solid ${resolveEventColor(event, meta.color)}` }}>
         <span className="text-[16px]">{meta.emoji}</span>
         <div className="min-w-0 flex-1">
           <div className="text-[12.5px] font-semibold break-words leading-snug" style={{ textDecoration: !after ? "line-through" : "none", opacity: !after ? 0.72 : 1 }}>{event.title || "Untitled event"}</div>
@@ -241,12 +243,13 @@ function EventChangeCard({ pair, activeView }: { pair: EventPreviewPair; activeV
 }
 
 function PreviewFieldRow({ change }: { change: EventPreviewChange }) {
+  const t = useT();
   const Icon = fieldIcon(change.kind);
   if (change.kind === "tasks") return <TaskChange change={change} />;
   if (change.kind === "location") return <LocationChange change={change} />;
   if (change.kind === "photo") return <PhotoChange change={change} />;
-  const before = displayValue(change, change.before);
-  const after = displayValue(change, change.after);
+  const before = displayValue(change, change.before, t);
+  const after = displayValue(change, change.after, t);
   return (
     <motion.div layout className="rounded-lg px-2 py-1.5" style={{ background: "color-mix(in srgb, var(--bg-soft) 72%, transparent)" }}>
       <div className="flex items-center gap-1.5 text-[10px] font-semibold" style={{ color: "var(--text-dim)" }}>
@@ -273,8 +276,8 @@ function TaskChange({ change }: { change: EventPreviewChange }) {
         <span className="ml-auto normal-case font-medium" style={{ color: "var(--accent-soft)" }}>{taskPreviewSummary(delta)}</span>
       </div>
       <div className="grid grid-cols-2 gap-1.5 mt-1.5">
-        <TaskColumn title="Before" tasks={beforeTasks || []} muted typeLabel={(type) => t(`task.type.${type}`)} />
-        <TaskColumn title="After" tasks={afterTasks || []} typeLabel={(type) => t(`task.type.${type}`)} />
+        <TaskColumn title={t("preview.before")} tasks={beforeTasks || []} muted typeLabel={(type) => t(`task.type.${type}`)} />
+        <TaskColumn title={t("preview.after")} tasks={afterTasks || []} typeLabel={(type) => t(`task.type.${type}`)} />
       </div>
     </motion.div>
   );
@@ -284,26 +287,31 @@ function TaskColumn({ title, tasks, muted = false, typeLabel }: { title: string;
   return (
     <div className="rounded-md p-1.5 min-w-0 max-h-44 overflow-y-auto" style={{ background: muted ? "color-mix(in srgb, var(--fill) 72%, transparent)" : "color-mix(in srgb, var(--accent) 8%, var(--fill))" }}>
       <div className="text-[9px] uppercase tracking-[0.06em] font-semibold mb-1" style={{ color: "var(--text-dim)" }}>{title}</div>
-      {tasks.length ? tasks.map((task) => (
+      {tasks.length ? tasks.map((task) => {
+        const percent = taskProgress(task);
+        const complete = percent >= 100;
+        return (
         <div key={task.id} className="text-[10.5px] leading-snug py-0.5" style={{ color: muted ? "var(--text-dim)" : "var(--text)" }}>
           <div className="flex gap-1 items-start">
-            {task.progress !== undefined ? <span className="text-[8px] font-bold shrink-0 mt-px">{task.progress}%</span> : task.done ? <CheckCircle2 size={11} className="shrink-0 mt-px" color={muted ? "var(--text-dim)" : "#36c574"} /> : <Circle size={11} className="shrink-0 mt-px" />}
-            <span className="break-words" style={{ textDecoration: task.done ? "line-through" : "none" }}>{task.text}</span>
+            {percent > 0 ? <span className="text-[8px] font-bold shrink-0 mt-px">{percent}%</span> : complete ? <CheckCircle2 size={11} className="shrink-0 mt-px" color={muted ? "var(--text-dim)" : "#36c574"} /> : <Circle size={11} className="shrink-0 mt-px" />}
+            <span className="break-words" style={{ textDecoration: complete ? "line-through" : "none" }}>{task.text}</span>
             {task.type && <span className="ml-auto text-[7.5px] font-bold uppercase" style={{ color: "var(--accent-soft)" }}>{typeLabel(task.type)}</span>}
           </div>
-          {task.progress !== undefined && <div className="mt-1 h-1 rounded-full overflow-hidden" style={{ background: "var(--fill-2)" }}><div className="h-full" style={{ width: `${task.progress}%`, background: "var(--grad)" }} /></div>}
-          {!!task.subtasks?.length && <div className="pl-3 mt-1 space-y-0.5">{task.subtasks.map((subtask) => <div key={subtask.id} className="truncate" style={{ textDecoration: subtask.done ? "line-through" : "none" }}>· {subtask.text}</div>)}</div>}
+          {percent > 0 && <div className="mt-1 h-1 rounded-full overflow-hidden" style={{ background: "var(--fill-2)" }}><div className="h-full" style={{ width: `${percent}%`, background: "var(--grad)" }} /></div>}
+          {!!task.subtasks?.length && <div className="pl-3 mt-1 space-y-0.5">{task.subtasks.map((subtask) => { const subPercent = taskProgress(subtask); return <div key={subtask.id} className="truncate" style={{ textDecoration: subPercent >= 100 ? "line-through" : "none" }}>· {subtask.text}{subPercent > 0 ? ` · ${subPercent}% · ×${taskWeight(subtask)}` : ` · ×${taskWeight(subtask)}`}</div>; })}</div>}
         </div>
-      )) : <div className="text-[10.5px] italic" style={{ color: "var(--text-dim)" }}>No tasks</div>}
+        );
+      }) : <div className="text-[10.5px] italic" style={{ color: "var(--text-dim)" }}>No tasks</div>}
     </div>
   );
 }
 
 function LocationChange({ change }: { change: EventPreviewChange }) {
+  const t = useT();
   const nextLocation = typeof change.after === "string" ? change.after.trim() : "";
   return (
     <motion.div layout className="rounded-lg p-2" style={{ background: "color-mix(in srgb, var(--bg-soft) 72%, transparent)" }}>
-      <div className="flex items-center gap-1.5 text-[10px] font-semibold" style={{ color: "var(--text-dim)" }}><MapPin size={12} color="var(--accent-soft)" /> Location</div>
+      <div className="flex items-center gap-1.5 text-[10px] font-semibold" style={{ color: "var(--text-dim)" }}><MapPin size={12} color="var(--accent-soft)" /> {t("ui.location")}</div>
       <div className="mt-1 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-1.5 items-center text-[11.5px]">
         <PreviewValue value={previewValue(change.before)} muted />
         <ArrowRight size={12} style={{ color: "var(--text-dim)" }} />
@@ -325,24 +333,26 @@ function safePreviewImage(value: unknown): string | null {
 }
 
 function PhotoChange({ change }: { change: EventPreviewChange }) {
+  const t = useT();
   const before = safePreviewImage(change.before);
   const after = safePreviewImage(change.after);
   return (
     <motion.div layout className="rounded-lg p-2" style={{ background: "color-mix(in srgb, var(--bg-soft) 72%, transparent)" }}>
-      <div className="flex items-center gap-1.5 text-[10px] font-semibold" style={{ color: "var(--text-dim)" }}><ImageIcon size={12} color="var(--accent-soft)" /> Photo</div>
+      <div className="flex items-center gap-1.5 text-[10px] font-semibold" style={{ color: "var(--text-dim)" }}><ImageIcon size={12} color="var(--accent-soft)" /> {t("ui.photo")}</div>
       <div className="grid grid-cols-2 gap-1.5 mt-1.5">
-        <PhotoTile label="Before" source={before} muted />
-        <PhotoTile label="After" source={after} />
+        <PhotoTile label={t("preview.before")} source={before} muted />
+        <PhotoTile label={t("preview.after")} source={after} />
       </div>
     </motion.div>
   );
 }
 
 function PhotoTile({ label, source, muted = false }: { label: string; source: string | null; muted?: boolean }) {
+  const t = useT();
   return (
     <div className="relative h-16 rounded-md overflow-hidden flex items-center justify-center" style={{ background: "var(--fill)", opacity: muted ? 0.7 : 1 }}>
       <span className="absolute top-1 left-1.5 z-10 text-[9px] font-semibold px-1 rounded" style={{ background: "rgba(0,0,0,.48)", color: "#fff" }}>{label}</span>
-      {source ? <img src={source} alt="" className="w-full h-full object-cover" /> : <span className="text-[10.5px]" style={{ color: "var(--text-dim)" }}>No photo</span>}
+      {source ? <img src={source} alt="" className="w-full h-full object-cover" /> : <span className="text-[10.5px]" style={{ color: "var(--text-dim)" }}>{t("ui.noPhoto")}</span>}
     </div>
   );
 }
@@ -357,7 +367,7 @@ function PreviewValue({ value, muted = false, color }: { value: string; muted?: 
   );
 }
 
-function displayValue(change: EventPreviewChange, value: unknown): string {
+function displayValue(change: EventPreviewChange, value: unknown, t: (key: string, vars?: Record<string, string | number>) => string): string {
   if (change.kind === "date" && value && typeof value === "object") {
     const range = value as { date?: string; endDate?: string };
     if (!range.date) return "";
@@ -377,7 +387,7 @@ function displayValue(change: EventPreviewChange, value: unknown): string {
     const meta = CATEGORY_META[String(value) as keyof typeof CATEGORY_META];
     return meta ? `${meta.emoji} ${meta.label}` : previewValue(value);
   }
-  if (change.kind === "photo") return value ? "Photo set" : "No photo";
+  if (change.kind === "photo") return value ? t("ui.photoSet") : t("ui.noPhoto");
   if (change.kind === "link") return previewValue(value, { redactOpaque: true });
   return previewValue(value, { redactOpaque: change.kind === "extra" });
 }

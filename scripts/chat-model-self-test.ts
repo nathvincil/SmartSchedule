@@ -68,6 +68,24 @@ const blockedShape = applyChatSendInMemory(social, chat, groups, { uid: "a", tie
 assert.equal(blockedShape.status, 200);
 assert.equal(blockedShape.body.skipped, true, "missing/blocked connection is success-shaped and writes nothing");
 
+// A read acknowledgement is a timestamped cursor, not a blanket clear. If a
+// newer message arrives while the reader is opening the thread, that delivery
+// must remain unread until the reader actually reaches it.
+{
+  const social3 = createSocialMemoryState();
+  const chat3 = createChatMemoryState();
+  const groups3 = createGroupMemoryState();
+  for (const uid of ["a", "b"]) upsertSocialProfileInMemory(social3, uid, { displayName: uid, handle: uid });
+  applySocialConnectInMemory(social3, "a", "b");
+  applySocialConnectInMemory(social3, "b", "a");
+  const first = applyChatSendInMemory(social3, chat3, groups3, { uid: "a", tier: "plus" }, { toUid: "b", text: "first", clientMsgId: "cursor-1" }, { now: "2026-07-09T10:00:00.000Z" });
+  applyChatSendInMemory(social3, chat3, groups3, { uid: "a", tier: "plus" }, { toUid: "b", text: "second", clientMsgId: "cursor-2" }, { now: "2026-07-09T10:01:00.000Z" });
+  applyChatReadInMemory(social3, chat3, { uid: "b", tier: "plus" }, { chatId: first.body.thread.chatId, ts: "2026-07-09T10:00:00.000Z" });
+  assert.equal(social3.inbox.get("b")?.unreadByChat?.a_b, 1, "timestamped read preserves newer delivery");
+  applyChatReadInMemory(social3, chat3, { uid: "b", tier: "plus" }, { chatId: first.body.thread.chatId, ts: "2026-07-09T10:01:00.000Z" });
+  assert.equal(social3.inbox.get("b")?.unreadByChat?.a_b, undefined, "second cursor clears the remaining delivery");
+}
+
 // ── listChatMessagesInMemory: the actual read path the UI renders ────────────
 {
   const social2 = createSocialMemoryState();

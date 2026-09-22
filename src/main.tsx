@@ -2,9 +2,11 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { Capacitor } from "@capacitor/core";
 import App from "./App";
+import { MotionConfig } from "motion/react";
 import "./index.css";
 
 document.documentElement.dataset.appSurface = Capacitor.isNativePlatform() ? "native" : "web";
+document.documentElement.dataset.appPlatform = Capacitor.isNativePlatform() ? Capacitor.getPlatform() : "web";
 
 // Native mobile chrome (status bar + keyboard). No-ops gracefully on web.
 async function initNative() {
@@ -21,6 +23,6 @@ initNative();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <MotionConfig reducedMotion="user"><App /></MotionConfig>
   </React.StrictMode>
 );

@@ -1,7 +1,11 @@
-import { ApiError, apiHeaders } from "./ai";
+import { ApiError, apiHeaders, apiHeadersAsync } from "./ai";
 import { API_BASE, fetchWithTimeout } from "./apiBase";
+import type { Course, Flashcard } from "./types";
 
 const APP_VERSION = (import.meta as any).env?.VITE_APP_VERSION || "1.6.1";
+
+export type FeedbackKind = "bug" | "improvement" | "idea" | "general" | "flashcard";
+export type FeedbackStatus = "new" | "reviewing" | "planned" | "implemented";
 
 export interface FeedbackEntry {
   id: string;
@@ -15,7 +19,46 @@ export interface FeedbackEntry {
   appVersion: string;
   platform: string;
   page: string;
-  status: "new";
+  kind: FeedbackKind;
+  status: FeedbackStatus;
+  userUid?: string;
+  ideaKey?: string;
+  implementedAt?: string;
+  reward?: {
+    xp: number;
+    themeId?: "cofounder_theme";
+    grantedAt: string;
+  };
+  flashcardContext?: FlashcardFeedbackContext;
+}
+
+export interface FlashcardFeedbackContext {
+  cardId: string;
+  question: string;
+  answer: string;
+  explanation?: string;
+  choices?: string[];
+  cardType: Flashcard["type"];
+  topic?: string;
+  courseId: string;
+  courseCode: string;
+  courseName: string;
+  taxonomy?: Course["category"];
+  sourceIds?: string[];
+  sourceTypes?: string[];
+  materialLabels?: string[];
+  assessedSkills?: string[];
+  assessmentLabels?: string[];
+  generatedAt?: number;
+}
+
+export interface FeedbackReward {
+  feedbackId: string;
+  userUid: string;
+  ideaKey: string;
+  xp: number;
+  themeId?: "cofounder_theme";
+  grantedAt: string;
 }
 
 async function readError(res: Response, label: string): Promise<ApiError> {
@@ -30,23 +73,77 @@ async function readError(res: Response, label: string): Promise<ApiError> {
 
 export async function submitFeedback(input: {
   message: string;
+  kind?: FeedbackKind;
   email?: string;
   page?: string;
   platform?: string;
+  flashcardContext?: FlashcardFeedbackContext;
 }): Promise<{ ok: boolean; id: string }> {
   const res = await fetchWithTimeout(`${API_BASE}/api/feedback`, {
     method: "POST",
-    headers: apiHeaders({ "Content-Type": "application/json", "X-SS-Version": APP_VERSION }),
+    // The signed-in identity lets the server attach a later thank-you reward
+    // without trusting a user-entered email address.
+    headers: await apiHeadersAsync({ "Content-Type": "application/json", "X-SS-Version": APP_VERSION }),
     body: JSON.stringify({
       message: input.message,
+      kind: input.kind || "general",
       email: input.email || "",
       page: input.page || "settings",
       platform: input.platform || (typeof navigator !== "undefined" ? navigator.userAgent : "unknown"),
       appVersion: APP_VERSION,
+      ...(input.flashcardContext ? { flashcardContext: input.flashcardContext } : {}),
     }),
   }, 20_000);
   if (!res.ok) throw await readError(res, "feedback");
   return res.json() as Promise<{ ok: boolean; id: string }>;
+}
+
+export async function submitFlashcardFeedback(input: {
+  reason: string;
+  card: Flashcard;
+  course: Pick<Course, "id" | "code" | "name" | "category">;
+}): Promise<{ ok: boolean; id: string }> {
+  const context = input.card.generationContext;
+  return submitFeedback({
+    message: input.reason.trim(),
+    kind: "flashcard",
+    page: "workspace/flashcards",
+    flashcardContext: {
+      cardId: input.card.id,
+      question: input.card.prompt,
+      answer: input.card.answer,
+      ...(input.card.explanation ? { explanation: input.card.explanation } : {}),
+      ...(input.card.choices?.length ? { choices: input.card.choices } : {}),
+      cardType: input.card.type,
+      ...(input.card.topic ? { topic: input.card.topic } : {}),
+      courseId: input.course.id,
+      courseCode: input.course.code,
+      courseName: input.course.name,
+      ...(context?.taxonomy || input.course.category ? { taxonomy: context?.taxonomy || input.course.category } : {}),
+      ...(context?.sourceIds?.length ? { sourceIds: context.sourceIds } : {}),
+      ...(context?.sourceTypes?.length ? { sourceTypes: context.sourceTypes } : {}),
+      ...(context?.materialLabels?.length ? { materialLabels: context.materialLabels } : {}),
+      ...(context?.assessedSkills?.length ? { assessedSkills: context.assessedSkills } : {}),
+      ...(context?.assessmentLabels?.length ? { assessmentLabels: context.assessmentLabels } : {}),
+      ...(context?.generatedAt ? { generatedAt: context.generatedAt } : {}),
+    },
+  });
+}
+
+/** Rewards are resolved from the Firebase bearer token on the server. This means
+ * a user cannot claim another person's theme by typing their email address. */
+export async function fetchFeedbackRewards(): Promise<FeedbackReward[]> {
+  const res = await fetchWithTimeout(`${API_BASE}/api/feedback/rewards`, {
+    headers: await apiHeadersAsync(),
+  }, 20_000);
+  if (!res.ok) throw await readError(res, "feedback rewards");
+  const body = await res.json() as { rewards?: unknown };
+  if (!Array.isArray(body.rewards)) return [];
+  return body.rewards.filter((reward): reward is FeedbackReward => {
+    if (!reward || typeof reward !== "object") return false;
+    const value = reward as Partial<FeedbackReward>;
+    return typeof value.feedbackId === "string" && typeof value.userUid === "string" && typeof value.grantedAt === "string";
+  });
 }
 
 function adminHeaders(adminKey: string, extra?: Record<string, string>) {

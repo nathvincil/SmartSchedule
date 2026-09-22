@@ -2,12 +2,26 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Quiet, readable surfaces for schedule trust and activation flows. */
+.growth-surface { background: var(--card); border: 1px solid var(--card-border); border-radius: 20px; padding: 18px; color: var(--text); }
+.growth-secondary { font-size: 14px; line-height: 1.5; color: var(--text-dim); overflow-wrap: anywhere; }
+.growth-review-row { background: var(--fill); border-radius: 14px; padding: 14px; font-size: 15px; line-height: 1.45; }
+.growth-input { display: block; width: 100%; min-width: 0; min-height: 48px; padding: 12px; border-radius: 12px; border: 1px solid var(--card-border); background: var(--bg); color: var(--text); font-size: 16px; }
+.growth-input:focus-visible, .growth-surface button:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  .growth-surface *, .growth-review-row * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+
 /* ───────────────────────── Accent themes (set via [data-accent]) */
 :root {
   --accent: #7c5cff;
   --accent-2: #18e0c8;
+  --accent-control: #795afa;
+  --accent-2-control: #118579;
+  --accent-readable-light: #7053e7;
+  --accent-readable-dark: #8061ff;
   --accent-soft: #b9a7ff;
-  --grad: linear-gradient(135deg, var(--accent), var(--accent-2));
+  --grad: linear-gradient(135deg, var(--accent-control), var(--accent-2-control));
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
@@ -26,6 +40,8 @@
   --dock-bottom-offset: calc(var(--safe-bottom) + 10px);
   --dock-menu-bottom: calc(var(--safe-bottom) + 96px);
   --dock-menu-right: max(var(--dock-side-pad), calc((100vw - var(--dock-max)) / 2 + var(--dock-side-pad)));
+  --motion-keyboard: 160ms;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --sheet-max: 540px;
   --app-desktop-max: 1440px;
   --app-desktop-pad: 18px;
@@ -45,6 +61,17 @@
 [data-accent="midnight"] { --accent: #6366f1; --accent-2: #06b6d4; --accent-soft: #a5b4fc; }
 [data-accent="candy"]    { --accent: #fb7185; --accent-2: #f0abfc; --accent-soft: #f9a8d4; }
 [data-accent="lagoon"]   { --accent: #14b8a6; --accent-2: #3b82f6; --accent-soft: #5eead4; }
+[data-accent="cofounder"] { --accent: #d9a52f; --accent-2: #8a5916; --accent-soft: #f5d881; }
+/* Aurora is the free/default accent. It still needs an explicit nested rule
+   so a preview cannot inherit a user's currently selected premium theme. */
+[data-accent="default"] { --accent: #7c5cff; --accent-2: #18e0c8; --accent-soft: #b9a7ff; }
+/* A nested preview can intentionally use a different accent from the app.
+   Re-declare the derived gradient at that scope; otherwise custom-property
+   inheritance can carry the parent's already-computed gradient into it. */
+[data-accent] {
+  --grad: linear-gradient(135deg, var(--accent-control), var(--accent-2-control));
+  --accent-soft: var(--accent-readable-dark);
+}
 
 /* ───────────────────────── Color modes (set via [data-theme]) */
 :root,
@@ -65,18 +92,27 @@
 }
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #eef0f6;
+  --bg: #f3f5fb;
   --bg-soft: #ffffff;
-  --card: rgba(255, 255, 255, 0.72);
-  --card-border: rgba(12, 12, 30, 0.08);
-  --glass: rgba(255, 255, 255, 0.84);
-  --glass-chrome: rgba(255, 255, 255, 0.66);
+  /* Light surfaces stay readable over every accent backdrop. The previous
+     alpha values let seasonal pink/orange scenery bleed through cards and
+     made text, controls, and message bubbles look washed out. */
+  --card: rgba(255, 255, 255, 0.94);
+  --card-border: rgba(12, 12, 30, 0.14);
+  --glass: rgba(255, 255, 255, 0.94);
+  --glass-chrome: rgba(255, 255, 255, 0.92);
   --text: #16161e;
-  --text-dim: #61616f;
-  --fill: rgba(12, 12, 40, 0.045);
-  --fill-2: rgba(12, 12, 40, 0.08);
-  --aurora-opacity: 0.2;
+  --text-dim: #505263;
+  --fill: rgba(12, 12, 40, 0.07);
+  --fill-2: rgba(12, 12, 40, 0.12);
+  --aurora-opacity: 0.12;
 }
+[data-theme="dark"][data-accent],
+[data-theme="dark"] [data-accent] { --accent-soft: var(--accent-readable-dark); }
+[data-theme="light"][data-accent],
+[data-theme="light"] [data-accent] { --accent-soft: var(--accent-readable-light); }
+[data-theme="light"] .theme-backdrop { opacity: 0.14; }
+[data-theme="light"] .app-texture { opacity: 0.08; }
 
 * {
   -webkit-tap-highlight-color: transparent;
@@ -205,6 +241,260 @@ svg {
      at 60fps the whole time the app was open (the main cause of the device
      warming up during use). No `will-change`/animation = no continuous repaint. */
 }
+
+/* Theme backdrops are one lightweight scene per theme. They stay behind app
+   content, while the flag cloth is an explicit premium visual rather than an
+   accidental copy of the user's active accent. */
+.theme-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0.32;
+  background:
+    radial-gradient(circle at 18% 18%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 30%),
+    radial-gradient(circle at 82% 78%, color-mix(in srgb, var(--accent-2) 18%, transparent), transparent 34%);
+}
+.theme-preview-shell > .theme-backdrop,
+.theme-tile > .theme-backdrop {
+  position: absolute;
+  inset: 0;
+  opacity: 0.26;
+  border-radius: inherit;
+  contain: paint;
+}
+.theme-backdrop[data-animated="false"] .theme-flag-cloth,
+.theme-backdrop[data-animated="false"] .theme-halloween-moon,
+.theme-backdrop[data-animated="false"] .theme-halloween-pumpkin {
+  animation: none !important;
+}
+.theme-backdrop[data-animated="false"] .theme-halloween-bat,
+.theme-backdrop[data-animated="false"] .theme-halloween-mist {
+  display: none;
+}
+.theme-backdrop-particle {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent-2) 65%, transparent);
+  opacity: 0.42;
+  filter: blur(1px);
+}
+.theme-backdrop-particle-a { left: 12%; top: 26%; animation: themeParticleA 15s ease-in-out infinite alternate; }
+.theme-backdrop-particle-b { right: 17%; top: 54%; width: 10px; height: 10px; animation: themeParticleB 11s ease-in-out infinite alternate; }
+.theme-backdrop-particle-c { left: 64%; bottom: 14%; width: 28px; height: 28px; animation: themeParticleC 18s ease-in-out infinite alternate; }
+.theme-flag-cloth {
+  position: absolute;
+  top: 12%;
+  right: 7%;
+  width: clamp(110px, 18vw, 230px);
+  aspect-ratio: 1.6;
+  display: grid;
+  place-items: center;
+  transform-origin: left center;
+  opacity: 0.26;
+  border-radius: 3px 14px 14px 3px;
+  box-shadow: 0 14px 40px color-mix(in srgb, var(--accent) 22%, transparent);
+  background: linear-gradient(90deg, var(--accent) 0 25%, #fff 25% 75%, var(--accent) 75% 100%);
+  animation: themeFlagWind 5.5s ease-in-out infinite;
+}
+.theme-flag-cloth::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(105deg, transparent 0 12px, rgba(255,255,255,0.18) 14px 17px, transparent 20px 30px);
+  mix-blend-mode: soft-light;
+}
+[data-flag-region="US"] .theme-flag-cloth { background: repeating-linear-gradient(0deg, #ef4444 0 8%, #fff 8% 16%); }
+[data-flag-region="FR"] .theme-flag-cloth { background: linear-gradient(90deg, #2563eb 0 33.33%, #fff 33.33% 66.66%, #ef4444 66.66%); }
+[data-flag-region="GB"] .theme-flag-cloth { background: linear-gradient(25deg, transparent 42%, #fff 42% 58%, transparent 58%), linear-gradient(-25deg, transparent 42%, #fff 42% 58%, transparent 58%), #1d4ed8; }
+.theme-flag-glyph { position: relative; z-index: 1; font-size: clamp(24px, 4vw, 54px); line-height: 1; text-shadow: 0 2px 8px rgba(0,0,0,0.18); }
+[data-theme-backdrop="flag-wind"] .theme-backdrop-particle { display: none; }
+[data-theme-backdrop="starfield"] { background-image: radial-gradient(circle at 12% 24%, var(--accent-2) 0 1px, transparent 2px), radial-gradient(circle at 70% 34%, var(--accent) 0 1px, transparent 2px), radial-gradient(circle at 42% 80%, var(--accent-2) 0 1px, transparent 2px); background-size: 90px 90px, 130px 130px, 160px 160px; }
+[data-theme-backdrop="snowfall"] { background-image: radial-gradient(circle, color-mix(in srgb, white 70%, var(--accent-2)) 0 2px, transparent 3px); background-size: 54px 54px; }
+[data-theme-backdrop="firework-sky"] { background: radial-gradient(circle at 20% 25%, color-mix(in srgb, var(--accent) 45%, transparent) 0 2px, transparent 3px 20%), radial-gradient(circle at 80% 30%, color-mix(in srgb, var(--accent-2) 45%, transparent) 0 2px, transparent 3px 22%); }
+[data-theme-backdrop="lantern-sky"] { background: radial-gradient(ellipse at 20% 70%, color-mix(in srgb, var(--accent) 58%, transparent) 0 3%, transparent 4% 20%), radial-gradient(ellipse at 76% 28%, color-mix(in srgb, var(--accent-2) 58%, transparent) 0 3%, transparent 4% 18%); }
+[data-theme-backdrop="heart-glow"] { background: radial-gradient(circle at 25% 35%, color-mix(in srgb, var(--accent) 38%, transparent), transparent 8%), radial-gradient(circle at 75% 68%, color-mix(in srgb, var(--accent-2) 38%, transparent), transparent 10%); }
+[data-theme-backdrop="halloween-night"] {
+  opacity: .76;
+  background:
+    linear-gradient(180deg, rgba(16, 8, 28, .96) 0%, rgba(39, 16, 51, .9) 48%, rgba(69, 25, 25, .86) 100%),
+    linear-gradient(140deg, color-mix(in srgb, var(--accent-2) 26%, transparent), transparent 48%, color-mix(in srgb, var(--accent) 20%, transparent));
+}
+[data-theme-backdrop="halloween-night"] > .theme-backdrop-particle { display: none; }
+.theme-halloween-scene {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.theme-halloween-moon {
+  position: absolute;
+  top: 9%;
+  right: 9%;
+  width: clamp(78px, 18vw, 180px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle at 36% 34%, #fff4c7 0 8%, #ffd98a 46%, #e88734 100%);
+  box-shadow: 0 0 42px rgba(255, 167, 61, .3);
+  animation: halloweenMoon 8s ease-in-out infinite alternate;
+}
+.theme-halloween-moon::after {
+  content: "";
+  position: absolute;
+  width: 26%;
+  aspect-ratio: 1;
+  left: 19%;
+  top: 24%;
+  border-radius: 50%;
+  background: rgba(137, 77, 69, .18);
+  box-shadow: 2.2em 1.4em 0 -.18em rgba(137, 77, 69, .15), 1.4em 3em 0 -.3em rgba(137, 77, 69, .13);
+}
+.theme-halloween-bat {
+  position: absolute;
+  width: clamp(32px, 5vw, 64px);
+  height: clamp(16px, 2.5vw, 32px);
+  background: #120b1b;
+  clip-path: polygon(0 38%, 19% 18%, 39% 42%, 50% 16%, 61% 42%, 81% 18%, 100% 38%, 80% 80%, 55% 61%, 50% 94%, 45% 61%, 20% 80%);
+  opacity: .82;
+}
+.theme-halloween-bat-a { top: 24%; right: 29%; animation: halloweenBatA 10s ease-in-out infinite; }
+.theme-halloween-bat-b { top: 17%; left: 17%; transform: scale(.68); animation: halloweenBatB 13s ease-in-out infinite; }
+.theme-halloween-mist {
+  position: absolute;
+  left: -12%;
+  width: 124%;
+  height: 12%;
+  border-radius: 48%;
+  background: linear-gradient(90deg, transparent, rgba(184, 167, 207, .14) 22%, rgba(255,255,255,.12) 52%, rgba(165, 135, 188, .13) 76%, transparent);
+  filter: blur(12px);
+}
+.theme-halloween-mist-a { bottom: 22%; animation: halloweenMist 17s ease-in-out infinite alternate; }
+.theme-halloween-mist-b { bottom: 8%; opacity: .62; animation: halloweenMist 23s ease-in-out infinite alternate-reverse; }
+.theme-halloween-pumpkin {
+  position: absolute;
+  width: clamp(72px, 15vw, 150px);
+  aspect-ratio: 1.22;
+  border-radius: 45% 45% 48% 48%;
+  background:
+    linear-gradient(90deg, transparent 18%, rgba(114, 37, 8, .26) 20% 24%, transparent 27% 46%, rgba(114, 37, 8, .3) 48% 52%, transparent 55% 73%, rgba(114, 37, 8, .26) 76% 80%, transparent 82%),
+    linear-gradient(180deg, #ffad22, #ed6816 75%, #a93b10);
+  border: 2px solid rgba(92, 31, 10, .5);
+  box-shadow: inset 0 -10px 18px rgba(89, 26, 8, .25), 0 16px 28px rgba(9, 4, 13, .3);
+}
+.theme-halloween-pumpkin::before {
+  content: "";
+  position: absolute;
+  width: 15%;
+  height: 22%;
+  left: 44%;
+  top: -18%;
+  border-radius: 60% 25% 20% 20%;
+  background: #48651b;
+  transform: rotate(8deg);
+}
+.theme-halloween-pumpkin-a { left: 7%; bottom: 3%; animation: halloweenPumpkinA 6s ease-in-out infinite alternate; }
+.theme-halloween-pumpkin-b { right: 8%; bottom: 1%; transform: scale(.72); animation: halloweenPumpkinB 7.5s ease-in-out infinite alternate; }
+.theme-halloween-eye {
+  position: absolute;
+  top: 34%;
+  width: 18%;
+  height: 18%;
+  background: #24100b;
+  clip-path: polygon(50% 0, 100% 100%, 0 82%);
+}
+.theme-halloween-eye-left { left: 22%; }
+.theme-halloween-eye-right { right: 22%; transform: scaleX(-1); }
+.theme-halloween-mouth {
+  position: absolute;
+  left: 24%;
+  bottom: 18%;
+  width: 54%;
+  height: 18%;
+  background: #24100b;
+  clip-path: polygon(0 0, 16% 38%, 31% 0, 48% 42%, 65% 0, 82% 40%, 100% 0, 88% 100%, 13% 100%);
+}
+.theme-backdrop-compact .theme-halloween-moon { width: 42px; }
+.theme-backdrop-compact .theme-halloween-pumpkin { width: 44px; }
+.theme-backdrop-compact .theme-halloween-bat { width: 24px; height: 12px; }
+@keyframes halloweenMoon { from { transform: translateY(-3px); filter: brightness(.96); } to { transform: translateY(5px); filter: brightness(1.08); } }
+@keyframes halloweenBatA { 0%, 100% { transform: translate3d(0, 0, 0) rotate(-5deg); } 50% { transform: translate3d(-9vw, 4vh, 0) rotate(8deg); } }
+@keyframes halloweenBatB { 0%, 100% { transform: translate3d(0, 0, 0) scale(.68) rotate(5deg); } 50% { transform: translate3d(11vw, 5vh, 0) scale(.8) rotate(-7deg); } }
+@keyframes halloweenMist { from { transform: translate3d(-5%, 0, 0); } to { transform: translate3d(6%, -7px, 0); } }
+@keyframes halloweenPumpkinA { from { transform: rotate(-2deg) translateY(0); } to { transform: rotate(2deg) translateY(-5px); } }
+@keyframes halloweenPumpkinB { from { transform: scale(.72) rotate(2deg) translateY(0); } to { transform: scale(.72) rotate(-2deg) translateY(-7px); } }
+@keyframes themeFlagWind { 0%, 100% { transform: perspective(300px) rotateY(-7deg) skewY(1deg); } 50% { transform: perspective(300px) rotateY(10deg) skewY(-2deg) translateY(4px); } }
+@keyframes themeParticleA { from { transform: translate3d(-4vw, 2vh, 0) scale(.8); } to { transform: translate3d(8vw, -6vh, 0) scale(1.35); } }
+@keyframes themeParticleB { from { transform: translate3d(2vw, -3vh, 0); } to { transform: translate3d(-5vw, 8vh, 0); } }
+@keyframes themeParticleC { from { transform: translate3d(0, 2vh, 0) rotate(0); } to { transform: translate3d(6vw, -4vh, 0) rotate(90deg); } }
+
+.theme-brand-mark {
+  position: relative;
+  display: inline-block;
+  flex: 0 0 auto;
+  border-radius: 28%;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  box-shadow: 0 8px 18px color-mix(in srgb, var(--accent) 28%, transparent);
+  overflow: hidden;
+}
+.theme-brand-mark-sm { width: 36px; height: 36px; border-radius: 11px; }
+.theme-brand-mark-md { width: 42px; height: 42px; border-radius: 13px; }
+.theme-brand-mark-lg { width: 104px; height: 104px; border-radius: 30px; }
+.theme-brand-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* The shop can contain the complete seasonal catalog. Keep layout isolated,
+   but avoid paint/content-visibility containment: Android WebView has been
+   observed to retain stale card tiles while a nested sheet is scrolled. */
+.theme-shop-grid {
+  contain: layout;
+}
+.theme-shop-card {
+  contain: layout;
+}
+
+.theme-preview-slide {
+  /* Preview slides contain nested horizontal/vertical scrolling. Paint
+     containment here causes clipped/repeated WebView layers on Android. */
+}
+.theme-preview-slide-placeholder {
+  min-height: 384px;
+}
+
+.theme-preview-sticky-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  padding-top: 14px;
+  padding-bottom: 4px;
+  background: linear-gradient(to bottom, transparent 0%, var(--bg) 22%, var(--bg) 100%);
+}
+
+.theme-launch-screen {
+  color: var(--text);
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 50% 37%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 36%),
+    linear-gradient(160deg, color-mix(in srgb, var(--accent) 13%, var(--bg-soft)), color-mix(in srgb, var(--accent-2) 10%, var(--bg)));
+}
+.theme-launch-screen > .theme-backdrop-launch { position: absolute; opacity: .52; }
+.theme-launch-content { position: relative; z-index: 1; }
+.theme-launch-screen[data-launch-theme="halloween"] {
+  --text: #fff8ed;
+  --text-dim: rgba(255, 241, 220, .72);
+  background: linear-gradient(180deg, #10081d, #26102f 48%, #43191a);
+}
+.theme-launch-screen[data-launch-theme="halloween"] > .theme-backdrop-launch { opacity: .9; }
+.theme-launch-screen[data-launch-theme="halloween"] .theme-brand-mark {
+  box-shadow: 0 14px 34px rgba(255, 126, 27, .24), 0 0 0 1px rgba(255, 196, 119, .22);
+}
 .aurora::before {
   background: radial-gradient(circle, var(--accent), transparent 60%);
   top: -25%;
@@ -215,6 +505,101 @@ svg {
   bottom: -25%;
   right: -20%;
 }
+
+/* Theme motion is deliberately limited to two compositor-friendly layers.
+   It gives premium themes a living signature without turning every card into
+   an animated repaint-heavy surface. */
+.theme-motion-layer,
+.theme-preview-motion,
+.theme-motion-shape {
+  pointer-events: none;
+  overflow: hidden;
+}
+.theme-motion-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  opacity: 0.08;
+  mix-blend-mode: screen;
+}
+.theme-motion-layer::before,
+.theme-motion-layer::after,
+.theme-preview-motion::before,
+.theme-preview-motion::after,
+.theme-motion-shape::before,
+.theme-motion-shape::after {
+  content: "";
+  position: absolute;
+  inset: -24%;
+  background-image: repeating-linear-gradient(115deg, color-mix(in srgb, var(--accent) 34%, transparent) 0 1px, transparent 1px 42px), repeating-linear-gradient(25deg, color-mix(in srgb, var(--accent-2) 30%, transparent) 0 1px, transparent 1px 58px);
+  opacity: 0.55;
+  transform: translate3d(0, 0, 0);
+}
+.theme-motion-layer::after,
+.theme-preview-motion::after,
+.theme-motion-shape::after {
+  background-image: radial-gradient(circle at 20% 25%, color-mix(in srgb, var(--accent-2) 58%, transparent) 0 1px, transparent 2px), radial-gradient(circle at 78% 68%, color-mix(in srgb, var(--accent) 48%, transparent) 0 1px, transparent 2px);
+  background-size: 44px 44px, 67px 67px;
+  opacity: 0.42;
+}
+.theme-preview-motion {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  opacity: 0.16;
+}
+.theme-motion-shape {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  opacity: 0.32;
+}
+.theme-preview-shell > :not(.theme-preview-motion),
+.theme-tile > :not(.theme-motion-shape) {
+  position: relative;
+  z-index: 1;
+}
+[data-theme-motion="drift"] .theme-motion-layer::before,
+[data-theme-motion="drift"] .theme-preview-motion::before,
+[data-theme-motion="drift"] .theme-motion-shape::before { animation: themeDrift 18s ease-in-out infinite alternate; }
+[data-theme-motion="shimmer"] .theme-motion-layer::before,
+[data-theme-motion="shimmer"] .theme-preview-motion::before,
+[data-theme-motion="shimmer"] .theme-motion-shape::before { animation: themeShimmer 9s linear infinite; }
+[data-theme-motion="sparkle"] .theme-motion-layer::after,
+[data-theme-motion="sparkle"] .theme-preview-motion::after,
+[data-theme-motion="sparkle"] .theme-motion-shape::after { animation: themeSparkle 4.5s ease-in-out infinite; }
+[data-theme-motion="pulse"] .theme-motion-layer::after,
+[data-theme-motion="pulse"] .theme-preview-motion::after,
+[data-theme-motion="pulse"] .theme-motion-shape::after { animation: themePulse 5s ease-in-out infinite; }
+[data-theme-motion="wave"] .theme-motion-layer::before,
+[data-theme-motion="wave"] .theme-preview-motion::before,
+[data-theme-motion="wave"] .theme-motion-shape::before { animation: themeWave 12s linear infinite; }
+[data-theme-motion="orbit"] .theme-motion-layer::after,
+[data-theme-motion="orbit"] .theme-preview-motion::after,
+[data-theme-motion="orbit"] .theme-motion-shape::after { animation: themeOrbit 22s linear infinite; }
+[data-theme-motion="snow"] .theme-motion-layer::after,
+[data-theme-motion="snow"] .theme-preview-motion::after,
+[data-theme-motion="snow"] .theme-motion-shape::after { animation: themeSnow 12s linear infinite; }
+[data-theme-motion="petals"] .theme-motion-layer::after,
+[data-theme-motion="petals"] .theme-preview-motion::after,
+[data-theme-motion="petals"] .theme-motion-shape::after { animation: themePetals 14s ease-in-out infinite; }
+[data-theme-motion="lanterns"] .theme-motion-layer::before,
+[data-theme-motion="lanterns"] .theme-preview-motion::before,
+[data-theme-motion="lanterns"] .theme-motion-shape::before { animation: themeLanterns 6s ease-in-out infinite; }
+[data-theme-motion="fireworks"] .theme-motion-layer::after,
+[data-theme-motion="fireworks"] .theme-preview-motion::after,
+[data-theme-motion="fireworks"] .theme-motion-shape::after { animation: themeFireworks 7s ease-in-out infinite; }
+@keyframes themeDrift { from { transform: translate3d(-2%, -1%, 0) rotate(-1deg); } to { transform: translate3d(2%, 1%, 0) rotate(1deg); } }
+@keyframes themeShimmer { from { background-position: 0 0, 0 0; } to { background-position: 160px 80px, -120px 60px; } }
+@keyframes themeSparkle { 0%, 100% { opacity: 0.22; transform: scale(0.98); } 50% { opacity: 0.72; transform: scale(1.03); } }
+@keyframes themePulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 0.65; } }
+@keyframes themeWave { from { transform: translate3d(-4%, 0, 0) skewX(-2deg); } to { transform: translate3d(4%, 1%, 0) skewX(2deg); } }
+@keyframes themeOrbit { from { transform: rotate(0deg) scale(1); } to { transform: rotate(360deg) scale(1.02); } }
+@keyframes themeSnow { from { transform: translate3d(0, -4%, 0); } to { transform: translate3d(2%, 4%, 0); } }
+@keyframes themePetals { 0%, 100% { transform: translate3d(-1%, -2%, 0) rotate(-1deg); } 50% { transform: translate3d(2%, 2%, 0) rotate(2deg); } }
+@keyframes themeLanterns { 0%, 100% { opacity: 0.24; transform: translate3d(0, 1%, 0) scale(0.99); } 50% { opacity: 0.7; transform: translate3d(0, -1%, 0) scale(1.02); } }
+@keyframes themeFireworks { 0%, 65%, 100% { opacity: 0.24; transform: scale(0.98); } 72%, 84% { opacity: 0.78; transform: scale(1.04); } }
 .app-texture {
   position: fixed;
   inset: 0;
@@ -237,6 +622,20 @@ svg {
 /* Respect users who ask for less motion (the aurora is already static). */
 @media (prefers-reduced-motion: reduce) {
   .app-texture { opacity: 0.06; }
+  .theme-motion-layer::before,
+  .theme-motion-layer::after,
+  .theme-preview-motion::before,
+  .theme-preview-motion::after,
+  .theme-motion-shape::before,
+  .theme-motion-shape::after { animation: none !important; }
+  .theme-flag-cloth,
+  .theme-backdrop-particle-a,
+  .theme-backdrop-particle-b,
+  .theme-backdrop-particle-c,
+  .theme-halloween-moon,
+  .theme-halloween-bat,
+  .theme-halloween-mist,
+  .theme-halloween-pumpkin { animation: none !important; }
 }
 
 /* Content cards: a translucent elevated surface that reads over the app
@@ -277,6 +676,34 @@ svg {
   -webkit-backdrop-filter: none;
 }
 
+/* Android keeps the same theme catalogue and scenery, but avoids a full-screen
+   animated layer, masked blend texture, and live backdrop blur competing with
+   scrolling and Framer Motion on lower-power devices. */
+html[data-app-platform="android"] .theme-motion-layer {
+  display: none;
+}
+
+/* Keep the theme palette and soft glow, but remove the large blurred layers
+   that force a full-screen GPU filter during every scroll on Android. */
+html[data-app-platform="android"] .aurora::before,
+html[data-app-platform="android"] .aurora::after {
+  filter: none;
+  opacity: calc(var(--aurora-opacity) * 0.8);
+}
+
+html[data-app-platform="android"] .theme-backdrop {
+  position: absolute;
+}
+
+html[data-app-platform="android"] .app-texture {
+  display: none;
+}
+
+html[data-app-platform="android"] .glass-chrome {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { scrollbar-width: none; }
 
@@ -303,6 +730,123 @@ input[type="time"] {
   line-height: 1.25;
 }
 
+/* Progress is opt-in per task. These controls keep a generous touch target while
+   presenting a compact, theme-aware track instead of the browser's raw slider. */
+.task-progress-shell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.task-progress-range {
+  --task-progress: 0%;
+  --task-progress-color: var(--accent);
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 30px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.task-progress-range::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    var(--task-progress-color) 0 var(--task-progress),
+    color-mix(in srgb, var(--text) 13%, transparent) var(--task-progress) 100%
+  );
+  box-shadow: none;
+}
+
+.task-progress-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -6px;
+  border: 2px solid var(--bg-soft);
+  border-radius: 50%;
+  background: var(--task-progress-color);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--bg) 34%, transparent);
+}
+
+.task-progress-range::-moz-range-track {
+  height: 6px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 13%, transparent);
+  box-shadow: none;
+}
+
+.task-progress-range::-moz-range-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--task-progress-color);
+}
+
+.task-progress-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--bg-soft);
+  border-radius: 50%;
+  background: var(--task-progress-color);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--bg) 34%, transparent);
+}
+
+.task-progress-range:focus-visible {
+  border-radius: 999px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--task-progress-color) 28%, transparent);
+}
+
+.task-progress-range:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.task-progress-value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.task-progress-value-compact {
+  min-width: 32px;
+  height: auto;
+  padding: 0;
+  font-size: 10px;
+}
+
+/* Keep inline task progress easy to scrub without handing the gesture to the
+   Today page's horizontal day navigation. */
+.home-task-progress-range {
+  min-height: 32px;
+  margin-block: -8px;
+  touch-action: none;
+}
+
 input::-webkit-date-and-time-value {
   min-height: 1.25em;
   text-align: left;
@@ -320,15 +864,153 @@ input::-webkit-date-and-time-value {
   box-sizing: border-box;
 }
 
+/* Pomodoro duration controls intentionally use native selects. On iOS this
+   opens the device's familiar scrolling wheel, while the closed state stays
+   compact and readable instead of forcing values like "01". */
+.pomodoro-settings-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.pomodoro-duration-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pomodoro-duration-card,
+.pomodoro-cycle-card {
+  border: 1px solid var(--card-border);
+  background: color-mix(in srgb, var(--card) 84%, var(--duration-tone, var(--accent)) 16%);
+  border-radius: 18px;
+}
+
+.pomodoro-duration-card {
+  padding: 12px;
+}
+
+.pomodoro-duration-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border-radius: 10px;
+  color: var(--duration-tone, var(--accent));
+  background: color-mix(in srgb, var(--duration-tone, var(--accent)) 16%, transparent);
+}
+
+.pomodoro-duration-value {
+  margin-top: 3px;
+  color: var(--duration-tone, var(--accent-soft));
+  font-size: 13px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.pomodoro-wheel-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 5px;
+  margin-top: 11px;
+}
+
+.pomodoro-wheel-cell {
+  min-width: 0;
+}
+
+.pomodoro-wheel-select,
+.pomodoro-cycle-select {
+  appearance: none;
+  -webkit-appearance: none;
+  min-height: 42px;
+  border: 1px solid color-mix(in srgb, var(--duration-tone, var(--accent)) 28%, var(--card-border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--fill) 80%, var(--duration-tone, var(--accent)) 20%);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 750;
+  text-align: center;
+  text-align-last: center;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.pomodoro-wheel-select:focus-visible,
+.pomodoro-cycle-select:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--duration-tone, var(--accent)) 60%, transparent);
+  outline-offset: 2px;
+}
+
+.pomodoro-wheel-separator {
+  color: var(--text-dim);
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.pomodoro-cycle-card {
+  --duration-tone: var(--accent);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+}
+
+.pomodoro-cycle-select {
+  width: 58px;
+}
+
+.pomodoro-wheel-hint {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+@media (max-width: 390px) {
+  .pomodoro-duration-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .app-sheet-content,
 .app-sheet-content * {
   min-width: 0;
   box-sizing: border-box;
 }
 
+.app-sheet-content {
+  -webkit-overflow-scrolling: touch;
+}
+
 .app-main-scroll {
   padding-left: max(var(--app-page-inline), var(--safe-left));
   padding-right: max(var(--app-page-inline), var(--safe-right));
+  scroll-padding-bottom: var(--app-page-bottom);
+}
+
+.app-main-scroll input:not([type="hidden"]),
+.app-main-scroll textarea,
+.app-main-scroll select {
+  scroll-margin-bottom: calc(var(--app-page-bottom) + 16px);
+}
+
+/* Every first-run dialog and sheet needs room for its final action after a
+ * text field receives focus. The native keyboard can arrive a frame after the
+ * focused element, so keep a bottom scroll target independent of the dock. */
+.app-sheet-content,
+.people-welcome-card,
+.people-offer-card {
+  scroll-padding-bottom: calc(var(--safe-bottom) + 76px);
+  -webkit-overflow-scrolling: touch;
+}
+
+.people-welcome-dialog {
+  padding-bottom: max(12px, var(--safe-bottom));
+  padding-top: max(12px, var(--safe-top));
 }
 
 .app-page {
@@ -355,12 +1037,30 @@ input::-webkit-date-and-time-value {
   padding-right: max(var(--app-page-inline), var(--safe-right));
 }
 
+/* Keyboard resize and React state updates arrive in separate frames on native.
+   Keep composer clearance changes short and GPU-friendly so the bar follows the
+   keyboard instead of visibly lagging behind it. */
+.keyboard-composer-shell {
+  /* Both chat and planner use this shell, but one changes `bottom` and the
+     other changes `padding-bottom`. Keeping both properties on the same
+     compositor-friendly timing prevents the two composer implementations from
+     feeling different when the native keyboard opens or closes. */
+  will-change: padding-bottom, transform;
+  transform: translate3d(0, 0, 0);
+  transition:
+    padding-bottom var(--motion-keyboard) var(--motion-ease),
+    transform var(--motion-keyboard) var(--motion-ease),
+    opacity 120ms ease-out;
+}
+
 .app-bottom-dock {
   width: 100%;
   max-width: var(--dock-max);
   padding-left: max(var(--dock-side-pad), var(--safe-left));
   padding-right: max(var(--dock-side-pad), var(--safe-right));
   box-sizing: border-box;
+  will-change: transform, opacity;
+  transition: transform var(--motion-keyboard) var(--motion-ease), opacity 120ms ease-out;
 }
 
 .app-bottom-tab {

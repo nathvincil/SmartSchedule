@@ -3,7 +3,8 @@ import { collection, onSnapshot, query, where, type Unsubscribe } from "firebase
 import { watchCloudUser } from "../lib/cloudSync";
 import { authenticatedFirestoreSubscription, db } from "../lib/firebase";
 import { setShareOfferChangeListener, startShareListeners } from "../lib/shareSync";
-import { refreshPeopleHubDataInBackground } from "../lib/peopleHub";
+import { invalidatePeopleHubCache, refreshPeopleHubDataInBackground } from "../lib/peopleHub";
+import { useStore } from "../lib/store";
 import { startProposalListeners } from "../lib/proposals";
 
 /** Watches social_connections for the current user (as either side of the pair), so a
@@ -44,6 +45,11 @@ export default function ShareSyncController({ sharingEnabled }: { sharingEnabled
       stopSocial = null;
       stopProposals?.();
       stopProposals = null;
+      invalidatePeopleHubCache();
+      useStore.setState({ peopleHubData: null });
+      // This is a temporary listener reset. The authoritative inbox snapshot in
+      // SharingNotifyController will reconcile the watermark once it arrives.
+      useStore.getState().setPeopleActivityCount(0);
       if (user?.uid) {
         stopListeners = startShareListeners(user.uid);
         stopSocial = startSocialConnectionListeners(user.uid);

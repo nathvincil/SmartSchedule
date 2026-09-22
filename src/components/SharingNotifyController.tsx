@@ -4,12 +4,16 @@ import { useStore } from "../lib/store";
 import { fetchChatMessages, fetchChatThreads, getActiveChatId } from "../lib/chat";
 import { watchCloudUser } from "../lib/cloudSync";
 import { authenticatedFirestoreSubscription, db } from "../lib/firebase";
-import { acknowledgeShareActivity, fetchPeopleHubData } from "../lib/peopleHub";
+import { acknowledgeShareActivity, cachedPeopleHubData, fetchPeopleHubData, refreshPeopleHubDataInBackground } from "../lib/peopleHub";
+import { startVisiblePolling } from "../lib/visiblePolling";
+import { peopleInboxContent } from "../lib/shareRefreshPolicy";
+import type { SocialChatThread } from "../lib/types";
 import { buildChatActivityNotification, sendSharingNotification } from "../lib/notify";
 import { dedupePendingShareOffers } from "../lib/shareOfferDedupe";
 import {
   PEOPLE_ACTIVITY_REFRESH_EVENT,
   legacyReceivedSharesNeedingBaseline,
+  effectiveChatUnread,
   requestPeopleActivityRefresh,
   unseenReceivedShareUpdates,
   type PeopleActivityRefreshDetail,
@@ -18,6 +22,7 @@ import { useT } from "../lib/useT";
 
 const POLL_MS = 45_000;
 const WATERMARK_KEY = "fasti.sharingNotify.v1";
+const HUB_READ_ACCOUNT_KEY = "fasti.hubNotificationAccount.v1";
 const MAX_WATERMARKS = 300;
 
 type Watermarks = Record<string, string>; // chatId -> last lastMessageAt we've accounted for
@@ -62,9 +67,9 @@ function inboxActivity(value: unknown): InboxActivity {
   };
 }
 
-function loadWatermarks(): Watermarks {
+function loadWatermarks(uid: string): Watermarks {
   try {
-    const raw = localStorage.getItem(WATERMARK_KEY);
+    const raw = localStorage.getItem(`${WATERMARK_KEY}:${uid}`);
     const parsed = raw ? JSON.parse(raw) : {};
     return parsed && typeof parsed === "object" ? parsed as Watermarks : {};
   } catch {
@@ -72,10 +77,10 @@ function loadWatermarks(): Watermarks {
   }
 }
 
-function saveWatermarks(marks: Watermarks): void {
+function saveWatermarks(uid: string, marks: Watermarks): void {
   try {
     const entries = Object.entries(marks).sort((a, b) => String(b[1]).localeCompare(String(a[1]))).slice(0, MAX_WATERMARKS);
-    localStorage.setItem(WATERMARK_KEY, JSON.stringify(Object.fromEntries(entries)));
+    localStorage.setItem(`${WATERMARK_KEY}:${uid}`, JSON.stringify(Object.fromEntries(entries)));
   } catch {
     /* storage full / disabled — best effort */
   }
@@ -89,10 +94,10 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
   const t = useT();
   const notifEnabled = useStore((s) => s.notifPrefs.enabled);
   const setPeopleActivityCount = useStore((s) => s.setPeopleActivityCount);
+  const resetHubNotificationReadState = useStore((s) => s.resetHubNotificationReadState);
   // Seed watermarks WITHOUT notifying on the very first pass of a session, so a
   // cold start never dumps a banner for every pre-existing unread thread.
   const seededRef = useRef(false);
-  const runningRef = useRef(false);
   const currentUidRef = useRef("");
   const lastActivityCountRef = useRef<number | null>(null);
   // A server read is authoritative, but the UI should behave like a messenger
@@ -110,11 +115,19 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
 
   useEffect(() => {
     if (!sharingEnabled) {
-      lastActivityCountRef.current = 0;
+      // Force the first post-login snapshot through the authoritative path,
+      // including when the server truth is zero.
+      lastActivityCountRef.current = null;
       setPeopleActivityCount(0);
       return;
     }
     let disposed = false;
+    let running = false;
+    let queued = false;
+    let queuedHub = false;
+    let queuedChats = false;
+    let accountVersion = 0;
+    let lastThreads: SocialChatThread[] | null = null;
     seededRef.current = false;
     inboxSeededRef.current = false;
     baselineShareKeysRef.current.clear();
@@ -127,16 +140,26 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
       activitySeenAt: 0,
     };
 
-    const tick = async () => {
-      if (disposed || runningRef.current) return;
+    const tick = async (refreshHub = true, refreshChats = true) => {
+      if (disposed || !currentUidRef.current) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      runningRef.current = true;
+      if (running) {
+        queued = true;
+        queuedHub ||= refreshHub;
+        queuedChats ||= refreshChats;
+        return;
+      }
+      running = true;
+      const uid = currentUidRef.current;
+      const version = accountVersion;
+      const current = () => !disposed && version === accountVersion && uid === currentUidRef.current;
       try {
         const [threads, hub] = await Promise.all([
-          fetchChatThreads(),
-          fetchPeopleHubData().catch(() => null),
+          refreshChats || !lastThreads ? fetchChatThreads() : Promise.resolve(lastThreads),
+          refreshHub || !cachedPeopleHubData() ? fetchPeopleHubData().catch(() => null) : Promise.resolve(cachedPeopleHubData()),
         ]);
-        if (disposed) return;
+        if (!current()) return;
+        lastThreads = threads;
         // Drives the People tab dot regardless of notifEnabled — a muted user still
         // wants to see that something's waiting, just without a banner popping up.
         const unreadChats = threads.reduce((sum, thread) => {
@@ -148,7 +171,7 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
           // Hide only the message that was actually opened. A later message in
           // the same conversation immediately becomes unread again.
           if (locallyReadAt && lastMessageAt && lastMessageAt <= locallyReadAt) return sum;
-          return sum + (thread.unread || 0);
+          return sum + effectiveChatUnread(thread);
         }, 0);
         const pendingIn = hub?.connections.filter((c) => c.status === "pending_in").length || 0;
         const pendingShareOffers = hub
@@ -162,8 +185,8 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
           const keys = legacyShares.map((grant) => `${grant.shareId}:${grant.rev}`);
           keys.forEach((key) => baselineShareKeysRef.current.add(key));
           void acknowledgeShareActivity(legacyShares)
-            .then(() => requestPeopleActivityRefresh())
-            .catch(() => keys.forEach((key) => baselineShareKeysRef.current.delete(key)));
+            .then(() => { if (current()) requestPeopleActivityRefresh(); })
+            .catch(() => { if (current()) keys.forEach((key) => baselineShareKeysRef.current.delete(key)); });
         }
         const unseenShareUpdates = hub ? unseenReceivedShareUpdates(hub.shares.received).length : 0;
         // Requests remain available until the person resolves them, but the tab
@@ -179,12 +202,14 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
         const nextActivityCount = unreadChats + actionUnseen + unseenShareUpdates;
         if (lastActivityCountRef.current !== nextActivityCount) {
           lastActivityCountRef.current = nextActivityCount;
-          setPeopleActivityCount(nextActivityCount);
+          // This count comes from the current chat/inbox snapshot, so it is
+          // authoritative and may reconcile a previously larger read watermark.
+          setPeopleActivityCount(nextActivityCount, { authoritative: true });
         }
 
         const canNotifyChat = notifEnabled && useStore.getState().notifPrefs.chatNotifications !== false;
         const mutedChatIds = useStore.getState().mutedChatIds;
-        const marks = loadWatermarks();
+        const marks = loadWatermarks(uid);
         const activeId = getActiveChatId();
         const firstPass = !seededRef.current;
         for (const thread of threads) {
@@ -199,65 +224,92 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
           const latestMessage = await fetchChatMessages(thread.chatId, { limit: 1 })
             .then((result) => result.messages[0] || null)
             .catch(() => null);
-          if (disposed) return;
+          if (!current()) return;
           const copy = buildChatActivityNotification(thread, latestMessage, currentUidRef.current, t, useStore.getState().contactNicknames);
           if (!copy) continue;
           const { title, body } = copy;
-          void sendSharingNotification("chat", title, body, `${thread.chatId}:${ts}`);
+          void sendSharingNotification("chat", title, body, `${thread.chatId}:${ts}`, thread.chatId);
         }
-        saveWatermarks(marks);
+        saveWatermarks(uid, marks);
         seededRef.current = true;
       } catch {
         /* offline / not signed in — try again next tick */
       } finally {
-        runningRef.current = false;
+        running = false;
+        if (queued && !disposed) {
+          const hub = queuedHub;
+          const chats = queuedChats;
+          queued = queuedHub = queuedChats = false;
+          void tick(hub, chats);
+        }
       }
     };
 
-    void tick();
     // Poll stays as a safety net; the onSnapshot listener below is what makes new
     // messages/threads land instantly instead of waiting up to POLL_MS.
-    const interval = window.setInterval(() => void tick(), POLL_MS);
-    const onVisible = () => { if (document.visibilityState === "visible") void tick(); };
+    const poll = startVisiblePolling(() => tick(), { minMs: POLL_MS, maxMs: 5 * 60_000, immediate: false });
     const onActivityRefresh = (event: Event) => {
       const detail = (event as CustomEvent<PeopleActivityRefreshDetail>).detail;
       if (detail?.chatRead?.chatId) {
         locallyReadChatsRef.current.set(detail.chatRead.chatId, detail.chatRead.lastMessageAt);
       }
       if (detail?.chatReadFailed) locallyReadChatsRef.current.delete(detail.chatReadFailed);
-      void tick();
+      const chatOnly = !!(detail?.chatRead || detail?.chatReadFailed);
+      if (!chatOnly) refreshPeopleHubDataInBackground();
+      void tick(!chatOnly);
     };
-    document.addEventListener("visibilitychange", onVisible);
     window.addEventListener(PEOPLE_ACTIVITY_REFRESH_EVENT, onActivityRefresh);
+    const unsubHub = useStore.subscribe((state, previous) => {
+      if (state.peopleHubData !== previous.peopleHubData) void tick(false, false);
+    });
     let unsubThreads: (() => void) | null = null;
     const unsubUser = watchCloudUser((user) => {
-      currentUidRef.current = user?.uid || "";
+      accountVersion++;
+      const nextUid = user?.uid || "";
+      let storedUid = "";
+      try { storedUid = localStorage.getItem(HUB_READ_ACCOUNT_KEY) || ""; } catch { /* best effort */ }
+      // Read state belongs to the signed-in account. This prevents a second user on
+      // the same device inheriting the previous user's people/activity watermark.
+      if ((nextUid && storedUid !== nextUid) || (!nextUid && currentUidRef.current)) {
+        resetHubNotificationReadState();
+      }
+      if (nextUid && storedUid !== nextUid) {
+        try { localStorage.setItem(HUB_READ_ACCOUNT_KEY, nextUid); } catch { /* best effort */ }
+      }
+      currentUidRef.current = nextUid;
+      seededRef.current = false;
+      inboxSeededRef.current = false;
+      baselineShareKeysRef.current.clear();
+      locallyReadChatsRef.current.clear();
+      inboxActivityRef.current = inboxActivity(null);
+      lastThreads = null;
+      lastActivityCountRef.current = 0;
+      setPeopleActivityCount(0);
       unsubThreads?.();
       unsubThreads = null;
+      if (user?.uid) void tick();
       const firestore = db;
       if (!firestore || !user?.uid) {
-        if (lastActivityCountRef.current !== 0) {
-          lastActivityCountRef.current = 0;
-          setPeopleActivityCount(0);
-        }
+        lastActivityCountRef.current = null;
+        setPeopleActivityCount(0);
         return;
       }
       unsubThreads = authenticatedFirestoreSubscription(user.uid, () => {
+        let activityContent: string | null = null;
         // Message delivery bumps this owner-only inbox document. Listening here
         // preserves instant notifications while chat-thread rules can continue to
         // revoke access immediately on leave, kick, block, or disband.
         return onSnapshot(doc(firestore, "social_inbox", user.uid), (snapshot) => {
+          if (disposed || currentUidRef.current !== user.uid) return;
           const next = inboxActivity(snapshot.data());
           const previous = inboxActivityRef.current;
           const firstInboxSnapshot = !inboxSeededRef.current;
           inboxActivityRef.current = next;
           inboxSeededRef.current = true;
-          if (!firstInboxSnapshot && (
-            next.pendingShareOffers !== previous.pendingShareOffers ||
-            next.pendingProposals !== previous.pendingProposals ||
-            next.shareUpdates !== previous.shareUpdates ||
-            next.activityUpdatedAt !== previous.activityUpdatedAt
-          )) {
+          const nextContent = peopleInboxContent(snapshot.data());
+          const hubChanged = activityContent !== nextContent;
+          activityContent = nextContent;
+          if (!firstInboxSnapshot && hubChanged) {
             requestPeopleActivityRefresh();
           }
 
@@ -282,7 +334,7 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
               );
             }
           }
-          void tick();
+          void tick(hubChanged);
         }, (err) => {
           console.warn("[sharingNotify] social_inbox listener error", err);
         });
@@ -290,13 +342,13 @@ export default function SharingNotifyController({ sharingEnabled }: { sharingEna
     });
     return () => {
       disposed = true;
-      window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", onVisible);
+      poll.stop();
       window.removeEventListener(PEOPLE_ACTIVITY_REFRESH_EVENT, onActivityRefresh);
       unsubUser();
+      unsubHub();
       unsubThreads?.();
     };
-  }, [sharingEnabled, notifEnabled, t, setPeopleActivityCount]);
+  }, [sharingEnabled, notifEnabled, t, setPeopleActivityCount, resetHubNotificationReadState]);
 
   return null;
 }

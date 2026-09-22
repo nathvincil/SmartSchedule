@@ -1,6 +1,6 @@
 # Fasti
 
-Fasti is an AI schedule planner for students, working students, shift workers, busy professionals, freelancers, and parents.
+Fasti is a class schedule planner and AI student planner for students, working students, shift workers, busy professionals, freelancers, and parents.
 
 Primary URL: [Fasti](https://getfasti.com/)
 
@@ -8,7 +8,7 @@ What Fasti does:
 - Imports schedules, syllabi, shifts, routines, screenshots, PDFs, photos, and pasted text into editable calendar events.
 - Connects calendar planning with commute timing, weather, reminders, weekly review, pay forecasting, expenses, and goals.
 - Provides a Planner chat that can suggest and preview calendar changes before they are applied.
-- Supports iOS, Android testing, and a signed-in Pro web app.
+- Supports iOS, Android, and a free desktop web app. Sign-in is optional and enables cloud sync across devices and account-backed features.
 
 Important URLs:
 - [Product overview](https://getfasti.com/)
@@ -22,7 +22,7 @@ Important URLs:
 - [Student budget planner](https://getfasti.com/student-budget-planner)
 - [Shared student calendar](https://getfasti.com/shared-student-calendar)
 - [Web app](https://getfasti.com/app)
-- [Android beta](https://getfasti.com/android-beta)
+- [Android app on Google Play](https://play.google.com/store/apps/details?id=com.getfasti.app)
 - [Creator partners](https://getfasti.com/creators)
 - [Support](https://getfasti.com/support)
 - [Privacy](https://getfasti.com/privacy)

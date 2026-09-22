@@ -1,8 +1,9 @@
 import type { SchedEvent, SharedSchedEvent } from "./types";
+import { combineOccurrences } from "./eventCombinations";
 
 /** A local source identifier for the Today tab. It never leaves the device or
- * changes share visibility; it only decides which already-visible events the
- * Up Next card should show. */
+ * changes share visibility; it decides which already-visible events the Today
+ * widgets should show. */
 export const UP_NEXT_ME_SOURCE = "me";
 
 export type UpNextSource = {
@@ -88,5 +89,8 @@ export function filterUpNextEvents(
 ): SchedEvent[] {
   if (selection === null) return [...events];
   const selected = new Set(selection);
-  return events.filter((event) => selected.has(upNextSourceId(event)));
+  // Filter originals before re-projecting: a combined card can contain both
+  // “Me” and a friend's event. Its primary source must not override this choice.
+  return combineOccurrences(events.flatMap((event) =>
+    (event.combinedSources || [event]).filter((source) => selected.has(upNextSourceId(source)))));
 }

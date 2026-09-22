@@ -19,12 +19,25 @@ import { haptics } from "../lib/haptics";
 import { isOwnerDebugEmail } from "../lib/debugEntitlement";
 import { useT } from "../lib/useT";
 
+const IGNORED_SCHEDULE_CONFLICTS_KEY = "fasti.ignored-schedule-conflicts-v1";
+
+function readIgnoredScheduleConflictIds(): string[] {
+  try {
+    const raw = localStorage.getItem(IGNORED_SCHEDULE_CONFLICTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string").slice(-300) : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function AccountSyncController({ onOpenCalendar }: { onOpenCalendar: () => void }) {
   const t = useT();
   const [user, setUser] = useState<User | null>(null);
   const [conflict, setConflict] = useState<SyncConflict | null>(null);
   const [busy, setBusy] = useState<"local" | "remote" | "merge" | null>(null);
   const [scheduleConflicts, setScheduleConflicts] = useState<ScheduleConflict[]>([]);
+  const [ignoredScheduleConflictIds, setIgnoredScheduleConflictIds] = useState<string[]>(readIgnoredScheduleConflictIds);
   const events = useStore((s) => s.events);
   const deleteEvent = useStore((s) => s.deleteEvent);
   const deleteEventsByImportLabel = useStore((s) => s.deleteEventsByImportLabel);
@@ -59,7 +72,18 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
     let removeApp: (() => void) | null = null;
     const surfaceConflict = async () => {
       const next = await loadCurrentSyncConflict(user).catch(() => null);
-      if (next && !disposed) setConflict(next);
+      if (!next || disposed) return;
+      // A Firestore compare-and-set race is expected during normal use when
+      // two devices wake together. The cloud reconciler already knows how to
+      // merge these records, so resolve it automatically instead of making the
+      // user choose a whole local or whole cloud snapshot.
+      try {
+        const conflicts = await resolveSyncConflict(user, next, "merge");
+        if (!disposed && conflicts.length) setScheduleConflicts(conflicts);
+      } catch {
+        // A newer snapshot will retry reconciliation. Keep the UI usable while
+        // the listener catches up rather than trapping the user in a modal.
+      }
     };
     const nudge = () => {
       void pushIfChanged(user).catch((err) => {
@@ -95,8 +119,9 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
         const b = byId.get(item.b.id);
         return a && b ? { ...item, a, b } : null;
       })
-      .filter((item): item is ScheduleConflict => !!item);
-  }, [events, scheduleConflicts]);
+      .filter((item): item is ScheduleConflict => !!item)
+      .filter((item) => !ignoredScheduleConflictIds.includes(item.id));
+  }, [events, ignoredScheduleConflictIds, scheduleConflicts]);
 
   const resolve = async (choice: "local" | "remote" | "merge") => {
     if (!user || !conflict || busy) return;
@@ -122,6 +147,18 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
     if (!label) return;
     deleteEventsByImportLabel(label);
     haptics.warning();
+  };
+
+  const ignoreScheduleConflicts = () => {
+    const ids = liveScheduleConflicts.map((item) => item.id);
+    if (!ids.length) return;
+    setIgnoredScheduleConflictIds((current) => {
+      const next = Array.from(new Set([...current, ...ids])).slice(-300);
+      try { localStorage.setItem(IGNORED_SCHEDULE_CONFLICTS_KEY, JSON.stringify(next)); } catch { /* storage unavailable */ }
+      return next;
+    });
+    setScheduleConflicts((current) => current.filter((item) => !ids.includes(item.id)));
+    haptics.impact("light");
   };
 
   return (
@@ -188,6 +225,9 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
               </PrimaryButton>
             </div>
           </div>
+          <Tap haptic="light" onClick={ignoreScheduleConflicts} className="w-full py-2.5 rounded-2xl text-[12.5px] font-semibold text-center" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>
+            <span className="inline-flex items-center gap-2"><Trash2 size={14} /> Ignore these conflicts</span>
+          </Tap>
         </div>
       </Sheet>
     </>

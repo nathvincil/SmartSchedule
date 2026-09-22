@@ -72,7 +72,7 @@ export const SHARE_PRIVATE_FIELDS = [
   "courseId", "courseItemId", "sourceId", "courseAutoLinkSuppressed",
   "courseComponent", "courseSection", "seriesKey", "confidence",
   "origin", "extId", "deviceSyncIds", "deviceDirty", "deviceLocalEditAt",
-  "deviceLocalRevision", "deviceDeletePending", "deviceSyncBaseline",
+  "deviceLocalRevision", "deviceDeletePending", "deviceSyncBaseline", "deviceObservedContent", "importBaseline", "importLatestJobId", "importRevisionHistory", "combinationSource", "combinationNativeSource", "combinationMemberships", "combinedSources", "combinedGroupIds",
   "deviceRemoteModifiedAt",
   "sourceProposalId",
   "shareId", "shareOwnerUid", "shareOwnerName", "shareOwnerHandle",

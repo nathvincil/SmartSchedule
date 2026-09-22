@@ -1,6 +1,6 @@
-import { useMemo, useState, useEffect } from "react";
+import { useMemo, useState, useEffect, type CSSProperties } from "react";
 import dayjs from "dayjs";
-import { Trash2, Lock, Link2, ArrowRight, X, Plus, Ban, GraduationCap, Repeat, Layers, CalendarClock, Search, MapPin, AlertTriangle, ChevronDown, Check, ImagePlus, Palette, ListChecks, BriefcaseBusiness } from "lucide-react";
+import { Trash2, Lock, Link2, ArrowRight, X, Plus, GraduationCap, Repeat, Layers, CalendarClock, Search, MapPin, AlertTriangle, ChevronDown, Check, ImagePlus, Palette, ListChecks, BriefcaseBusiness } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { Sheet, PrimaryButton, Tap } from "./ui";
 import { CATEGORY_META } from "../lib/theme";
@@ -15,9 +15,11 @@ import { useT } from "../lib/useT";
 import { CommuteMethodMark, RIDESHARE_METHODS, STANDARD_COMMUTE_METHODS } from "./CommuteMethodMark";
 import { isPayEvent } from "../lib/finance";
 import { IOS_CALENDAR_COLOR_PALETTE, normalizeHexColor } from "../lib/calendarColors";
-import { EVENT_APPEARANCE_ANGLES, EVENT_APPEARANCE_GROUPS, EVENT_APPEARANCE_SCALES, EXTENDED_EVENT_COLORS, appearancePatternLabel, eventAppearanceStyle, normalizeEventAppearance } from "../lib/eventAppearance";
+import { EVENT_APPEARANCE_ANGLES, EVENT_APPEARANCE_GROUPS, EVENT_APPEARANCE_SCALES, EXTENDED_EVENT_COLORS, appearancePatternLabel, eventAppearanceStyle, normalizeEventAppearance, resolveEventColor } from "../lib/eventAppearance";
 import { matchingMeetingGroupSiblings, recurringDonePatchForScope, scopedEventDeletePlan, scopedEventMutationPlan } from "../lib/recurrenceScope";
-import { trackAnalyticsEvent } from "../lib/analytics";
+import { flushAnalytics, trackAnalyticsEvent } from "../lib/analytics";
+import { setSubtaskProgress, setTaskProgress, setTaskProgressTracking, taskProgress, taskTracksProgress, taskWeight, toggleSubtaskProgress, toggleTaskProgress } from "../lib/taskProgress";
+import { isReceivedSharedProjection } from "../lib/sharedEventIdentity";
 
 const CATS = Object.keys(CATEGORY_META) as Category[];
 const RECUR: Recurrence[] = ["none", "daily", "weekly", "biweekly", "monthly"];
@@ -54,6 +56,7 @@ export default function EventEditor({
   const investmentProfile = useStore((s) => s.investmentProfile);
   const courses = useStore((s) => s.courses);
   const allEvents = useStore((s) => s.events);
+  const personalEvents = useMemo(() => allEvents.filter((event) => !isReceivedSharedProjection(event)), [allEvents]);
   const rotationCycles = useStore((s) => s.rotationCycles);
   const breaks = useStore((s) => s.breaks);
   const links = useStore((s) => s.links);
@@ -69,6 +72,8 @@ export default function EventEditor({
   const [locationPrompt, setLocationPrompt] = useState(false);
   const [titlePrompt, setTitlePrompt] = useState(false);
   const [colorPrompt, setColorPrompt] = useState(false);
+  const [appearanceEditorOpen, setAppearanceEditorOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [appearanceMoreOpen, setAppearanceMoreOpen] = useState(false);
   const [appearanceDrawer, setAppearanceDrawer] = useState<"colors" | "patterns" | null>(null);
   const [hexColorDraft, setHexColorDraft] = useState("");
@@ -91,6 +96,8 @@ export default function EventEditor({
       setTitlePrompt(false);
       setLocationPrompt(false);
       setColorPrompt(false);
+      setAppearanceEditorOpen(false);
+      setAdvancedOpen(false);
       setAppearanceMoreOpen(false);
       setAppearanceDrawer(null);
       setHexColorDraft(initial?.color || "");
@@ -141,6 +148,7 @@ export default function EventEditor({
   const myLinks = myId ? linksFor(myId, links) : [];
   const countsAsPay = isPayEvent({ ...e, id: myId || "__draft__" } as SchedEvent, investmentProfile);
   const linkedCourse = e.courseId ? courses.find((course) => course.id === e.courseId) : null;
+  const editingSharedEvent = !!initial && isReceivedSharedProjection(initial);
 
   const seriesBase = myId ? allEvents.find((x) => x.id === myId) : null;
   const hasRotation = (event?: Partial<SchedEvent> | null) => !!event?.rotationCycleId && Number.isInteger(event.rotationDayIndex);
@@ -154,6 +162,7 @@ export default function EventEditor({
       deviceLocalRevision: _deviceLocalRevision,
       deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
       deviceSyncBaseline: _deviceSyncBaseline,
+      deviceObservedContent: _deviceObservedContent,
       ...editableDraft
     } = draft;
     if (wasRecurringEvent && seriesBase && initial?.date && initial.date !== seriesBase.date) {
@@ -179,7 +188,7 @@ export default function EventEditor({
       : e.importLabel ? x.importLabel === e.importLabel
         : true; // hand-made events: the title+weekday+time identity below is the only guard
   const groupSiblings = myId
-    ? matchingMeetingGroupSiblings(allEvents, {
+    ? matchingMeetingGroupSiblings(personalEvents, {
         id: myId,
         title: sigTitle,
         start: sigStart,
@@ -198,14 +207,14 @@ export default function EventEditor({
 
   // live time-clash detection — any other event (recurring ones expanded) that
   // overlaps this one on its date. Warns as the user picks the date/time.
-  const conflicts = conflictsFor({
+  const conflicts = editingSharedEvent ? [] : conflictsFor({
     id: myId,
     date: e.date,
     start: e.start,
     end: e.end,
     allDay: e.allDay,
     reminder: e.reminder,
-  }, allEvents, { rotationCycles, breaks });
+  }, personalEvents, { rotationCycles, breaks });
 
   // changing a title → offer to rename the same-named siblings too. This is
   // intentionally based on the original title, so typing the new name does not
@@ -214,7 +223,7 @@ export default function EventEditor({
   const initialTitleNorm = norm(initial?.title);
   const titleChanged = !!myId && !!titleTrim && initialTitleNorm !== norm(titleTrim);
   const titleSiblings = titleChanged
-    ? allEvents.filter((x) => x.id !== myId && !x.cancelled && norm(x.title) === initialTitleNorm && sameFamily(x))
+    ? personalEvents.filter((x) => x.id !== myId && !x.cancelled && norm(x.title) === initialTitleNorm && sameFamily(x))
     : [];
 
   // setting/changing a location → offer to copy it onto same-named events that don't already have it
@@ -223,7 +232,7 @@ export default function EventEditor({
   const initialLocNorm = norm(initial?.location);
   const locationChanged = !!myId && !!locTrim && locNorm !== initialLocNorm;
   const locationSiblings = myId && locTrim
-    ? allEvents.filter(
+    ? personalEvents.filter(
         (x) =>
           x.id !== myId &&
           !x.cancelled &&
@@ -238,7 +247,7 @@ export default function EventEditor({
   const appearanceChanged = !!myId && JSON.stringify(initial?.appearance || {}) !== JSON.stringify(e.appearance || {});
   const colorChanged = !!myId && ((initial?.color || "") !== (e.color || "") || appearanceChanged);
   const colorSiblings = colorChanged
-    ? (groupSiblings.length ? groupSiblings : allEvents.filter((x) => x.id !== myId && !x.cancelled && norm(x.title) === initialTitleNorm && sameFamily(x)))
+    ? (groupSiblings.length ? groupSiblings : personalEvents.filter((x) => x.id !== myId && !x.cancelled && norm(x.title) === initialTitleNorm && sameFamily(x)))
     : [];
   const scheduleChanged = !!myId && (
     initial!.date !== e.date ||
@@ -278,7 +287,7 @@ export default function EventEditor({
 
   const trackEventSave = (source: string) => {
     const taskCount = (e.tasks || []).filter((task) => task.text.trim()).length;
-    const doneTaskCount = (e.tasks || []).filter((task) => task.text.trim() && task.done).length;
+    const doneTaskCount = (e.tasks || []).filter((task) => task.text.trim() && taskProgress(task) >= 100).length;
     trackAnalyticsEvent({
       name: "event_saved",
       category: "feature",
@@ -304,6 +313,9 @@ export default function EventEditor({
         meta: { source, taskCount, doneTaskCount },
       });
     }
+    // Positive schedule creation/edit events are decision-critical; attempt an
+    // immediate send while retaining the durable local queue on failure.
+    void flushAnalytics();
   };
 
   const toggleRecurringDoneForOccurrence = () => {
@@ -436,12 +448,21 @@ export default function EventEditor({
       .filter((task) => task.text.trim() || !Object.prototype.hasOwnProperty.call(patch, "text")),
   }));
   const removeTask = (id: string) => setE((p) => ({ ...p, tasks: (p.tasks || []).filter((task) => task.id !== id) }));
-  const addSubtask = (parentId: string) => setE((p) => ({ ...p, tasks: (p.tasks || []).map((task) => task.id === parentId ? { ...task, subtasks: [...(task.subtasks || []), { id: taskId(), text: "", done: false }] } : task) }));
+  const addSubtask = (parentId: string) => setE((p) => ({ ...p, tasks: (p.tasks || []).map((task) => task.id === parentId ? { ...task, subtasks: [...(task.subtasks || []), { id: taskId(), text: "", done: false, weight: 1 }] } : task) }));
   const patchSubtask = (parentId: string, subtaskId: string, patch: Partial<EventTask>) => setE((p) => ({
     ...p,
     tasks: (p.tasks || []).map((task) => task.id === parentId ? { ...task, subtasks: (task.subtasks || []).map((subtask) => subtask.id === subtaskId ? { ...subtask, ...patch, subtasks: undefined } : subtask) } : task),
   }));
   const removeSubtask = (parentId: string, subtaskId: string) => setE((p) => ({ ...p, tasks: (p.tasks || []).map((task) => task.id === parentId ? { ...task, subtasks: (task.subtasks || []).filter((subtask) => subtask.id !== subtaskId) } : task) }));
+  const replaceTask = (id: string, updater: (task: EventTask) => EventTask) => setE((p) => ({
+    ...p,
+    tasks: (p.tasks || []).map((task) => task.id === id ? updater(task) : task),
+  }));
+  const setTaskProgressDirect = (id: string, progress: number) => replaceTask(id, (task) => setTaskProgress(task, progress));
+  const setTaskProgressTrackingDirect = (id: string, enabled: boolean) => replaceTask(id, (task) => setTaskProgressTracking(task, enabled));
+  const toggleTaskDirect = (id: string) => replaceTask(id, toggleTaskProgress);
+  const toggleSubtaskDirect = (parentId: string, subtaskId: string) => replaceTask(parentId, (task) => toggleSubtaskProgress(task, subtaskId));
+  const setSubtaskProgressDirect = (parentId: string, subtaskId: string, progress: number) => replaceTask(parentId, (task) => setSubtaskProgress(task, subtaskId, progress));
 
   /** Apply the edit at the chosen scope: just this date, the whole series, or every meeting in the group. */
   const applyScope = (scope: "this" | "series" | "group") => {
@@ -520,8 +541,29 @@ export default function EventEditor({
     onClose();
   };
 
+  const advancedCount = [
+    !!e.color || !!e.appearance,
+    !!e.priority && e.priority !== "normal",
+    !!e.tags?.length,
+    e.reminderLeadMinutes !== undefined,
+    !!e.rotationCycleId || (!!e.recurrence && e.recurrence !== "none"),
+    !!e.notes?.trim(),
+    !!e.tasks?.some((task) => task.text.trim()),
+    !!e.image,
+    !!myLinks.length,
+  ].filter(Boolean).length;
+
   return (
-    <Sheet open={open} onClose={onClose} title={initial?.id ? t("editor.edit") : t("editor.new")}>
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={initial?.id ? t("editor.edit") : t("editor.new")}
+      headerAction={(
+        <Tap ariaLabel={t("common.close")} haptic="light" onClick={onClose} className="w-11 h-11 -mt-2 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}>
+          <X size={18} />
+        </Tap>
+      )}
+    >
       <div className="event-editor-form space-y-5 pb-2 min-w-0">
         <Field label={t("editor.title")}>
           <input
@@ -548,7 +590,24 @@ export default function EventEditor({
           <EventCategoryDropdown value={e.category} onChange={pickCategory} autoGuess={!catTouched} />
         </Field>
 
+        {advancedOpen && (
         <Field label="Appearance">
+          <Tap
+            haptic="selection"
+            onClick={() => setAppearanceEditorOpen((value) => !value)}
+            className="w-full min-h-12 rounded-2xl px-3.5 py-3 flex items-center gap-3 text-left"
+            style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}
+          >
+            <span className="w-8 h-8 rounded-xl shrink-0" style={eventAppearanceStyle(e, resolveEventColor(e, CATEGORY_META[e.category]?.color || "var(--accent)"))} />
+            <span className="flex-1 min-w-0">
+              <span className="block text-[13px] font-semibold">Customize appearance</span>
+              <span className="block text-[11px] truncate" style={{ color: "var(--text-dim)" }}>{e.appearance ? appearancePatternLabel(e.appearance.pattern) : e.color ? "Custom color" : "Automatic category color"}</span>
+            </span>
+            <ChevronDown size={16} color="var(--text-dim)" style={{ transform: appearanceEditorOpen ? "rotate(180deg)" : undefined, transition: "transform 160ms ease" }} />
+          </Tap>
+          <AnimatePresence initial={false}>
+          {appearanceEditorOpen && (
+          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden pt-2.5">
           <div className="grid grid-cols-[repeat(5,minmax(0,1fr))] gap-2">
             <Tap haptic="selection" onClick={() => setEventColor()} className="min-h-[42px] rounded-xl text-[11.5px] font-semibold"
               style={{ background: !e.color ? "var(--grad)" : "var(--fill)", color: !e.color ? "#fff" : "var(--text-dim)", border: "1px solid var(--card-border)" }}>
@@ -585,7 +644,7 @@ export default function EventEditor({
               <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
                 <div className="pt-2.5 space-y-2">
                   <Tap haptic="selection" onClick={() => setAppearanceDrawer((open) => open === "colors" ? null : "colors")} className="w-full rounded-2xl px-3.5 py-3 flex items-center gap-2.5 text-left" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
-                    <span className="w-6 h-6 rounded-full shrink-0" style={{ background: e.color || "var(--grad)", border: "1px solid var(--card-border)" }} />
+                    <span className="w-6 h-6 rounded-full shrink-0" style={{ background: resolveEventColor(e, CATEGORY_META[e.category]?.color || "var(--accent)"), border: "1px solid var(--card-border)" }} />
                     <span className="flex-1 text-[12.5px] font-semibold">{t("editor.moreColors")}</span>
                     <ChevronDown size={15} color="var(--text-dim)" style={{ transform: appearanceDrawer === "colors" ? "rotate(180deg)" : undefined, transition: "transform 160ms ease" }} />
                   </Tap>
@@ -603,7 +662,7 @@ export default function EventEditor({
                           })}
                         </div>
                         <div className="flex items-center gap-2.5">
-                          <span className="w-10 h-10 rounded-full shrink-0" style={{ background: e.color || "var(--grad)", border: "2px solid var(--card-border)" }} aria-hidden="true" />
+                          <span className="w-10 h-10 rounded-full shrink-0" style={{ background: resolveEventColor(e, CATEGORY_META[e.category]?.color || "var(--accent)"), border: "2px solid var(--card-border)" }} aria-hidden="true" />
                           <div className="flex-1 min-w-0">
                             <div className="text-[11px] font-semibold mb-1" style={{ color: "var(--text-dim)" }}>Exact color</div>
                             <input
@@ -630,7 +689,7 @@ export default function EventEditor({
                   </AnimatePresence>
 
                   <Tap haptic="selection" onClick={() => setAppearanceDrawer((open) => open === "patterns" ? null : "patterns")} className="w-full rounded-2xl px-3.5 py-3 flex items-center gap-2.5 text-left" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
-                    <span className="w-6 h-6 rounded-lg shrink-0" style={eventAppearanceStyle(e, e.color || CATEGORY_META[e.category].color)} />
+                    <span className="w-6 h-6 rounded-lg shrink-0" style={eventAppearanceStyle(e, resolveEventColor(e, CATEGORY_META[e.category]?.color || "var(--accent)"))} />
                     <span className="flex-1 text-[12.5px] font-semibold">{t("editor.patternsThemes")}</span>
                     <ChevronDown size={15} color="var(--text-dim)" style={{ transform: appearanceDrawer === "patterns" ? "rotate(180deg)" : undefined, transition: "transform 160ms ease" }} />
                   </Tap>
@@ -647,7 +706,7 @@ export default function EventEditor({
                             <div className="grid grid-cols-2 gap-2">
                               {group.items.map((item) => {
                                 const active = e.appearance?.pattern === item.key;
-                                const preview = eventAppearanceStyle({ color: e.color, appearance: { ...(e.appearance || {}), pattern: item.key } }, e.color || (CATEGORY_META[e.category] || CATEGORY_META.other).color);
+                                const preview = eventAppearanceStyle({ color: e.color, appearance: { ...(e.appearance || {}), pattern: item.key } }, resolveEventColor(e, (CATEGORY_META[e.category] || CATEGORY_META.other).color));
                                 return (
                                   <Tap key={item.key} haptic="selection" onClick={() => choosePattern(item.key)} className="min-w-0 rounded-xl px-2.5 py-2 flex items-center gap-2 text-left" style={{ ...preview, border: active ? "1.5px solid var(--accent)" : "1px solid var(--card-border)", boxShadow: active ? "0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent)" : "none" }}>
                                     <span className="w-6 h-6 rounded-lg shrink-0" style={preview} />
@@ -702,16 +761,11 @@ export default function EventEditor({
               </motion.div>
             )}
           </AnimatePresence>
+          </motion.div>
+          )}
+          </AnimatePresence>
         </Field>
-
-        <Tap haptic="selection" onClick={() => set("done", !e.done)}
-          className="w-full flex items-center gap-3 rounded-2xl p-3 text-left"
-          style={{ background: e.done ? "color-mix(in srgb, #4ade80 14%, var(--fill))" : "var(--fill)", border: `1px solid ${e.done ? "#4ade8055" : "var(--card-border)"}` }}>
-          <span className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0" style={{ background: e.done ? "#4ade80" : "var(--fill-2)" }}>
-            {e.done && <Check size={14} color="#06120b" strokeWidth={3} />}
-          </span>
-          <span className="text-[13.5px] font-semibold">{e.done ? "Event marked done" : "Mark event as done"}</span>
-        </Tap>
+        )}
 
         <Field label={t("editor.type")} className="col-span-full">
           <div className="grid grid-cols-2 min-[430px]:grid-cols-4 gap-2">
@@ -893,6 +947,27 @@ export default function EventEditor({
           </div>
         )}
 
+        <Tap
+          haptic="selection"
+          onClick={() => setAdvancedOpen((value) => !value)}
+          aria-expanded={advancedOpen}
+          className="w-full min-h-12 rounded-2xl px-4 py-3 flex items-center gap-3 text-left"
+          style={{ background: advancedOpen ? "color-mix(in srgb, var(--accent) 10%, var(--fill))" : "var(--fill)", border: "1px solid var(--card-border)" }}
+        >
+          <Plus size={17} color="var(--accent-soft)" style={{ transform: advancedOpen ? "rotate(45deg)" : undefined, transition: "transform 160ms ease" }} />
+          <span className="flex-1 min-w-0">
+            <span className="block text-[13.5px] font-bold">More options</span>
+            <span className="block text-[11px] truncate" style={{ color: "var(--text-dim)" }}>
+              {advancedCount ? `${advancedCount} configured · appearance, reminders, repeat, notes, and more` : "Appearance, reminders, repeat, priority, notes, tasks, and more"}
+            </span>
+          </span>
+          <ChevronDown size={16} color="var(--text-dim)" style={{ transform: advancedOpen ? "rotate(180deg)" : undefined, transition: "transform 160ms ease" }} />
+        </Tap>
+
+        <AnimatePresence initial={false}>
+        {advancedOpen && (
+        <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="space-y-5 overflow-hidden">
+
         <Field label={t("editor.priority")}>
           <div className="grid grid-cols-3 gap-2">
             {PRIORITIES.map((p) => {
@@ -994,46 +1069,97 @@ export default function EventEditor({
 
         <Field label={t("task.label")}>
           <div className="space-y-2">
-            {(e.tasks || []).map((task) => (
+            {(e.tasks || []).map((task) => {
+              const percent = taskProgress(task);
+              const complete = percent >= 100;
+              const tracksProgress = taskTracksProgress(task);
+              return (
               <div key={task.id} className="rounded-2xl p-2" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
                 <div className="flex items-center gap-2">
-                  <Tap haptic="selection" onClick={() => patchTask(task.id, task.progress !== undefined ? { progress: task.progress >= 100 ? 0 : 100, done: task.progress < 100 } : { done: !task.done })} className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 text-[10px] font-bold" style={{ background: task.done ? "var(--grad)" : "var(--fill-2)", color: task.done ? "#fff" : "var(--accent-soft)" }}>
-                    {task.progress !== undefined ? `${task.progress}%` : task.done ? <Check size={15} color="#fff" strokeWidth={3} /> : null}
+                  <Tap haptic="selection" onClick={() => toggleTaskDirect(task.id)} className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: complete ? "var(--grad)" : "var(--fill-2)", border: complete ? "1px solid transparent" : "1px solid var(--card-border)", color: complete ? "#fff" : "var(--accent-soft)" }}>
+                    {complete && <Check size={16} strokeWidth={3} />}
                   </Tap>
                   <div className="flex-1 min-w-0">
-                    <input value={task.text} onChange={(ev) => patchTask(task.id, { text: ev.target.value })} placeholder={t("task.placeholder")} className="w-full bg-transparent outline-none text-[14px]" style={{ color: "var(--text)", textDecoration: task.done ? "line-through" : "none" }} />
+                    <input value={task.text} onChange={(ev) => patchTask(task.id, { text: ev.target.value })} placeholder={t("task.placeholder")} className="w-full bg-transparent outline-none text-[14px]" style={{ color: "var(--text)", textDecoration: complete ? "line-through" : "none" }} />
                     {task.type && <span className="inline-block mt-1 px-1.5 py-0.5 rounded-md text-[9.5px] font-bold uppercase tracking-wide" style={{ background: "color-mix(in srgb, var(--accent) 14%, transparent)", color: "var(--accent-soft)" }}>{t(`task.type.${task.type}`)}</span>}
                   </div>
                   <Tap ariaLabel={t("task.options")} haptic="light" onClick={() => setOpenTaskId((id) => id === task.id ? null : task.id)} className="px-2 h-8 rounded-xl text-[11px] font-semibold shrink-0" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>{t("task.options")}</Tap>
                   <Tap ariaLabel={t("task.remove")} haptic="light" onClick={() => removeTask(task.id)} className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}><X size={14} color="var(--text-dim)" /></Tap>
                 </div>
-                {task.progress !== undefined && <div className="mt-2 h-1.5 rounded-full overflow-hidden" style={{ background: "var(--fill-2)" }}><div className="h-full rounded-full" style={{ width: `${task.progress}%`, background: "var(--grad)" }} /></div>}
                 {openTaskId === task.id && (
                   <div className="mt-2.5 pt-2.5 space-y-2.5" style={{ borderTop: "1px solid var(--card-border)" }}>
                     <select value={task.type || "todo"} onChange={(event) => patchTask(task.id, { type: event.target.value === "todo" ? undefined : event.target.value as TaskType })} aria-label={t("task.type")} className="input">
                       {TASK_TYPES.map((type) => <option key={type} value={type}>{t(`task.type.${type}`)}</option>)}
                     </select>
-                    {task.progress === undefined ? (
-                      <Tap haptic="light" onClick={() => patchTask(task.id, { progress: task.done ? 100 : 0 })} className="w-full py-2 rounded-xl text-[12px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--accent-soft)" }}>{t("task.addProgress")}</Tap>
-                    ) : (
+                    {tracksProgress ? (
                       <div className="flex items-center gap-2">
-                        <input type="range" min="0" max="100" step="5" value={task.progress} onChange={(event) => { const progress = Number(event.target.value); patchTask(task.id, { progress, done: progress >= 100 }); }} className="flex-1" aria-label={t("task.progress")} />
-                        <span className="text-[11px] tabular-nums w-9">{task.progress}%</span>
-                        <Tap haptic="light" onClick={() => patchTask(task.id, { progress: undefined })} className="px-2 py-1.5 rounded-lg text-[10.5px]" style={{ background: "var(--fill-2)" }}>{t("task.binary")}</Tap>
+                        <div className="task-progress-shell flex-1 min-w-0">
+                          <input
+                            type="range"
+                            min="0"
+                            max="100"
+                            step="5"
+                            value={percent}
+                            onChange={(event) => setTaskProgressDirect(task.id, Number(event.target.value))}
+                            className="task-progress-range flex-1 min-w-0"
+                            style={{ "--task-progress": `${percent}%` } as CSSProperties}
+                            aria-label={`${t("task.progress")}: ${task.text || t("task.placeholder")}`}
+                          />
+                          <span className="task-progress-value">{percent}%</span>
+                        </div>
+                        <Tap haptic="light" onClick={() => setTaskProgressTrackingDirect(task.id, false)} className="px-2.5 py-2 rounded-xl text-[10.5px] font-semibold shrink-0" style={{ background: "var(--fill-2)" }}>{t("task.binary")}</Tap>
                       </div>
+                    ) : (
+                      <Tap haptic="light" onClick={() => setTaskProgressTrackingDirect(task.id, true)} className="w-full px-3 py-2.5 rounded-xl text-[11.5px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "color-mix(in srgb, var(--accent) 10%, var(--fill-2))", border: "1px solid color-mix(in srgb, var(--accent) 26%, var(--card-border))", color: "var(--accent-soft)" }}>
+                        <ListChecks size={13} /> {t("task.addProgress")}
+                      </Tap>
                     )}
-                    {(task.subtasks || []).map((subtask) => (
-                      <div key={subtask.id} className="ml-4 flex items-center gap-2">
-                        <Tap haptic="selection" onClick={() => patchSubtask(task.id, subtask.id, { done: !subtask.done })} className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0" style={{ background: subtask.done ? "var(--grad)" : "var(--fill-2)" }}>{subtask.done && <Check size={12} color="#fff" />}</Tap>
-                        <input value={subtask.text} onChange={(event) => patchSubtask(task.id, subtask.id, { text: event.target.value })} placeholder={t("task.subtaskPlaceholder")} className="flex-1 min-w-0 bg-transparent outline-none text-[12.5px]" />
-                        <Tap ariaLabel={t("task.removeSubtask")} haptic="light" onClick={() => removeSubtask(task.id, subtask.id)} className="w-7 h-7 rounded-lg flex items-center justify-center" style={{ background: "var(--fill-2)" }}><X size={12} /></Tap>
+                    {(task.subtasks || []).map((subtask) => {
+                      const subPercent = taskProgress(subtask);
+                      const subComplete = subPercent >= 100;
+                      return (
+                      <div key={subtask.id} className="ml-4 space-y-1.5">
+                        <div className="flex items-center gap-2">
+                          <Tap haptic="selection" onClick={() => toggleSubtaskDirect(task.id, subtask.id)} className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0" style={{ background: subComplete ? "var(--grad)" : "var(--fill-2)", border: subComplete ? "1px solid transparent" : "1px solid var(--card-border)", color: subComplete ? "#fff" : "var(--accent-soft)" }}>{subComplete && <Check size={13} strokeWidth={3} />}</Tap>
+                          <input value={subtask.text} onChange={(event) => patchSubtask(task.id, subtask.id, { text: event.target.value })} placeholder={t("task.subtaskPlaceholder")} className="flex-1 min-w-0 bg-transparent outline-none text-[12.5px]" style={{ textDecoration: subComplete ? "line-through" : "none" }} />
+                          <Tap ariaLabel={t("task.removeSubtask")} haptic="light" onClick={() => removeSubtask(task.id, subtask.id)} className="w-7 h-7 rounded-lg flex items-center justify-center" style={{ background: "var(--fill-2)" }}><X size={12} /></Tap>
+                        </div>
+                        {tracksProgress && <div className="flex items-center gap-2 pl-9">
+                          <div className="task-progress-shell flex-1 min-w-0">
+                            <input type="range" min="0" max="100" step="5" value={subPercent} onChange={(event) => setSubtaskProgressDirect(task.id, subtask.id, Number(event.target.value))} className="task-progress-range flex-1 min-w-0" style={{ "--task-progress": `${subPercent}%` } as CSSProperties} aria-label={`${t("task.progress")}: ${subtask.text || t("task.subtaskPlaceholder")}`} />
+                            <span className="task-progress-value task-progress-value-compact">{subPercent}%</span>
+                          </div>
+                          <label className="flex items-center gap-1 text-[10px] shrink-0" style={{ color: "var(--text-dim)" }}>
+                            {t("task.weight")}
+                            <input
+                              type="number"
+                              min="1"
+                              max="100"
+                              step="1"
+                              value={subtask.weight == null ? "" : String(subtask.weight)}
+                              onChange={(event) => {
+                                const raw = event.target.value;
+                                if (raw === "") {
+                                  patchSubtask(task.id, subtask.id, { weight: undefined });
+                                  return;
+                                }
+                                const parsed = Number(raw);
+                                if (Number.isFinite(parsed)) patchSubtask(task.id, subtask.id, { weight: Math.max(1, Math.min(100, Math.round(parsed))) });
+                              }}
+                              className="w-12 input px-1.5 py-1 text-center"
+                              aria-label={t("task.weight")}
+                            />
+                          </label>
+                        </div>}
                       </div>
-                    ))}
+                      );
+                    })}
                     <Tap haptic="light" onClick={() => addSubtask(task.id)} className="ml-4 px-3 py-2 rounded-xl text-[11.5px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--accent-soft)" }}><Plus size={12} className="inline mr-1" />{t("task.addSubtask")}</Tap>
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
             <Tap haptic="light" onClick={addTask} className="w-full py-2.5 rounded-2xl text-[13px] font-semibold flex items-center justify-center gap-1.5" style={{ background: "var(--fill)", border: "1px dashed var(--card-border)", color: "var(--accent-soft)" }}>
               <ListChecks size={15} /> {t("task.add")}
             </Tap>
@@ -1090,15 +1216,11 @@ export default function EventEditor({
           </Field>
         )}
 
-        <Tap haptic="medium" onClick={() => { set("cancelled", !e.cancelled); haptics.impact("medium"); }}
-          className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl text-[13px] font-semibold"
-          style={e.cancelled
-            ? { background: "color-mix(in srgb, var(--accent) 14%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 40%, transparent)", color: "var(--accent-soft)" }
-            : { background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
-          <Ban size={15} /> {e.cancelled ? t("event.restore") : t("event.cancel")}
-        </Tap>
+        </motion.div>
+        )}
+        </AnimatePresence>
 
-        <div className="flex gap-3 pt-1 min-w-0">
+        <div className="sticky bottom-0 z-10 flex gap-3 min-w-0 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3" style={{ background: "color-mix(in srgb, var(--bg-soft) 94%, transparent)", borderTop: "1px solid var(--card-border)", backdropFilter: "blur(18px)" }}>
           {onDelete && initial?.id && (
             <Tap
               aria-label={t("editor.delete")}

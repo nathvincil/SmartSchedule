@@ -408,7 +408,7 @@ function WhatIfCard() {
   return (
     <div className="glass rounded-3xl p-4 space-y-3" data-tour="tour-grades-what-if">
       <div className="flex items-center gap-2">
-        <Target size={16} color="var(--accent)" />
+        <Target size={16} color="var(--accent-soft)" />
         <div className="text-[13px] font-bold">{t("grades.whatIfTitle")}</div>
       </div>
       <div className="grid grid-cols-3 gap-2">
@@ -421,7 +421,7 @@ function WhatIfCard() {
           {res.alreadySecured
             ? <span style={{ color: "#3ddc84" }}>{t("grades.alreadySecured")}</span>
             : res.achievable
-              ? <>{t("grades.youNeedBefore")} <b style={{ color: "var(--accent)" }}>{round1(res.needed)}%</b> {t("grades.youNeedAfter", { remaining: round1(res.remainingWeight) })}</>
+              ? <>{t("grades.youNeedBefore")} <b style={{ color: "var(--accent-soft)" }}>{round1(res.needed)}%</b> {t("grades.youNeedAfter", { remaining: round1(res.remainingWeight) })}</>
               : <span style={{ color: "#ff6b6b" }}>{t("grades.notReachableFull")}</span>}
         </div>
       )}
@@ -435,7 +435,7 @@ function GradeBadge({ percent, letter }: { percent: number | null; letter: strin
   return (
     <div className="text-right shrink-0">
       <div className="text-[16px] font-bold tabular-nums leading-none">{round1(percent)}%</div>
-      <div className="text-[11px] font-semibold" style={{ color: "var(--accent)" }}>{letter}</div>
+      <div className="text-[11px] font-semibold" style={{ color: "var(--accent-soft)" }}>{letter}</div>
     </div>
   );
 }
@@ -444,7 +444,7 @@ function MiniStat({ label, value, sub }: { label: string; value: string; sub?: s
   return (
     <div className="rounded-2xl p-2.5 text-center" style={{ background: "var(--fill)" }}>
       <div className="text-[15px] font-bold tabular-nums leading-tight">{value}</div>
-      {sub ? <div className="text-[10.5px] font-semibold" style={{ color: "var(--accent)" }}>{sub}</div> : null}
+      {sub ? <div className="text-[10.5px] font-semibold" style={{ color: "var(--accent-soft)" }}>{sub}</div> : null}
       <div className="text-[9.5px] uppercase tracking-wide font-semibold mt-0.5 truncate" style={{ color: "var(--text-dim)" }}>{label}</div>
     </div>
   );

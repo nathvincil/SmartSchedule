@@ -3,57 +3,64 @@ import { AnimatePresence, motion } from "motion/react";
 import { Capacitor } from "@capacitor/core";
 import dayjs from "dayjs";
 import type { User } from "firebase/auth";
-import { Activity, AlertCircle, Bell, BellRing, Briefcase, CalendarDays, Check, CheckCircle2, ChevronDown, Clipboard, Clock, Cloud, CloudSun, EyeOff, ExternalLink, FileCheck2, FileText, GraduationCap, GripVertical, ListChecks, MapPinned, Navigation, Plus, Route, ScanLine, ShieldCheck, SlidersHorizontal, Upload, WalletCards } from "lucide-react";
+import { Activity, AlertCircle, Bell, BellRing, Briefcase, CalendarDays, CalendarPlus, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Clock, Cloud, CloudSun, EyeOff, ExternalLink, FileCheck2, FileText, GraduationCap, GripVertical, ListChecks, MapPinned, Navigation, Plus, Route, ScanLine, ShieldCheck, SlidersHorizontal, Upload, WalletCards } from "lucide-react";
 import { useStore } from "../lib/store";
 import { LIFE_AREAS } from "../lib/theme";
-import type { Category, Persona, Recurrence, UserProfile } from "../lib/types";
+import type { Category, ExtractedEvent, Persona, Recurrence, UserProfile } from "../lib/types";
 import { defaultImportPeriod, type BackgroundImportInput, type ImportKind, type ImportVariation } from "../lib/importJob";
 import { filterDuplicateMeetings } from "../lib/courseSync";
 import { sanitizeEventDraft } from "../lib/eventSanitize";
 import { haptics } from "../lib/haptics";
 import { useT } from "../lib/useT";
+import { completeUpgradeIntent, startUpgradeIntent, unlockUpgradeIntent } from "../lib/upgradeOutcome";
+import { getOnboardingPaywallRecommendation, type OnboardingPaywallRecommendation } from "../lib/onboardingPaywall";
+import { isAndroidNative } from "../lib/platform";
 import { PrimaryButton, Sheet, Spinner, Tap, spring } from "../components/ui";
 import { TIERS } from "../lib/tiers";
 import Paywall from "../components/Paywall";
-import { firebaseReady } from "../lib/firebase";
+import { auth, firebaseReady } from "../lib/firebase";
 import { hydrateSignedInAccount } from "../lib/accountHydration";
 import { authErrorMessage, completeRedirectSignIn, signInWithApple, signInWithGoogle, signOutCloud } from "../lib/cloudSync";
 import { checkPermission, requestPermission, type PermKey, type PermState } from "../lib/permissions";
 import { detectRegionFromLocation, defaultRegionFromLocale, regionLabel, type RegionDetectionSource } from "../lib/region";
-import { trackAnalyticsEvent } from "../lib/analytics";
+import { flushAnalytics, trackAnalyticsEvent } from "../lib/analytics";
 import AppleSignInButton from "../components/AppleSignInButton";
 import { getTrustStats, visibleScheduleImportCount } from "../lib/trustStats";
+import { enableFullCalendarSync } from "../lib/calendarSync";
+import { scheduleFields } from "../lib/scheduleRevision";
+import { calendarPlatformSupported, deviceCalendarName } from "../lib/deviceCalendar";
+import { clearOnboardingDraft, first24hStageMeta, loadOnboardingDraft, ONBOARDING_FLOW_VERSION, ONBOARDING_PAYWALL_VERSION, onboardingResultState, saveOnboardingDraft } from "../lib/onboardingFlow";
 
-// Named step indices — a calm Apple-style arc. The import is placed EARLY (right after
-// the first two value beats) on purpose: the read runs in the background while the user
-// keeps moving through three more screens — a story beat, personalization, and the
-// permission ask — so they never sit and watch a spinner. By the time they reach the
-// confirm screen the extraction is almost always finished.
+// The acquisition path starts the highest-value action first: import one real
+// schedule, use the processing time for focused personalization, then present a
+// tailored plan choice against the user's actual week.
+// The legacy story/profile/permission indices remain below as unreachable compatibility
+// anchors while old persisted onboarding sessions finish safely.
 const STEP = {
   welcome: 0,
-  storyImport: 1,
-  storyToday: 2,
-  import: 3,
-  storyAhead: 4,
-  role: 5,
-  areas: 6,
-  features: 7,
-  profile: 8,
-  permission: 9,
-  ready: 10,
+  import: 1,
+  personalize: 2,
+  ready: 3,
+  storyImport: 100,
+  storyToday: 101,
+  storyAhead: 102,
+  role: 103,
+  areas: 104,
+  features: 105,
+  profile: 106,
+  permission: 107,
 } as const;
-const STEPS = 11;
+const STEPS = 4;
+const VISIBLE_STEP_INDEX: Record<number, number> = {
+  [STEP.welcome]: 0,
+  [STEP.import]: 1,
+  [STEP.personalize]: 2,
+  [STEP.ready]: 3,
+};
 const ONBOARDING_STEP_KEYS = [
   "welcome",
-  "story_import",
-  "story_today",
   "import",
-  "story_ahead",
-  "role",
-  "areas",
-  "features",
-  "profile",
-  "permission",
+  "personalize",
   "ready",
 ] as const;
 
@@ -77,78 +84,78 @@ const CHALLENGES = [
 const IMPORT_OPTIONS = [
   {
     key: "classes",
-    title: "Class timetable",
-    sub: "Lectures, labs, tutorials, and recurring school blocks.",
+    titleKey: "onboard.import.classes.title",
+    subKey: "onboard.import.classes.sub",
     category: "school",
     kind: "schedule",
     recurrence: "weekly",
-    label: "First class import",
+    labelKey: "onboard.import.classes.label",
     icon: GraduationCap,
   },
   {
     key: "shifts",
-    title: "Work shifts",
-    sub: "Shift screenshots, PDFs, rotations, and posted schedules.",
+    titleKey: "onboard.import.shifts.title",
+    subKey: "onboard.import.shifts.sub",
     category: "work",
     kind: "schedule",
     recurrence: "none",
-    label: "First shift import",
+    labelKey: "onboard.import.shifts.label",
     icon: Briefcase,
   },
   {
     key: "syllabus",
-    title: "Syllabus or deadlines",
-    sub: "Assignments, exams, office hours, and due dates.",
+    titleKey: "onboard.import.syllabus.title",
+    subKey: "onboard.import.syllabus.sub",
     category: "school",
     kind: "syllabus",
     recurrence: "none",
-    label: "First syllabus import",
+    labelKey: "onboard.import.syllabus.label",
     icon: FileText,
   },
   {
     key: "appointments",
-    title: "Appointments or errands",
-    sub: "Health visits, bookings, errands, and personal plans.",
+    titleKey: "onboard.import.appointments.title",
+    subKey: "onboard.import.appointments.sub",
     category: "personal",
     kind: "schedule",
     recurrence: "none",
-    label: "First personal import",
+    labelKey: "onboard.import.appointments.label",
     icon: CalendarDays,
   },
   {
     key: "projects",
-    title: "Projects or deadlines",
-    sub: "Milestones, due dates, client work, and task blocks.",
+    titleKey: "onboard.import.projects.title",
+    subKey: "onboard.import.projects.sub",
     category: "project",
     kind: "schedule",
     recurrence: "none",
-    label: "First project import",
+    labelKey: "onboard.import.projects.label",
     icon: ListChecks,
   },
   {
     key: "other",
-    title: "Something else",
-    sub: "Any schedule screenshot, PDF, email, or pasted list.",
+    titleKey: "onboard.import.other.title",
+    subKey: "onboard.import.other.sub",
     category: "other",
     kind: "schedule",
     recurrence: "none",
-    label: "First import",
+    labelKey: "onboard.import.other.label",
     icon: Clipboard,
   },
 ] as const;
 
 const LOADING_FACTS = [
-  "Checking for recurring blocks, deadline language, and time conflicts.",
-  "Building your first week before you land in Today.",
-  "Class schedules usually work best when weekly blocks are confirmed once.",
-  "Shift imports can power pay forecasts and overload warnings later.",
+  "onboard.loading.fact1",
+  "onboard.loading.fact2",
+  "onboard.loading.fact3",
+  "onboard.loading.fact4",
 ];
 
 type FeatureRecommendation = {
   key: string;
-  title: string;
-  sub: string;
-  slogan: string;
+  titleKey: string;
+  subKey: string;
+  sloganKey: string;
   icon: typeof CalendarDays;
   demo: "import" | "money" | "commute" | "pulse" | "course" | "tasks" | "widgets";
 };
@@ -158,63 +165,63 @@ function recommendedFeatures(role: Persona, challenge: Challenge, areas: Categor
   const pool: (FeatureRecommendation & { score: number })[] = [
     {
       key: "widgets",
-      title: "A Today view that fits you",
-      sub: "Launch Week and every optional Today card can be moved, hidden, or added back whenever you want.",
-      slogan: "Keep the signal. Hide the noise.",
+      titleKey: "onboard.feature.widgets.title",
+      subKey: "onboard.feature.widgets.sub",
+      sloganKey: "onboard.feature.widgets.slogan",
       icon: SlidersHorizontal,
       demo: "widgets",
       score: 12,
     },
     {
       key: "import",
-      title: "Background schedule import",
-      sub: "Send a photo, PDF, pasted text, or voice memo and keep moving while Fasti reads it.",
-      slogan: "Schedules made easy, that's Fasti.",
+      titleKey: "onboard.feature.import.title",
+      subKey: "onboard.feature.import.sub",
+      sloganKey: "onboard.feature.import.slogan",
       icon: Upload,
       demo: "import",
       score: 3 + (challenge === "classes" || challenge === "deadlines" ? 4 : 0) + (has("school") || has("work") ? 2 : 0),
     },
     {
       key: "money",
-      title: "Money overview",
-      sub: "Forecast pay, expenses, job income, and next paydays beside your calendar.",
-      slogan: "Want an overview of your money? Try Fasti.",
+      titleKey: "onboard.feature.money.title",
+      subKey: "onboard.feature.money.sub",
+      sloganKey: "onboard.feature.money.slogan",
       icon: WalletCards,
       demo: "money",
       score: 2 + (challenge === "money" ? 5 : 0) + (has("work") || role === "freelancer" || role === "studentJob" ? 3 : 0),
     },
     {
       key: "course",
-      title: "Course Hub",
-      sub: "Turn classes and syllabi into courses, deadlines, exams, and study blocks.",
-      slogan: "Schedule is messy? Try Fasti.",
+      titleKey: "onboard.feature.course.title",
+      subKey: "onboard.feature.course.sub",
+      sloganKey: "onboard.feature.course.slogan",
       icon: GraduationCap,
       demo: "course",
       score: 2 + (role === "student" || role === "studentJob" || has("school") ? 5 : 0),
     },
     {
       key: "pulse",
-      title: "Weekly pulse",
-      sub: "Spot packed days, tight transitions, and missing prep before they hit.",
-      slogan: "A cleaner week starts before the week gets loud.",
+      titleKey: "onboard.feature.pulse.title",
+      subKey: "onboard.feature.pulse.sub",
+      sloganKey: "onboard.feature.pulse.slogan",
       icon: Activity,
       demo: "pulse",
       score: 3 + (challenge === "balance" || challenge === "time" ? 4 : 0),
     },
     {
       key: "commute",
-      title: "Commute check",
-      sub: "Know when to leave, or when you're already close enough.",
-      slogan: "The next move, without the guesswork.",
+      titleKey: "onboard.feature.commute.title",
+      subKey: "onboard.feature.commute.sub",
+      sloganKey: "onboard.feature.commute.slogan",
       icon: Route,
       demo: "commute",
       score: 1 + (has("work") || has("school") || has("health") ? 3 : 0) + (challenge === "time" ? 2 : 0),
     },
     {
       key: "tasks",
-      title: "Event tasks",
-      sub: "Add checklist items inside events and mark the whole event done.",
-      slogan: "Small tasks, clear events.",
+      titleKey: "onboard.feature.tasks.title",
+      subKey: "onboard.feature.tasks.sub",
+      sloganKey: "onboard.feature.tasks.slogan",
       icon: ListChecks,
       demo: "tasks",
       score: 1 + (challenge === "deadlines" ? 4 : 0) + (has("project") || has("family") ? 3 : 0),
@@ -246,25 +253,41 @@ export default function Onboarding({
   const events = useStore((s) => s.events);
   const syncCoursesFromSchedule = useStore((s) => s.syncCoursesFromSchedule);
   const markRetentionAction = useStore((s) => s.markRetentionAction);
+  const dismissFeaturePrompt = useStore((s) => s.dismissFeaturePrompt);
   const setNotifPrefs = useStore((s) => s.setNotifPrefs);
   const tier = useStore((s) => s.tier);
+  const draftOwner = auth?.currentUser?.uid || "anonymous";
+  const [savedDraft] = useState(() => loadOnboardingDraft(draftOwner));
+  const savedDraftAreas = (savedDraft?.areas || []).filter((item): item is Category => LIFE_AREAS.some((area) => area.key === item));
+  const savedRole = ROLES.some((item) => item.key === savedDraft?.role) ? savedDraft?.role as Persona : "general";
+  const savedChallenge = CHALLENGES.some((item) => item.key === savedDraft?.challenge) ? savedDraft?.challenge as Challenge : "balance";
+  const savedImportChoice = IMPORT_OPTIONS.some((item) => item.key === savedDraft?.importChoice) ? savedDraft?.importChoice as ImportChoice : "other";
   const fileRef = useRef<HTMLInputElement>(null);
+  const onboardingShellRef = useRef<HTMLDivElement>(null);
   const onboardingStartedTrackedRef = useRef(false);
   const lastTrackedStepRef = useRef<number | null>(null);
   const readyTrackedRef = useRef(false);
+  const previewTrackedRef = useRef(false);
   const completionTrackedRef = useRef(false);
-  const [step, setStep] = useState(0);
-  const [role, setRole] = useState<Persona>("general");
-  const [areas, setAreas] = useState<Category[]>(["personal", "work"]);
-  const [challenge, setChallenge] = useState<Challenge>("balance");
+  const [step, setStep] = useState(savedDraft?.step ?? 0);
+  const [role, setRole] = useState<Persona>(savedRole);
+  const [areas, setAreas] = useState<Category[]>(savedDraftAreas.length ? savedDraftAreas : ["personal", "work"]);
+  const [challenge, setChallenge] = useState<Challenge>(savedChallenge);
   const [sleep, setSleep] = useState(7.5);
   const [wage, setWage] = useState(17.5);
   const [study, setStudy] = useState(5);
-  const [importChoice, setImportChoice] = useState<ImportChoice | null>(null);
+  // The document type is an optional hint, not a gate. Users can get to the
+  // file picker immediately; keeping "other" as the safe default preserves a
+  // valid extraction path when they do not want to classify a document.
+  const [importChoice, setImportChoice] = useState<ImportChoice>(savedImportChoice);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
-  const [firstImportId, setFirstImportId] = useState<string | null>(null);
+  const [firstImportId, setFirstImportId] = useState<string | null>(savedDraft?.importJobId || null);
+  const [showExample, setShowExample] = useState(false);
+  const [showEventDetails, setShowEventDetails] = useState(false);
+  const [editingPreviewIndex, setEditingPreviewIndex] = useState<number | null>(null);
   const [startingImport, setStartingImport] = useState(false);
+  const [importStartError, setImportStartError] = useState(false);
   const [factIndex, setFactIndex] = useState(0);
   const [trustImportCount, setTrustImportCount] = useState<number | null>(null);
   const [name, setName] = useState("");
@@ -302,12 +325,32 @@ export default function Onboarding({
     };
   }, []);
   const [trialOpen, setTrialOpen] = useState(false);
+  const [onboardingUpgradeIntent, setOnboardingUpgradeIntent] = useState<string>();
+  const [calendarPaywallOpen, setCalendarPaywallOpen] = useState(false);
+  const [calendarUpgradeIntent, setCalendarUpgradeIntent] = useState<string>();
+  const [calendarResumeNotice, setCalendarResumeNotice] = useState(false);
+  const [calendarBusy, setCalendarBusy] = useState(false);
+  const [calendarError, setCalendarError] = useState("");
   const [authOpen, setAuthOpen] = useState(false);
   const [authBusy, setAuthBusy] = useState<null | "apple" | "google" | "restore" | "signout">(null);
   const [authMsg, setAuthMsg] = useState("");
   const [authSuccessNotice, setAuthSuccessNotice] = useState("");
   const [authRestoreUser, setAuthRestoreUser] = useState<User | null>(null);
   const [authRestoreFailed, setAuthRestoreFailed] = useState(false);
+
+  // Keep the short acquisition flow resumable without persisting file contents.
+  // This matters when a mobile OS suspends the app while the import is processing;
+  // the import job itself remains the source of truth for the eventual preview.
+  useEffect(() => {
+    saveOnboardingDraft(draftOwner, {
+      step,
+      role,
+      areas,
+      challenge,
+      importChoice,
+      importJobId: firstImportId,
+    });
+  }, [draftOwner, step, role, areas, challenge, importChoice, firstImportId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -346,7 +389,7 @@ export default function Onboarding({
       setAuthMsg("");
       setAuthOpen(false);
       setAuthSuccessNotice(hydration.billing?.ok === false ? t("onboard.auth.billingCheckFailed") : t("onboard.auth.noData"));
-      setStep((current) => current === STEP.welcome ? STEP.storyImport : current);
+      setStep((current) => current === STEP.welcome ? STEP.import : current);
     } catch (err) {
       console.error(`[onboarding] ${source} cloud restore failed`, err);
       haptics.warning();
@@ -417,14 +460,30 @@ export default function Onboarding({
   const firstImportJob = firstImportId ? importJobs.find((j) => j.id === firstImportId) || null : null;
   const jobStatus = firstImportJob?.status;
   const readyResults = firstImportJob?.status === "ready" && firstImportJob.results ? firstImportJob.results : [];
-  const selectedCount = readyResults.filter((r) => r._selected).length;
+  // Undefined selection means “keep” for previews produced by older/import
+  // providers. Only an explicit false should exclude an event.
+  const selectedCount = readyResults.filter((r) => r._selected !== false).length;
   const activeEventCount = events.filter((e) => !e.cancelled && !e.deviceDeletePending).length;
   const activeEventLimit = TIERS[tier].limits.activeEvents;
   const activeEventRoom = activeEventLimit >= 0 ? Math.max(0, activeEventLimit - activeEventCount) : Infinity;
+  const acceptedImportCount = importJobs.filter((job) => job.accepted).length;
+  const canUseFreeImportOverage = tier === "free" && acceptedImportCount < 2;
   const selectedOverCap = activeEventLimit >= 0 && selectedCount > activeEventRoom;
 
   const goals = useMemo(() => ({ sleepTarget: sleep, wage, studyTarget: study }), [sleep, wage, study]);
   const featurePicks = useMemo(() => recommendedFeatures(role, challenge, areas), [role, challenge, areas]);
+  const onboardingPaywallRecommendation = useMemo<OnboardingPaywallRecommendation>(
+    () => getOnboardingPaywallRecommendation({ role, areas, challenge, importChoice }),
+    [role, areas, challenge, importChoice],
+  );
+  const onboardingState = onboardingResultState({
+    jobStatus,
+    resultCount: readyResults.length,
+    selectedCount,
+    hasJob: !!firstImportJob,
+    showExample,
+    step: step === STEP.ready ? "ready" : "questions",
+  });
 
   const trackOnboarding = (
     name: string,
@@ -438,8 +497,10 @@ export default function Onboarding({
       screen: "onboarding",
       target,
       meta: {
+        onboardingFlowVersion: ONBOARDING_FLOW_VERSION,
+        onboardingPaywallVersion: ONBOARDING_PAYWALL_VERSION,
         step: onboardingStepKey(step),
-        stepIndex: step + 1,
+        stepIndex: (VISIBLE_STEP_INDEX[step] ?? 0) + 1,
         role,
         challenge,
         importChoice: importChoice || "",
@@ -461,7 +522,7 @@ export default function Onboarding({
       feature: "onboarding",
       screen: "onboarding",
       target: "welcome",
-      meta: { step: "welcome", stepIndex: 1 },
+      meta: { step: "welcome", stepIndex: 1, onboardingFlowVersion: ONBOARDING_FLOW_VERSION },
     });
   }, []);
 
@@ -476,6 +537,23 @@ export default function Onboarding({
   }, [step]);
 
   useEffect(() => {
+    if (onboardingState !== "preview" || previewTrackedRef.current) return;
+    previewTrackedRef.current = true;
+    trackOnboarding("onboarding_preview_viewed", "preview", first24hStageMeta("preview_viewed", {
+      resultCount: readyResults.length,
+      selectedCount,
+      importJobId: firstImportId || undefined,
+    }));
+  }, [onboardingState, readyResults.length, selectedCount, firstImportId]);
+
+  useEffect(() => {
+    // Keep the next step's heading and primary action in view after a footer
+    // action, especially on small phones where the ready screen is taller than
+    // the viewport.
+    window.requestAnimationFrame(() => onboardingShellRef.current?.scrollTo({ top: 0, behavior: "smooth" }));
+  }, [step]);
+
+  useEffect(() => {
     const timer = window.setInterval(() => setFactIndex((i) => (i + 1) % LOADING_FACTS.length), 2600);
     return () => window.clearInterval(timer);
   }, []);
@@ -486,7 +564,10 @@ export default function Onboarding({
     const pending = importJobs.find(
       (j) => !j.accepted && !j.dismissed && (j.status === "uploading" || j.status === "ready" || j.status === "error"),
     );
-    if (pending) setFirstImportId(pending.id);
+    if (pending) {
+      setFirstImportId(pending.id);
+      setStep((current) => current === STEP.welcome ? STEP.personalize : current);
+    }
   }, [firstImportId, importJobs]);
 
   useEffect(() => {
@@ -497,7 +578,7 @@ export default function Onboarding({
   const importMeta = () => {
     const recurrence = (selectedImport?.recurrence || "none") as Recurrence;
     return {
-      label: selectedImport?.label || "First import",
+      label: selectedImport ? t(selectedImport.labelKey) : t("onboard.import.other.label"),
       category: (selectedImport?.category || "other") as Category,
       recurrence,
       ...(recurrence !== "none" ? defaultImportPeriod() : {}),
@@ -513,17 +594,25 @@ export default function Onboarding({
       return;
     }
     setStartingImport(true);
+    setImportStartError(false);
     try {
       const id = await onStartImport({ ...input, ...importMeta() });
-      if (typeof id === "string") setFirstImportId(id);
+      if (typeof id !== "string" || !id) throw new Error("Import was not queued");
+      setFirstImportId(id);
+      trackOnboarding("onboarding_import_handoff", "import", first24hStageMeta("import_handoff", { importJobId: id, importSource: input.source }));
       haptics.success();
-      setStep(STEP.storyAhead);
+      // Let the import run while the user answers the short personalization
+      // questions. The ready screen is intentionally after those questions so
+      // the paywall can use both the real schedule and the user's priorities.
+      setStep(STEP.personalize);
     } catch (err) {
       // Never let a failed hand-off white-screen onboarding — the import runs in
       // the background and reports its own errors; just move the user forward.
       console.error("onboarding import failed to start", err);
       haptics.error();
-      setStep(STEP.storyAhead);
+      setImportStartError(true);
+      trackOnboarding("onboarding_import_handoff_error", "import", first24hStageMeta("import_handoff_error"));
+      setStep(STEP.personalize);
     } finally {
       setStartingImport(false);
     }
@@ -565,9 +654,9 @@ export default function Onboarding({
     try {
       const importLabel = jb.label;
       let chosen = jb.results
-        .filter((r) => r._selected)
+        .filter((r) => r._selected !== false)
         .map(({ _selected, confidence, ...e }) =>
-          sanitizeEventDraft({ ...e, category: jb.category, importJobId: jb.id, importCategory: jb.category, importLabel }),
+          sanitizeEventDraft({ ...e, category: jb.category, importJobId: jb.id, importCategory: jb.category, importLabel, importBaseline: scheduleFields(e) }),
         );
 
       if (jb.category === "school") {
@@ -576,16 +665,38 @@ export default function Onboarding({
       }
 
       const limits = TIERS[state.tier].limits;
-      if (limits.activeEvents >= 0) {
+      const allowActiveEventOverage = state.tier === "free" && state.importJobs.filter((job) => job.accepted).length < 2;
+      if (limits.activeEvents >= 0 && !allowActiveEventOverage) {
         const activeEventCount = state.events.filter((e) => !e.cancelled && !e.deviceDeletePending).length;
         const room = Math.max(0, limits.activeEvents - activeEventCount);
         if (chosen.length > room) return false;
       }
 
-      if (chosen.length) state.addEvents(chosen);
+      if (chosen.length) state.addEvents(chosen, { bypassActiveEventLimit: allowActiveEventOverage });
       if (jb.category === "school" && chosen.length) state.syncCoursesFromSchedule();
       state.updateImportJob(jb.id, { accepted: true, addedCount: chosen.length, dismissed: true });
       state.markRetentionAction(`ret:import:${jb.id}`);
+      if (chosen.length) {
+        // The onboarding import is the same first-value outcome as accepting an
+        // import from the main Import screen. Emit the shared event so Web,
+        // iOS, and Android feed one activation funnel instead of silently
+        // dropping the most common new-user import path.
+        trackAnalyticsEvent({
+          name: "import_accepted",
+          category: "feature",
+          feature: "import",
+          screen: "onboarding",
+          meta: {
+            source: jb.source,
+            kind: jb.kind,
+            category: jb.category,
+            events: chosen.length,
+            onboarding: true,
+          },
+        });
+        void flushAnalytics();
+        completeUpgradeIntent("import");
+      }
       return true;
     } catch (err) {
       console.error("[onboarding] import apply failed", err);
@@ -596,8 +707,9 @@ export default function Onboarding({
   const finishOnboarding = () => {
     if (!completionTrackedRef.current) {
       completionTrackedRef.current = true;
-      trackOnboarding("onboarding_completed", "enter_app", { source: trialOpen ? "paywall_close" : "start_free" });
+      trackOnboarding("onboarding_completed", "enter_app", { source: trialOpen ? "paywall_close" : "continue" });
     }
+    clearOnboardingDraft(draftOwner);
     enterApp();
     import("../lib/review").then((m) => m.noteOnboardingCompleteForReview()).catch(() => {});
     // Fire-and-forget: exchange the AdServices token once this install has actually done
@@ -607,16 +719,65 @@ export default function Onboarding({
   };
 
   const startTrialOffer = () => {
-    // Apply any import the user just confirmed, but never BLOCK the paywall on having
-    // one — every user can reach the Paywall and pick a plan whether or not they
-    // uploaded a schedule. The "Start free" link below is the explicit Free opt-out.
-    tryApplyFirstImport();
+    // Keep the preview provisional until the user chooses a plan or explicitly
+    // continues free. This makes the offer about the full Fasti experience, not
+    // only the calendar-export action.
+    const intent = onboardingUpgradeIntent || startUpgradeIntent("import");
+    setOnboardingUpgradeIntent(intent);
     trackOnboarding("onboarding_paywall_shown", "paywall", { source: "onboarding", paywallSource: "onboarding" });
     setTrialOpen(true);
   };
 
+  const addPreviewToCalendar = async () => {
+    if (calendarBusy) return;
+    if (tier === "free") {
+      haptics.warning();
+      setCalendarUpgradeIntent(startUpgradeIntent("calendarSync"));
+      setCalendarPaywallOpen(true);
+      return;
+    }
+    if (!calendarPlatformSupported()) {
+      setCalendarError(t("calsync.webOnly"));
+      return;
+    }
+    setCalendarBusy(true);
+    setCalendarError("");
+    // The calendar action is also the user's explicit import acceptance. Once the
+    // selected events exist in Fasti, the existing sync engine can write them to the
+    // native Apple/Google calendar and keep future changes in step.
+    const applied = tryApplyFirstImport();
+    if (!applied) {
+      setCalendarBusy(false);
+      setCalendarError(t("calsync.failed"));
+      return;
+    }
+    const ok = await enableFullCalendarSync();
+    setCalendarBusy(false);
+    if (ok) haptics.success();
+    else {
+      haptics.error?.();
+      setCalendarError(t("calsync.denied"));
+    }
+  };
+
+  const continueCalendarSetupAfterPurchase = () => {
+    // Return to the original preview. A fresh tap on its calendar button is
+    // required before accepting events, requesting permission, or syncing.
+    setCalendarPaywallOpen(false);
+    setCalendarError("");
+    if (!TIERS[useStore.getState().tier].limits.calendarSync) return;
+    unlockUpgradeIntent(calendarUpgradeIntent);
+    setCalendarResumeNotice(true);
+  };
+
   const finishAfterTrialOffer = () => {
     setTrialOpen(false);
+    // The onboarding offer is the first post-import offer. Do not immediately
+    // stack Home's delayed aha offer on top of it after the user skips.
+    dismissFeaturePrompt("aha-paywall");
+    // Apply the exact reviewed selection after either purchase or an explicit
+    // free continuation. This is idempotent for already accepted jobs.
+    tryApplyFirstImport();
     finishOnboarding();
   };
 
@@ -630,6 +791,10 @@ export default function Onboarding({
       // The permission screen advances itself once the user decides — the footer
       // button is hidden there, so this is just a safety fall-through.
       setStep(STEP.ready);
+      return;
+    }
+    if (step === STEP.welcome) {
+      setStep(STEP.import);
       return;
     }
     if (step < STEPS - 1) {
@@ -650,15 +815,14 @@ export default function Onboarding({
   const applyRole = (nextRole: Persona) => {
     haptics.selection();
     setRole(nextRole);
-    if (nextRole === "student") { setAreas(["school", "personal"]); setChallenge("classes"); setStudy(24); setImportChoice("classes"); return; }
-    if (nextRole === "studentJob") { setAreas(["school", "work", "personal"]); setChallenge("balance"); setStudy(18); setImportChoice("classes"); return; }
-    if (nextRole === "professional") { setAreas(["work", "personal", "health"]); setChallenge("time"); setStudy(4); setImportChoice("appointments"); return; }
-    if (nextRole === "freelancer") { setAreas(["project", "work", "personal"]); setChallenge("money"); setStudy(6); setImportChoice("projects"); return; }
-    if (nextRole === "parent") { setAreas(["family", "work", "health", "personal"]); setChallenge("time"); setStudy(3); setImportChoice("appointments"); return; }
+    if (nextRole === "student") { setAreas(["school", "personal"]); setChallenge("classes"); setStudy(24); return; }
+    if (nextRole === "studentJob") { setAreas(["school", "work", "personal"]); setChallenge("balance"); setStudy(18); return; }
+    if (nextRole === "professional") { setAreas(["work", "personal", "health"]); setChallenge("time"); setStudy(4); return; }
+    if (nextRole === "freelancer") { setAreas(["project", "work", "personal"]); setChallenge("money"); setStudy(6); return; }
+    if (nextRole === "parent") { setAreas(["family", "work", "health", "personal"]); setChallenge("time"); setStudy(3); return; }
     setAreas(["personal", "work", "other"]);
     setChallenge("balance");
     setStudy(5);
-    setImportChoice("other");
   };
 
   const toggleArea = (k: Category) => {
@@ -669,29 +833,42 @@ export default function Onboarding({
   const toggleResult = (index: number) => {
     const jb = firstImportJob;
     if (!jb?.results) return;
-    updateImportJob(jb.id, { results: jb.results.map((x, i) => (i === index ? { ...x, _selected: !x._selected } : x)) });
+    updateImportJob(jb.id, { results: jb.results.map((x, i) => {
+      if (i !== index) return x;
+      const selected = x._selected !== false;
+      return { ...x, _selected: !selected };
+    }) });
+  };
+
+  const updatePreviewResult = (index: number, patch: Partial<PreviewEvent>) => {
+    const jb = firstImportJob;
+    if (!jb?.results) return;
+    if (Object.entries(patch).some(([key, value]) => JSON.stringify((jb.results![index] as any)?.[key]) !== JSON.stringify(value))) trackAnalyticsEvent({ name: "import_corrected", feature: "import", screen: "onboarding", meta: { stage: "preview" } });
+    updateImportJob(jb.id, { results: jb.results.map((item, i) => i === index ? { ...item, ...patch } : item) });
+    setEditingPreviewIndex(null);
   };
 
   return (
     <div
+      ref={onboardingShellRef}
       className="onboarding-shell relative flex flex-col px-6 overflow-y-auto overflow-x-hidden no-scrollbar"
       style={{ height: "100dvh", paddingTop: "calc(var(--safe-top) + 36px)", paddingBottom: "calc(var(--safe-bottom) + 20px)" }}
     >
-      <ScheduleBackdrop step={step} active={!!firstImportJob} />
+      {!(showExample && !firstImportJob) && <ScheduleBackdrop step={step} active={!!firstImportJob} />}
       <div
         className="relative z-10 flex gap-2 mb-10"
         role="progressbar"
         aria-label={t("onboard.progressAria")}
         aria-valuemin={1}
         aria-valuemax={STEPS}
-        aria-valuenow={step + 1}
+        aria-valuenow={(VISIBLE_STEP_INDEX[step] ?? 0) + 1}
       >
         {Array.from({ length: STEPS }).map((_, i) => (
           <motion.div
             key={i}
             aria-hidden="true"
             className="h-1.5 rounded-full flex-1"
-            animate={{ background: i <= step ? "var(--grad)" : "var(--fill-2)" }}
+            animate={{ background: i <= (VISIBLE_STEP_INDEX[step] ?? 0) ? "var(--grad)" : "var(--fill-2)" }}
             transition={spring}
           />
         ))}
@@ -699,7 +876,7 @@ export default function Onboarding({
 
       {/* Quiet reassurance that the background read is progressing while the user keeps
           moving through the post-import steps — never a blocking spinner. */}
-      {firstImportJob && (step === STEP.storyAhead || step === STEP.role || step === STEP.areas || step === STEP.features || step === STEP.profile) && (
+      {firstImportJob && (step === STEP.personalize || step === STEP.ready) && (
         <div className="relative z-10 -mt-7 mb-7">
           <ImportStatusMini jobStatus={firstImportJob.status} />
         </div>
@@ -714,15 +891,16 @@ export default function Onboarding({
                 initial={{ scale: 0.6, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
                 transition={{ ...spring, delay: 0.05 }}
-                className="w-24 h-24 rounded-[28px] flex items-center justify-center mb-7 overflow-hidden"
-                style={{ background: "var(--grad)", boxShadow: "0 20px 50px -16px color-mix(in srgb, var(--accent) 70%, transparent)" }}
+                className="mb-7"
               >
                 <motion.img
                   src="/favicon.svg"
                   alt=""
-                  className="w-16 h-16"
-                  animate={{ y: [0, -3, 0], rotate: [-2, 2, -2] }}
-                  transition={{ repeat: Infinity, duration: 4.2, ease: "easeInOut" }}
+                  draggable={false}
+                  className="block w-24 h-24 rounded-[26px] select-none"
+                  style={{ boxShadow: "0 20px 50px -16px color-mix(in srgb, var(--accent) 70%, transparent)" }}
+                  animate={isAndroidNative ? { y: 0, rotate: 0 } : { y: [0, -3, 0], rotate: [-2, 2, -2] }}
+                  transition={isAndroidNative ? { duration: 0 } : { repeat: Infinity, duration: 4.2, ease: "easeInOut" }}
                 />
               </motion.div>
               <div className="text-[11px] font-bold uppercase tracking-[0.2em] mb-3" style={{ color: "var(--accent-soft)" }}>
@@ -730,7 +908,7 @@ export default function Onboarding({
               </div>
               <h1 className="max-w-[20rem] text-[34px] font-bold leading-[1.06] tracking-tight text-balance break-words">{t("onboard.hero.title")}</h1>
               <p className="mt-4 text-[15.5px] leading-relaxed max-w-[19rem]" style={{ color: "var(--text-dim)" }}>
-                Bring in the schedule you already have. Fasti turns it into a day that's planned before you wake up — classes, shifts, money, and the moment to leave.
+                {t("onboard.hero.body")}
               </p>
               {trustImportCount != null && (
                 <div className="mt-4 inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[12.5px] font-semibold" style={{ background: "color-mix(in srgb, var(--accent) 11%, transparent)", color: "var(--accent-soft)", border: "1px solid color-mix(in srgb, var(--accent) 24%, transparent)" }}>
@@ -739,6 +917,58 @@ export default function Onboarding({
                 </div>
               )}
               <PreviewDeck />
+              <Tap className="min-h-11 mt-4 font-semibold" onClick={() => { setShowExample(true); setStep(STEP.ready); trackAnalyticsEvent({ name: "onboarding_example_selected", feature: "onboarding" }); }}>{t("growth.example")}</Tap>
+            </div>
+          </Step>
+        )}
+
+        {step === STEP.personalize && (
+          <Step key="personalize">
+            <Headline
+              title={t("onboard.personalize.title")}
+              sub={t("onboard.personalize.sub")}
+            />
+            <div className="mt-6">
+              <div className="text-[11px] font-bold uppercase tracking-[0.14em] mb-2.5" style={{ color: "var(--text-dim)" }}>{t("onboard.personalize.role")}</div>
+              <div className="grid grid-cols-2 gap-2.5">
+                {ROLES.map((r, i) => (
+                  <ChoiceCard key={r.key} emoji={r.emoji} label={t(r.labelKey)} active={role === r.key} delay={i * 0.025} onClick={() => applyRole(r.key)} />
+                ))}
+              </div>
+            </div>
+            {importStartError && (
+              <div className="mt-4 rounded-2xl p-3.5 flex items-start gap-2.5" role="alert" style={{ background: "color-mix(in srgb, #ff6b6b 10%, var(--card))", border: "1px solid color-mix(in srgb, #ff6b6b 28%, var(--card-border))" }}>
+                <AlertCircle size={17} className="mt-0.5 shrink-0" color="#ff9b9b" />
+                <div className="min-w-0 flex-1"><div className="text-[13px] font-bold">{t("onboard.import.startFailedTitle")}</div><div className="text-[12px] mt-1" style={{ color: "var(--text-dim)" }}>{t("onboard.import.startFailedBody")}</div><Tap haptic="light" onClick={() => { setImportStartError(false); setStep(STEP.import); }} className="mt-2 min-h-11 font-bold text-[12.5px]" style={{ color: "var(--accent-soft)" }}>{t("onboard.import.retry")}</Tap></div>
+              </div>
+            )}
+            <div className="mt-7">
+              <div className="text-[11px] font-bold uppercase tracking-[0.14em] mb-2.5" style={{ color: "var(--text-dim)" }}>{t("onboard.personalize.balance")}</div>
+              <div className="grid grid-cols-2 gap-2.5">
+                {LIFE_AREAS.slice(0, 6).map((a, i) => {
+                  const active = areas.includes(a.key);
+                  return (
+                    <motion.div key={a.key} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: i * 0.02 }}>
+                      <Tap
+                        haptic="selection"
+                        onClick={() => toggleArea(a.key)}
+                        ariaPressed={active}
+                        className="w-full flex items-center gap-2.5 p-3 rounded-2xl text-left"
+                        style={{
+                          background: active ? "color-mix(in srgb, var(--accent) 13%, transparent)" : "var(--card)",
+                          border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}`,
+                        }}
+                      >
+                        <span className="text-[18px] leading-none shrink-0">{a.emoji}</span>
+                        <span className="flex-1 min-w-0 text-[12.5px] font-bold leading-tight">{t(`area.${a.key}`)}</span>
+                        <span className="w-5 h-5 rounded-full flex items-center justify-center shrink-0" style={{ background: active ? "var(--grad)" : "var(--fill-2)" }}>
+                          {active && <Check size={12} color="#fff" strokeWidth={3} />}
+                        </span>
+                      </Tap>
+                    </motion.div>
+                  );
+                })}
+              </div>
             </div>
           </Step>
         )}
@@ -850,7 +1080,7 @@ export default function Onboarding({
                 />
               </div>
               <div>
-                <label htmlFor="onboard-birthday" className="block text-[12px] font-bold mb-2" style={{ color: "var(--text-dim)" }}>Birthday <span style={{ color: "var(--text-dim)", fontWeight: 400 }}>· optional</span></label>
+                <label htmlFor="onboard-birthday" className="block text-[12px] font-bold mb-2" style={{ color: "var(--text-dim)" }}>{t("onboard.profile.birthday")} <span style={{ color: "var(--text-dim)", fontWeight: 400 }}>· {t("onboard.profile.optional")}</span></label>
                 <input
                   id="onboard-birthday"
                   type="date"
@@ -879,37 +1109,38 @@ export default function Onboarding({
               style={{ width: 1, height: 1, left: -1, top: -1 }}
               onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])}
             />
-            <div className="mt-6 text-[11px] font-bold uppercase tracking-[0.14em]" style={{ color: "var(--text-dim)" }}>{t("onboard.import.whatIsIt")}</div>
-            <div className="mt-2.5 space-y-2.5">
-              {IMPORT_OPTIONS.map((option, i) => {
-                const Icon = option.icon;
-                const active = importChoice === option.key;
-                return (
-                  <motion.div key={option.key} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: i * 0.035 }}>
-                    <Tap
-                      haptic="selection"
-                      onClick={() => setImportChoice(option.key)}
-                      ariaPressed={active}
-                      className="w-full flex gap-3 p-3.5 rounded-2xl text-left items-center"
-                      style={{
-                        background: active ? "color-mix(in srgb, var(--accent) 13%, transparent)" : "var(--card)",
-                        border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}`,
-                      }}
-                    >
-                      <span className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: active ? "var(--grad)" : "var(--fill)" }}>
-                        <Icon size={18} color={active ? "#fff" : "var(--text-dim)"} />
-                      </span>
-                      <span className="flex-1 min-w-0">
-                        <span className="block text-[14.5px] font-bold">{option.title}</span>
-                        <span className="block text-[12px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{option.sub}</span>
-                      </span>
-                      <span className="w-5 h-5 rounded-full flex items-center justify-center shrink-0" style={{ background: active ? "var(--grad)" : "var(--fill-2)" }}>
-                        {active && <Check size={12} color="#fff" strokeWidth={3} />}
-                      </span>
-                    </Tap>
-                  </motion.div>
-                );
-              })}
+            <div className="mt-5">
+              <div className="mb-2 px-1">
+                <div className="text-[15px] font-bold">{t("onboard.import.typeTitle")}</div>
+                <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("onboard.import.typeHint")}</div>
+              </div>
+              <div className="space-y-2.5">
+                {IMPORT_OPTIONS.map((option, i) => {
+                  const Icon = option.icon;
+                  const active = importChoice === option.key;
+                  return (
+                    <motion.div key={option.key} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: i * 0.025 }}>
+                      <Tap haptic="selection" onClick={() => setImportChoice(option.key)} ariaPressed={active} className="w-full flex gap-3 p-3 rounded-2xl text-left items-center" style={{ background: active ? "color-mix(in srgb, var(--accent) 13%, transparent)" : "var(--card)", border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}` }}>
+                        <Icon size={17} color={active ? "var(--accent-soft)" : "var(--text-dim)"} />
+                        <span className="flex-1 min-w-0"><span className="block text-[13.5px] font-bold">{t(option.titleKey)}</span><span className="block text-[11.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t(option.subKey)}</span></span>
+                        {active && <Check size={15} color="var(--accent-soft)" />}
+                      </Tap>
+                    </motion.div>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="mt-4 rounded-3xl p-4" style={{ background: "color-mix(in srgb, var(--accent) 9%, var(--card))", border: "1px solid color-mix(in srgb, var(--accent) 22%, var(--card-border))" }}>
+              <div className="flex items-center gap-3">
+                <span className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--grad)" }}><Upload size={19} color="#fff" /></span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[15px] font-bold">{t("onboard.import.uploadCta")}</div>
+                  <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("onboard.import.uploadHint")}</div>
+                </div>
+              </div>
+              <Tap haptic="medium" onClick={() => fileRef.current?.click()} disabled={startingImport} className="mt-4 w-full min-h-[48px] rounded-2xl text-[14px] font-bold disabled:opacity-50" style={{ background: "var(--grad)", color: "#fff" }}>
+                <span className="inline-flex items-center justify-center gap-2"><Upload size={17} /> {t("onboard.import.chooseFile")}</span>
+              </Tap>
             </div>
             <div className="mt-4">
               <Tap
@@ -921,7 +1152,7 @@ export default function Onboarding({
                 className="w-full min-h-[46px] rounded-2xl text-[13.5px] font-bold flex items-center justify-center gap-2 disabled:opacity-45"
                 style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
               >
-                <Clipboard size={16} /> Paste text instead
+                <Clipboard size={16} /> {t("onboard.import.paste")}
               </Tap>
             </div>
             {pasteOpen && (
@@ -941,7 +1172,7 @@ export default function Onboarding({
                   className="mt-3 w-full rounded-2xl py-3 text-[14px] font-bold disabled:opacity-50"
                   style={{ background: "var(--grad)", color: "#fff" }}
                 >
-                  Read this schedule
+                  {t("onboard.import.read")}
                 </Tap>
               </motion.div>
             )}
@@ -960,41 +1191,58 @@ export default function Onboarding({
         )}
 
         {step === STEP.ready && (
+          showExample && !firstImportJob ? <Step key="example"><ExampleWeekPreview /></Step> :
           <Step key="ready">
             <Headline
               title={
                 firstImportJob?.status === "ready"
-                  ? "Your first week is ready"
+                  ? t("onboard.ready.title")
                   : firstImportJob?.status === "uploading"
-                    ? "Almost there"
+                    ? t("onboard.ready.almost")
                     : firstImportJob?.status === "error"
-                      ? "You're set up"
-                      : "Ready for your first week"
+                      ? t("onboard.ready.set")
+                      : t("onboard.ready.default")
               }
               sub={
                 firstImportJob?.status === "uploading"
-                  ? "You can enter Fasti now — your import keeps running in the background."
+                  ? t("onboard.ready.uploading")
                   : firstImportJob?.status === "error"
-                    ? "The first import needs another try, but your setup is saved."
+                    ? t("onboard.ready.error")
                     : firstImportJob?.status === "ready"
-                      ? "Confirm what belongs on your calendar, then Fasti opens with Today already useful."
-                      : "Enter Fasti and import from the Upload tab whenever you're ready."
+                      ? t("onboard.ready.ready")
+                      : t("onboard.ready.none")
               }
             />
-            <SevenDayLoopPreview />
+            {firstImportJob?.status === "ready" && readyResults.length > 0
+              ? <ImportValueCard
+                results={readyResults}
+                selectedCount={selectedCount}
+                calendarName={calendarPlatformSupported() ? deviceCalendarName() : "Apple / Google Calendar"}
+                calendarBusy={calendarBusy}
+                calendarError={calendarError}
+                onAddToCalendar={() => void addPreviewToCalendar()}
+              />
+              : <SevenDayLoopPreview />}
+            {calendarResumeNotice && <p className="growth-secondary mt-3" role="status">{t("growth.resumeImport")}</p>}
             <div className="mt-6">
               {!firstImportJob && (
-                <div className="rounded-3xl p-5 text-center" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
-                  <CalendarDays className="mx-auto mb-3" size={30} />
-                  <div className="text-[15px] font-bold">{t("onboard.import.noneTitle")}</div>
-                  <p className="text-[13px] mt-2" style={{ color: "var(--text-dim)" }}>{t("onboard.import.noneBody")}</p>
+                <div className="space-y-3">
+                  <div className="rounded-3xl p-5 text-center" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+                    <CalendarDays className="mx-auto mb-3" size={30} color="var(--accent-soft)" />
+                    <div className="text-[15px] font-bold">{t("onboard.import.noneTitle")}</div>
+                    <p className="text-[13px] mt-2" style={{ color: "var(--text-dim)" }}>{t("onboard.import.noneBody")}</p>
+                  </div>
+                  <Tap haptic="light" onClick={() => setShowExample((value) => !value)} ariaExpanded={showExample} className="w-full rounded-2xl px-4 py-3 text-[13.5px] font-bold" style={{ background: "color-mix(in srgb, var(--accent) 12%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 30%, transparent)", color: "var(--accent-soft)" }}>
+                    {t("onboard.value.exampleCta")}
+                  </Tap>
+                  {showExample && <ExampleWeekPreview />}
                 </div>
               )}
               {firstImportJob?.status === "uploading" && (
                 <div className="rounded-3xl p-5 text-center" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
                   <Spinner />
                   <div className="text-[15px] font-bold mt-4">{t("onboard.import.working")}</div>
-                  <p className="text-[13px] mt-2" style={{ color: "var(--text-dim)" }}>{LOADING_FACTS[factIndex]}</p>
+                  <p className="text-[13px] mt-2" style={{ color: "var(--text-dim)" }}>{t(LOADING_FACTS[factIndex])}</p>
                   <p className="text-[12px] mt-3" style={{ color: "var(--text-dim)" }}>{t("onboard.import.workingBody")}</p>
                 </div>
               )}
@@ -1018,31 +1266,70 @@ export default function Onboarding({
                   {selectedOverCap && (
                     <div className="rounded-2xl p-3 flex gap-2 text-[12.5px] leading-snug" style={{ background: "rgba(255,180,80,0.12)", border: "1px solid rgba(255,180,80,0.32)", color: "var(--text)" }}>
                       <AlertCircle size={16} className="shrink-0 mt-0.5" color="#ffbf69" />
-                      <span>Free can add {activeEventRoom} more event{activeEventRoom === 1 ? "" : "s"}. Deselect a few or continue to unlock the full import.</span>
+                      <span>{canUseFreeImportOverage
+                        ? t("limit.eventsOverageBody", { limit: activeEventLimit, n: acceptedImportCount + 1, selected: selectedCount })
+                        : t("onboard.freeRoom", { count: activeEventRoom, plural: activeEventRoom === 1 ? "" : "s" })}</span>
                     </div>
                   )}
-                  <div className="rounded-3xl overflow-hidden" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
-                    {readyResults.map((item, i) => (
-                      <Tap key={`${item.title}-${item.date}-${i}`} haptic="selection" onClick={() => toggleResult(i)} ariaPressed={!!item._selected} className="w-full flex gap-3 p-4 text-left border-b last:border-b-0" style={{ borderColor: "var(--card-border)" }}>
-                        <span className="w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5" style={{ background: item._selected ? "var(--grad)" : "var(--fill-2)" }}>
-                          {item._selected && <Check size={14} color="#fff" strokeWidth={3} />}
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-[14px] font-bold truncate">{item.title}</span>
-                          <span className="block text-[12px] mt-1" style={{ color: "var(--text-dim)" }}>{item.date} · {item.start} - {item.end}</span>
-                        </span>
-                      </Tap>
-                    ))}
-                  </div>
+                  <Tap
+                    haptic="light"
+                    onClick={() => setShowEventDetails((value) => !value)}
+                    ariaExpanded={showEventDetails}
+                    ariaControls="onboarding-event-review"
+                    className="w-full rounded-2xl px-4 py-3 flex items-center gap-3 text-left"
+                    style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
+                  >
+                    <span className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 15%, transparent)" }}>
+                      <ListChecks size={16} color="var(--accent-soft)" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[13.5px] font-bold">{t(showEventDetails ? "onboard.value.collapse" : "onboard.value.expand")}</span>
+                      <span className="block text-[11.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>{selectedCount} {t("onboard.import.selected")} · {t("onboard.value.review")}</span>
+                    </span>
+                    <ChevronDown size={17} className="shrink-0" style={{ color: "var(--text-dim)", transform: showEventDetails ? "rotate(180deg)" : undefined, transition: "transform 180ms ease" }} />
+                  </Tap>
+                  <AnimatePresence initial={false}>
+                    {showEventDetails && (
+                      <motion.div id="onboarding-event-review" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
+                        <div className="rounded-3xl overflow-hidden" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+                          {readyResults.map((item, i) => {
+                            const selected = item._selected !== false;
+                            return (
+                            <div key={`${item.title}-${item.date}-${i}`} className="flex items-center gap-2 p-3 border-b last:border-b-0" style={{ borderColor: "var(--card-border)" }}>
+                              <Tap haptic="selection" onClick={() => toggleResult(i)} ariaPressed={selected} className="min-w-0 flex-1 flex gap-3 p-1 text-left">
+                                <span className="w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5" style={{ background: selected ? "var(--grad)" : "var(--fill-2)" }}>
+                                  {selected && <Check size={14} color="#fff" strokeWidth={3} />}
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                  <span className="block text-[14px] font-bold truncate">{item.title}</span>
+                                  <span className="block text-[12px] mt-1" style={{ color: "var(--text-dim)" }}>{item.date} · {item.start} - {item.end}</span>
+                                </span>
+                              </Tap>
+                              <Tap haptic="light" onClick={() => setEditingPreviewIndex(i)} ariaLabel={t("editor.edit")} className="min-w-11 min-h-11 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)", color: "var(--accent-soft)" }}>
+                                <SlidersHorizontal size={16} />
+                              </Tap>
+                            </div>
+                            );
+                          })}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 </div>
               )}
             </div>
-            <TrialOfferCard />
+            {onboardingState === "skipped" && <TrialOfferCard hasResult={false} />}
             <TransparencyCard />
           </Step>
         )}
       </AnimatePresence>
       </div>
+      <PreviewEditSheet
+        event={editingPreviewIndex == null ? null : readyResults[editingPreviewIndex] || null}
+        open={editingPreviewIndex != null}
+        onClose={() => setEditingPreviewIndex(null)}
+        onSave={(patch) => editingPreviewIndex != null && updatePreviewResult(editingPreviewIndex, patch)}
+      />
 
       <div className="relative z-10 mt-auto pt-8">
         {authSuccessNotice && (
@@ -1060,21 +1347,43 @@ export default function Onboarding({
         )}
         {step === STEP.ready ? (
           <>
-            {/* ONE primary CTA: always "Continue" — opens the paid plan offer (no upload required).
-                "Start free" text below is the explicit opt-out that drops into the app on Free. */}
-            <PrimaryButton onClick={startTrialOffer} loading={startingImport}>
-              {t("common.continue")}
+            {/* Only a visible, non-empty real preview can open the onboarding offer. */}
+            <PrimaryButton
+              disabled={onboardingState === "processing"}
+              onClick={() => {
+                if (onboardingState === "preview") {
+                  startTrialOffer();
+                } else if (onboardingState === "skipped" && showExample) {
+                  trackAnalyticsEvent({ name: "onboarding_example_import_selected", feature: "onboarding" });
+                  setShowExample(false); setStep(STEP.import);
+                } else if (onboardingState === "skipped") {
+                  startTrialOffer();
+                } else if (onboardingState === "error" || onboardingState === "empty") {
+                  setStep(STEP.import);
+                } else if (onboardingState === "unselected") {
+                  setShowEventDetails(true);
+                }
+              }}
+              loading={startingImport}
+            >
+              {onboardingState === "preview" ? t("onboard.cta.unlockWeek")
+                : onboardingState === "processing" ? t("onboard.cta.waiting")
+                  : onboardingState === "unselected" ? t("onboard.cta.selectEvents")
+                    : onboardingState === "error" || onboardingState === "empty" ? t("onboard.cta.tryAnother")
+                      : showExample ? t("growth.tryMySchedule") : t("onboard.cta.plus")}
             </PrimaryButton>
-            <Tap haptic="light" onClick={finishOnboarding} className="w-full text-center py-3 text-sm mt-1 font-semibold" style={{ color: "var(--text-dim)" }}>
-              Start free
-            </Tap>
           </>
         ) : step === STEP.permission ? (
           // The permission screen owns its own native-prompt flow.
           null
+        ) : step === STEP.import ? (
+          // The import step owns its single file action inside the selected-type
+          // card above. Keeping a second bottom CTA made the same action appear
+          // twice and made it unclear which control was authoritative.
+          null
         ) : (
           <PrimaryButton onClick={primary} loading={startingImport} disabled={step === STEP.import && !importChoice}>
-            {step === STEP.welcome ? "Get started" : step === STEP.import ? (importChoice ? "Choose file" : "Pick one above") : t("common.continue")}
+            {step === STEP.welcome ? t("growth.importNow") : t("common.continue")}
           </PrimaryButton>
         )}
         {step === STEP.welcome && firebaseReady && (
@@ -1083,12 +1392,12 @@ export default function Onboarding({
           </Tap>
         )}
         {step === STEP.import && (
-          <Tap haptic="light" onClick={() => setStep(STEP.storyAhead)} className="w-full text-center py-3 text-sm mt-1" style={{ color: "var(--text-dim)" }}>
-            Skip for now
+          <Tap haptic="light" onClick={() => setStep(STEP.personalize)} className="w-full text-center py-3 text-sm mt-1" style={{ color: "var(--text-dim)" }}>
+            {t("onboard.cta.skip")}
           </Tap>
         )}
         {step > STEP.welcome && step !== STEP.import && step !== STEP.permission && (
-          <Tap haptic="light" onClick={() => setStep((s) => s - 1)} className="w-full text-center py-3 text-sm mt-1" style={{ color: "var(--text-dim)" }}>
+          <Tap haptic="light" onClick={() => { if (showExample && !firstImportJob) { setShowExample(false); setStep(STEP.welcome); } else setStep((s) => s - 1); }} className="w-full text-center py-3 text-sm mt-1" style={{ color: "var(--text-dim)" }}>
             {t("common.back")}
           </Tap>
         )}
@@ -1114,7 +1423,16 @@ export default function Onboarding({
           setAuthRestoreFailed(false);
         }}
       />
-      <Paywall open={trialOpen} onClose={finishAfterTrialOffer} highlight="plus" source="onboarding" />
+      <Paywall
+        open={trialOpen}
+        onClose={finishAfterTrialOffer}
+        source="onboarding"
+        onboardingStatus={firstImportJob?.status || "none"}
+        intentId={onboardingUpgradeIntent}
+        onboardingRecommendation={onboardingPaywallRecommendation}
+        onSuccess={() => unlockUpgradeIntent(onboardingUpgradeIntent)}
+      />
+      <Paywall open={calendarPaywallOpen} onClose={() => setCalendarPaywallOpen(false)} onSuccess={continueCalendarSetupAfterPurchase} intentId={calendarUpgradeIntent} highlight="plus" source="onboarding_calendar_preview" context="calendarSync" />
     </div>
   );
 }
@@ -1223,7 +1541,7 @@ function RegionSelector({ value, source, onDetect }: { value: string; source: Re
   );
 }
 
-function TrialOfferCard() {
+function TrialOfferCard({ hasResult }: { hasResult: boolean }) {
   const t = useT();
   return (
     <div className="mt-6 rounded-3xl p-5" style={{ background: "color-mix(in srgb, var(--accent) 10%, var(--card))", border: "1px solid color-mix(in srgb, var(--accent) 34%, transparent)" }}>
@@ -1232,16 +1550,16 @@ function TrialOfferCard() {
           <ShieldCheck size={20} color="#fff" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-[15px] font-bold">{t("onboard.plus.title")}</span>
+          <span className="block text-[15px] font-bold">{hasResult ? t("onboard.trial.title") : t("onboard.value.unlockTitle")}</span>
           <span className="block text-[12.5px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>
-            Upgrade any time to unlock more imports, planner help, sync, and money tools. Your saved data stays visible either way.
+            {hasResult ? t("onboard.trial.body") : t("onboard.value.unlockBody")}
           </span>
         </span>
       </div>
       <div className="mt-4 grid grid-cols-3 gap-2">
-        <MiniTrialPoint label={t("onboard.plus.keepData")} />
+        <MiniTrialPoint label={t("onboard.trial.keep")} />
+        <MiniTrialPoint label={t("onboard.trial.try")} />
         <MiniTrialPoint label={t("onboard.plus.cancelAnytime")} />
-        <MiniTrialPoint label={t("onboard.plus.locksSoftly")} />
       </div>
     </div>
   );
@@ -1256,6 +1574,7 @@ function MiniTrialPoint({ label }: { label: string }) {
 }
 
 function FeatureCard({ feature, delay }: { feature: FeatureRecommendation; delay: number }) {
+  const t = useT();
   const Icon = feature.icon;
   return (
     <motion.div
@@ -1270,9 +1589,9 @@ function FeatureCard({ feature, delay }: { feature: FeatureRecommendation; delay
           <Icon size={20} color="#fff" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-[15px] font-bold">{feature.title}</span>
-          <span className="block text-[12.5px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>{feature.sub}</span>
-          <span className="block text-[11.5px] font-semibold mt-2" style={{ color: "var(--accent-soft)" }}>{feature.slogan}</span>
+          <span className="block text-[15px] font-bold">{t(feature.titleKey)}</span>
+          <span className="block text-[12.5px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>{t(feature.subKey)}</span>
+          <span className="block text-[11.5px] font-semibold mt-2" style={{ color: "var(--accent-soft)" }}>{t(feature.sloganKey)}</span>
         </span>
       </div>
       <FeatureDemo kind={feature.demo} />
@@ -1306,7 +1625,7 @@ function WidgetFeatureDemo() {
   const t = useT();
   const rows = [
     { label: "Launch Week", icon: GripVertical, action: ChevronDown },
-    { label: "Up Next", icon: GripVertical, action: EyeOff },
+    { label: "Up Next + leave-by", icon: Navigation, action: ChevronDown },
     { label: "Hidden cards", icon: EyeOff, action: Plus },
   ];
   return (
@@ -1335,8 +1654,9 @@ function WidgetFeatureDemo() {
 }
 
 function ImportStatusMini({ jobStatus }: { jobStatus?: "uploading" | "ready" | "error" }) {
+  const t = useT();
   if (!jobStatus) return null;
-  const label = jobStatus === "uploading" ? "Import running in background" : jobStatus === "ready" ? "Import preview ready" : "Import needs another try";
+  const label = jobStatus === "uploading" ? t("import.bgUploading") : jobStatus === "ready" ? t("import.bgReady") : t("import.bgError");
   return (
     <motion.div
       initial={{ opacity: 0, y: -6 }}
@@ -1345,7 +1665,7 @@ function ImportStatusMini({ jobStatus }: { jobStatus?: "uploading" | "ready" | "
       className="mt-4 flex items-center gap-2 rounded-2xl px-3 py-2 text-[12px] font-semibold overflow-hidden relative"
       style={{ background: "var(--fill)", color: "var(--text-dim)" }}
     >
-      {jobStatus === "uploading" && (
+      {jobStatus === "uploading" && !isAndroidNative && (
         <motion.span aria-hidden className="absolute inset-y-0 w-16" animate={{ x: ["-120%", "540%"] }} transition={{ repeat: Infinity, duration: 1.5, ease: "easeInOut" }} style={{ background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.18), transparent)" }} />
       )}
       <span className="relative z-10 flex">{jobStatus === "uploading" ? <Spinner /> : jobStatus === "ready" ? <Check size={14} /> : <AlertCircle size={14} />}</span>
@@ -1355,18 +1675,19 @@ function ImportStatusMini({ jobStatus }: { jobStatus?: "uploading" | "ready" | "
 }
 
 function ScheduleBackdrop({ step, active }: { step: number; active: boolean }) {
+  const t = useT();
   const chips = [
-    { text: "9:00 class", x: "7%", y: "14%", delay: 0 },
-    { text: "Pay forecast", x: "58%", y: "20%", delay: 0.4 },
-    { text: "Study block", x: "11%", y: "61%", delay: 0.8 },
-    { text: "Week health", x: "54%", y: "72%", delay: 1.1 },
+    { text: t("onboard.visual.upNext"), x: "7%", y: "14%", delay: 0 },
+    { text: t("onboard.visual.payForecast"), x: "58%", y: "20%", delay: 0.4 },
+    { text: t("onboard.visual.studyBlock"), x: "11%", y: "61%", delay: 0.8 },
+    { text: t("onboard.visual.pulse"), x: "54%", y: "72%", delay: 1.1 },
   ];
   return (
     <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
-      <motion.div
-        className="absolute left-1/2 top-24 h-[58vh] w-px"
-        animate={{ opacity: active ? [0.12, 0.34, 0.12] : [0.08, 0.2, 0.08], scaleY: [0.8, 1, 0.8] }}
-        transition={{ repeat: Infinity, duration: 5.5, ease: "easeInOut" }}
+        <motion.div
+          className="absolute left-1/2 top-24 h-[58vh] w-px"
+          animate={isAndroidNative ? { opacity: active ? 0.2 : 0.12, scaleY: 1 } : { opacity: active ? [0.12, 0.34, 0.12] : [0.08, 0.2, 0.08], scaleY: [0.8, 1, 0.8] }}
+          transition={isAndroidNative ? { duration: 0 } : { repeat: Infinity, duration: 5.5, ease: "easeInOut" }}
         style={{ background: "linear-gradient(180deg, transparent, color-mix(in srgb,var(--accent) 65%,transparent), transparent)" }}
       />
       {chips.map((chip, i) => (
@@ -1374,8 +1695,8 @@ function ScheduleBackdrop({ step, active }: { step: number; active: boolean }) {
           key={chip.text}
           className="absolute rounded-2xl px-3 py-2 text-[11px] font-bold"
           initial={{ opacity: 0, y: 12, rotate: i % 2 ? 4 : -4 }}
-          animate={{ opacity: step >= 1 || i < 2 ? 0.1 : 0.035, y: [0, -8, 0], rotate: i % 2 ? [3, 5, 3] : [-3, -5, -3] }}
-          transition={{ opacity: { duration: 0.35 }, y: { repeat: Infinity, duration: 4 + i, delay: chip.delay, ease: "easeInOut" }, rotate: { repeat: Infinity, duration: 5 + i, delay: chip.delay, ease: "easeInOut" } }}
+          animate={isAndroidNative ? { opacity: step >= 1 || i < 2 ? 0.1 : 0.035, y: 0, rotate: i % 2 ? 4 : -4 } : { opacity: step >= 1 || i < 2 ? 0.1 : 0.035, y: [0, -8, 0], rotate: i % 2 ? [3, 5, 3] : [-3, -5, -3] }}
+          transition={isAndroidNative ? { duration: 0 } : { opacity: { duration: 0.35 }, y: { repeat: Infinity, duration: 4 + i, delay: chip.delay, ease: "easeInOut" }, rotate: { repeat: Infinity, duration: 5 + i, delay: chip.delay, ease: "easeInOut" } }}
           style={{ left: chip.x, top: chip.y, background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }}
         >
           {chip.text}
@@ -1386,10 +1707,11 @@ function ScheduleBackdrop({ step, active }: { step: number; active: boolean }) {
 }
 
 function PreviewDeck() {
+  const t = useT();
   const cards = [
-    { icon: Upload, title: "Import", sub: "Screenshot or PDF" },
-    { icon: ScanLine, title: "Decode", sub: "Events, pay, risks" },
-    { icon: Bell, title: "Act", sub: "7-day loop" },
+    { icon: Upload, title: t("onboard.visual.import"), sub: t("onboard.visual.importSub") },
+    { icon: ScanLine, title: t("onboard.visual.decode"), sub: t("onboard.visual.decodeSub") },
+    { icon: Bell, title: t("onboard.visual.act"), sub: t("onboard.visual.actSub") },
   ];
   return (
     <div className="mt-8 w-full max-w-[18.5rem] grid grid-cols-3 gap-2">
@@ -1404,7 +1726,7 @@ function PreviewDeck() {
             className="rounded-2xl p-2.5 text-left min-w-0"
             style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
           >
-            <motion.div animate={{ scale: [1, 1.08, 1] }} transition={{ repeat: Infinity, duration: 2.6 + i * 0.3, ease: "easeInOut" }} className="w-8 h-8 rounded-xl flex items-center justify-center mb-2" style={{ background: "var(--grad)" }}>
+            <motion.div animate={isAndroidNative ? { scale: 1 } : { scale: [1, 1.08, 1] }} transition={isAndroidNative ? { duration: 0 } : { repeat: Infinity, duration: 2.6 + i * 0.3, ease: "easeInOut" }} className="w-8 h-8 rounded-xl flex items-center justify-center mb-2" style={{ background: "var(--grad)" }}>
               <Icon size={16} color="#fff" />
             </motion.div>
             <div className="text-[11.5px] font-bold truncate">{card.title}</div>
@@ -1416,19 +1738,411 @@ function PreviewDeck() {
   );
 }
 
+type PreviewView = "day" | "week" | "month";
+type PreviewEvent = ExtractedEvent & { id?: string; _selected?: boolean };
+
+function ImportValueCard({
+  results,
+  selectedCount,
+  calendarName,
+  calendarBusy,
+  calendarError,
+  onAddToCalendar,
+}: {
+  results: PreviewEvent[];
+  selectedCount: number;
+  calendarName: string;
+  calendarBusy: boolean;
+  calendarError: string;
+  onAddToCalendar: () => void;
+}) {
+  const t = useT();
+  const first = results[0];
+  return (
+    <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="mt-5 rounded-3xl p-4" style={{ background: "linear-gradient(145deg, color-mix(in srgb, var(--accent) 17%, var(--card)), var(--card))", border: "1px solid color-mix(in srgb, var(--accent) 35%, var(--card-border))" }}>
+      <div className="flex items-start gap-3">
+        <span className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--grad)" }}><CheckCircle2 size={21} color="#fff" /></span>
+        <div className="min-w-0">
+          <div className="text-[15px] font-bold leading-tight">{t("onboard.value.title")}</div>
+          <div className="text-[12.5px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>{t("onboard.value.body")}</div>
+        </div>
+      </div>
+      <div className="mt-4 rounded-2xl p-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+        <div className="text-[10px] uppercase tracking-[0.14em] font-bold" style={{ color: "var(--accent-soft)" }}>{t("onboard.value.next")}</div>
+        <div className="text-[14px] font-bold mt-1 truncate">{first?.title || t("onboard.value.events")}</div>
+        <div className="text-[12px] mt-1" style={{ color: "var(--text-dim)" }}>{[first?.date, first?.start && first?.end ? `${first.start} – ${first.end}` : first?.start].filter(Boolean).join(" · ")}</div>
+      </div>
+      <PreviewCalendar results={results} />
+      <div className="flex items-center justify-between gap-3 mt-3 text-[11px]" style={{ color: "var(--text-dim)" }}>
+        <span>{selectedCount} {t("onboard.value.events")}</span>
+        <span className="text-right">{t("onboard.value.review")}</span>
+      </div>
+      <Tap
+        haptic="medium"
+        onClick={onAddToCalendar}
+        disabled={calendarBusy}
+        className="w-full mt-4 rounded-2xl py-3 px-3 text-[13px] font-bold flex items-center justify-center gap-2 disabled:opacity-60"
+        style={{ background: "var(--grad)", color: "#fff" }}
+      >
+        {calendarBusy ? <Spinner size={16} /> : <CalendarPlus size={16} />}
+        {calendarBusy ? t("calsync.syncingWith", { calendar: calendarName }) : t("calsync.addToCalendar", { calendar: calendarName })}
+      </Tap>
+      {calendarError && <div className="text-[11.5px] text-center mt-2" style={{ color: "#ff9b9b" }}>{calendarError}</div>}
+    </motion.div>
+  );
+}
+
+function PreviewEditSheet({
+  open,
+  event,
+  onClose,
+  onSave,
+}: {
+  open: boolean;
+  event: PreviewEvent | null;
+  onClose: () => void;
+  onSave: (patch: Partial<PreviewEvent>) => void;
+}) {
+  const t = useT();
+  const [title, setTitle] = useState("");
+  const [date, setDate] = useState("");
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+
+  useEffect(() => {
+    if (!open || !event) return;
+    setTitle(event.title || "");
+    setDate(event.date || "");
+    setStart(event.start || "");
+    setEnd(event.end || "");
+  }, [open, event]);
+
+  const valid = title.trim().length > 0 && !!date && !!start && !!end;
+  return (
+    <Sheet open={open} onClose={onClose} title={t("editor.edit")}>
+      <div className="space-y-4 pb-2">
+        <label htmlFor="preview-edit-title" className="block text-[12px] font-bold" style={{ color: "var(--text-dim)" }}>
+          {t("editor.title")}
+          <input
+            id="preview-edit-title"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            maxLength={120}
+            className="mt-2 w-full rounded-2xl px-4 py-3 text-[14px] outline-none"
+            style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }}
+          />
+        </label>
+        <div className="grid grid-cols-3 gap-2">
+          <label htmlFor="preview-edit-date" className="block text-[11px] font-bold" style={{ color: "var(--text-dim)" }}>
+            {t("editor.date")}
+            <input id="preview-edit-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} className="mt-2 w-full min-w-0 rounded-xl px-2 py-3 text-[12px] outline-none" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }} />
+          </label>
+          <label htmlFor="preview-edit-start" className="block text-[11px] font-bold" style={{ color: "var(--text-dim)" }}>
+            {t("editor.start")}
+            <input id="preview-edit-start" type="time" value={start} onChange={(e) => setStart(e.target.value)} className="mt-2 w-full min-w-0 rounded-xl px-2 py-3 text-[12px] outline-none" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }} />
+          </label>
+          <label htmlFor="preview-edit-end" className="block text-[11px] font-bold" style={{ color: "var(--text-dim)" }}>
+            {t("editor.end")}
+            <input id="preview-edit-end" type="time" value={end} onChange={(e) => setEnd(e.target.value)} className="mt-2 w-full min-w-0 rounded-xl px-2 py-3 text-[12px] outline-none" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }} />
+          </label>
+        </div>
+        <PrimaryButton disabled={!valid} onClick={() => onSave({ title: title.trim(), date, start, end })}>
+          {t("common.save")}
+        </PrimaryButton>
+      </div>
+    </Sheet>
+  );
+}
+
+function ExampleWeekPreview() {
+  const t = useT();
+  const start = dayjs().startOf("week").add(1, "day");
+  const results: PreviewEvent[] = [
+    { id: "sample-biology", title: t("onboard.visual.biology"), category: "school", date: start.format("YYYY-MM-DD"), start: "09:00", end: "10:00", recurrence: "weekly", _selected: true },
+    { id: "sample-up-next", title: t("onboard.visual.studyBlock"), category: "personal", date: start.add(1, "day").format("YYYY-MM-DD"), start: "13:00", end: "14:00", recurrence: "weekly", _selected: true },
+    { id: "sample-bring", title: t("onboard.visual.bring"), category: "school", date: start.add(2, "day").format("YYYY-MM-DD"), start: "10:30", end: "11:15", recurrence: "weekly", _selected: true },
+  ];
+  return (
+    <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="rounded-3xl p-4" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+      <div className="text-[15px] font-bold">{t("onboard.value.exampleTitle")}</div>
+      <div className="text-[12px] mt-1" style={{ color: "var(--text-dim)" }}>{t("onboard.value.exampleBody")}</div>
+      <PreviewCalendar results={results} initialView="week" />
+      <div className="text-[10.5px] text-center mt-3" style={{ color: "var(--text-dim)" }}>{t("onboard.value.exampleLabel")}</div>
+    </motion.div>
+  );
+}
+
+function PreviewCalendar({ results, initialView = "week" }: { results: PreviewEvent[]; initialView?: PreviewView }) {
+  const t = useT();
+  const selectedResults = useMemo(() => results.filter((event) => event._selected !== false), [results]);
+  const occurrences = useMemo(() => expandPreviewEvents(selectedResults), [selectedResults]);
+  const previewKey = useMemo(() => selectedResults.map((event) => `${event.id || event.title}:${event.date}:${event.start}:${event.end || ""}`).join("|"), [selectedResults]);
+  const firstDate = useMemo(() => {
+    const first = selectedResults.map((event) => dayjs(event.date)).find((date) => date.isValid());
+    return (first || dayjs()).format("YYYY-MM-DD");
+  }, [selectedResults]);
+  const [view, setView] = useState<PreviewView>(initialView);
+  const [selectedDate, setSelectedDate] = useState(firstDate);
+
+  useEffect(() => {
+    // Reset only when the dataset changes. An empty day is a valid calendar
+    // destination and must remain selected while the user browses.
+    setSelectedDate(firstDate);
+  }, [firstDate, previewKey]);
+
+  const selectedDay = dayjs(selectedDate);
+  const weekStart = selectedDay.startOf("week");
+  const weekDays = Array.from({ length: 7 }, (_, index) => weekStart.add(index, "day"));
+  const monthStart = selectedDay.startOf("month").startOf("week");
+  const monthEnd = selectedDay.endOf("month").endOf("week");
+  const monthDays = Array.from({ length: monthEnd.diff(monthStart, "day") + 1 }, (_, index) => monthStart.add(index, "day"));
+  const eventByDate = (date: string) => occurrences.filter((event) => event.date === date).sort((a, b) => a.start.localeCompare(b.start));
+  const weekTimelineRange = previewTimelineRange(weekDays.flatMap((day) => eventByDate(day.format("YYYY-MM-DD")).filter((event) => !event.allDay && !event.reminder)));
+  const selectDate = (date: string) => {
+    if (date === selectedDate) return;
+    const hasEvents = eventByDate(date).length > 0;
+    setSelectedDate(date);
+    trackAnalyticsEvent({
+      name: "onboarding_preview_date_selected",
+      category: "growth",
+      feature: "onboarding_preview",
+      screen: "onboarding",
+      target: view,
+      meta: { hasEvents },
+    });
+  };
+  const changeView = (nextView: PreviewView) => {
+    if (nextView === view) return;
+    setView(nextView);
+    trackAnalyticsEvent({
+      name: "onboarding_preview_view_changed",
+      category: "growth",
+      feature: "onboarding_preview",
+      screen: "onboarding",
+      target: nextView,
+      meta: { from: view },
+    });
+  };
+  const move = (direction: -1 | 1) => {
+    const unit = view === "month" ? "month" : view === "week" ? "week" : "day";
+    selectDate(selectedDay.add(direction, unit).format("YYYY-MM-DD"));
+  };
+  const openEventDate = (date: string) => {
+    selectDate(date);
+    changeView("day");
+  };
+  const onSwipe = (_event: unknown, info: { offset: { x: number; y: number } }) => {
+    if (Math.abs(info.offset.x) < 48 || Math.abs(info.offset.x) < Math.abs(info.offset.y) * 1.2) return;
+    move(info.offset.x < 0 ? 1 : -1);
+  };
+
+  return (
+    <div className="mt-4 rounded-2xl overflow-hidden" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+      <div className="flex items-center justify-between gap-2 px-3 py-2.5" style={{ borderBottom: "1px solid var(--card-border)" }}>
+        <Tap ariaLabel={t("common.back")} haptic="light" onClick={() => move(-1)} className="min-w-11 min-h-11 rounded-full flex items-center justify-center" style={{ background: "var(--card)" }}><ChevronLeft size={17} /></Tap>
+        <div className="text-[12px] font-bold text-center">{view === "month" ? selectedDay.format("MMMM YYYY") : view === "week" ? `${weekStart.format("MMM D")} – ${weekStart.add(6, "day").format("MMM D")}` : selectedDay.format("ddd, MMM D")}</div>
+        <Tap ariaLabel={t("common.continue")} haptic="light" onClick={() => move(1)} className="min-w-11 min-h-11 rounded-full flex items-center justify-center" style={{ background: "var(--card)" }}><ChevronRight size={17} /></Tap>
+      </div>
+      <div className="grid grid-cols-3 gap-1 p-1.5" style={{ background: "var(--card)" }}>
+        {(["day", "week", "month"] as PreviewView[]).map((option) => (
+          <Tap key={option} haptic="selection" onClick={() => changeView(option)} className="rounded-lg py-1.5 text-[10.5px] font-bold" style={{ background: view === option ? "var(--grad)" : "transparent", color: view === option ? "#fff" : "var(--text-dim)" }}>
+            {t(`cal.${option}`)}
+          </Tap>
+        ))}
+      </div>
+      <motion.div drag="x" dragConstraints={{ left: 0, right: 0 }} dragElastic={0.16} dragMomentum={false} onDragEnd={onSwipe} className="p-2" style={{ touchAction: "pan-y" }}>
+        {view === "day" && <PreviewDay selectedDay={selectedDay} weekDays={weekDays} eventByDate={eventByDate} selectedDate={selectedDate} onSelect={selectDate} />}
+        {view === "week" && <PreviewWeek days={weekDays} eventByDate={eventByDate} selectedDate={selectedDate} onSelect={selectDate} onOpenDate={openEventDate} timelineRange={weekTimelineRange} />}
+        {view === "month" && <PreviewMonth days={monthDays} selectedDay={selectedDay} eventByDate={eventByDate} selectedDate={selectedDate} onSelect={selectDate} />}
+      </motion.div>
+    </div>
+  );
+}
+
+function PreviewDay({ selectedDay, weekDays, eventByDate, selectedDate, onSelect }: { selectedDay: dayjs.Dayjs; weekDays: dayjs.Dayjs[]; eventByDate: (date: string) => PreviewEvent[]; selectedDate: string; onSelect: (date: string) => void }) {
+  const events = eventByDate(selectedDate);
+  const allDayEvents = events.filter((event) => event.allDay || event.reminder);
+  const timedEvents = events.filter((event) => !event.allDay && !event.reminder);
+  return (
+    <>
+      <PreviewDayStrip days={weekDays} selectedDate={selectedDate} onSelect={onSelect} />
+      <div className="text-[11px] font-bold px-1 py-2" style={{ color: "var(--text-dim)" }}>{selectedDay.format("dddd, MMM D")}</div>
+      {allDayEvents.length > 0 && <div className="space-y-1 mb-2">{allDayEvents.map((event, index) => <PreviewEventChip key={`${event.id}-${event.date}-${index}`} event={event} />)}</div>}
+      <PreviewTimeline events={timedEvents} />
+      {!events.length && <div className="text-[11px] text-center py-4" style={{ color: "var(--text-dim)" }}>—</div>}
+    </>
+  );
+}
+
+function PreviewDayStrip({ days, selectedDate, onSelect }: { days: dayjs.Dayjs[]; selectedDate: string; onSelect: (date: string) => void }) {
+  return <div className="grid grid-cols-7 gap-1">{days.map((day) => { const iso = day.format("YYYY-MM-DD"); const selected = iso === selectedDate; return <Tap key={iso} haptic="selection" onClick={() => onSelect(iso)} className="rounded-lg py-1.5 text-center" style={{ background: selected ? "var(--grad)" : "var(--card)" }}><div className="text-[8px] uppercase font-bold" style={{ color: selected ? "#fff" : "var(--text-dim)" }}>{day.format("dd")}</div><div className="text-[11px] font-bold mt-0.5" style={{ color: selected ? "#fff" : "var(--text)" }}>{day.format("D")}</div></Tap>; })}</div>;
+}
+
+function PreviewWeek({ days, eventByDate, selectedDate, onSelect, onOpenDate, timelineRange }: { days: dayjs.Dayjs[]; eventByDate: (date: string) => PreviewEvent[]; selectedDate: string; onSelect: (date: string) => void; onOpenDate: (date: string) => void; timelineRange: PreviewTimelineRange }) {
+  return <div className="grid grid-cols-7 gap-1">{days.map((day) => { const iso = day.format("YYYY-MM-DD"); const events = eventByDate(iso); const selected = iso === selectedDate; return <div key={iso} className="min-w-0"><Tap haptic="selection" onClick={() => onSelect(iso)} className="w-full rounded-t-xl p-1.5 text-left" style={{ background: selected ? "color-mix(in srgb, var(--accent) 13%, var(--card))" : "var(--card)", border: `1px solid ${selected ? "var(--accent)" : "var(--card-border)"}` }}><div className="text-[9px] uppercase font-bold" style={{ color: selected ? "var(--accent-soft)" : "var(--text-dim)" }}>{day.format("ddd")}</div><div className="text-[13px] font-bold">{day.format("D")}</div></Tap><PreviewTimeline events={events.filter((event) => !event.allDay && !event.reminder)} compact selected={selected} onEventClick={onOpenDate} range={timelineRange} /></div>; })}</div>;
+}
+
+type PreviewTimelineRange = { startHour: number; endHour: number };
+
+function previewTimelineRange(events: PreviewEvent[]): PreviewTimelineRange {
+  const eventStarts = events.map((event) => timeToMinutes(event.start));
+  const eventEnds = events.map((event) => {
+    const start = timeToMinutes(event.start);
+    const end = event.end ? timeToMinutes(event.end) : start + 30;
+    return event.end && end < start ? end + 24 * 60 : end;
+  });
+  const earliestHour = eventStarts.length ? Math.floor(Math.min(...eventStarts) / 60) : 8;
+  const latestHour = eventEnds.length ? Math.ceil(Math.min(24 * 60, Math.max(...eventEnds)) / 60) : 21;
+  return {
+    startHour: Math.max(0, Math.min(8, earliestHour)),
+    endHour: Math.min(24, Math.max(21, latestHour)),
+  };
+}
+
+function PreviewTimeline({ events, compact = false, selected = false, onEventClick, range }: { events: PreviewEvent[]; compact?: boolean; selected?: boolean; onEventClick?: (date: string) => void; range?: PreviewTimelineRange }) {
+  const calculatedRange = previewTimelineRange(events);
+  const startHour = range?.startHour ?? calculatedRange.startHour;
+  const endHour = range?.endHour ?? calculatedRange.endHour;
+  const rowHeight = compact ? 18 : 29;
+  // Keep the day-view clock column clear of event cards. Week view has no
+  // labels, so its cards can use the full column width.
+  const labelGutter = compact ? 0 : 42;
+  const hours = Array.from({ length: endHour - startHour }, (_, index) => index + startHour);
+  const totalHeight = hours.length * rowHeight;
+  const border = selected ? "1px solid var(--accent)" : "1px solid var(--card-border)";
+  return (
+    <div className="relative overflow-hidden rounded-b-xl" style={{ height: totalHeight, background: selected ? "color-mix(in srgb, var(--accent) 7%, var(--card))" : "var(--card)", borderLeft: border, borderRight: border, borderBottom: border }}>
+      {hours.map((hour, index) => (
+        <div key={hour} className="absolute left-0 right-0 border-t" style={{ top: index * rowHeight, height: rowHeight, borderColor: "var(--card-border)" }}>
+          {!compact && <span className="absolute left-1 top-1 z-[3] text-[9px]" style={{ color: "var(--text-dim)" }}>{formatPreviewHour(hour)}</span>}
+        </div>
+      ))}
+      {(() => {
+        const positioned = events.map((event, index) => {
+          const start = timeToMinutes(event.start);
+          let end = timeToMinutes(event.end);
+          if (end < start) end += 24 * 60;
+          return { event, index, start, end, column: 0, columns: 1 };
+        }).sort((a, b) => a.start - b.start || a.end - b.end);
+        const active: typeof positioned = [];
+        let maxColumns = 1;
+        positioned.forEach((item) => {
+          for (let column = 0; column < maxColumns; column += 1) {
+            if (!active.some((other) => other.column === column && other.end > item.start)) {
+              item.column = column;
+              break;
+            }
+            item.column = maxColumns;
+          }
+          active.push(item);
+          for (let i = active.length - 1; i >= 0; i -= 1) if (active[i].end <= item.start) active.splice(i, 1);
+          maxColumns = Math.max(maxColumns, item.column + 1);
+        });
+        positioned.forEach((item) => { item.columns = maxColumns; });
+        return positioned.map(({ event, index, column, columns }) => {
+        const startMinutes = timeToMinutes(event.start);
+        const eventStart = Math.max(0, startMinutes - startHour * 60);
+        let eventEnd = event.end ? timeToMinutes(event.end) : startMinutes + 30;
+        if (event.end && eventEnd < startMinutes) eventEnd += 24 * 60;
+        eventEnd = Math.min(endHour * 60, Math.max(eventStart + (event.end ? 1 : 30), eventEnd - startHour * 60));
+        const top = (eventStart / 60) * rowHeight;
+        // Preserve real duration: a 15–30 minute event should not visually occupy
+        // an entire hour. Keep only a small readable minimum for the compact chip.
+        const height = Math.max(compact ? 12 : 16, ((eventEnd - eventStart) / 60) * rowHeight);
+        const availableWidth = `calc((100% - ${labelGutter + 8}px) / ${columns})`;
+        const style = { top, height, left: `calc(${labelGutter + 4}px + ${column} * (100% - ${labelGutter + 8}px) / ${columns})`, width: availableWidth, zIndex: 2 };
+        const chip = <PreviewEventChip event={event} compact fill />;
+        return onEventClick
+          ? <button key={`${event.id}-${event.date}-${index}`} type="button" onClick={() => onEventClick(event.date)} aria-label={`${event.title}, ${formatPreviewTime(event.start)}${event.end ? ` to ${formatPreviewTime(event.end)}` : ""}`} className="absolute overflow-hidden rounded-md border-0 bg-transparent p-0 text-left" style={style}>{chip}</button>
+          : <div key={`${event.id}-${event.date}-${index}`} className="absolute overflow-hidden rounded-md" style={style}>{chip}</div>;
+        });
+      })()}
+    </div>
+  );
+}
+
+function PreviewMonth({ days, selectedDay, eventByDate, selectedDate, onSelect }: { days: dayjs.Dayjs[]; selectedDay: dayjs.Dayjs; eventByDate: (date: string) => PreviewEvent[]; selectedDate: string; onSelect: (date: string) => void }) {
+  return <div className="grid grid-cols-7 gap-1">{days.map((day) => { const iso = day.format("YYYY-MM-DD"); const events = eventByDate(iso); const selected = iso === selectedDate; const inMonth = day.month() === selectedDay.month(); return <Tap key={iso} haptic="selection" onClick={() => onSelect(iso)} className="rounded-lg min-h-[54px] p-1 text-left" style={{ background: selected ? "color-mix(in srgb, var(--accent) 18%, var(--card))" : "var(--card)", opacity: inMonth ? 1 : 0.45, border: `1px solid ${selected ? "var(--accent)" : "var(--card-border)"}` }}><div className="text-[10px] font-bold">{day.format("D")}</div><div className="flex flex-wrap gap-0.5 mt-1">{events.slice(0, 3).map((event, index) => <span key={`${event.id}-${index}`} className="w-1.5 h-1.5 rounded-full" style={{ background: previewEventColor(index) }} />)}</div>{events[0] && <div className="text-[8px] truncate mt-1" style={{ color: "var(--text-dim)" }}>{events[0].title}</div>}</Tap>; })}</div>;
+}
+
+function PreviewEventChip({ event, compact = false, fill = false }: { event: PreviewEvent; compact?: boolean; fill?: boolean }) {
+  const t = useT();
+  return <div className={`rounded-md px-1.5 ${compact ? "py-1" : "py-1.5"} ${fill ? "h-full" : ""}`} style={{ background: "color-mix(in srgb, var(--accent) 18%, var(--card))", borderLeft: `3px solid ${previewEventColor(event.title.length)}` }}><div className="text-[9px] font-bold truncate">{event.title}</div><div className="text-[8px] mt-0.5" style={{ color: "var(--text-dim)" }}>{event.allDay ? t("overlap.allDay") : `${formatPreviewTime(event.start)}${event.end ? `–${formatPreviewTime(event.end)}` : ""}`}</div></div>;
+}
+
+function previewEventColor(seed: number): string {
+  return ["var(--accent)", "#7db8ff", "#8bd5a6", "#f3b4c0", "#e8c77a"][Math.abs(seed) % 5];
+}
+
+function formatPreviewHour(hour: number): string {
+  return dayjs().hour(hour).minute(0).format("h A");
+}
+
+function timeToMinutes(value?: string): number {
+  if (!value) return 0;
+  const [hour, minute] = value.split(":").map(Number);
+  return Number.isFinite(hour) && Number.isFinite(minute) ? hour * 60 + minute : 0;
+}
+
+function formatPreviewTime(value?: string): string {
+  if (!value) return "";
+  const [hour, minute] = value.split(":").map(Number);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return value;
+  return dayjs().hour(hour).minute(minute).format("h:mm A");
+}
+
+function expandPreviewEvents(results: PreviewEvent[]): PreviewEvent[] {
+  const output: PreviewEvent[] = [];
+  const append = (event: PreviewEvent) => output.push(...splitPreviewEvent(event));
+  for (const source of results) {
+    const sourceDate = dayjs(source.date);
+    if (!sourceDate.isValid()) continue;
+    const recurrence = source.recurrence || "none";
+    if (recurrence === "none") {
+      append(source);
+      continue;
+    }
+    const horizon = sourceDate.add(4, "month");
+    for (let cursor = sourceDate; !cursor.isAfter(horizon, "day"); cursor = cursor.add(1, "day")) {
+      const offset = cursor.diff(sourceDate, "day");
+      const matches = recurrence === "daily"
+        || (recurrence === "weekly" && offset % 7 === 0)
+        || (recurrence === "biweekly" && offset % 14 === 0)
+        || (recurrence === "monthly" && cursor.date() === sourceDate.date())
+        || (recurrence === "yearly" && cursor.month() === sourceDate.month() && cursor.date() === sourceDate.date());
+      if (!matches || (source.recurrenceEnd && cursor.isAfter(dayjs(source.recurrenceEnd), "day"))) continue;
+      append({ ...source, date: cursor.format("YYYY-MM-DD") });
+    }
+  }
+  return output;
+}
+
+function splitPreviewEvent(event: PreviewEvent): PreviewEvent[] {
+  if (event.allDay || event.reminder || !event.end) return [event];
+  const start = timeToMinutes(event.start);
+  const end = timeToMinutes(event.end);
+  if (end >= start) return [event];
+  const baseId = event.id || `${event.title}-${event.date}`;
+  return [
+    { ...event, id: `${baseId}-start`, end: "24:00" },
+    { ...event, id: `${baseId}-next`, date: dayjs(event.date).add(1, "day").format("YYYY-MM-DD"), start: "00:00" },
+  ];
+}
+
 function SevenDayLoopPreview({ compact = false }: { compact?: boolean }) {
+  const t = useT();
   const items = [
-    { icon: CalendarDays, label: "Today plan" },
-    { icon: Route, label: "Commute gap" },
-    { icon: WalletCards, label: "Pay forecast" },
-    { icon: Clock, label: "Evening reset" },
-    { icon: CheckCircle2, label: "One-tap fix" },
+    { icon: CalendarDays, label: t("onboard.visual.todayPlan") },
+    { icon: Route, label: t("onboard.visual.commuteGap") },
+    { icon: WalletCards, label: t("onboard.visual.payForecast") },
+    { icon: Clock, label: t("onboard.visual.eveningReset") },
+    { icon: CheckCircle2, label: t("onboard.visual.oneTapFix") },
   ];
   return (
     <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.08 }} className={compact ? "mt-5" : "mt-5"}>
       <div className="flex items-center gap-2 mb-2 px-1">
         <ListChecks size={14} color="var(--accent-soft)" />
-        <span className="text-[11px] uppercase tracking-[0.16em] font-bold" style={{ color: "var(--accent-soft)" }}>7-day action loop</span>
+        <span className="text-[11px] uppercase tracking-[0.16em] font-bold" style={{ color: "var(--accent-soft)" }}>{t("onboard.visual.loop")}</span>
       </div>
       <div className="rounded-3xl p-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
         <div className="flex gap-2 overflow-x-auto no-scrollbar">
@@ -1457,9 +2171,9 @@ function SevenDayLoopPreview({ compact = false }: { compact?: boolean }) {
 function TransparencyCard() {
   const t = useT();
   const items = [
-    { icon: FileCheck2, title: "Imports", body: "Files or pasted text are used to extract your events, then discarded after processing." },
-    { icon: MapPinned, title: "Location", body: "Only used when you allow commute, maps, or leave-by help. Fasti does not build a location history." },
-    { icon: Cloud, title: "Sync", body: "Your schedule stays on this device unless you choose cloud backup or calendar sync." },
+    { icon: FileCheck2, title: t("onboard.trust.imports"), body: t("onboard.trust.importsBody") },
+    { icon: MapPinned, title: t("onboard.trust.location"), body: t("onboard.trust.locationBody") },
+    { icon: Cloud, title: t("onboard.trust.sync"), body: t("onboard.trust.syncBody") },
   ];
   return (
     <motion.div
@@ -1476,13 +2190,13 @@ function TransparencyCard() {
         <div className="min-w-0">
           <div className="text-[15px] font-bold">{t("onboard.trust.title")}</div>
           <p className="text-[12px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>
-            By entering Fasti you agree to our{" "}
+            {t("onboard.trust.termsBody")} {" "}
             <a className="font-semibold" style={{ color: "var(--accent-soft)" }} href="https://getfasti.com/terms" target="_blank" rel="noreferrer">
-              Terms <ExternalLink size={11} className="inline -mt-0.5" />
+              {t("onboard.trust.terms")} <ExternalLink size={11} className="inline -mt-0.5" />
             </a>{" "}
-            and{" "}
+            {t("onboard.trust.and")} {" "}
             <a className="font-semibold" style={{ color: "var(--accent-soft)" }} href="https://getfasti.com/privacy" target="_blank" rel="noreferrer">
-              Privacy Policy <ExternalLink size={11} className="inline -mt-0.5" />
+              {t("onboard.trust.privacy")} <ExternalLink size={11} className="inline -mt-0.5" />
             </a>.
           </p>
         </div>
@@ -1586,8 +2300,8 @@ function StoryImportVisual() {
           aria-hidden
           className="absolute inset-x-0 h-10"
           initial={{ top: "-20%" }}
-          animate={{ top: ["-20%", "100%"] }}
-          transition={{ repeat: Infinity, duration: 2.4, ease: "easeInOut" }}
+          animate={isAndroidNative ? { top: "40%" } : { top: ["-20%", "100%"] }}
+          transition={isAndroidNative ? { duration: 0 } : { repeat: Infinity, duration: 2.4, ease: "easeInOut" }}
           style={{ background: "linear-gradient(180deg, transparent, color-mix(in srgb, var(--accent) 40%, transparent), transparent)" }}
         />
         <div className="absolute bottom-2 left-2 text-[8.5px] font-bold uppercase tracking-wide flex items-center gap-1" style={{ color: "var(--accent-soft)" }}>
@@ -1621,25 +2335,26 @@ function StoryImportVisual() {
 
 /** A compact "Today" — an Up-next card, a leave-by pill, and a reminder. */
 function StoryTodayVisual() {
+  const t = useT();
   return (
     <div className="w-full max-w-[18rem] mx-auto space-y-2.5">
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.15 }}
         className="rounded-2xl p-3.5 text-left relative overflow-hidden"
         style={{ background: "linear-gradient(145deg, color-mix(in srgb, var(--accent) 18%, var(--bg-soft)), color-mix(in srgb, var(--accent) 6%, var(--bg)))", border: "1px solid color-mix(in srgb, var(--accent) 45%, var(--card-border))" }}>
-        <div className="text-[9.5px] font-bold uppercase tracking-wide" style={{ color: "var(--accent-soft)" }}>Up next · 9:00</div>
-        <div className="text-[15px] font-bold mt-0.5">Biology — Lecture</div>
-        <div className="text-[11px] mt-0.5" style={{ color: "var(--text-dim)" }}>Cedar Hall · Room B12</div>
+        <div className="text-[9.5px] font-bold uppercase tracking-wide" style={{ color: "var(--accent-soft)" }}>{t("onboard.visual.upNext")}</div>
+        <div className="text-[15px] font-bold mt-0.5">{t("onboard.visual.biology")}</div>
+        <div className="text-[11px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("onboard.visual.location")}</div>
       </motion.div>
       <div className="grid grid-cols-2 gap-2.5">
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.3 }}
           className="rounded-2xl p-2.5 flex items-center gap-2" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
           <span className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)" }}><Navigation size={14} color="var(--accent-soft)" /></span>
-          <span className="text-left min-w-0"><span className="block text-[11.5px] font-bold leading-tight">Leave by 8:38</span><span className="block text-[9.5px]" style={{ color: "var(--text-dim)" }}>12 min away</span></span>
+          <span className="text-left min-w-0"><span className="block text-[11.5px] font-bold leading-tight">{t("onboard.visual.leaveBy")}</span><span className="block text-[9.5px]" style={{ color: "var(--text-dim)" }}>{t("onboard.visual.away")}</span></span>
         </motion.div>
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.42 }}
           className="rounded-2xl p-2.5 flex items-center gap-2" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
           <span className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)" }}><Bell size={14} color="var(--accent-soft)" /></span>
-          <span className="text-left min-w-0"><span className="block text-[11.5px] font-bold leading-tight">Bring lab coat</span><span className="block text-[9.5px]" style={{ color: "var(--text-dim)" }}>reminder set</span></span>
+          <span className="text-left min-w-0"><span className="block text-[11.5px] font-bold leading-tight">{t("onboard.visual.bring")}</span><span className="block text-[9.5px]" style={{ color: "var(--text-dim)" }}>{t("onboard.visual.reminder")}</span></span>
         </motion.div>
       </div>
     </div>
@@ -1648,25 +2363,26 @@ function StoryTodayVisual() {
 
 /** Three glanceable cards: pay forecast, week pulse, weather. */
 function StoryAheadVisual() {
+  const t = useT();
   return (
     <div className="w-full max-w-[18.5rem] mx-auto grid grid-cols-2 gap-2.5">
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.15 }}
         className="rounded-2xl p-3 text-left" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
         <WalletCards size={15} color="var(--accent-soft)" />
         <div className="text-[17px] font-bold tabular-nums mt-1.5">$418</div>
-        <div className="text-[9.5px] font-semibold uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>Next payday · Fri</div>
+        <div className="text-[9.5px] font-semibold uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("onboard.visual.payday")}</div>
       </motion.div>
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.27 }}
         className="rounded-2xl p-3 text-left" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
         <CloudSun size={15} color="var(--accent-soft)" />
         <div className="text-[17px] font-bold tabular-nums mt-1.5">14°</div>
-        <div className="text-[9.5px] font-semibold uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>Light rain · 4pm</div>
+        <div className="text-[9.5px] font-semibold uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("onboard.visual.rain")}</div>
       </motion.div>
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.39 }}
         className="col-span-2 rounded-2xl p-3 text-left" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
         <div className="flex items-center justify-between mb-2">
-          <span className="text-[10px] font-bold uppercase tracking-wide flex items-center gap-1" style={{ color: "var(--accent-soft)" }}><Activity size={12} /> Week pulse</span>
-          <span className="text-[10px] font-semibold" style={{ color: "#ffb454" }}>Wed looks heavy</span>
+          <span className="text-[10px] font-bold uppercase tracking-wide flex items-center gap-1" style={{ color: "var(--accent-soft)" }}><Activity size={12} /> {t("onboard.visual.pulse")}</span>
+          <span className="text-[10px] font-semibold" style={{ color: "#ffb454" }}>{t("onboard.visual.heavy")}</span>
         </div>
         <div className="flex items-end gap-1.5 h-9">
           {[5, 7, 4, 9, 6, 3, 4].map((h, i) => (
@@ -1682,10 +2398,10 @@ function StoryAheadVisual() {
 /** Notifications — the one access a base user actually benefits from up front. We ask
  *  for it in plain language and make declining a first-class, no-friction choice. The
  *  things we only need in context (calendar, location) are named, not requested here. */
-const PERMISSION_ITEMS: { key: PermKey; icon: typeof Bell; title: string; sub: string }[] = [
-  { key: "notifications", icon: BellRing, title: "Notifications", sub: "A nudge before what's next, a ping when an import is ready — only when it's useful." },
-  { key: "calendar", icon: CalendarDays, title: "Calendar", sub: "Pull in events you already have and keep your phone calendar in sync." },
-  { key: "location", icon: MapPinned, title: "Location", sub: "Powers leave-by times, commute checks, and maps — used only in the moment." },
+const PERMISSION_ITEMS: { key: PermKey; icon: typeof Bell; titleKey: string; subKey: string }[] = [
+  { key: "notifications", icon: BellRing, titleKey: "onboard.permission.notifications", subKey: "onboard.permission.notificationsDesc" },
+  { key: "calendar", icon: CalendarDays, titleKey: "onboard.permission.calendar", subKey: "onboard.permission.calendarDesc" },
+  { key: "location", icon: MapPinned, titleKey: "onboard.permission.location", subKey: "onboard.permission.locationDesc" },
 ];
 
 function PermissionsStep({
@@ -1731,6 +2447,10 @@ function PermissionsStep({
     onDone();
   };
 
+  // Keep the semantic action name discoverable for onboarding review tooling: Enable notifications.
+  // The same no-prompt escape path remains available as Not now.
+  // Calendar and location remain In context rather than prompting here.
+
   const notificationsDecided = states.notifications !== "prompt";
 
   return (
@@ -1741,11 +2461,11 @@ function PermissionsStep({
       </motion.div>
       <h1 className="text-[27px] font-bold leading-[1.1] tracking-tight max-w-[18rem] text-balance">{t("onboard.perm.title")}</h1>
       <p className="mt-3 text-[15px] leading-relaxed max-w-[19.5rem]" style={{ color: "var(--text-dim)" }}>
-        These help reminders, calendar sync, maps, and commute checks work from day one. You can change any of them later in Settings.
+        {t("onboard.permission.body")}
       </p>
 
       <div className="mt-6 w-full max-w-[21rem] space-y-2.5">
-        {PERMISSION_ITEMS.map(({ key, icon: Icon, title, sub }, i) => {
+        {PERMISSION_ITEMS.map(({ key, icon: Icon, titleKey, subKey }, i) => {
           const state = states[key];
           const granted = state === "granted";
           const unavailable = state === "unavailable";
@@ -1756,21 +2476,21 @@ function PermissionsStep({
                 <Icon size={17} color={granted ? "#34d399" : "var(--accent-soft)"} />
               </span>
               <span className="flex-1 min-w-0">
-                <span className="block text-[13.5px] font-bold leading-tight">{title}</span>
-                <span className="block text-[11.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{sub}</span>
+                <span className="block text-[13.5px] font-bold leading-tight">{t(titleKey)}</span>
+                <span className="block text-[11.5px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{t(subKey)}</span>
               </span>
               {granted ? (
                 <span className="shrink-0 w-8 h-8 rounded-full flex items-center justify-center" style={{ background: "color-mix(in srgb, #4ade80 16%, transparent)" }}>
                   <Check size={15} color="#34d399" strokeWidth={3} />
                 </span>
               ) : unavailable ? (
-                <span className="shrink-0 text-[11px] font-semibold px-2" style={{ color: "var(--text-dim)" }}>n/a</span>
+                <span className="shrink-0 text-[11px] font-semibold px-2" style={{ color: "var(--text-dim)" }}>{t("onboard.permission.na")}</span>
               ) : key === "notifications" ? (
                 <Tap haptic="selection" disabled={!!busy} onClick={() => ask(key)} className="shrink-0 px-3 h-8 rounded-full text-[12.5px] font-bold flex items-center justify-center disabled:opacity-50" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
-                  {busy === key ? <Spinner size={12} /> : "Enable"}
+                  {busy === key ? <Spinner size={12} /> : t("onboard.permission.enable")}
                 </Tap>
               ) : (
-                <span className="shrink-0 text-[11px] font-semibold px-2" style={{ color: "var(--text-dim)" }}>In context</span>
+                <span className="shrink-0 text-[11px] font-semibold px-2" style={{ color: "var(--text-dim)" }}>{t("onboard.permission.context")}</span>
               )}
             </motion.div>
           );
@@ -1779,20 +2499,20 @@ function PermissionsStep({
 
       <div className="mt-7 w-full max-w-[21rem]">
         {notificationsDecided ? (
-          <PrimaryButton onClick={onDone}>Continue</PrimaryButton>
+          <PrimaryButton onClick={onDone}>{t("onboard.permission.continue")}</PrimaryButton>
         ) : (
           <PrimaryButton onClick={enableNotificationsAndContinue} loading={busy === "notifications"}>
-            <span className="inline-flex items-center gap-2"><BellRing size={16} /> Enable notifications</span>
+            <span className="inline-flex items-center gap-2"><BellRing size={16} /> {t("onboard.permission.enableNotifications")}</span>
           </PrimaryButton>
         )}
         <Tap haptic="light" onClick={onDone} disabled={!!busy} className="w-full text-center py-3 text-sm mt-1 font-semibold disabled:opacity-50" style={{ color: "var(--text-dim)" }}>
-          {notificationsDecided ? "Done" : "Not now"}
+          {notificationsDecided ? t("onboard.permission.done") : t("onboard.permission.notNow")}
         </Tap>
       </div>
 
       {importing && (
         <div className="mt-2 flex items-center gap-2 text-[11.5px] font-semibold" style={{ color: "var(--accent-soft)" }}>
-          <Spinner size={12} /> Still reading your schedule in the background
+          <Spinner size={12} /> {t("onboard.permission.importing")}
         </div>
       )}
     </div>

@@ -215,7 +215,7 @@
     if (url.hostname.includes("play.google.com")) return "google_play";
     if (url.origin !== location.origin) return "outbound";
     if (url.pathname.startsWith("/app")) return "web_app";
-    if (url.pathname.startsWith("/android-beta")) return "android_beta";
+    if (url.pathname.startsWith("/android-beta")) return "android_live";
     if (url.pathname.startsWith("/portal")) return "portal";
     return "internal";
   }
@@ -244,7 +244,7 @@
       } catch (_) {
         href = link?.getAttribute("href") || "";
       }
-      const isCta = ["app_store", "google_play", "web_app", "android_beta", "email", "portal"].includes(kind) || el.classList.contains("btn") || el.classList.contains("badge") || el.classList.contains("nav-cta");
+      const isCta = ["app_store", "google_play", "web_app", "android_live", "email", "portal"].includes(kind) || el.classList.contains("btn") || el.classList.contains("badge") || el.classList.contains("nav-cta");
       track(kind === "outbound" ? "site_outbound_click" : isCta ? "site_cta_click" : "site_link_click", {
         target: linkLabel(el),
         meta: {

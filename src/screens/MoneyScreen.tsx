@@ -70,7 +70,7 @@ export default function MoneyScreen({ onBack }: { onBack: () => void }) {
         <div className="flex-1 min-w-0">
           <h1 className="text-[26px] font-bold tracking-tight">{t("money.title")}</h1>
           <p className="text-[13px] mt-1 max-w-[34rem]" style={{ color: "var(--text-dim)" }}>
-            Pay, expenses, goals, and investing in one place.
+            {t("money.subtitle")}
           </p>
         </div>
         <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--grad)" }}>
@@ -155,7 +155,7 @@ export default function MoneyScreen({ onBack }: { onBack: () => void }) {
         </div>
       </Section>
 
-      <Section id="investing" title="Investing" icon={LineChart}>
+      <Section id="investing" title={t("money.investing")} icon={LineChart}>
         <div className="glass rounded-3xl p-4 space-y-4">
           <div className="grid grid-cols-3 gap-2">
             <CompactStat label={t("invest.weekly")} value={`$${Math.round(projection.weeklyContribution)}`} />
@@ -271,7 +271,7 @@ function PayImportSources() {
       <div data-tour="tour-money-jobs">
         <div className="flex items-center justify-between gap-3 mb-2">
           <div className="min-w-0">
-            <div className="text-[13px] font-medium">Jobs & work schedules</div>
+            <div className="text-[13px] font-medium">{t("ui.jobsSchedules")}</div>
             <div className="text-[11.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("money.multipleJobs")}</div>
           </div>
           <Tap haptic="light" onClick={addJob} className="shrink-0 inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-[12px] font-bold" style={{ background: "var(--grad)", color: "#fff" }}>
@@ -324,14 +324,14 @@ function PayImportSources() {
                 {pendingDeleteJobId === job.id && (
                   <div role="alert" className="rounded-xl p-2.5 flex items-center gap-2" style={{ background: "rgba(255,107,107,0.08)", border: "1px solid rgba(255,107,107,0.22)" }}>
                     <span className="text-[11.5px] font-semibold flex-1">{t("money.deleteJobConfirm")}</span>
-                    <Tap haptic="light" onClick={() => setPendingDeleteJobId(null)} className="px-2.5 py-2 rounded-lg text-[11px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>Cancel</Tap>
+                    <Tap haptic="light" onClick={() => setPendingDeleteJobId(null)} className="px-2.5 py-2 rounded-lg text-[11px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>{t("common.cancel")}</Tap>
                     <Tap haptic="heavy" onClick={() => deleteJob(job.id)} className="px-2.5 py-2 rounded-lg text-[11px] font-semibold" style={{ background: "rgba(255,107,107,0.16)", color: "#ff8f8f" }}>{t("money.deleteJob")}</Tap>
                   </div>
                 )}
                 <div className="grid gap-2" style={{ gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)" }}>
                   <NumberField label={t("money.hourlyWage")} value={job.wage ?? goals.wage} prefix="$" step={0.5} onChange={(wage) => updateJob(job.id, { wage })} />
                   <div>
-                    <div className="min-w-0 text-[13px] font-medium leading-snug mb-2">Sources</div>
+                    <div className="min-w-0 text-[13px] font-medium leading-snug mb-2">{t("ui.sources")}</div>
                     <div className="rounded-xl px-3 py-2 min-h-[42px] text-[12px] flex flex-wrap gap-1.5" style={{ background: "var(--fill-2)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>
                       {(job.sourceLabels || []).length ? (job.sourceLabels || []).map((label) => (
                         <span key={label} className="rounded-md px-1.5 py-0.5 font-semibold" style={{ background: "var(--fill)", color: "var(--text)" }}>{label}</span>
@@ -378,7 +378,7 @@ function PayImportSources() {
                     style={{ background: "var(--fill-2)", color: "var(--text)", border: "1px solid var(--card-border)" }}
                     aria-label={`Assign ${source.label} to job`}
                   >
-                    <option value="">No job</option>
+                    <option value="">{t("ui.noJob")}</option>
                     {jobs.map((job) => <option key={job.id} value={job.id}>{job.name}</option>)}
                   </select>
                 )}

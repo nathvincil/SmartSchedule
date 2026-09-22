@@ -662,7 +662,7 @@ export async function cancelPomodoroCheckpointNotification(): Promise<void> {
  *  share). Same delivery path as import-done: a native local notification when the
  *  app is running/resuming, or the web Notification API in the browser. This is NOT
  *  remote push — it fires when the app detects the activity, not while it's killed. */
-export async function sendSharingNotification(kind: string, title: string, body: string, dedupeKey: string): Promise<boolean> {
+export async function sendSharingNotification(kind: string, title: string, body: string, dedupeKey: string, chatId?: string): Promise<boolean> {
   const m = await mod();
   if (!m) {
     try {
@@ -682,7 +682,7 @@ export async function sendSharingNotification(kind: string, title: string, body:
         title,
         body,
         schedule: { at: new Date(Date.now() + 500) },
-        extra: { kind: `sharing:${kind}` },
+        extra: { kind: `sharing:${kind}`, ...(chatId ? { chatId } : {}) },
       }],
     });
     return true;

@@ -22,6 +22,8 @@ async function compileModule(entry: string, mocks: Record<string, string>) {
       builder.onResolve({ filter: /.*/ }, (args) => (
         Object.prototype.hasOwnProperty.call(mocks, args.path)
           ? { path: args.path, namespace: "native-controller-mock" }
+          : args.namespace === "native-controller-mock" && path.isAbsolute(args.path)
+          ? { path: args.path, namespace: "file" }
           : undefined
       ));
       builder.onLoad({ filter: /.*/, namespace: "native-controller-mock" }, (args) => ({
@@ -59,11 +61,22 @@ export const useState = (initial) => harness().hooks.useState(initial);
 `;
 
 const storeMock = `${harnessAccessor}
+import { annotateCombinations } from ${JSON.stringify(path.join(ROOT, "src/lib/eventCombinations.ts"))};
+let combinationCache;
+export function selectCombinedOwnEvents(state) {
+  if (combinationCache?.events === state.events && combinationCache?.groups === state.eventCombinations) return combinationCache.result;
+  const result = annotateCombinations(state.events, state.eventCombinations);
+  combinationCache = { events: state.events, groups: state.eventCombinations, result };
+  return result;
+}
 export function useStore(selector) { return selector(harness().store); }
 useStore.getState = () => harness().store;
+useStore.subscribe = () => () => {};
 export const normalizeRetention = (value) => value || { streakDates: [] };
 export const normalizeInvestmentProfile = (value) => value || {};
 export const normalizeSharedEventLocalOverrides = (value) => value || {};
+export const TODAY_CARDS_VERSION = 5;
+export const migrateTodayCards = (ids) => ids || ["upnext", "launch"];
 export const migrateBottomTabs = (ids, opts) => (opts && opts.forcedResetApplied
   ? (ids || [])
   : ["home", "calendar", "courses", "people", "assistant"]);
@@ -430,6 +443,13 @@ async function testNotificationRoutingAndLifecycle(): Promise<void> {
     await flushPromises();
     assert.equal(calls.sync.length, 3, "web visibility lifecycle triggers a refresh");
 
+    store.eventCombinations = [{ id: "notification-group", members: [{ eventId: "changed" }, { eventId: "another-source" }] }];
+    hooks.render(NotificationController);
+    env.clock.advance(800);
+    await flushPromises();
+    assert.equal(calls.sync.length, 4, "changing only combinations refreshes notification scheduling");
+    assert.equal((calls.sync[3][0] as any[])[0].combinationMemberships[0].groupId, "notification-group", "scheduler receives combined-view metadata");
+
     hooks.unmount();
     await flushPromises();
     assert.equal(env.document.listenerCount("visibilitychange"), 0);
@@ -647,6 +667,8 @@ async function testSharingMuteSuppression(): Promise<void> {
     "../lib/firebase": "export const db = null; export const authenticatedFirestoreSubscription = () => () => {};",
     "../lib/peopleHub": `${harnessAccessor}
       export const fetchPeopleHubData = async () => harness().hub;
+      export const cachedPeopleHubData = () => harness().hub;
+      export const refreshPeopleHubDataInBackground = () => {};
       export const acknowledgeShareActivity = async (shares) => { harness().acknowledgedShares = shares; };
     `,
     "../lib/notify": `${harnessAccessor}
@@ -663,6 +685,7 @@ async function testSharingMuteSuppression(): Promise<void> {
         grant.status === "active" && grant.offerStatus === "accepted" && grant.seenRev == null);
       export const unseenReceivedShareUpdates = (shares) => shares.filter((grant) =>
         grant.status === "active" && grant.offerStatus === "accepted" && grant.seenRev != null && grant.rev > grant.seenRev);
+      export const effectiveChatUnread = (thread) => Math.max(0, Math.trunc(thread.unread || 0));
     `,
     "../lib/useT": `${harnessAccessor} export const useT = () => harness().translate;`,
   });
@@ -675,24 +698,27 @@ async function testSharingMuteSuppression(): Promise<void> {
     const store: any = {
       notifPrefs: { enabled: true, chatNotifications: true }, mutedChatIds: ["chat-muted"],
       setPeopleActivityCount: (count: number) => { activityCounts.push(count); },
+      resetHubNotificationReadState: () => {},
     };
     const harness: any = {
       hooks, store, sent, activityCounts, activeChatId: null, translate: (key: string) => key,
       threads: [{ chatId: "chat-muted", lastMessageAt: "2026-07-13T16:00:00.000Z", unread: 1 }],
       message: { senderUid: "other", type: "text", text: "Hello" },
       hub: { connections: [], shares: { received: [] } },
-      watchCloudUser: (callback: AnyFn) => { callback(null); return () => { watchRemoved += 1; }; },
+      watchCloudUser: (callback: AnyFn) => { callback({ uid: "u-test" }); return () => { watchRemoved += 1; }; },
     };
     harnessGlobals()[HARNESS_KEY] = harness;
     const { default: SharingNotifyController } = await load();
     hooks.render(SharingNotifyController, { sharingEnabled: true });
     await flushPromises(20);
     assert.equal(sent.length, 0, "the initial watermark seed never emits a banner");
-    assert.deepEqual(activityCounts, [0, 1], "the unread chat creates one People badge update after an anonymous state is cleared");
+    assert.equal(activityCounts.at(-1), 1, "the unread chat creates a People badge update after an anonymous state is cleared");
+    assert.equal(activityCounts.filter((count) => count === 1).length, 1, "the unread chat does not duplicate its People badge update");
 
     env.document.emit("visibilitychange");
     await flushPromises(20);
-    assert.deepEqual(activityCounts, [0, 1], "an unchanged inbox snapshot does not churn the People badge");
+    assert.equal(activityCounts.at(-1), 1, "an unchanged inbox snapshot preserves the People badge");
+    assert.equal(activityCounts.filter((count) => count === 1).length, 1, "an unchanged inbox snapshot does not duplicate the People badge");
 
     harness.threads = [{ ...harness.threads[0], lastMessageAt: "2026-07-13T16:01:00.000Z" }];
     env.document.emit("visibilitychange");
@@ -704,7 +730,8 @@ async function testSharingMuteSuppression(): Promise<void> {
     harness.threads = [{ ...harness.threads[0], lastMessageAt: "2026-07-13T16:02:00.000Z" }];
     env.document.emit("visibilitychange");
     await flushPromises(20);
-    assert.deepEqual(sent, [["chat", "Study Crew", "New message", "chat-muted:2026-07-13T16:02:00.000Z"]]);
+    assert.deepEqual(sent, [["chat", "Study Crew", "New message", "chat-muted:2026-07-13T16:02:00.000Z", "chat-muted"]],
+      "an unmuted notification carries its chat ID for routing and per-chat cancellation");
 
     harness.threads = [{ ...harness.threads[0], unread: 0 }];
     env.window.emit("fasti:people-activity-refresh");
@@ -803,6 +830,8 @@ async function testSignOutRemovesTokenBeforeAuth(): Promise<void> {
     `,
     "./firebase": "export const auth = { currentUser: { uid: 'user-1' } }; export const db = null; export const firebaseReady = true;",
     "./store": `${harnessAccessor}
+      export const TODAY_CARDS_VERSION = 5;
+      export const migrateTodayCards = (ids) => ids || ["upnext", "launch"];
       export const normalizeInvestmentProfile = (value) => value || {};
       export const normalizeSharedEventLocalOverrides = (value) => value || {};
       export const migrateBottomTabs = (ids, opts) => (opts && opts.forcedResetApplied

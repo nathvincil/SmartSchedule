@@ -1,0 +1,253 @@
+import { ApiError, generateFlashcards } from "./ai";
+import { trackAnalyticsEvent } from "./analytics";
+import { courseLabel } from "./course";
+import { todayISO } from "./date";
+import { sendSharingNotification } from "./notify";
+import { useStore } from "./store";
+import { MAX_FLASHCARD_SOURCE_CHARS, type FlashcardFocus } from "./flashcards";
+import type { CourseSource, CourseItem } from "./types";
+import type { Flashcard } from "./types";
+
+const FLASHCARD_COUNT = 15;
+const runningByCourse = new Map<string, Promise<void>>();
+
+const STUDY_ITEM_TYPES = new Set<CourseItem["type"]>(["topic", "lecture", "lab", "reading", "exam", "quiz"]);
+const ADMIN_TOPIC = /\b(?:prerequisite|office hours?|grading|attendance|instructor|professor|course policy|academic integrity|textbook|required materials?|room|schedule)\b/i;
+
+function sourcePriority(source: CourseSource): number {
+  if (source.type === "readingList") return 5;
+  if (source.type === "manual") return 4;
+  if (source.type === "rubric") return 3;
+  if (source.type === "syllabus") return 2;
+  return 1;
+}
+
+function combinedSourceText(sources: CourseSource[]): string | undefined {
+  let remaining = MAX_FLASHCARD_SOURCE_CHARS;
+  const sections: string[] = [];
+  for (const source of sources
+    .filter((candidate) => !!candidate.rawText?.trim())
+    .sort((left, right) => sourcePriority(right) - sourcePriority(left) || (right.rawText?.length || 0) - (left.rawText?.length || 0))) {
+    if (remaining <= 0) break;
+    const heading = `SOURCE: ${source.title || source.type}\n`;
+    const body = source.rawText!.trim().slice(0, Math.max(0, remaining - heading.length));
+    if (!body) continue;
+    const section = `${heading}${body}`;
+    sections.push(section);
+    remaining -= section.length + 2;
+  }
+  return sections.length ? sections.join("\n\n") : undefined;
+}
+
+function generationInput(courseId: string, focus: FlashcardFocus) {
+  const state = useStore.getState();
+  const course = state.courses.find((candidate) => candidate.id === courseId);
+  if (!course) return null;
+  const sources = state.courseSources
+    .filter((candidate) => candidate.courseId === courseId && !!candidate.rawText?.trim())
+    .sort((left, right) => sourcePriority(right) - sourcePriority(left) || (right.rawText?.length || 0) - (left.rawText?.length || 0));
+  const source = sources[0];
+  const sourceText = combinedSourceText(sources);
+  const allTopics = [...new Set(state.courseItems
+    .filter((item) => item.courseId === courseId && item.status !== "dismissed")
+    .flatMap((item) => [
+      ...(item.topics || []),
+      ...(STUDY_ITEM_TYPES.has(item.type) ? [item.title] : []),
+      ...(item.practicePrompts || []),
+    ])
+    .map((topic) => topic.trim())
+    .filter((topic) => !!topic && !ADMIN_TOPIC.test(topic)))];
+  const topics = focus.kind === "topics" && focus.topics?.length
+    ? [...new Set(focus.topics.map((topic) => topic.trim()).filter(Boolean))]
+    : allTopics;
+  const assessmentLabels = state.courseItems
+    .filter((item) => item.courseId === courseId && item.status !== "dismissed" && ["exam", "quiz", "deadline", "lab"].includes(item.type))
+    .map((item) => [item.type, item.title, item.date, ...(item.topics || [])].filter(Boolean).join(": "))
+    .filter((label) => !ADMIN_TOPIC.test(label))
+    .slice(0, 20);
+  if (!sourceText && !topics.length) return null;
+  return { course, source, sources, sourceText, topics, assessmentLabels, focus };
+}
+
+function retryableFlashcardError(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    if (error.status === 401 || error.status === 403 || error.status === 400) return false;
+    return error.status === 408 || error.status === 429 || error.status >= 500;
+  }
+  const message = error instanceof Error ? error.message : String(error || "");
+  return /abort|network|fetch|timeout|temporar|unavailable|overload|quality_failed|generation_failed/i.test(message);
+}
+
+const retryDelay = (attempt: number) => new Promise((resolve) => setTimeout(resolve, 1200 * attempt));
+
+/** Starts one detached deck request for a course. The request belongs to the app
+ * store rather than a mounted screen, so closing the sheet or navigating away does
+ * not cancel it or make a second request possible. */
+export function startFlashcardGeneration(courseId: string, focus: FlashcardFocus = { kind: "all", label: "All course material" }): string | null {
+  const alreadyRunning = useStore.getState().flashcardGenerationJobs.find(
+    (job) => job.courseId === courseId && job.status === "generating" && !job.dismissed,
+  );
+  if (alreadyRunning) return alreadyRunning.id;
+
+  const input = generationInput(courseId, focus);
+  if (!input) return null;
+  const { course, source, sources, sourceText, topics, assessmentLabels } = input;
+  const state = useStore.getState();
+  const jobId = state.addFlashcardGenerationJob({
+    courseId,
+    ...(source ? { sourceId: source.id } : {}),
+    courseLabel: courseLabel(course),
+    requestedCount: FLASHCARD_COUNT,
+    scope: focus,
+    startedAt: Date.now(),
+    attempts: 0,
+  });
+
+  const task = finishFlashcardGeneration({
+    jobId,
+    courseId,
+    sourceId: source?.id,
+    sourceText,
+    topics,
+    focus,
+    courseName: courseLabel(course),
+    courseCode: course.code,
+    subject: course.category?.subject,
+    subcategory: course.category?.subcategory,
+    specialization: course.category?.specialization,
+    exerciseProfile: course.category?.exerciseProfile,
+    level: course.category?.level,
+    sourceIds: sources.map((candidate) => candidate.id),
+    sourceTypes: sources.map((candidate) => candidate.type),
+    materialLabels: sources.map((candidate) => `${candidate.type}: ${candidate.title || candidate.fileName || "Course material"}`),
+    assessmentLabels,
+  });
+  runningByCourse.set(courseId, task);
+  void task.finally(() => {
+    if (runningByCourse.get(courseId) === task) runningByCourse.delete(courseId);
+  });
+  return jobId;
+}
+
+async function finishFlashcardGeneration(input: {
+  jobId: string;
+  courseId: string;
+  sourceId?: string;
+  sourceText?: string;
+  topics: string[];
+  focus: FlashcardFocus;
+  courseName: string;
+  courseCode: string;
+  subject?: string;
+  subcategory?: string;
+  specialization?: string;
+  exerciseProfile?: import("./types").CourseExerciseProfile;
+  level?: string;
+  sourceIds: string[];
+  sourceTypes: import("./types").CourseSourceType[];
+  materialLabels: string[];
+  assessmentLabels: string[];
+}) {
+  try {
+    let generated: Flashcard[] | null = null;
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      useStore.getState().updateFlashcardGenerationJob(input.jobId, { attempts: attempt, lastError: undefined });
+      try {
+        generated = await generateFlashcards({
+          generationId: input.jobId,
+          courseId: input.courseId,
+          courseCode: input.courseCode,
+          courseName: input.courseName,
+          subject: input.subject,
+          subcategory: input.subcategory,
+          specialization: input.specialization,
+          exerciseProfile: input.exerciseProfile,
+          level: input.level,
+          sourceText: input.sourceText,
+          topics: input.topics,
+          assessmentLabels: input.assessmentLabels,
+          focus: input.focus,
+          count: FLASHCARD_COUNT,
+        }, todayISO());
+        break;
+      } catch (error) {
+        lastError = error;
+        const message = error instanceof Error ? error.message : "Generation failed";
+        useStore.getState().updateFlashcardGenerationJob(input.jobId, { lastError: message.slice(0, 160) });
+        if (attempt >= 3 || !retryableFlashcardError(error)) throw error;
+        await retryDelay(attempt);
+      }
+    }
+    if (!generated) throw lastError || new Error("flashcard_generation_empty");
+    const state = useStore.getState();
+    const job = state.flashcardGenerationJobs.find((candidate) => candidate.id === input.jobId);
+    const courseStillExists = state.courses.some((course) => course.id === input.courseId);
+    const sourceStillExists = !input.sourceId || state.courseSources.some((source) => source.id === input.sourceId && source.courseId === input.courseId);
+    // A deletion is authoritative. Never let a late request repopulate a course
+    // or source the student intentionally removed while the request was running.
+    if (!job || job.dismissed || job.status !== "generating" || !courseStillExists || !sourceStillExists) {
+      if (job?.status === "generating") state.updateFlashcardGenerationJob(input.jobId, { status: "error", dismissed: true });
+      return;
+    }
+    const generatedAt = Date.now();
+    const cards: Flashcard[] = generated.map((card) => ({
+      ...card,
+      courseId: input.courseId,
+      ...(input.sourceId ? { sourceId: input.sourceId } : {}),
+      generationContext: {
+        ...((input.subject && input.level) ? { taxonomy: {
+          subject: input.subject,
+          ...(input.subcategory ? { subcategory: input.subcategory } : {}),
+          ...(input.specialization ? { specialization: input.specialization } : {}),
+          ...(input.exerciseProfile ? { exerciseProfile: input.exerciseProfile } : {}),
+          level: input.level,
+        } } : {}),
+        sourceIds: input.sourceIds,
+        sourceTypes: input.sourceTypes,
+        materialLabels: input.materialLabels,
+        assessedSkills: input.topics.slice(0, 40),
+        assessmentLabels: input.assessmentLabels,
+        generatedAt,
+      },
+    }));
+    state.addFlashcards(cards);
+    state.bumpAiAsks();
+    state.updateFlashcardGenerationJob(input.jobId, { status: "done", count: cards.length, lastError: undefined });
+    trackAnalyticsEvent({
+      name: "workspace_flashcards_generated",
+      category: "feature",
+      feature: "courses",
+      screen: "courses",
+      meta: { count: cards.length, grounding: input.sourceText ? "sourceText" : "topics", background: true },
+    });
+    if (state.notifPrefs.enabled && typeof document !== "undefined" && document.visibilityState === "hidden") {
+      void sendSharingNotification(
+        "flashcards",
+        "Flashcards ready",
+        `${cards.length} flashcards for ${input.courseName} are ready to review.`,
+        `flashcards:${input.jobId}`,
+      );
+    }
+  } catch (error) {
+    const state = useStore.getState();
+    const job = state.flashcardGenerationJobs.find((candidate) => candidate.id === input.jobId);
+    if (job?.status === "generating") {
+      state.updateFlashcardGenerationJob(input.jobId, {
+        status: "error",
+        lastError: error instanceof Error ? error.message.slice(0, 160) : "Generation failed",
+      });
+    }
+    trackAnalyticsEvent({
+      name: "workspace_flashcards_generation_failed",
+      category: "feature",
+      feature: "courses",
+      screen: "courses",
+      meta: { source: input.sourceText ? "sourceText" : "topics", message: error instanceof Error ? error.message.slice(0, 120) : "unknown" },
+    });
+  }
+}
+
+export function isFlashcardGenerationRunning(courseId: string): boolean {
+  return runningByCourse.has(courseId);
+}

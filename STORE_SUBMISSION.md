@@ -23,7 +23,7 @@ few **[PLACEHOLDERS]** before submitting. App display name: **Fasti**. Bundle ID
 | Contact email | getfasti.support@gmail.com |
 
 **Subscriptions (product IDs must match the app code exactly — see `BILLING_SETUP.md`):**
-`fasti_plus_monthly` CA$6.99 · `fasti_plus_yearly` CA$59.99 · `fasti_pro_monthly` CA$13.99 · `fasti_pro_yearly` CA$119.99
+Base-region prices: `fasti_plus_monthly` CA$6.99 · `fasti_plus_yearly` CA$59.99 · `fasti_pro_monthly` CA$13.99 · `fasti_pro_yearly` CA$119.99. PPP regional prices are configured per storefront; the app displays the store-returned localized amount before checkout.
 Entitlements: `Plus`, `Pro`. Single Current offering `default` with all 4 packages.
 
 ---
@@ -281,6 +281,11 @@ Store screenshots are generated from real local Fasti UI via `./marketing/captur
 The script seeds a realistic week, captures iPhone and Android mobile viewports, then
 frames them at store-ready sizes in `marketing/out/`.
 
+France (`fr-FR`), Spain (`es-ES`), Germany (`de-DE`), and Portugal (`pt-PT`) have
+fully localized App Store and Play Store metadata, screenshot captions, in-app screenshot
+UI, and Play feature graphics. Their upload-ready assets live under
+`marketing/localized/<locale>/`.
+
 ### Generated sizes
 **Apple:** `appstore-69-1..8.png` at **1320 × 2868 px** and `appstore-65-1..8.png` at **1242 × 2688 px**.
 **Apple iPad:** `appstore-ipad-13-1..8.png` at **2064 × 2752 px**.
@@ -289,29 +294,43 @@ frames them at store-ready sizes in `marketing/out/`.
 ### The 8 frames (in order)
 1. **Import review** — Caption: **"Snap your schedule. Sorted in seconds."**
 2. **Today view** — Caption: **"Your whole week, already handled."**
-3. **Money/shifts** — Caption: **"Know what your shifts pay."**
-4. **Planner update** — Caption: **"Ask Fasti to change your week."**
-5. **Course workspace** — Caption: **"Turn syllabi into deadlines."**
+3. **Grades & GPA** — Caption: **"Know your grade before the final."**
+4. **Leaderboard** — Caption: **"Turn studying into a competition."**
+5. **AI flashcards** — Caption: **"Flashcards made from your own syllabus."**
 6. **Weekly calendar** — Caption: **"A full week, calmly tamed."**
-7. **Planner chat** — Caption: **"Plan study around your shifts."**
-8. **Commute timing** — Caption: **"Know when to leave."**
+7. **People sharing** — Caption: **"Plan with people you choose."**
+8. **Money forecast** — Caption: **"Know what your shifts pay."**
 
 ### How to regenerate
 ```bash
 ./marketing/capture.sh
+npm run store:locales:capture
 ```
 
 ### Feature graphic (Google, 1024×500)
 Bright white grid background, the **Fasti** wordmark, icon, and tagline **"Your classes, shifts, money, and plans with people in one calm schedule."**
 
 ### Play Console uploader
-`marketing/playstore-listing.en-US.json` is the source of truth for the English listing, tags, category, and release notes. Generate the white artwork, then validate it before writing to Play:
+`marketing/playstore-listing.<locale>.json` files are the source of truth for each Play listing. Generate and validate every locale before writing to Play:
 ```bash
 ./marketing/capture.sh
+npm run store:locales:capture
 npm run android:listing:check
-npm run android:listing:publish
+npm run store:locales:publish:android
 ```
-The uploader replaces only the English phone screenshots, feature graphic, and icon. It follows the Play Console account's review policy. This account is configured for automatic metadata review, so a successful write updates the listing without changing the Android release track.
+The uploader updates all five localized listings and replaces each locale's own phone screenshots, feature graphic, and icon in one validated edit. It follows the Play Console account's review policy without changing the Android release track.
+
+### App Store Connect localization uploader
+`marketing/appstore-listing.<locale>.json` files contain localized name, subtitle,
+promotional text, keywords, description, release notes, and URLs. Publish metadata first,
+then the matching iPhone 6.5-inch and iPad 13-inch screenshot sets:
+
+```bash
+npm run ios:listing:check
+npm run ios:listing:publish -- 1.7.7
+npm run ios:screenshots:upload -- 1.7.7
+npm run ios:listing:verify-remote -- 1.7.7
+```
 
 ### App icon
 1024×1024, no transparency, no rounded corners (stores round it). Use the Fasti mark on the purple→teal gradient.
@@ -324,7 +343,9 @@ The uploader replaces only the English phone screenshots, feature graphic, and i
 - [ ] Business → Paid Apps agreement + Banking + **Quebec tax form** (GST/QST numbers) + US W-8BEN — all green
 - [ ] App record created (bundle `com.getfasti.app`)
 - [ ] 4 subscriptions created with exact IDs + prices + localized names + review screenshot
+- [ ] App description includes a functional Terms of Use (EULA) link; the app purchase flow shows Terms of Use (EULA) and Privacy Policy links before checkout
 - [ ] RevenueCat connected (In-App Purchase Key, Shared Secret, Server Notifications V2); `appl_` key in `.env`; rebuilt
+- [ ] Initial PPP pilot prices (BR/IN Plus only) entered and verified in the applicable store catalogs; Pro, themes, and the upload pack remain on the reference catalog until separately tested
 - [ ] App Privacy answers include social/safety data · messaging/UGC age-rating answers are accurate · Privacy URL set
 - [ ] Two working review accounts are pre-connected with a group, message, and planner card
 - [ ] Review notes include exact Report, Block, Community Rules, and Safety Support paths

@@ -1,8 +1,13 @@
+import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { Check, CheckCircle2, ArrowRight, ShieldCheck } from "lucide-react";
 import { TIERS, type Tier } from "../lib/tiers";
 import { Tap, spring } from "./ui";
 import { useT } from "../lib/useT";
+import { billingMode, getStorePlanPrices, type StorePlanPrices } from "../lib/billing";
+import { useStore } from "../lib/store";
+import { defaultRegionFromLocale } from "../lib/region";
+import { pppPriceFor } from "../lib/pppPricing";
 
 /**
  * Shows the specific ability the user asked for (highlighted) plus the rest of
@@ -20,8 +25,23 @@ export default function UpsellCard({
   onUpgrade: () => void;
 }) {
   const t = useT();
+  const profileRegion = useStore((s) => s.userProfile.region);
+  const pricingRegion = profileRegion || defaultRegionFromLocale();
   const info = TIERS[tier];
+  const [storePrices, setStorePrices] = useState<StorePlanPrices | null>(null);
   const perks = info.perks.filter((p) => p !== excludePerk).slice(0, 4);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (billingMode() !== "revenuecat") return;
+    getStorePlanPrices().then((prices) => {
+      if (!cancelled && prices) setStorePrices(prices);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [tier]);
+
+  const monthlyPrice = storePrices?.[tier]?.monthly?.price || (billingMode() === "revenuecat" ? "—" : pppPriceFor(tier, "monthly", pricingRegion));
+  const yearlyPrice = storePrices?.[tier]?.yearly?.price || (billingMode() === "revenuecat" ? "—" : pppPriceFor(tier, "yearly", pricingRegion));
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={spring}
@@ -56,9 +76,9 @@ export default function UpsellCard({
 
       <div className="flex items-center justify-between gap-3">
         <div className="leading-tight">
-          <span className="text-[17px] font-bold">{info.priceMonthly}</span>
+          <span className="text-[17px] font-bold">{monthlyPrice}</span>
           <span className="text-[11px]" style={{ color: "var(--text-dim)" }}>{t("paywall.perMonth")}</span>
-          <span className="text-[11px] ml-1.5" style={{ color: "var(--accent-soft)" }}>{info.priceYearly}{t("paywall.perYear")}</span>
+          <span className="text-[11px] ml-1.5" style={{ color: "var(--accent-soft)" }}>{yearlyPrice}{t("paywall.perYear")}</span>
         </div>
         <Tap haptic="medium" onClick={onUpgrade}
           className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-[13px] font-bold"

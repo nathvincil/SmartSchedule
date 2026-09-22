@@ -21,13 +21,16 @@ legal
 marketing
 performance
 test-fixtures
-# Everything under src/ is excluded except src/lib (the whole directory, not a
+# Everything under src/ is excluded except src/lib and src/server (the whole
+# directories, not a
 # hand-maintained file list — that list went stale after tiers.ts/xp.ts/
 # flashcards.ts/performanceAnalytics.ts/courseCategory.ts/publicStats.ts were
 # added, silently breaking every backend deploy since without any test catching
 # it, since these files never reached the Cloud Build upload in the first place).
 src/*
 !src/lib
+!src/server
+!src/server/**
 *.png
 *.jpg
 *.jpeg

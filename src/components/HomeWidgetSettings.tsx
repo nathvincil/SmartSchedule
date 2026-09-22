@@ -1,0 +1,196 @@
+import { useEffect, useMemo, useState } from "react";
+import { motion } from "motion/react";
+import {
+  BellRing,
+  CalendarDays,
+  CalendarClock,
+  Check,
+  Moon,
+  Smartphone,
+  Sun,
+  Target,
+  TimerReset,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  DEFAULT_HOME_WIDGET_SETTINGS,
+  HOME_WIDGET_SETTINGS_EVENT,
+  HOME_WIDGETS,
+  homeWidgetThemeTokens,
+  loadHomeWidgetSettings,
+  resolvedHomeWidgetAccent,
+  saveHomeWidgetSettings,
+  type HomeWidgetKind,
+  type HomeWidgetMode,
+  type HomeWidgetSettings as HomeWidgetSettingsValue,
+  type HomeWidgetTheme,
+} from "../lib/homeWidgets";
+import { syncWidgetSnapshot } from "../lib/widgetBridge";
+import { ALL_ACCENTS, ACCENT_META, accentUnlocked, type Accent, type OwnedTheme, type Tier } from "../lib/tiers";
+import { haptics } from "../lib/haptics";
+import { useT } from "../lib/useT";
+import { Tap, spring } from "./ui";
+
+type Props = {
+  appAccent: Accent;
+  tier: Tier;
+  ownedThemes: readonly OwnedTheme[];
+};
+
+const WIDGET_ICONS: Record<HomeWidgetKind, LucideIcon> = {
+  upNext: CalendarClock,
+  today: CalendarDays,
+  focus: TimerReset,
+  headsUp: BellRing,
+  progress: Target,
+};
+
+function previewCopy(kind: HomeWidgetKind, t: (key: string, vars?: Record<string, string | number>) => string) {
+  if (kind === "upNext") return { eyebrow: `${t("ui.upNext")} · 2:30 PM`, title: t("ui.designReview"), meta: "Studio · 45 min" };
+  if (kind === "today") return { eyebrow: `${t("ui.today")} · 4 EVENTS`, title: t("ui.classFocusGym"), meta: t("ui.nextAt", { time: "10:30 AM" }) };
+  if (kind === "focus") return { eyebrow: t("ui.focus"), title: "25:00", meta: t("ui.readyWhenYouAre") };
+  if (kind === "headsUp") return { eyebrow: t("ui.headsUp"), title: t("ui.leaveBy", { time: "9:42" }), meta: t("ui.byTransit", { minutes: 12 }) };
+  return { eyebrow: t("ui.dailyProgress"), title: "3 of 5 complete", meta: t("ui.focusMinStreak", { minutes: 50, days: 6 }) };
+}
+
+export default function HomeWidgetSettings({ appAccent, tier, ownedThemes }: Props) {
+  const t = useT();
+  const [settings, setSettings] = useState<HomeWidgetSettingsValue>(() => loadHomeWidgetSettings());
+  const unlockedAccents = useMemo(
+    () => ALL_ACCENTS.filter((candidate) => accentUnlocked(candidate, tier, ownedThemes)),
+    [tier, ownedThemes],
+  );
+  const resolvedAccent = resolvedHomeWidgetAccent({ settings, appAccent, tier, ownedThemes });
+  const tokens = homeWidgetThemeTokens(resolvedAccent, settings.mode);
+  const previewDark = settings.mode === "dark" || (settings.mode === "system" && document.documentElement.classList.contains("dark"));
+
+  useEffect(() => {
+    const onSettings = (event: Event) => {
+      setSettings((event as CustomEvent<HomeWidgetSettingsValue>).detail || loadHomeWidgetSettings());
+    };
+    window.addEventListener(HOME_WIDGET_SETTINGS_EVENT, onSettings);
+    return () => window.removeEventListener(HOME_WIDGET_SETTINGS_EVENT, onSettings);
+  }, []);
+
+  useEffect(() => {
+    if (settings.theme === "app") return;
+    if (unlockedAccents.includes(settings.theme)) return;
+    const clean = saveHomeWidgetSettings({ ...settings, theme: "app" });
+    setSettings(clean);
+  }, [settings, unlockedAccents]);
+
+  const update = (patch: Partial<HomeWidgetSettingsValue>) => {
+    const next = saveHomeWidgetSettings({ ...settings, ...patch });
+    setSettings(next);
+    haptics.selection();
+    void syncWidgetSnapshot(true);
+  };
+
+  const background = previewDark ? tokens.darkBackground : tokens.lightBackground;
+  const surface = previewDark ? tokens.darkSurface : tokens.lightSurface;
+  const text = previewDark ? tokens.darkText : tokens.lightText;
+  const muted = previewDark ? tokens.darkMuted : tokens.lightMuted;
+
+  return (
+    <div className="glass rounded-3xl overflow-hidden">
+      <div className="p-4 pb-3">
+        <div className="text-[14px] font-semibold">Widgets at a glance</div>
+        <div className="text-[12px] mt-1 leading-snug" style={{ color: "var(--text-dim)" }}>
+          {t("ui.widgetsAtGlanceBody")}
+        </div>
+      </div>
+
+      <div className="flex gap-2.5 overflow-x-auto px-4 pb-4 snap-x" style={{ scrollbarWidth: "none" }}>
+        {HOME_WIDGETS.map((widget) => {
+          const Icon = WIDGET_ICONS[widget.kind];
+          const copy = previewCopy(widget.kind, t);
+          return (
+            <motion.div
+              key={widget.kind}
+              className="shrink-0 w-[204px] min-h-[126px] rounded-2xl p-3.5 snap-start border"
+              style={{ background, borderColor: previewDark ? "rgba(255,255,255,.1)" : "rgba(23,23,32,.08)", color: text }}
+              whileTap={{ scale: 0.985 }}
+              transition={spring}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="w-8 h-8 rounded-xl grid place-items-center" style={{ background: `linear-gradient(135deg, ${tokens.accentStart}, ${tokens.accentEnd})` }}>
+                  <Icon size={17} color="#fff" strokeWidth={2.2} />
+                </div>
+                <span className="text-[10px] font-semibold" style={{ color: muted }}>{widget.sizes}</span>
+              </div>
+              <div className="mt-3 text-[9px] font-bold tracking-[0.12em]" style={{ color: tokens.accentStart }}>{copy.eyebrow}</div>
+              <div className="mt-1 text-[16px] font-bold leading-tight line-clamp-1">{copy.title}</div>
+              <div className="mt-1 text-[11px] line-clamp-1" style={{ color: muted }}>{copy.meta}</div>
+            </motion.div>
+          );
+        })}
+      </div>
+
+      <div className="px-4 py-4 border-t" style={{ borderColor: "var(--border)" }}>
+        <div className="text-[13px] font-semibold mb-2.5">{t("ui.widgetAppearance")}</div>
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl" style={{ background: "var(--fill)" }}>
+          {(["system", "light", "dark"] as HomeWidgetMode[]).map((mode) => {
+            const active = settings.mode === mode;
+            const Icon = mode === "system" ? Smartphone : mode === "light" ? Sun : Moon;
+            return (
+              <Tap
+                key={mode}
+                haptic="selection"
+                onClick={() => update({ mode })}
+                ariaLabel={t("ui.useAppearance", { mode })}
+                ariaPressed={active}
+                className="relative min-h-10 rounded-xl flex items-center justify-center gap-1.5 text-[12px] font-semibold capitalize"
+              >
+                {active && <motion.div layoutId="widget-mode" className="absolute inset-0 rounded-xl" style={{ background: "var(--surface)" }} transition={spring} />}
+                <Icon size={14} className="relative z-10" />
+                <span className="relative z-10">{mode}</span>
+              </Tap>
+            );
+          })}
+        </div>
+
+        <div className="mt-4 text-[12px] font-semibold" style={{ color: "var(--text-dim)" }}>{t("ui.theme")}</div>
+        <div className="mt-2 flex gap-2.5 overflow-x-auto pb-1" style={{ scrollbarWidth: "none" }}>
+          <ThemeChoice
+            label={t("ui.matchApp")}
+            colors={ACCENT_META[appAccent].colors}
+            active={settings.theme === "app"}
+            onClick={() => update({ theme: "app" })}
+          />
+          {unlockedAccents.map((candidate) => (
+            <ThemeChoice
+              key={candidate}
+              label={ACCENT_META[candidate].label}
+              colors={ACCENT_META[candidate].colors}
+              active={settings.theme === candidate}
+              onClick={() => update({ theme: candidate as HomeWidgetTheme })}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ThemeChoice({ label, colors, active, onClick }: {
+  label: string;
+  colors: readonly [string, string];
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Tap
+      haptic="selection"
+      onClick={onClick}
+      className="shrink-0 w-[76px] rounded-2xl p-2 text-left border"
+      style={{ borderColor: active ? colors[0] : "var(--border)", background: active ? `${colors[0]}14` : "var(--surface)" }}
+      ariaLabel={`${label} widget theme`}
+      ariaPressed={active}
+    >
+      <div className="h-8 rounded-xl relative" style={{ background: `linear-gradient(135deg, ${colors[0]}, ${colors[1]})` }}>
+        {active && <span className="absolute inset-0 grid place-items-center"><Check size={16} color="#fff" strokeWidth={3} /></span>}
+      </div>
+      <div className="mt-1.5 text-[10px] font-semibold truncate">{label}</div>
+    </Tap>
+  );
+}

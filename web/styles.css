@@ -679,6 +679,42 @@ footer { border-top: 1px solid var(--card-border); padding: 56px 0 44px; margin-
   padding: 10px 16px;
   font-size: 13px;
 }
+
+.beta-live-card {
+  align-self: stretch;
+}
+.beta-live-card .kicker {
+  margin-bottom: 14px;
+}
+.beta-live-links {
+  display: grid;
+  grid-template-columns: 1fr;
+  justify-content: stretch;
+  margin-top: 22px;
+}
+.beta-live-links .btn {
+  width: 100%;
+  min-height: 48px;
+}
+.android-live-note {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--card-border);
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.android-live-note strong {
+  color: var(--text);
+  font-size: 15px;
+}
+.android-live-note ul {
+  margin: 10px 0 0;
+  padding-left: 18px;
+}
+.android-live-note li + li {
+  margin-top: 6px;
+}
 @media (max-width: 900px) {
   .beta-main { padding-top: 34px; }
   .beta-shell { grid-template-columns: 1fr; }

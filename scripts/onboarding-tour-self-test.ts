@@ -107,6 +107,13 @@ assert.ok(widgetGuide?.steps.some((step) => step.homeView === "widgets" && step.
 assert.ok(welcome.steps.some((step) => step.homeView === "widgets" && step.anchor === "tour-home-widget-launch-row"), "welcome tour must visibly demonstrate the Launch Week widget");
 assert.deepEqual(migrateTodayCards(["ring", "upnext"], 1), ["launch", "ring", "upnext"], "legacy layouts must receive Launch Week once");
 assert.deepEqual(migrateTodayCards(["ring", "upnext"], TODAY_CARDS_VERSION), ["ring", "upnext"], "current layouts must preserve a deliberate Launch Week hide");
+assert.deepEqual(migrateTodayCards(["ring", "commute", "upnext"], 2), ["ring", "upnext"], "the standalone commute card must migrate into Up next");
+assert.deepEqual(migrateTodayCards(["ring", "commute"], 2), ["ring", "upnext"], "a saved commute-only layout must retain leave-by through Up next");
+assert.deepEqual(migrateTodayCards(["launch", "ring", "upnext", "tips", "goals"], 1), ["upnext", "launch"], "the shipped legacy default must migrate to Up next first");
+assert.deepEqual(migrateTodayCards(["launch", "ring", "upnext", "tips", "goals"], 3), ["upnext", "launch"], "the pre-v4 default must migrate to Up next first");
+assert.deepEqual(migrateTodayCards(["launch", "upnext"], 3), ["upnext", "launch"], "the compact old default must migrate to Up next first");
+assert.deepEqual(migrateTodayCards(["launch", "upnext"], 4), ["upnext", "launch"], "the persisted v4 compact default must migrate to Up next first");
+assert.deepEqual(migrateTodayCards(["launch", "upnext"], TODAY_CARDS_VERSION), ["launch", "upnext"], "a current user reorder must remain untouched");
 
 assert.deepEqual(
   WORKSPACE_NAV_ITEMS.map(({ id, target }) => ({ id, target })),
@@ -149,7 +156,7 @@ for (const flow of FLOWS) {
 
 assert.deepEqual(
   Object.keys(SETTINGS_SECTION_BY_TOUR_ANCHOR).sort(),
-  ["tour-leaderboard-privacy", "tour-pomodoro-session-length", "tour-settings-bottom-bar-toggle", "tour-settings-guide", "tour-settings-subscription-card"],
+  ["tour-leaderboard-privacy", "tour-pomodoro-session-length", "tour-settings-guide", "tour-settings-subscription-card"],
 );
 assert.equal(settingsSectionForTourAnchor("none"), undefined);
 
@@ -215,7 +222,11 @@ assert.match(
 assert.ok(moneyScreenSource.includes('onClick={onBack} aria-label={t("workspace.backToWorkspace")}'), "Money back control must call onBack and reuse the Workspace label");
 assert.equal(appSource.match(/<MoneyScreen\b/g)?.length, 1, "MoneyScreen must have exactly one mounted usage");
 assert.ok(appSource.includes('<MoneyScreen onBack={() => setTab("courses")} />'), "Money back must return to Workspace");
-assert.match(appSource, /key="money"[\s\S]*?transition=\{pageTransition\}/, "Money must use the shared page transition on entry and exit");
+assert.match(
+  appSource,
+  /<motion\.div\s+key=\{tab\}[\s\S]*?transition=\{pageTransition\}[\s\S]*?tab === "money" && <MoneyScreen/,
+  "Money must use the shared page transition on entry and exit",
+);
 for (const id of WORKSPACE_NAV_ITEMS.map((item) => item.id)) {
   assert.ok(FLOWS.some((flow) => flow.steps.some((step) => step.anchor === `tour-workspace-nav-${id}`)) || id === "milestones" || id === "courses", `Workspace ${id} anchor must be consumed by a real guide when in WP21 scope`);
 }
@@ -301,6 +312,10 @@ for (const feature of DISCOVERABLE_FEATURES) {
 }
 
 const onboardingSource = await readFile(new URL("../src/screens/Onboarding.tsx", import.meta.url), "utf8");
+assert.doesNotMatch(onboardingSource, /Start free/i, "final onboarding must not show a Start free action");
+assert.match(onboardingSource, /welcome: 0,\s*import: 1,\s*personalize: 2,\s*ready: 3/, "onboarding must start import before personalization");
+assert.match(onboardingSource, /setStep\(STEP\.personalize\);\n    \} catch/, "import completion must move into personalization while processing continues");
+assert.match(onboardingSource, /step === STEP\.import[\s\S]{0,260}setStep\(STEP\.personalize\)/, "skipping import must still preserve the personalization step");
 assert.match(onboardingSource, /key: "widgets"/, "onboarding recommendations must include Today widget customization");
 assert.match(onboardingSource, /function WidgetFeatureDemo/, "onboarding must show a real widget-order and visibility demo");
 const permissionsStepSource = onboardingSource.slice(

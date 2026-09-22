@@ -40,7 +40,7 @@
           { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
           { "key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=(), interest-cohort=()" },
           { "key": "Strict-Transport-Security", "value": "max-age=63072000; includeSubDomains; preload" },
-          { "key": "Content-Security-Policy", "value": "default-src 'self'; img-src 'self' data: https://*.googleusercontent.com https://lh3.googleusercontent.com https://www.gstatic.com https://www.google-analytics.com https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; script-src 'self' https://www.gstatic.com https://accounts.google.com https://apis.google.com https://appleid.apple.com https://www.googletagmanager.com; font-src 'self'; connect-src 'self' https://api.getfasti.com https://smartschedule-api-896231089376.us-central1.run.app https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://*.googleapis.com https://accounts.google.com https://apis.google.com https://appleid.apple.com https://www.gstatic.com https://www.google-analytics.com https://region1.google-analytics.com https://analytics.google.com https://www.googletagmanager.com https://api.open-meteo.com https://geocoding-api.open-meteo.com https://*.firebaseio.com wss://*.firebaseio.com http://localhost:8787 http://127.0.0.1:8787; frame-src 'self' https://ai-studio-applet-webapp-b5618.firebaseapp.com https://accounts.google.com https://apis.google.com https://appleid.apple.com; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests" }
+          { "key": "Content-Security-Policy", "value": "default-src 'self'; img-src 'self' data: https://*.googleusercontent.com https://lh3.googleusercontent.com https://www.gstatic.com https://www.google-analytics.com https://www.googletagmanager.com https://sdk.revenuecat-static.com https://da08ctfrofx1b.cloudfront.net; style-src 'self' 'unsafe-inline' https://accounts.google.com; script-src 'self' https://www.gstatic.com https://accounts.google.com https://apis.google.com https://appleid.apple.com https://www.googletagmanager.com https://js.stripe.com https://sdk.revenuecat-static.com; font-src 'self' data: https://sdk.revenuecat-static.com https://da08ctfrofx1b.cloudfront.net; connect-src 'self' https://api.getfasti.com https://smartschedule-api-896231089376.us-central1.run.app https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://*.googleapis.com https://accounts.google.com https://apis.google.com https://appleid.apple.com https://www.gstatic.com https://www.google-analytics.com https://region1.google-analytics.com https://analytics.google.com https://www.googletagmanager.com https://api.open-meteo.com https://geocoding-api.open-meteo.com https://*.firebaseio.com wss://*.firebaseio.com https://api.revenuecat.com https://e.revenue.cat https://sdk.revenuecat-static.com https://da08ctfrofx1b.cloudfront.net https://*.stripe.com http://localhost:8787 http://127.0.0.1:8787; frame-src 'self' https://ai-studio-applet-webapp-b5618.firebaseapp.com https://accounts.google.com https://apis.google.com https://appleid.apple.com https://js.stripe.com https://hooks.stripe.com https://pay.rev.cat; base-uri 'self'; form-action 'self' https://pay.rev.cat https://*.stripe.com; frame-ancestors 'none'; upgrade-insecure-requests" }
         ]
       },
       {
@@ -62,6 +62,50 @@
       {
         "source": "/google-tag.js",
         "headers": [ { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" } ]
+      },
+      {
+        "source": "/app",
+        "headers": [ { "key": "X-Robots-Tag", "value": "noindex, follow, noarchive" } ]
+      },
+      {
+        "source": "/app/**",
+        "headers": [ { "key": "X-Robots-Tag", "value": "noindex, follow, noarchive" } ]
+      },
+      {
+        "source": "/s/**",
+        "headers": [ { "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" } ]
+      },
+      {
+        "source": "/g/**",
+        "headers": [ { "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" } ]
+      },
+      {
+        "source": "/p/**",
+        "headers": [ { "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" } ]
+      },
+      {
+        "source": "/portal{,/**}",
+        "headers": [ { "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" } ]
+      },
+      {
+        "source": "/support",
+        "headers": [ { "key": "X-Robots-Tag", "value": "noindex, follow, noarchive" } ]
+      },
+      {
+        "source": "/privacy",
+        "headers": [ { "key": "X-Robots-Tag", "value": "noindex, follow, noarchive" } ]
+      },
+      {
+        "source": "/terms",
+        "headers": [ { "key": "X-Robots-Tag", "value": "noindex, follow, noarchive" } ]
+      },
+      {
+        "source": "/delete-account",
+        "headers": [ { "key": "X-Robots-Tag", "value": "noindex, follow, noarchive" } ]
+      },
+      {
+        "source": "/creators",
+        "headers": [ { "key": "X-Robots-Tag", "value": "noindex, follow, noarchive" } ]
       },
       {
         "source": "/canonical-host.js",

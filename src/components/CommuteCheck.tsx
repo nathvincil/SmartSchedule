@@ -25,6 +25,8 @@ import { haptics } from "../lib/haptics";
 interface CommuteCheckProps {
   upcoming?: SchedEvent[];
   activeIndex?: number;
+  /** Render as the leave-by section nested under the Up next card. */
+  embedded?: boolean;
 }
 
 interface Transition {
@@ -53,7 +55,7 @@ const LOCATION_HARD_TIMEOUT_MS = 16000;
 const PLAN_TIMEOUT_MS = 12000;
 const NEAR_EVENT_KM = 0.35;
 
-export default function CommuteCheck({ upcoming, activeIndex = 0 }: CommuteCheckProps) {
+export default function CommuteCheck({ upcoming, activeIndex = 0, embedded = false }: CommuteCheckProps) {
   const t = useT();
   const events = useStore((s) => s.events);
   const goals = useStore((s) => s.goals);
@@ -200,7 +202,7 @@ export default function CommuteCheck({ upcoming, activeIndex = 0 }: CommuteCheck
       }
     })();
     return () => { cancelled = true; };
-  }, [breaks, canWarn, currentLocation, events, locationKey, locationReady, orderedEvents, orderedSignature, rotationCycles, yourLocationLabel]);
+  }, [breaks, canWarn, currentLocation, events, locationKey, locationReady, orderedSignature, rotationCycles, yourLocationLabel]);
 
   const trans = locationReady && activeCacheKey && Object.prototype.hasOwnProperty.call(plans, activeCacheKey) ? plans[activeCacheKey] : null;
   const est = locationReady && activeCacheKey && Object.prototype.hasOwnProperty.call(estimates, activeCacheKey) ? estimates[activeCacheKey] : null;
@@ -221,18 +223,27 @@ export default function CommuteCheck({ upcoming, activeIndex = 0 }: CommuteCheck
   }, [activeCacheKey, isPro, pref, trans?.fromLocation, trans?.toLocation]);
 
   const hasLocatedUpcoming = commuteEvents.some((e) => !!e.location?.trim());
-  if (!hasLocatedUpcoming) return null;
-  if (!activeEvent?.location?.trim()) return null;
+  if (!commuteEvents.length) return null;
+  if (!hasLocatedUpcoming || !activeEvent?.location?.trim()) {
+    if (!embedded) return null;
+    return (
+      <div className="glass rounded-2xl p-3 flex items-center gap-3" style={{ border: "1px solid var(--card-border)" }}>
+        <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}><Navigation size={16} color="var(--text-dim)" /></div>
+        <div className="min-w-0"><div className="text-[12px] uppercase tracking-wide font-bold" style={{ color: "var(--text-dim)" }}>{t("commute.leaveBy")}</div><div className="text-[12px] truncate" style={{ color: "var(--text-dim)" }}>{t("commute.addLocation")}</div></div>
+      </div>
+    );
+  }
 
   // Free tier: gentle locked teaser
   if (!canWarn) {
     return (
       <>
         <Tap haptic="light" onClick={() => { haptics.warning(); setPaywall(true); }} className="w-full text-left">
-          <div className="glass rounded-3xl p-4 flex items-center gap-3">
+          <div className={`glass ${embedded ? "rounded-2xl p-3" : "rounded-3xl p-4"} flex items-center gap-3`}>
             <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)" }}><Navigation size={18} color="var(--text-dim)" /></div>
-            <div className="flex-1"><div className="text-[14px] font-semibold flex items-center gap-1.5"><Lock size={13} /> {t("commute.title")}</div>
-              <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{t("commute.upsell")}</div></div>
+            <div className="flex-1 min-w-0"><div className="text-[14px] font-semibold flex items-center gap-1.5"><Lock size={13} /> {embedded ? t("commute.leaveBy") : t("commute.title")}</div>
+              <div className="text-[12px] truncate" style={{ color: "var(--text-dim)" }}>{COMMUTE_METHODS[pref].emoji} {t(`commute.${pref}`)} · {activeTarget?.title || activeEvent.title}</div>
+              <div className="text-[11px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("commute.upsell")}</div></div>
           </div>
         </Tap>
         <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="commute" context="commute" />
@@ -265,11 +276,11 @@ export default function CommuteCheck({ upcoming, activeIndex = 0 }: CommuteCheck
   return (
     <>
     <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={spring}
-      className="glass rounded-3xl p-4" style={{ border: `1px solid ${accent}55` }}>
+      className={`glass ${embedded ? "rounded-2xl p-3.5" : "rounded-3xl p-4"}`} style={{ border: `1px solid ${accent}55` }}>
       <div className="flex items-center justify-between gap-2 mb-2">
         <div className="flex items-center gap-2">
           {alreadyHere ? <MapPin size={15} color={accent} /> : tight || displayState === "unavailable" ? <AlertTriangle size={15} color={accent} /> : <Navigation size={15} color={accent} />}
-          <span className="text-[11px] uppercase tracking-wide font-bold" style={{ color: accent }}>{t("commute.title")}</span>
+          <span className="text-[11px] uppercase tracking-wide font-bold" style={{ color: accent }}>{embedded ? t("commute.leaveBy") : t("commute.title")}</span>
         </div>
         {isPro && live && (
           <span className="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded-md" style={{ color: live.delayMin > 0 ? "#ffb454" : "#18e0c8", background: live.delayMin > 0 ? "#ffb45422" : "#18e0c822" }}>{t("commute.liveBadge")}</span>

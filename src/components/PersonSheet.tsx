@@ -16,10 +16,11 @@ import Paywall from "./Paywall";
 import { Sheet, Tap, Spinner, spring } from "./ui";
 import ShareScopeSheet from "./ShareScopeSheet";
 import { motion } from "motion/react";
+import { resolveEventColor } from "../lib/eventAppearance";
 import type { LeaderboardAcademicDetail } from "../lib/leaderboard";
 import { badgeLabel } from "../lib/milestones";
 import { proposeChallenge } from "../lib/challenges";
-import { courseCategoryKey } from "../lib/courseCategory";
+import { leaderboardCategoryForCourse, courseCategoryKey } from "../lib/courseCategory";
 import {
   MAX_REPORT_DETAILS_LENGTH,
   REPORT_REASON_OPTIONS,
@@ -174,8 +175,9 @@ export default function PersonSheet({
   const challengeCategories = useMemo(() => {
     const byKey = new Map<string, string>();
     for (const course of courses) {
-      const key = courseCategoryKey(course.category);
-      if (key && course.category) byKey.set(key, `${course.category.subject} · ${course.category.level}`);
+      const category = leaderboardCategoryForCourse(course);
+      const key = courseCategoryKey(category || undefined);
+      if (key && category) byKey.set(key, `${category.subject} · ${category.level}`);
     }
     return [...byKey.entries()].sort((a, b) => a[1].localeCompare(b[1]));
   }, [courses]);
@@ -266,10 +268,10 @@ export default function PersonSheet({
     setReportResult("");
     try {
       await submitModerationReport({ type: "user", userUid: profile.uid }, reportReason, reportDetails);
-      setReportResult("Report sent. This person was not notified.");
+      setReportResult(t("ui.reportSent"));
       haptics.success();
     } catch {
-      setReportResult("We couldn't send this report. Try again or contact Safety Support.");
+      setReportResult(t("ui.reportFailed"));
       haptics.error();
     } finally {
       setBusy(null);
@@ -397,7 +399,7 @@ export default function PersonSheet({
                   </Tap>
                   <div className="flex items-center gap-2">
                     <Tap haptic="light" onClick={() => setNicknameOpen(false)} className="min-h-9 px-3 rounded-[11px] text-[12px] font-semibold" style={{ color: "var(--text-dim)" }}>{t("common.cancel")}</Tap>
-                    <Tap haptic="medium" onClick={saveNickname} className="min-h-9 px-3 rounded-[11px] text-[12px] font-semibold" style={{ background: "var(--accent)", color: "#fff" }}>{t("common.save")}</Tap>
+                    <Tap haptic="medium" onClick={saveNickname} className="min-h-9 px-3 rounded-[11px] text-[12px] font-semibold" style={{ background: "var(--accent-control)", color: "#fff" }}>{t("common.save")}</Tap>
                   </div>
                 </div>
               </div>
@@ -408,16 +410,16 @@ export default function PersonSheet({
             <div className="rounded-[18px] p-4 space-y-3" style={{ background: "var(--bg-soft)", border: "1px solid var(--card-border)" }}>
               <div className="flex items-center gap-2">
                 <GraduationCap size={17} color="var(--accent-soft)" />
-                <div className="text-[14px] font-semibold">Academic detail</div>
+                <div className="text-[14px] font-semibold">{t("ui.academicDetail")}</div>
                 <span className="ml-auto text-[10px] font-bold" style={{ color: "var(--text-dim)" }}>{t("person.sharedByUser")}</span>
               </div>
               <div className="grid grid-cols-3 gap-2">
-                <div className="rounded-xl p-2 text-center" style={{ background: "var(--fill)" }}><div className="text-[17px] font-bold tabular-nums">{leaderboardDetail.avgGrade ?? "—"}{leaderboardDetail.avgGrade != null ? "%" : ""}</div><div className="text-[9.5px]" style={{ color: "var(--text-dim)" }}>Average</div></div>
+                <div className="rounded-xl p-2 text-center" style={{ background: "var(--fill)" }}><div className="text-[17px] font-bold tabular-nums">{leaderboardDetail.avgGrade ?? "—"}{leaderboardDetail.avgGrade != null ? "%" : ""}</div><div className="text-[9.5px]" style={{ color: "var(--text-dim)" }}>{t("ui.average")}</div></div>
                 <div className="rounded-xl p-2 text-center" style={{ background: "var(--fill)" }}><div className="text-[17px] font-bold tabular-nums">{leaderboardDetail.gpa?.toFixed(2) ?? "—"}</div><div className="text-[9.5px]" style={{ color: "var(--text-dim)" }}>GPA</div></div>
-                <div className="rounded-xl p-2 text-center" style={{ background: "var(--fill)" }}><div className="text-[11px] font-bold leading-tight">{leaderboardDetail.topCategory || "—"}</div><div className="text-[9.5px] mt-1" style={{ color: "var(--text-dim)" }}>Top category</div></div>
+                <div className="rounded-xl p-2 text-center" style={{ background: "var(--fill)" }}><div className="text-[11px] font-bold leading-tight">{leaderboardDetail.topCategory || "—"}</div><div className="text-[9.5px] mt-1" style={{ color: "var(--text-dim)" }}>{t("ui.topCategory")}</div></div>
               </div>
               <div>
-                <div className="text-[10.5px] uppercase tracking-wide font-bold mb-2" style={{ color: "var(--text-dim)" }}>Full earned badges · {leaderboardDetail.badges.length}</div>
+                <div className="text-[10.5px] uppercase tracking-wide font-bold mb-2" style={{ color: "var(--text-dim)" }}>{t("ui.fullEarnedBadges", { count: leaderboardDetail.badges.length })}</div>
                 {leaderboardDetail.badges.length ? (
                   <div className="grid gap-1.5 max-h-56 overflow-y-auto no-scrollbar">
                     {leaderboardDetail.badges.map((badge) => (
@@ -454,7 +456,7 @@ export default function PersonSheet({
             {!!connection && (
               <ActionButton icon={UserMinus} label={t("people.action.remove")} onClick={remove} busy={busy === "remove"} />
             )}
-            <ActionButton icon={Flag} label="Report" onClick={openReport} danger />
+            <ActionButton icon={Flag} label={t("person.report")} onClick={openReport} danger />
             <ActionButton icon={Ban} label={t("people.action.block")} onClick={block} busy={busy === "block"} danger />
           </div>
 
@@ -486,16 +488,16 @@ export default function PersonSheet({
                   <div className="text-[14px] font-semibold">{t("person.report")}</div>
                   <div className="text-[11.5px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>{t("person.reportNote")}</div>
                 </div>
-                <Tap haptic="light" onClick={() => setReporting(false)} ariaLabel="Close report" className="w-7 h-7 rounded-full flex items-center justify-center shrink-0"><X size={14} /></Tap>
+                <Tap haptic="light" onClick={() => setReporting(false)} ariaLabel={t("common.closeReport")} className="w-7 h-7 rounded-full flex items-center justify-center shrink-0"><X size={14} /></Tap>
               </div>
               <select value={reportReason} onChange={(event) => setReportReason(event.target.value as ModerationReportReason)} aria-label={t("safety.reasonAria")} className="w-full rounded-[13px] px-3 py-2.5 text-[13px] outline-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }}>
                 {REPORT_REASON_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select>
               <textarea value={reportDetails} onChange={(event) => setReportDetails(event.target.value)} maxLength={MAX_REPORT_DETAILS_LENGTH} rows={3} aria-label={t("safety.detailsAria")} placeholder={t("safety.optionalContextPh")} className="w-full rounded-[13px] px-3 py-2.5 text-[13px] outline-none resize-none" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }} />
-              {reportResult && <div className="text-[12px] font-semibold" style={{ color: reportResult.startsWith("Report sent") ? "var(--accent-soft)" : "#ff8f9b" }}>{reportResult}</div>}
+              {reportResult && <div className="text-[12px] font-semibold" style={{ color: reportResult === t("ui.reportSent") ? "var(--accent-soft)" : "#ff8f9b" }}>{reportResult}</div>}
               <div className="flex items-center justify-between gap-2">
-                <a href={moderationContactHref()} className="min-h-9 flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: "var(--accent-soft)" }}><Mail size={13} /> Safety Support</a>
-                {!reportResult.startsWith("Report sent") && <Tap haptic="medium" disabled={busy === "report"} onClick={() => void report()} className="px-3 py-2 rounded-[12px] text-[12.5px] font-semibold" style={{ background: "var(--accent)", color: "#fff" }}>{busy === "report" ? <Spinner size={13} /> : "Send report"}</Tap>}
+                <a href={moderationContactHref()} className="min-h-9 flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: "var(--accent-soft)" }}><Mail size={13} /> {t("ui.safetySupport")}</a>
+                {reportResult !== t("ui.reportSent") && <Tap haptic="medium" disabled={busy === "report"} onClick={() => void report()} className="px-3 py-2 rounded-[12px] text-[12.5px] font-semibold" style={{ background: "var(--accent-control)", color: "#fff" }}>{busy === "report" ? <Spinner size={13} /> : t("common.sendReport")}</Tap>}
               </div>
             </div>
           )}
@@ -627,7 +629,7 @@ export default function PersonSheet({
                   onClick={() => setChallengeWindowDays(days)}
                   className="min-h-12 rounded-[14px] text-[13px] font-semibold"
                   style={{
-                    background: challengeWindowDays === days ? "var(--accent)" : "var(--fill)",
+                    background: challengeWindowDays === days ? "var(--accent-control)" : "var(--fill)",
                     color: challengeWindowDays === days ? "#fff" : "var(--text)",
                     border: "1px solid var(--card-border)",
                   }}
@@ -656,7 +658,7 @@ export default function PersonSheet({
             disabled={busy === "challenge"}
             onClick={sendChallenge}
             className="w-full min-h-12 rounded-[15px] flex items-center justify-center gap-2 text-[13.5px] font-semibold"
-            style={{ background: "var(--accent)", color: "#fff" }}
+            style={{ background: "var(--accent-control)", color: "#fff" }}
           >
             {busy === "challenge" ? <Spinner size={15} /> : <Swords size={16} />}
             {t("people.challenge.send")}
@@ -693,7 +695,7 @@ export default function PersonSheet({
                   <div className="space-y-2">
                     {dateEvents.map((event) => (
                       <motion.div key={event.id} layout transition={spring} className="rounded-[15px] px-3 py-2.5 flex items-center gap-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
-                        <span className="w-1.5 min-h-10 self-stretch rounded-full shrink-0" style={{ background: event.color || "var(--accent)" }} />
+                        <span className="w-1.5 min-h-10 self-stretch rounded-full shrink-0" style={{ background: resolveEventColor(event, "var(--accent)") }} />
                         <div className="min-w-0 flex-1">
                           <div className="text-[13.5px] font-semibold truncate">{event.title}</div>
                           <div className="text-[11.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>
@@ -799,7 +801,7 @@ function Badge({ icon: Icon, tone = "neutral", children }: { icon?: LucideIcon; 
 function PrimaryAction({ icon: Icon, label, onClick, busy }: { icon: LucideIcon; label: string; onClick: () => void; busy?: boolean }) {
   return (
     <Tap onClick={onClick} disabled={busy} className="flex-1 min-h-11 px-3 py-2 rounded-2xl flex items-center justify-center gap-1.5 text-[12.5px] font-semibold" style={{ background: "var(--fill)", color: "var(--text)", border: "1px solid var(--card-border)" }}>
-      {busy ? <Spinner size={14} /> : <Icon size={15} color="var(--accent)" />}
+      {busy ? <Spinner size={14} /> : <Icon size={15} color="var(--accent-soft)" />}
       <span className="truncate">{label}</span>
     </Tap>
   );
@@ -811,7 +813,7 @@ function PrimaryAction({ icon: Icon, label, onClick, busy }: { icon: LucideIcon;
 function IconAction({ icon: Icon, label, onClick, busy }: { icon: LucideIcon; label: string; onClick: () => void; busy?: boolean }) {
   return (
     <Tap onClick={onClick} disabled={busy} ariaLabel={label} title={label} className="w-9 h-9 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
-      {busy ? <Spinner size={13} /> : <Icon size={14} color="var(--accent)" />}
+      {busy ? <Spinner size={13} /> : <Icon size={14} color="var(--accent-soft)" />}
     </Tap>
   );
 }
@@ -831,7 +833,7 @@ function DangerLink({ label, onClick, busy }: { label: string; onClick: () => vo
 function MiniButton({ icon: Icon, label, onClick, busy, danger }: { icon: LucideIcon; label: string; onClick: () => void; busy?: boolean; danger?: boolean }) {
   return (
     <Tap onClick={onClick} disabled={busy} className="min-h-10 px-3 py-2 rounded-[14px] flex items-center justify-center gap-1.5 text-[12px] font-semibold" style={{ background: danger ? "color-mix(in srgb, #ff5c5c 12%, transparent)" : "transparent", color: danger ? "#ff8f9b" : "var(--text)", border: "1px solid var(--card-border)" }}>
-      {busy ? <Spinner size={14} /> : <Icon size={14} color={danger ? "#ff8f9b" : "var(--accent)"} />}
+      {busy ? <Spinner size={14} /> : <Icon size={14} color={danger ? "#ff8f9b" : "var(--accent-soft)"} />}
       <span className="truncate">{label}</span>
     </Tap>
   );

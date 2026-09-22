@@ -5,27 +5,33 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import puppeteer from "puppeteer";
+import { DEFAULT_STORE_LOCALE, getStoreLocale, localizeMarketingState, localizeScenes } from "./store-locales.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
-const OUT = path.join(__dirname, "out");
+const STORE_LOCALE = process.env.MARKETING_LOCALE || DEFAULT_STORE_LOCALE;
+const STORE_LOCALE_CONFIG = getStoreLocale(STORE_LOCALE);
+const LOCALE_ROOT = STORE_LOCALE === DEFAULT_STORE_LOCALE
+  ? __dirname
+  : path.join(__dirname, "localized", STORE_LOCALE);
+const OUT = path.join(LOCALE_ROOT, "out");
 const RAW = path.join(OUT, "screens");
 const FASTI_ICON = path.join(ROOT, "public", "app-icon.png");
-const IOS_UPLOAD = path.join(__dirname, "ios-appstore-upload");
-const IOS_65_UPLOAD = path.join(__dirname, "ios-65-appstore-upload");
-const IPAD_UPLOAD = path.join(__dirname, "ipad-appstore-upload");
-const PLAY_UPLOAD = path.join(__dirname, "playstore-upload");
+const IOS_UPLOAD = path.join(LOCALE_ROOT, "ios-appstore-upload");
+const IOS_65_UPLOAD = path.join(LOCALE_ROOT, "ios-65-appstore-upload");
+const IPAD_UPLOAD = path.join(LOCALE_ROOT, "ipad-appstore-upload");
+const PLAY_UPLOAD = path.join(LOCALE_ROOT, "playstore-upload");
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.MARKETING_PORT || 4189);
 const APP_URL = `http://${HOST}:${PORT}`;
 const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const SCENES = [
+const SCENES = localizeScenes([
   {
     id: "import",
     openImport: true,
-    after: [{ click: "Review" }],
+    after: [{ click: STORE_LOCALE_CONFIG.navigation.review }],
     eyebrow: "Snap it, then confirm",
     title: "Snap your class schedule. Sorted in seconds.",
     subtitle: "Timetables, syllabi, PDFs, and rosters become real events.",
@@ -34,7 +40,7 @@ const SCENES = [
   },
   {
     id: "today",
-    tab: "Today",
+    tab: ["tour-global-bottom-tab-home", "Today"],
     eyebrow: "Day command center",
     title: "Your whole week, already handled",
     subtitle: "Classes, shifts, study blocks, and reminders stay in one calm view.",
@@ -42,8 +48,8 @@ const SCENES = [
   },
   {
     id: "grades",
-    tab: ["Workspace", "Courses", "tour-global-bottom-tab-courses"],
-    after: [{ click: "MATH 240" }, { click: "Grades & GPA" }],
+    tab: ["tour-global-bottom-tab-courses", "Workspace", "Courses"],
+    after: [{ click: "tour-workspace-course-course-math" }, { click: "tour-workspace-action-grades" }],
     eyebrow: "AI grade tracking",
     title: "Know your grade before the final",
     subtitle: "Weighted assignments, live GPA, and what you need on what's left.",
@@ -51,8 +57,8 @@ const SCENES = [
   },
   {
     id: "leaderboard",
-    tab: ["Workspace", "Courses", "tour-global-bottom-tab-courses"],
-    after: [{ click: "Leaderboard" }],
+    tab: ["tour-global-bottom-tab-courses", "Workspace", "Courses"],
+    after: [{ click: "tour-workspace-nav-leaderboard" }],
     eyebrow: "Study, ranked",
     title: "Turn studying into a competition",
     subtitle: "Earn XP for real work and climb the leaderboard against friends.",
@@ -60,8 +66,8 @@ const SCENES = [
   },
   {
     id: "flashcards",
-    tab: ["Workspace", "Courses", "tour-global-bottom-tab-courses"],
-    after: [{ click: "MATH 240" }, { click: "Flashcards" }, { click: "Generate 15 cards" }, { click: "Reveal answer" }],
+    tab: ["tour-global-bottom-tab-courses", "Workspace", "Courses"],
+    after: [{ click: "tour-workspace-course-course-math" }, { click: "tour-workspace-action-flashcards" }, { click: "tour-flashcards-reveal" }],
     eyebrow: "AI study deck",
     title: "Flashcards made from your own syllabus",
     subtitle: "No searching decks online — Fasti builds them from your course content.",
@@ -69,8 +75,8 @@ const SCENES = [
   },
   {
     id: "calendar",
-    tab: "Calendar",
-    after: [{ click: "Week" }],
+    tab: ["tour-global-bottom-tab-calendar", "Calendar"],
+    after: [{ click: "tour-calendar-view-week" }],
     eyebrow: "Real weekly planning",
     title: "A full week, calmly tamed",
     subtitle: "Classes, shifts, gym, and study blocks stay readable across every day.",
@@ -78,7 +84,7 @@ const SCENES = [
   },
   {
     id: "people",
-    tab: "People",
+    tab: ["tour-global-bottom-tab-people", "People"],
     eyebrow: "Study with your circle",
     title: "Plan with people you choose",
     subtitle: "Share only what matters, keep plans in sync, and stay in control.",
@@ -87,7 +93,8 @@ const SCENES = [
   },
   {
     id: "money",
-    tab: "Money",
+    tab: ["tour-global-bottom-tab-courses", "Workspace", "Courses"],
+    after: [{ click: "tour-workspace-nav-money" }],
     eyebrow: "Pay forecasting",
     title: "Know what your shifts pay",
     subtitle: "Track shifts, take-home pay, expenses, goals, and paydays from your schedule.",
@@ -100,13 +107,13 @@ const SCENES = [
     // capture path, kept for consistency with the other entries even though this reel flow
     // doesn't read them.
     id: "workspace-semesters",
-    tab: ["Workspace", "Courses", "tour-global-bottom-tab-courses"],
+    tab: ["tour-global-bottom-tab-courses", "Workspace", "Courses"],
     eyebrow: "Every semester, kept",
     title: "Your whole degree, not just this term",
     subtitle: "Past semesters stay exactly as you left them — switch back anytime.",
     accent: "#f5a623",
   },
-];
+], STORE_LOCALE);
 
 const APP_DEVICES = {
   iphone: { width: 430, height: 932, dpr: 3, safeTop: 54, safeBottom: 28 },
@@ -125,6 +132,14 @@ const CAPTURE_PLATFORMS = (process.env.MARKETING_CAPTURE_PLATFORMS || Object.key
   .split(",")
   .map((value) => value.trim())
   .filter((value) => Object.hasOwn(APP_DEVICES, value));
+const REQUESTED_SCENE_IDS = (process.env.MARKETING_CAPTURE_SCENES || "")
+  .split(",")
+  .map((value) => value.trim())
+  .filter(Boolean);
+const CAPTURE_SCENES = REQUESTED_SCENE_IDS.length
+  ? SCENES.filter((scene) => REQUESTED_SCENE_IDS.includes(scene.id))
+  : SCENES;
+const PARTIAL_CAPTURE = REQUESTED_SCENE_IDS.length > 0;
 
 const APPLE_UPLOAD_NAMES = [
   "01-import-schedule.png",
@@ -636,7 +651,7 @@ function baseState(scene) {
   const todayCards = scene.commuteFocus
     ? ["commute", "upnext", "pay", "money"]
     : ["ring", "upnext", "commute", "money", "weekhealth", "pay", "study"];
-  return {
+  return localizeMarketingState({
     onboarded: true,
     onboardedAt: ts(-5),
     tourSeen: true,
@@ -648,9 +663,9 @@ function baseState(scene) {
     activeTerm: "Fall 2026",
     activeTermInitialized: true,
     confirmedTerms: ["Fall 2026", "Winter 2026"],
-    userProfile: { name: "Alex Chen", region: "CA" },
+    userProfile: { name: "Alex Chen", region: STORE_LOCALE_CONFIG.region },
     goals: { sleepTarget: 7.5, maxWorkHours: 24, studyTarget: 18, wage: 18.5, commuteBuffer: 25, commuteMethod: "transit" },
-    events: demoEvents(),
+    events: demoEvents().map((event) => event.id === "evt-rent" ? { ...event, allDay: false, reminder: false, end: "08:15" } : event),
     expenses: demoExpenses(),
     debts: [
       { id: "debt-card", kind: "credit_card", name: "Student Visa", balance: 640, apr: 19.9, minPayment: 35, monthlyBudget: 95, dueDay: 22, createdAt: ts(-40), updatedAt: ts(-2) },
@@ -676,6 +691,9 @@ function baseState(scene) {
     courses: demoCourses(),
     courseSources: demoCourseSources(),
     courseItems: demoCourseItems(),
+    flashcards: scene.id === "flashcards"
+      ? demoFlashcards().map((card) => ({ ...card, courseId: "course-math", sourceId: "src-math-syllabus" }))
+      : [],
     courseImports: [],
     earnedBadges: [
       { id: "course:course-math:75", kind: "course_75", courseId: "course-math", earnedAt: ts(-3) },
@@ -686,7 +704,12 @@ function baseState(scene) {
     dismissedMatchKeys: [],
     tier: "pro",
     promo: null,
-    language: "en",
+    // Store screenshots must show the advertised product surface, not a transient
+    // once-per-day discovery modal. This only exists in the isolated marketing fixture.
+    whatsNewEnabled: false,
+    whatsNewLastShownDate: iso(0),
+    language: STORE_LOCALE_CONFIG.appLanguage,
+    languageAuto: false,
     themeMode: "light",
     accent: "default",
     mapsProvider: "auto",
@@ -750,7 +773,8 @@ function baseState(scene) {
     },
     lastOpenedAt: ts(0),
     widgetOrder: ["health", "today", "next", "ring", "study", "pay", "ask"],
-    todayCards,
+    todayCards: scene.id === "today" ? ["upnext"] : todayCards,
+    todayCardsVersion: 2,
     // People/sharing is always seeded, not just for the "people" scene: any flow may need
     // to navigate there (e.g. classmate-sharing goes Calendar -> event -> Share -> People ->
     // chat), and a flow silently missing the People tab in its bottom bar is a hard-to-spot
@@ -766,7 +790,7 @@ function baseState(scene) {
     peopleHubData: peopleHubDemoData(),
     mapsSheetLocation: null,
     retentionLaunchActionId: null,
-  };
+  }, STORE_LOCALE);
 }
 
 async function canFetch(url) {
@@ -783,7 +807,7 @@ async function startVite() {
     console.log(`Using existing app server at ${APP_URL}`);
     return null;
   }
-  console.log(`Starting Vite at ${APP_URL}`);
+  console.log(`Starting Vite at ${APP_URL} for ${STORE_LOCALE}`);
   const child = spawn("npx", ["vite", "--host", HOST, "--port", String(PORT), "--strictPort"], {
     cwd: ROOT,
     env: { ...process.env, BROWSER: "none", VITE_WEB_APP_REQUIRES_CLOUD_SYNC: "false" },
@@ -833,7 +857,7 @@ async function captureScreen(browser, scene, platform) {
     hasTouch: true,
   });
   await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
-  await installRequestStubs(page);
+  await installRequestStubs(page, STORE_LOCALE);
   await page.evaluateOnNewDocument((persisted) => {
     window.localStorage.clear();
     window.localStorage.setItem("smartschedule-v1", JSON.stringify({ state: persisted, version: 0 }));
@@ -892,7 +916,7 @@ async function captureScreen(browser, scene, platform) {
   return file;
 }
 
-async function installRequestStubs(page) {
+async function installRequestStubs(page, locale = DEFAULT_STORE_LOCALE) {
   await page.setRequestInterception(true);
   page.on("request", (request) => {
     const url = new URL(request.url());
@@ -900,7 +924,7 @@ async function installRequestStubs(page) {
       request.respond({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify(apiStub(url)),
+        body: JSON.stringify(apiStub(url, locale)),
       }).catch(() => {});
       return;
     }
@@ -916,7 +940,7 @@ async function installRequestStubs(page) {
   });
 }
 
-function apiStub(url) {
+function apiStub(url, locale = DEFAULT_STORE_LOCALE) {
   const pathName = url.pathname;
   if (pathName === "/api/config") {
     return {
@@ -963,7 +987,7 @@ function apiStub(url) {
   if (pathName === "/api/links") return { links: [] };
   if (pathName === "/api/health") return { ok: true };
   if (pathName.startsWith("/api/xp/leaderboard/")) return { ok: true, entries: demoLeaderboardEntries() };
-  if (pathName === "/api/course/flashcards") return { flashcards: demoFlashcards() };
+  if (pathName === "/api/course/flashcards") return localizeMarketingState({ flashcards: demoFlashcards() }, locale);
   return {};
 }
 
@@ -1445,31 +1469,37 @@ async function copyPlayUploadSet() {
 
 async function main() {
   if (!CAPTURE_PLATFORMS.length) throw new Error("MARKETING_CAPTURE_PLATFORMS must include iphone, ipad, and/or android");
-  await fs.rm(OUT, { recursive: true, force: true });
+  const missingSceneIds = REQUESTED_SCENE_IDS.filter((id) => !SCENES.some((scene) => scene.id === id));
+  if (missingSceneIds.length) throw new Error(`Unknown MARKETING_CAPTURE_SCENES value(s): ${missingSceneIds.join(", ")}`);
+  console.log(`Generating localized store artwork for ${STORE_LOCALE} (${STORE_LOCALE_CONFIG.appLanguage}-${STORE_LOCALE_CONFIG.region})`);
+  if (!PARTIAL_CAPTURE) await fs.rm(OUT, { recursive: true, force: true });
   await fs.mkdir(RAW, { recursive: true });
   const server = await startVite();
   const browser = await launchBrowser();
   try {
     const screens = {};
     for (const platform of CAPTURE_PLATFORMS) {
-      screens[platform] = [];
-      for (const scene of SCENES) {
-        screens[platform].push(await captureScreen(browser, scene, platform));
+      screens[platform] = new Map();
+      for (const scene of CAPTURE_SCENES) {
+        screens[platform].set(scene.id, await captureScreen(browser, scene, platform));
       }
     }
-    for (const [i, scene] of SCENES.entries()) {
+    for (const scene of CAPTURE_SCENES) {
+      const i = SCENES.indexOf(scene);
       for (const output of OUTPUTS.filter((candidate) => CAPTURE_PLATFORMS.includes(candidate.platform))) {
-        await composeFramed(scene, screens[output.platform][i], output, i);
+        await composeFramed(scene, screens[output.platform].get(scene.id), output, i);
       }
     }
     if (screens.iphone && screens.ipad) {
-      await composeRedditGrid(screens.iphone);
+      if (!PARTIAL_CAPTURE) await composeRedditGrid([...screens.iphone.values()]);
       await copyAppleUploadSets();
     }
-    const promo = `file://${path.join(__dirname, "promo.html")}`;
-    await captureStatic(browser, 1024, 500, "play-feature-1024x500.png", promo);
-    await captureStatic(browser, 1200, 630, "social-wide-1200x630.png", promo);
-    await captureStatic(browser, 1080, 1080, "social-square-1080x1080.png", promo);
+    if (!PARTIAL_CAPTURE) {
+      const promo = `file://${path.join(__dirname, "promo.html")}?locale=${encodeURIComponent(STORE_LOCALE)}`;
+      await captureStatic(browser, 1024, 500, "play-feature-1024x500.png", promo);
+      await captureStatic(browser, 1200, 630, "social-wide-1200x630.png", promo);
+      await captureStatic(browser, 1080, 1080, "social-square-1080x1080.png", promo);
+    }
     if (screens.android) await copyPlayUploadSet();
     console.log(`All images are in ${OUT}`);
   } finally {

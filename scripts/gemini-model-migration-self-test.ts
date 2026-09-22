@@ -13,6 +13,7 @@ assert.equal(defaults.planningModel, GEMINI_MODEL_DEFAULTS.general);
 assert.equal(defaults.plannerFastModel, GEMINI_MODEL_DEFAULTS.fast);
 assert.equal(defaults.plannerStrongModel, GEMINI_MODEL_DEFAULTS.strong);
 assert.equal(defaults.plannerFallbackModel, GEMINI_MODEL_DEFAULTS.fallback);
+assert.equal(defaults.flashcardModel, GEMINI_MODEL_DEFAULTS.flashcard);
 assert.equal(defaults.extractModel, GEMINI_MODEL_DEFAULTS.strong);
 assert.equal(defaults.extractFastModel, GEMINI_MODEL_DEFAULTS.fast);
 assert.equal(defaults.extractFallbackModel, GEMINI_MODEL_DEFAULTS.fallback);
@@ -23,20 +24,22 @@ const productionLegacy = resolveGeminiRuntimeConfig({
   EXTRACT_FAST_MODEL: "gemini-2.5-flash",
   EXTRACT_MODEL: "gemini-2.5-pro",
   EXTRACT_FALLBACK_MODEL: "gemini-2.5-flash-lite",
+  FLASHCARD_MODEL: "gemini-2.5-flash",
   PLANNING_MODEL: "gemini-2.5-flash",
 });
 assert.equal(productionLegacy.location, "us");
 assert.equal(productionLegacy.planningModel, "gemini-3.5-flash-lite");
-assert.equal(productionLegacy.plannerStrongModel, "gemini-3.5-flash");
-assert.equal(productionLegacy.extractModel, "gemini-3.5-flash");
+assert.equal(productionLegacy.plannerStrongModel, "gemini-3.6-flash");
+assert.equal(productionLegacy.extractModel, "gemini-3.6-flash");
 assert.equal(productionLegacy.extractFastModel, "gemini-3.5-flash-lite");
 assert.equal(productionLegacy.extractFallbackModel, "gemini-3.1-flash-lite");
-assert.equal(productionLegacy.migrations.length, 6);
+assert.equal(productionLegacy.flashcardModel, "gemini-3.5-flash-lite");
+assert.equal(productionLegacy.migrations.length, 7);
 
 assert.deepEqual(
   migrateDeprecatedGeminiModel("projects/demo/locations/us/publishers/google/models/gemini-2.5-pro"),
   {
-    model: "projects/demo/locations/us/publishers/google/models/gemini-3.5-flash",
+    model: "projects/demo/locations/us/publishers/google/models/gemini-3.6-flash",
     from: "projects/demo/locations/us/publishers/google/models/gemini-2.5-pro",
   },
 );

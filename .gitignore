@@ -30,6 +30,7 @@ ios/App/App/config 2.xml
 
 # Generated marketing images (reproduce with marketing/capture.sh)
 marketing/out/
+marketing/localized/*/out/
 
 # Generated creator videos and licensed third-party footage stay local.
 marketing/creator/out/

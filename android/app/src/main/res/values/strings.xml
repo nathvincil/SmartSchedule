@@ -6,4 +6,9 @@
     <string name="custom_url_scheme">fasti</string>
     <string name="default_notification_channel_id">fasti_messages</string>
     <string name="default_notification_channel_name">Fasti messages</string>
+    <string name="widget_up_next_name">Fasti Up Next</string>
+    <string name="widget_today_name">Fasti Today</string>
+    <string name="widget_focus_name">Fasti Pomodoro</string>
+    <string name="widget_heads_up_name">Fasti Heads Up</string>
+    <string name="widget_progress_name">Fasti Daily Progress</string>
 </resources>

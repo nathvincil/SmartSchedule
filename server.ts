@@ -10,6 +10,8 @@
  * so no cloud credentials ever ship inside the app bundle.
  */
 import "dotenv/config";
+import { activationPersonResolver, buildActivationOutcomes } from "./src/lib/activationOutcomes";
+import { buildSubscriptionOutcomes, type SubscriptionOutcomeEvent } from "./src/lib/subscriptionOutcomes";
 import express from "express";
 import type { NextFunction, Request, Response } from "express";
 import cors from "cors";
@@ -20,8 +22,13 @@ import { GoogleGenAI as PlanningProviderClient, Type } from "@google/genai";
 import { Firestore, FieldPath, FieldValue, type DocumentReference, type Transaction } from "@google-cloud/firestore";
 import { Storage } from "@google-cloud/storage";
 import { CloudTasksClient } from "@google-cloud/tasks";
+import { BigQuery } from "@google-cloud/bigquery";
 import { GoogleAuth, OAuth2Client } from "google-auth-library";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import dayjs from "dayjs";
+import { AiResultCache, aiSignal, runAiCall, stableAiKey, throwIfAiAborted, withAiContext, withAiDeadline, withAiStage, configureAiTelemetry, recordAiEvent } from "./src/server/aiExecution";
+import { AnalyticsEventCache } from "./src/server/analyticsEventCache";
+import { eventLiveActivityService } from "./src/server/eventLiveActivity";
 import { extractMoneyAppChangesFromText, mergePlannerAppChangesFromText, wantsPlannerAppMutation } from "./src/lib/plannerAppRepair";
 import { deterministicCalendarChangesFromText, deterministicCalendarFollowupEdit, formatPlannerDate, normalizePlannerCalendarChanges, repairCalendarChangesFromMessage } from "./src/lib/plannerDateGuard";
 import { assistantRequestLooksComplex, assistantRequestTimeoutMs } from "./src/lib/plannerRequestBudget";
@@ -30,15 +37,20 @@ import { prepareGeminiGenerationRequest, resolveGeminiRuntimeConfig } from "./sr
 import { diffProjection, projectEventsForShare, SHARE_BASE_FIELDS, SHARE_TOGGLE_FIELDS, type ProjectedEvent, type ShareFilter } from "./src/lib/shareProjection";
 import { sharedPlanIdForPlannerMessage, sharedPlanIdForProposal } from "./src/lib/sharedEventIdentity";
 import { sanitizeStoredEvent } from "./src/lib/eventSanitize";
-import { COURSE_LEVELS, COURSE_SUBJECTS, courseClassificationPrompt, parseCourseCategoryKey, validateCourseCategoryResponse } from "./src/lib/courseCategory";
-import { grantsForCategoryDay, PROFILES_PER_CATEGORY, syntheticUidFor } from "./src/lib/syntheticXp";
+import { COURSE_CLASSIFICATION_EVIDENCE, COURSE_LEVELS, COURSE_SUBJECTS, courseClassificationPrompt, defaultCourseTaxonomy, parseCourseCategoryKey, validateCourseCategoryResponse } from "./src/lib/courseCategory";
+import { grantsForCategoryDay, PROFILES_PER_CATEGORY, syntheticProfileFor, syntheticUidFor } from "./src/lib/syntheticXp";
 import { academicSemesterBoundsForKey, academicSemesterForDate, leaderboardCohortKey, normalizeSemesterKey } from "./src/lib/leaderboardCohort";
-import { XP_DAILY_CAP, XP_MANUAL_MULTIPLIER, XP_POMODORO, XP_POMODORO_DAILY_SESSION_CAP, XP_STREAK_DAY, type XpSource, type XpWindow } from "./src/lib/xp";
+import { XP_DAILY_CAP, XP_DAILY_CHECKIN, XP_FLASHCARD_SESSION_MAX, XP_MANUAL_MULTIPLIER, XP_POMODORO, XP_POMODORO_DAILY_SESSION_CAP, XP_STREAK_DAY, type XpSource, type XpWindow } from "./src/lib/xp";
 import { publicTrustStatsResponse, type PublicTrustStats } from "./src/lib/publicStats";
-import { buildFlashcardGenerationPrompt, flashcardGenerationMaterial, normalizeFlashcard, type FlashcardGenerationInput } from "./src/lib/flashcards";
+import { auditFlashcardDeck, buildFlashcardGenerationPrompt, flashcardGenerationMaterial, normalizeFlashcard, type FlashcardFocus, type FlashcardGenerationInput } from "./src/lib/flashcards";
 import { normalizePerformanceInsightsPayload, type PerformanceInsightsPayload } from "./src/lib/performanceAnalytics";
 import { TIERS } from "./src/lib/tiers";
-import type { Badge, PlannerAppChange, SchedEvent, ShareAudience, ShareGrantSummary, ShareOfferPreview, ShareOfferPreviewEvent, SharePermissions, SharingConfig, SocialConnection, SocialProfile } from "./src/lib/types";
+import { LMS_PROVIDERS, isLmsProvider, lmsProviderDefinition, normalizeLmsBaseUrl, normalizeLmsConnection } from "./src/lib/lms";
+import { validatePlannerChanges } from "./src/lib/scheduleSafety";
+import { areCheckInSuggestedChangesAllowed } from "./src/lib/checkInPlan";
+import { STARTER_UPLOAD_CREDITS, UPLOAD_PACK_CREDITS, UPLOAD_PACK_FALLBACK_PRICE, UPLOAD_PACK_PRODUCT_ID } from "./src/lib/uploadCredits";
+import { expandEvents, type EventExpansionOptions } from "./src/lib/date";
+import type { Badge, Break, EventChange, LmsConnection, LmsProvider, PlannerAppChange, RotationCycle, SchedEvent, ShareAudience, ShareGrantSummary, ShareOfferPreview, ShareOfferPreviewEvent, SharePermissions, SharingConfig, SocialConnection, SocialProfile } from "./src/lib/types";
 
 const PORT = Number(process.env.PORT || 8787);
 const PROJECT = process.env.GOOGLE_CLOUD_PROJECT || "ai-studio-applet-webapp-b5618";
@@ -46,18 +58,26 @@ const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || PROJECT;
 const LOCATION = process.env.GOOGLE_CLOUD_LOCATION || "us-central1";
 const GEMINI_RUNTIME = resolveGeminiRuntimeConfig();
 const VERTEX_LOCATION = GEMINI_RUNTIME.location;
+configureAiTelemetry(VERTEX_LOCATION);
 const EXTRACT_QUEUE = process.env.EXTRACT_QUEUE || "smartschedule-extract";
 const EXTRACT_BUCKET = process.env.EXTRACT_BUCKET || `${PROJECT}-extract-jobs`;
 const SERVICE_URL = (process.env.SERVICE_URL || "").replace(/\/$/, "");
 const EXTRACT_WORKER_KEY = (process.env.EXTRACT_WORKER_KEY || "").trim();
 const REVENUECAT_SECRET_API_KEY = (process.env.REVENUECAT_SECRET_API_KEY || "").trim();
 const REVENUECAT_WEBHOOK_SECRET = (process.env.REVENUECAT_WEBHOOK_SECRET || process.env.REVENUECAT_WEBHOOK_AUTHORIZATION || "").trim();
+const GOOGLE_CLOUD_BILLING_EXPORT_TABLE = (process.env.GOOGLE_CLOUD_BILLING_EXPORT_TABLE || process.env.GCP_BILLING_EXPORT_TABLE || "").trim();
+const GOOGLE_CLOUD_BILLING_PROJECT_ID = (process.env.GOOGLE_CLOUD_BILLING_PROJECT_ID || process.env.GCP_BILLING_PROJECT_ID || PROJECT).trim();
+const GOOGLE_CLOUD_BILLING_QUERY_PROJECT = (process.env.GOOGLE_CLOUD_BILLING_QUERY_PROJECT || process.env.GCP_BILLING_QUERY_PROJECT || "").trim();
+const GOOGLE_CLOUD_BILLING_CACHE_MS = Math.max(60_000, Number(process.env.GOOGLE_CLOUD_BILLING_CACHE_MS || 300_000));
 const PARTNER_COMMISSION_HOLD_DAYS = Math.max(0, Number(process.env.PARTNER_COMMISSION_HOLD_DAYS || 30));
 const ALLOW_IN_MEMORY_QUOTA_FALLBACK = process.env.ALLOW_IN_MEMORY_QUOTA_FALLBACK === "1";
 const MODEL = GEMINI_RUNTIME.planningModel;
 const PLANNER_FAST_MODEL = GEMINI_RUNTIME.plannerFastModel;
 const PLANNER_STRONG_MODEL = GEMINI_RUNTIME.plannerStrongModel;
 const PLANNER_FALLBACK_MODEL = GEMINI_RUNTIME.plannerFallbackModel;
+const FLASHCARD_MODEL = GEMINI_RUNTIME.flashcardModel;
+const ENABLE_AUTOMATIC_AI_EXTRAS = process.env.ENABLE_AUTOMATIC_AI_EXTRAS === "1";
+const ENABLE_SYNTHETIC_XP = process.env.ENABLE_SYNTHETIC_XP === "1";
 // Upload extraction is the product moat — accuracy matters more than cost/latency.
 // It runs an ADAPTIVE two-tier pipeline that routes by how hard the input is:
 //   • Tier 1 (fast): a quick FAST_MODEL read — generic extract + (for images) a grid
@@ -183,9 +203,15 @@ for (const migration of GEMINI_RUNTIME.migrations) {
   console.warn(`[ai] migrated ${migration.source} from ${migration.from} to ${migration.to}`);
 }
 
-const app = express();
+export const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", 1); // Cloud Run terminates TLS behind one trusted proxy hop.
+// Covers admin AI and durable workers as well as the public AI routes. Use a
+// normalized path only: no query, document content, or job/user id in logs.
+app.use((req, _res, next) => withAiContext(
+  () => normalizedAiOperationPath(req),
+  undefined, next,
+));
 
 // ── CORS: allow the native app shells + local dev origins only (browsers).
 // Native fetches send no Origin (or a capacitor:// scheme) — those are allowed.
@@ -362,15 +388,46 @@ const shareLimit = rateLimit({
 const chatLimit = rateLimit({ windowMs: 60_000, max: 300 });
 const groupLimit = rateLimit({ windowMs: 60_000, max: 40 });
 const shareLinkLimit = rateLimit({ windowMs: 60_000, max: 80 });
+const feedbackLimit = rateLimit({ windowMs: 60_000, max: 6 });
 const clientErrorLimit = rateLimit({ windowMs: 60_000, max: 20 });
 const pushLimit = rateLimit({ windowMs: 60_000, max: 20 });
 
 export const AI_ROUTE_PATHS = ["/api/extract", "/api/extract/jobs", "/api/syllabus", "/api/course/classify", "/api/course/flashcards", "/api/course/insights", "/api/transcribe", "/api/assistant", "/api/assistant/vision", "/api/gameplan", "/api/checkin", "/api/diagnose", "/api/recommend", "/api/links"];
 export type ServerTier = "free" | "plus" | "pro";
 type QuotaBucket = "uploads" | "planner" | "performanceInsights" | "auto";
-export type ServerTierFeature = "aiEdits" | "gamePlan" | "studyTools";
+export type ServerTierFeature = "aiEdits" | "gamePlan" | "studyTools" | "syllabusAi";
 type QuotaRecord = { month: string; uploads: number; planner: number; performanceInsights: number; auto: number };
-type QuotaChargeMeta = { key: string; bucket: QuotaBucket; month: string; tier?: ServerTier; limit?: number };
+type UploadCreditSource = "starter" | "purchased";
+type QuotaChargeMeta = {
+  key: string;
+  bucket: QuotaBucket;
+  month: string;
+  tier?: ServerTier;
+  limit?: number;
+  uploadCreditSubject?: string;
+  uploadCreditSource?: UploadCreditSource;
+  uploadCreditCharges?: UploadCreditSource[];
+};
+type UploadCreditBalance = {
+  starterRemaining: number;
+  purchasedRemaining: number;
+  initializedAt: string;
+  updatedAt: string;
+};
+type UploadCreditPurchase = {
+  id: string;
+  appUserIdHash: string;
+  productId: string;
+  credits: number;
+  purchasedAt: string;
+  transactionId: string;
+  originalTransactionId: string;
+  store: string;
+  environment: string;
+  status: "granted" | "voided";
+  voidedAt?: string;
+  updatedAt: string;
+};
 type TrustedRequestContext = {
   tier: ServerTier;
   subject: string;
@@ -387,6 +444,16 @@ type TrustedRequestContext = {
 function tierHasWebAccess(tier: ServerTier): boolean {
   return TIERS[tier].limits.cloudSync;
 }
+type FeedbackKind = "bug" | "improvement" | "idea" | "general" | "flashcard";
+type FeedbackStatus = "new" | "reviewing" | "planned" | "implemented";
+type FeedbackReward = {
+  feedbackId: string;
+  userUid: string;
+  ideaKey: string;
+  xp: number;
+  themeId?: "cofounder_theme";
+  grantedAt: string;
+};
 type FeedbackEntry = {
   id: string;
   message: string;
@@ -399,7 +466,32 @@ type FeedbackEntry = {
   appVersion: string;
   platform: string;
   page: string;
-  status: "new";
+  kind: FeedbackKind;
+  status: FeedbackStatus;
+  userUid?: string;
+  ideaKey?: string;
+  implementedAt?: string;
+  reward?: Pick<FeedbackReward, "xp" | "themeId" | "grantedAt">;
+  flashcardContext?: FlashcardFeedbackContext;
+};
+type FlashcardFeedbackContext = {
+  cardId: string;
+  question: string;
+  answer: string;
+  explanation?: string;
+  choices?: string[];
+  cardType: "flashcard" | "multipleChoice" | "shortAnswer";
+  topic?: string;
+  courseId: string;
+  courseCode: string;
+  courseName: string;
+  taxonomy?: import("./src/lib/types").CourseCategory;
+  sourceIds?: string[];
+  sourceTypes?: string[];
+  materialLabels?: string[];
+  assessedSkills?: string[];
+  assessmentLabels?: string[];
+  generatedAt?: number;
 };
 type ClientErrorEntry = {
   id: string;
@@ -599,8 +691,54 @@ type AnalyticsEventRecord = {
   meta: AnalyticsMeta;
 };
 type AnalyticsEnvironment = "production" | "sandbox" | "unknown";
+type AnalyticsPlatform = "all" | "android" | "ios" | "web";
 type AnalyticsCount = { label: string; count: number };
 type AnalyticsFunnelMetric = { events: number; users: number };
+type AnalyticsFeatureUsageRow = { key: string; label: string; users: number; events: number };
+type AnalyticsRuntimeHealth = {
+  frameSamples: number;
+  sampledSurfaces: AnalyticsCount[];
+  droppedFrames: number;
+  maxFrameGapMs: number | null;
+  longTasks: number;
+  longTaskDurationMs: number;
+};
+type AnalyticsProductPeriod = {
+  key: "daily" | "weekly" | "monthly";
+  label: string;
+  start: string;
+  end: string;
+  newUsers: number;
+  activeUsers: number;
+  onboardingFinished: number;
+  uploads: number;
+  uploaders: number;
+};
+type AnalyticsProductMetrics = {
+  platform: AnalyticsPlatform;
+  periods: Record<"daily" | "weekly" | "monthly", AnalyticsProductPeriod>;
+  trend: Array<{ date: string; newUsers: number; activeUsers: number; onboardingFinished: number; uploads: number }>;
+  featureUsage: {
+    totalUsers: number;
+    features: AnalyticsFeatureUsageRow[];
+    mostUsed: AnalyticsFeatureUsageRow | null;
+    leastUsed: AnalyticsFeatureUsageRow | null;
+  };
+};
+type AnalyticsTrackingHealth = {
+  status: "healthy" | "watch" | "critical";
+  score: number;
+  lastEventAt: string | null;
+  minutesSinceLastEvent: number | null;
+  events: number;
+  identifiedEvents: number;
+  identityCoveragePct: number | null;
+  knownEventPct: number | null;
+  legacyEvents: number;
+  unknownEvents: number;
+  staleEventNames: AnalyticsCount[];
+  checks: Array<{ key: string; label: string; status: "ok" | "watch" | "critical"; detail: string }>;
+};
 type AnalyticsPaywallError = {
   createdAt: string;
   name: string;
@@ -628,6 +766,7 @@ type AnalyticsRetentionCohort = {
 };
 type AnalyticsDashboard = {
   rangeDays: number;
+  platform: AnalyticsPlatform;
   overview: {
     events: number;
     clicks: number;
@@ -638,6 +777,33 @@ type AnalyticsDashboard = {
     activeToday: number;
     active7d: number;
     avgEventsPerSession: number;
+  };
+  androidActivity: {
+    available: boolean;
+    note: string;
+    last24h: {
+      newUsers: number;
+      activeUsers: number;
+      sessions: number;
+      events: number;
+      appOpens: number;
+      importsAccepted: number;
+      eventsCreated: number;
+      runtime: AnalyticsRuntimeHealth;
+    };
+    last7d: {
+      newUsers: number;
+      activeUsers: number;
+      sessions: number;
+      events: number;
+      appOpens: number;
+      importsAccepted: number;
+      eventsCreated: number;
+      runtime: AnalyticsRuntimeHealth;
+    };
+    series: Array<{ date: string; activeUsers: number; sessions: number; events: number; importsAccepted: number; eventsCreated: number }>;
+    sources: AnalyticsCount[];
+    lastEventAt: string;
   };
   series: Array<{ date: string; events: number; clicks: number; sessions: number; users: number }>;
   breakdowns: {
@@ -669,6 +835,8 @@ type AnalyticsDashboard = {
     recent: AnalyticsEventRecord[];
   };
   funnels: {
+    outcomes: ReturnType<typeof buildActivationOutcomes>;
+    experiences: Array<{ version: string; users: number; importsAccepted: number; updateReviewers: number; updateAppliers: number; inlineOfferViewers: number; inlineOfferSelectors: number; shareClaimants: number; shareActivated: number }>;
     paywall: {
       views: AnalyticsFunnelMetric;
       skips: AnalyticsFunnelMetric;
@@ -691,6 +859,7 @@ type AnalyticsDashboard = {
       onboardingCompleted: AnalyticsFunnelMetric;
       importsStarted: AnalyticsFunnelMetric;
       importsReady: AnalyticsFunnelMetric;
+      importsAccepted: AnalyticsFunnelMetric;
       eventsCreated: AnalyticsFunnelMetric;
       eventTasksSaved: AnalyticsFunnelMetric;
       moneyEntriesSaved: AnalyticsFunnelMetric;
@@ -715,6 +884,8 @@ type AnalyticsDashboard = {
   // nudges (a user who's never opened one of these is a nudge candidate) and lets
   // the dashboard show how much of the base has actually found each area.
   featureAdoption: { totalUsers: number; features: AnalyticsCount[] };
+  productMetrics: AnalyticsProductMetrics;
+  trackingHealth: AnalyticsTrackingHealth;
   users: Array<{
     id: string;
     email: string;
@@ -791,6 +962,8 @@ type AnalyticsDashboard = {
     completed: number;
     failed: number;
     processing: number;
+    queueFallbacks: number;
+    recoveredFallbacks: number;
     byMode: AnalyticsCount[];
     bySource: AnalyticsCount[];
     uploaders: Array<{
@@ -800,6 +973,8 @@ type AnalyticsDashboard = {
       uploads: number;
       completed: number;
       failed: number;
+      queueFallbacks: number;
+      recoveredFallbacks: number;
       lastUpload: string;
       platform: string;
       modes: string[];
@@ -811,6 +986,7 @@ type AnalyticsDashboard = {
   dataNotes: string[];
   // filled by the endpoint (needs Firestore reads beyond the event log)
   revenue?: AnalyticsRevenueSummary;
+  finance?: AdminFinanceSnapshot;
   alerts?: AnalyticsAlert[];
 };
 type AnalyticsGatedRate = { num: number; den: number; rate: number | null; insufficientN: boolean };
@@ -827,6 +1003,7 @@ type AnalyticsRevenueSubRow = {
   monthlyValue: number | null;
 };
 type AnalyticsRevenueSummary = {
+  subscriptionOutcomes?: ReturnType<typeof buildSubscriptionOutcomes> & { available: boolean; truncated: boolean };
   productionActive: number;
   payersPlus: number;
   payersPro: number;
@@ -846,17 +1023,122 @@ type AnalyticsRevenueSummary = {
 };
 type AnalyticsAlert = { severity: "red" | "amber" | "grey"; code: string; text: string };
 
-// NB: free uploads was 2/month — so testing (and any real user) hit the cap almost
-// immediately and every further import returned 429 quota_exceeded, which the app
-// surfaced as an endless "uploading…". Raised for the pre-launch/testing phase so the
-// core feature is actually usable. TUNE THESE FOR MONETIZATION BEFORE LAUNCH (and keep
-// src/lib/tiers.ts uploadsPerMonth in sync with every value shown in-app).
+// ── Admin finance tracker ────────────────────────────────────────────────────
+// RevenueCat entitlements/webhooks remain the source of truth for subscription
+// revenue. This small admin-owned record stores only operating assumptions and
+// manually entered costs; it never mixes with customer schedule data.
+export type AdminFinanceExpense = {
+  id: string;
+  name: string;
+  category: string;
+  amount: number;
+  cadence: "monthly" | "annual" | "one_time";
+  date: string;
+  notes: string;
+};
+export type AdminFinanceConfig = {
+  currency: "CAD";
+  /** Current-month amount visible in Google Cloud before BigQuery export catches up. */
+  googleCloudProvisionalMonthToDate?: number;
+  variableCostPerActiveUser: number;
+  acquisitionCostPerNewUser: number;
+  paymentFeePct: number;
+  monthlyGrowthPct: number;
+  monthlyChurnPct: number;
+  paidConversionPct: number;
+  d30RetentionPct: number;
+  revenuePerPayer: number;
+  milestoneUsers: number[];
+};
+export type AdminFinanceComparison = {
+  key: "paidConversion" | "d30Retention" | "revenuePerPayer";
+  label: string;
+  actual: number | null;
+  benchmark: number;
+  unit: "%" | "CAD";
+  status: "ahead" | "behind" | "unknown";
+};
+export type AdminFinanceProjection = {
+  month: number;
+  label: string;
+  activeUsers: number;
+  payingUsers: number;
+  grossRevenue: number;
+  netRevenue: number;
+  costs: number;
+  profit: number;
+  cumulativeProfit: number;
+};
+export type AdminGoogleCloudCostSnapshot = {
+  status: "live" | "not_configured" | "error";
+  currency: string;
+  monthToDate: number;
+  last30d: number;
+  previous30d: number;
+  monthlyRunRate: number;
+  runRateBasis: "month_to_date" | "last_30d_estimate" | "provisional_current_month" | "none";
+  daily: Array<{ date: string; cost: number }>;
+  byService: Array<{ service: string; cost: number }>;
+  latestUsageDay: string | null;
+  latestExportAt: string | null;
+  fetchedAt: string;
+  source: string;
+  note: string;
+};
+export type AdminFinanceSnapshot = {
+  config: AdminFinanceConfig;
+  expenses: AdminFinanceExpense[];
+  revenue: {
+    activeSubscribers: number;
+    estMrr: number;
+    netMrr: number;
+    newSubscribers: number;
+    churnedSubscribers: number;
+    source: string;
+  };
+  users: { active30d: number; new30d: number; payingConversionPct: number | null };
+  costs: {
+    recurringMonthly: number;
+    googleCloudMonthly: number;
+    googleCloudMonthToDate: number;
+    oneTime: number;
+    variableMonthly: number;
+    acquisitionMonthly: number;
+    totalMonthly: number;
+    byCategory: Array<{ category: string; monthly: number }>;
+  };
+  profitability: {
+    currentMonthlyProfit: number;
+    breakEvenPayers: number;
+    breakEvenNetMrr: number;
+    status: "profitable" | "burning" | "insufficient_data";
+    monthsToBreakEven: number | null;
+    breakEvenLabel: string;
+    projectedProfit12m: number;
+    cumulativeProfit12m: number;
+  };
+  nextMilestone: { type: "users" | "break_even" | "none"; label: string; target: number; current: number; monthsAway: number | null };
+  milestones: Array<{ target: number; current: number; monthsAway: number | null; reached: boolean }>;
+  projections: AdminFinanceProjection[];
+  peerComparisons: AdminFinanceComparison[];
+  issues: Array<{ severity: "red" | "amber" | "grey"; title: string; detail: string }>;
+  notes: string[];
+  googleCloud: AdminGoogleCloudCostSnapshot;
+  updatedAt: string;
+};
+
+// Keep these values in lockstep with src/lib/tiers.ts. They are authoritative for
+// every server-backed request; client counters are only an early UX check.
 export const SERVER_QUOTAS: Record<ServerTier, Record<QuotaBucket, number>> = {
-  free: { uploads: 10, planner: 30, performanceInsights: 0, auto: 60 },
-  plus: { uploads: 60, planner: 300, performanceInsights: 5, auto: 240 },
-  pro: { uploads: 200, planner: 800, performanceInsights: 30, auto: 600 },
+  // Free upload access is a durable two-credit starter balance. Paid tiers
+  // continue to use the monthly upload bucket below.
+  free: { uploads: -1, planner: 5, performanceInsights: 0, auto: 60 },
+  plus: { uploads: 60, planner: 100, performanceInsights: 5, auto: 240 },
+  pro: { uploads: 200, planner: 300, performanceInsights: 30, auto: 600 },
 };
 const quotaHits = new Map<string, QuotaRecord>();
+const uploadCreditMemory = new Map<string, UploadCreditBalance>();
+const uploadCreditPurchaseMemory = new Map<string, UploadCreditPurchase>();
 const revenueCatTierCache = new Map<string, { tier: ServerTier; expiresAt: number }>();
 const serverEntitlementMemory = new Map<string, ServerEntitlementRecord>();
 const androidBetaMemory = new Map<string, AndroidBetaSignupRecord>();
@@ -865,6 +1147,11 @@ const partnerAttributionMemory = new Map<string, PartnerAttributionRecord>();
 const partnerLedgerMemory = new Map<string, PartnerLedgerRecord>();
 const debugEntitlementMemory = new Map<string, ServerTier>();
 const analyticsMemory = new Map<string, AnalyticsEventRecord>();
+// Admin analytics refreshes can arrive in bursts (tab reloads, range changes,
+// or multiple admin views). Reuse the expensive raw-event query briefly; the
+// dashboard remains manually refreshable and the short TTL keeps it responsive
+// to normal event ingestion without rereading thousands of documents per click.
+const analyticsReadCache = new AnalyticsEventCache<AnalyticsEventRecord>();
 const analyticsTestIdentityMemory = new Set<string>();
 
 // Firestore-backed counters give the quota REAL cross-instance enforcement
@@ -894,15 +1181,29 @@ function quotaStore(): Firestore | null {
 }
 
 const feedbackMemory = new Map<string, FeedbackEntry>();
+const feedbackRewardMemory = new Map<string, FeedbackReward>();
+const accountFeedbackRewardMemory = new Map<string, FeedbackReward>();
 const clientErrorMemory = new Map<string, ClientErrorEntry>();
 const clientErrorDedupe = new Map<string, number>(); // fingerprint -> last-seen ms
 const portalMemory = new Map<string, PortalUserRecord>();
+const adminFinanceMemory = new Map<string, AdminFinanceRecord>();
 const oauthClient = new OAuth2Client();
 const CEO_EMAILS = new Set(
   ["essoussena@gmail.com", "getfasti.support@gmail.com", ...(process.env.PORTAL_ADMIN_EMAILS || "").split(",")]
     .map((value) => value.trim().toLowerCase())
     .filter(Boolean),
 );
+// This is a verified-account allowlist, never a client-side email check. It gives
+// the product owner a real Founding Contributor entitlement to test the same
+// server path that community feedback rewards use. Additional accounts can be
+// configured without a release through COFOUNDER_ACCOUNT_EMAILS.
+const COFOUNDER_ACCOUNT_EMAILS = new Set(
+  (process.env.COFOUNDER_ACCOUNT_EMAILS || "essoussena@gmail.com")
+    .split(",")
+    .map((value) => normalizeEmail(value))
+    .filter(Boolean),
+);
+const DEFAULT_COFOUNDER_GRANTED_AT = "2026-08-22T00:00:00.000Z";
 const DEBUG_PRO_EMAILS = new Set(
   ["essoussena@gmail.com", ...(process.env.DEBUG_PRO_EMAILS || "").split(",")]
     .map((value) => value.trim().toLowerCase())
@@ -919,7 +1220,512 @@ function portalStore(): Firestore | null {
   return quotaStore();
 }
 
+function adminFinanceCollection() {
+  const fs = portalStore();
+  return fs ? fs.collection("admin_finance") : null;
+}
+
+const DEFAULT_ADMIN_FINANCE_CONFIG: AdminFinanceConfig = {
+  currency: "CAD",
+  googleCloudProvisionalMonthToDate: 0,
+  variableCostPerActiveUser: 0,
+  acquisitionCostPerNewUser: 0,
+  paymentFeePct: 15,
+  monthlyGrowthPct: 10,
+  monthlyChurnPct: 5,
+  paidConversionPct: 3,
+  d30RetentionPct: 25,
+  revenuePerPayer: 8.99,
+  milestoneUsers: [100, 250, 500, 1000, 2500, 5000, 10000],
+};
+
+function cleanFinanceExpense(raw: unknown, index = 0): AdminFinanceExpense | null {
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as Record<string, unknown>;
+  const name = cleanPortalText(value.name, 120);
+  const amount = Number(value.amount);
+  if (!name || !Number.isFinite(amount) || amount <= 0) return null;
+  const cadence = value.cadence === "annual" || value.cadence === "one_time" ? value.cadence : "monthly";
+  const date = cleanPortalText(value.date, 32) || isoNow().slice(0, 10);
+  return {
+    id: cleanPortalText(value.id, 80) || `expense_${Date.now().toString(36)}_${index}`,
+    name,
+    category: cleanPortalText(value.category, 60) || "other",
+    amount: roundMoney(amount),
+    cadence,
+    date,
+    notes: cleanPortalText(value.notes, 240),
+  };
+}
+
+function cleanAdminFinanceConfig(raw: unknown): AdminFinanceConfig {
+  const value = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+  const bounded = (key: keyof AdminFinanceConfig, min: number, max: number) => {
+    const number = Number(value[key]);
+    return Number.isFinite(number) ? Math.max(min, Math.min(max, number)) : DEFAULT_ADMIN_FINANCE_CONFIG[key] as number;
+  };
+  const milestones = Array.isArray(value.milestoneUsers)
+    ? [...new Set(value.milestoneUsers.map((n) => Math.round(Number(n))).filter((n) => Number.isFinite(n) && n >= 1 && n <= 10_000_000))].sort((a, b) => a - b).slice(0, 20)
+    : DEFAULT_ADMIN_FINANCE_CONFIG.milestoneUsers;
+  return {
+    currency: "CAD",
+    googleCloudProvisionalMonthToDate: roundMoney(bounded("googleCloudProvisionalMonthToDate", 0, 10_000_000)),
+    variableCostPerActiveUser: roundMoney(bounded("variableCostPerActiveUser", 0, 10_000)),
+    acquisitionCostPerNewUser: roundMoney(bounded("acquisitionCostPerNewUser", 0, 10_000)),
+    paymentFeePct: roundMoney(bounded("paymentFeePct", 0, 60)),
+    monthlyGrowthPct: roundMoney(bounded("monthlyGrowthPct", -50, 200)),
+    monthlyChurnPct: roundMoney(bounded("monthlyChurnPct", 0, 80)),
+    paidConversionPct: roundMoney(bounded("paidConversionPct", 0.1, 100)),
+    d30RetentionPct: roundMoney(bounded("d30RetentionPct", 0.1, 100)),
+    revenuePerPayer: roundMoney(bounded("revenuePerPayer", 0.01, 10_000)),
+    milestoneUsers: milestones.length ? milestones : DEFAULT_ADMIN_FINANCE_CONFIG.milestoneUsers,
+  };
+}
+
+type AdminFinanceRecord = { config: AdminFinanceConfig; expenses: AdminFinanceExpense[]; updatedAt: string };
+
+async function readAdminFinanceRecord(): Promise<AdminFinanceRecord> {
+  const col = adminFinanceCollection();
+  if (!col) return adminFinanceMemory.get("default") || { config: DEFAULT_ADMIN_FINANCE_CONFIG, expenses: [], updatedAt: isoNow() };
+  const snap = await col.doc("default").get();
+  if (!snap.exists) return { config: DEFAULT_ADMIN_FINANCE_CONFIG, expenses: [], updatedAt: isoNow() };
+  const raw = snap.data() || {};
+  return {
+    config: cleanAdminFinanceConfig(raw.config),
+    expenses: (Array.isArray(raw.expenses) ? raw.expenses : []).map(cleanFinanceExpense).filter(Boolean).slice(0, 200) as AdminFinanceExpense[],
+    updatedAt: timestampToIso(raw.updatedAt),
+  };
+}
+
+async function saveAdminFinanceRecord(rawConfig: unknown, rawExpenses: unknown): Promise<AdminFinanceRecord> {
+  const config = cleanAdminFinanceConfig(rawConfig);
+  const expenses = (Array.isArray(rawExpenses) ? rawExpenses : []).map(cleanFinanceExpense).filter(Boolean).slice(0, 200) as AdminFinanceExpense[];
+  const updatedAt = isoNow();
+  const col = adminFinanceCollection();
+  if (!col) {
+    const record = { config, expenses, updatedAt };
+    adminFinanceMemory.set("default", record);
+    return record;
+  }
+  await col.doc("default").set({ config, expenses, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  return { config, expenses, updatedAt };
+}
+
+type GoogleCloudBillingRow = {
+  day?: string;
+  service?: string;
+  currency?: string;
+  net_cost?: number | string | { value?: string };
+  latest_export_time?: string;
+};
+let googleCloudBillingCache: { key: string; expiresAt: number; value: AdminGoogleCloudCostSnapshot } | null = null;
+
+function emptyGoogleCloudCostSnapshot(status: AdminGoogleCloudCostSnapshot["status"], note: string, nowMs = Date.now()): AdminGoogleCloudCostSnapshot {
+  return {
+    status,
+    currency: "",
+    monthToDate: 0,
+    last30d: 0,
+    previous30d: 0,
+    monthlyRunRate: 0,
+    runRateBasis: "none",
+    daily: [],
+    byService: [],
+    latestUsageDay: null,
+    latestExportAt: null,
+    fetchedAt: new Date(nowMs).toISOString(),
+    source: "Cloud Billing BigQuery export",
+    note,
+  };
+}
+
+function billingTableId(raw: string): string | null {
+  const value = raw.trim().replace(/^`|`$/g, "");
+  if (!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value)) return null;
+  // Cloud Billing's export table IDs use underscores. Older deployments and
+  // copied billing-account identifiers sometimes retain hyphens in the final
+  // segment, which BigQuery reports as a misleading "table not found" error.
+  const [projectId, datasetId, tableId] = value.split(".");
+  return `${projectId}.${datasetId}.${tableId.replace(/-/g, "_")}`;
+}
+
+function billingNumber(value: GoogleCloudBillingRow["net_cost"]): number {
+  // @google-cloud/bigquery returns NUMERIC aggregates as `Big` instances
+  // (with a precise toString), not always as `{ value: string }` objects.
+  // Falling through to Number(object) previously converted those real costs
+  // to NaN and made the dashboard display CA$0.
+  const unwrapped = value && typeof value === "object"
+    ? ("value" in value ? value.value : value.toString())
+    : value;
+  const number = Number(unwrapped);
+  return Number.isFinite(number) ? number : 0;
+}
+
+/** Read actual net Google Cloud charges from the configured Cloud Billing
+ * BigQuery export. Cloud Billing is near-real-time, not a hard real-time feed:
+ * Google documents that usage reporting and export latency vary by service. */
+async function readGoogleCloudCostSnapshot(nowMs = Date.now(), force = false): Promise<AdminGoogleCloudCostSnapshot> {
+  const table = billingTableId(GOOGLE_CLOUD_BILLING_EXPORT_TABLE);
+  if (!table) {
+    return emptyGoogleCloudCostSnapshot(
+      "not_configured",
+      GOOGLE_CLOUD_BILLING_EXPORT_TABLE
+        ? "Google Cloud billing export table is invalid. Set GOOGLE_CLOUD_BILLING_EXPORT_TABLE to project.dataset.gcp_billing_export_v1_BILLING_ACCOUNT_ID."
+        : "Connect Google Cloud Billing export to BigQuery, then set GOOGLE_CLOUD_BILLING_EXPORT_TABLE to project.dataset.gcp_billing_export_v1_BILLING_ACCOUNT_ID.",
+      nowMs,
+    );
+  }
+  if (PORT === 0) return emptyGoogleCloudCostSnapshot("not_configured", "Google Cloud billing queries are disabled in local test mode.", nowMs);
+  const queryProject = GOOGLE_CLOUD_BILLING_QUERY_PROJECT || table.split(".")[0];
+  const cacheKey = `${queryProject}:${GOOGLE_CLOUD_BILLING_PROJECT_ID}:${table}`;
+  if (!force && googleCloudBillingCache?.key === cacheKey && googleCloudBillingCache.expiresAt > nowMs) return googleCloudBillingCache.value;
+
+  const now = new Date(nowMs);
+  const todayStartMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const monthStartMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+  const last30StartMs = nowMs - 30 * 24 * 60 * 60 * 1000;
+  const previous30StartMs = nowMs - 60 * 24 * 60 * 60 * 1000;
+  const sinceMs = Math.min(monthStartMs, previous30StartMs);
+  const query = `
+    SELECT
+      FORMAT_DATE('%F', DATE(usage_start_time)) AS day,
+      COALESCE(service.description, 'Unattributed') AS service,
+      currency,
+      SUM(CAST(cost AS NUMERIC))
+        + SUM(IFNULL((SELECT SUM(CAST(c.amount AS NUMERIC)) FROM UNNEST(credits) AS c), 0)) AS net_cost,
+      MAX(export_time) AS latest_export_time
+    FROM \`${table}\`
+    WHERE project.id = @projectId
+      AND usage_start_time >= TIMESTAMP(@since)
+      AND usage_start_time <= TIMESTAMP(@until)
+    GROUP BY day, service, currency
+    ORDER BY day ASC, net_cost DESC
+  `;
+  try {
+    const bigquery = new BigQuery({ projectId: queryProject });
+    const [rows] = await bigquery.query({
+      query,
+      params: {
+        projectId: GOOGLE_CLOUD_BILLING_PROJECT_ID,
+        since: new Date(sinceMs).toISOString(),
+        until: new Date(nowMs).toISOString(),
+      },
+    });
+    const parsedRows = rows as GoogleCloudBillingRow[];
+    const currencies = new Set(parsedRows.map((row) => String(row.currency || "").trim()).filter(Boolean));
+    const daily = new Map<string, number>();
+    const services = new Map<string, number>();
+    let monthToDate = 0;
+    let last30d = 0;
+    let previous30d = 0;
+    for (const row of parsedRows) {
+      const cost = billingNumber(row.net_cost);
+      const dateMs = Date.parse(`${String(row.day || "")}T00:00:00Z`);
+      if (!Number.isFinite(dateMs)) continue;
+      const date = String(row.day);
+      if (dateMs >= monthStartMs && dateMs <= todayStartMs) monthToDate += cost;
+      if (dateMs >= last30StartMs && dateMs <= nowMs) {
+        last30d += cost;
+        services.set(String(row.service || "Unattributed"), (services.get(String(row.service || "Unattributed")) || 0) + cost);
+      }
+      if (dateMs >= previous30StartMs && dateMs < last30StartMs) previous30d += cost;
+      daily.set(date, (daily.get(date) || 0) + cost);
+    }
+    const daysInMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
+    const elapsedDays = Math.max(1, Math.floor((todayStartMs - monthStartMs) / (24 * 60 * 60 * 1000)) + 1);
+    const latestExportAt = parsedRows.map((row) => row.latest_export_time).filter(Boolean).sort().at(-1) || null;
+    const latestUsageDay = [...daily.keys()].sort().at(-1) || null;
+    const monthToDateTotal = roundMoney(monthToDate);
+    const last30dTotal = roundMoney(last30d);
+    const runRateBasis: AdminGoogleCloudCostSnapshot["runRateBasis"] = monthToDateTotal > 0
+      ? "month_to_date"
+      : last30dTotal > 0
+        ? "last_30d_estimate"
+        : "none";
+    const monthlyRunRate = runRateBasis === "month_to_date"
+      ? roundMoney((monthToDateTotal / elapsedDays) * daysInMonth)
+      : runRateBasis === "last_30d_estimate"
+        ? last30dTotal
+        : 0;
+    const currency = currencies.size === 1 ? [...currencies][0] : currencies.size > 1 ? "MIXED" : "";
+    const value: AdminGoogleCloudCostSnapshot = {
+      status: "live",
+      currency,
+      monthToDate: monthToDateTotal,
+      last30d: last30dTotal,
+      previous30d: roundMoney(previous30d),
+      monthlyRunRate,
+      runRateBasis,
+      daily: [...daily.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, cost]) => ({ date, cost: roundMoney(cost) })),
+      byService: [...services.entries()].map(([service, cost]) => ({ service, cost: roundMoney(cost) })).sort((a, b) => b.cost - a.cost).slice(0, 12),
+      latestUsageDay,
+      latestExportAt: latestExportAt ? timestampToIso(latestExportAt) : null,
+      fetchedAt: isoNow(),
+      source: `Cloud Billing BigQuery export · ${table}`,
+      note: `Actual net charges for project ${GOOGLE_CLOUD_BILLING_PROJECT_ID}. Google Cloud may report usage with a delay; refreshes query the export every ${Math.round(GOOGLE_CLOUD_BILLING_CACHE_MS / 60_000)} minutes.${runRateBasis === "last_30d_estimate" ? " Current-month export rows are pending, so the profitability model uses the last 30 exported days as an estimated monthly run rate." : ""}`,
+    };
+    googleCloudBillingCache = { key: cacheKey, expiresAt: nowMs + GOOGLE_CLOUD_BILLING_CACHE_MS, value };
+    return value;
+  } catch (error: any) {
+    const value = emptyGoogleCloudCostSnapshot("error", `Google Cloud billing could not be read: ${String(error?.message || error).slice(0, 240)}`, nowMs);
+    googleCloudBillingCache = { key: cacheKey, expiresAt: nowMs + Math.min(GOOGLE_CLOUD_BILLING_CACHE_MS, 60_000), value };
+    console.warn("[portal] Google Cloud billing read failed:", error?.message || error);
+    return value;
+  }
+}
+
 type QuotaCheck = { ok: boolean; remaining: number };
+
+type UploadCreditCheck = QuotaCheck & { source?: UploadCreditSource };
+
+function uploadCreditCollection() {
+  const fs = quotaStore();
+  return fs ? fs.collection("upload_credits") : null;
+}
+
+function uploadCreditPurchaseCollection() {
+  const fs = quotaStore();
+  return fs ? fs.collection("upload_credit_purchases") : null;
+}
+
+function uploadCreditDocId(subject: string): string {
+  return `uc_${hashId(subject)}`;
+}
+
+function uploadCreditSubjectForRequest(req: Request, trusted: TrustedRequestContext): string {
+  // Signed-in accounts are portable across iOS, Android, and web. Anonymous
+  // users get an install-scoped starter balance so a monthly IP change cannot
+  // unexpectedly reset their free imports; the install id is never used for
+  // paid entitlement or subscription authorization.
+  if (trusted.source === "firebase" || trusted.source === "revenuecat") return trusted.subject;
+  const install = String(req.get("x-ss-install") || "").trim().slice(0, 200);
+  return install ? `install:${install}` : trusted.subject;
+}
+
+function uploadCreditSubjectForRevenueCatUser(appUserId: string): string {
+  return /^\$RCAnonymousID:[A-Za-z0-9-]{24,160}$/.test(appUserId)
+    ? `rc:${appUserId}`
+    : `uid:${appUserId}`;
+}
+
+async function migrateAnonymousUploadCredits(req: Request, trusted: TrustedRequestContext): Promise<void> {
+  const primary = uploadCreditSubjectForRequest(req, trusted);
+  const install = String(req.get("x-ss-install") || "").trim().slice(0, 200);
+  if (!install || !primary.startsWith("rc:$RCAnonymousID:")) return;
+  const legacy = `install:${install}`;
+  if (legacy === primary) return;
+  const primaryId = uploadCreditDocId(primary);
+  const legacyId = uploadCreditDocId(legacy);
+  const col = uploadCreditCollection();
+  if (!col) {
+    if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK || uploadCreditMemory.has(primaryId)) return;
+    const existing = uploadCreditMemory.get(legacyId);
+    if (existing) uploadCreditMemory.set(primaryId, existing);
+    return;
+  }
+  const fs = quotaStore();
+  if (!fs) return;
+  await fs.runTransaction(async (tx) => {
+    const primaryRef = col.doc(primaryId);
+    const legacyRef = col.doc(legacyId);
+    const [primarySnap, legacySnap] = await Promise.all([tx.get(primaryRef), tx.get(legacyRef)]);
+    if (!primarySnap.exists && legacySnap.exists) tx.create(primaryRef, legacySnap.data());
+  });
+}
+
+function normalizeUploadCreditBalance(raw: any, now = isoNow()): UploadCreditBalance {
+  return {
+    starterRemaining: Math.max(0, Math.min(STARTER_UPLOAD_CREDITS, Math.floor(Number(raw?.starterRemaining ?? STARTER_UPLOAD_CREDITS) || 0))),
+    purchasedRemaining: Math.max(0, Math.floor(Number(raw?.purchasedRemaining) || 0)),
+    initializedAt: timestampToIso(raw?.initializedAt) || now,
+    updatedAt: timestampToIso(raw?.updatedAt) || now,
+  };
+}
+
+async function readUploadCreditBalance(subject: string): Promise<UploadCreditBalance> {
+  const id = uploadCreditDocId(subject);
+  const col = uploadCreditCollection();
+  if (!col) {
+    if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) throw new Error("firestore unavailable");
+    return normalizeUploadCreditBalance(uploadCreditMemory.get(id));
+  }
+  const snap = await col.doc(id).get();
+  return normalizeUploadCreditBalance(snap.exists ? snap.data() : undefined);
+}
+
+async function consumeFreeUploadCredit(subject: string): Promise<UploadCreditCheck> {
+  const id = uploadCreditDocId(subject);
+  const col = uploadCreditCollection();
+  const now = isoNow();
+  if (!col) {
+    if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) throw new Error("firestore unavailable");
+    const current = normalizeUploadCreditBalance(uploadCreditMemory.get(id), now);
+    if (current.starterRemaining > 0) {
+      current.starterRemaining -= 1;
+      current.updatedAt = now;
+      uploadCreditMemory.set(id, current);
+      return { ok: true, remaining: current.starterRemaining + current.purchasedRemaining, source: "starter" };
+    }
+    if (current.purchasedRemaining > 0) {
+      current.purchasedRemaining -= 1;
+      current.updatedAt = now;
+      uploadCreditMemory.set(id, current);
+      return { ok: true, remaining: current.purchasedRemaining, source: "purchased" };
+    }
+    return { ok: false, remaining: 0 };
+  }
+  const fs = quotaStore();
+  if (!fs) throw new Error("firestore unavailable");
+  return fs.runTransaction(async (tx) => {
+    const ref = col.doc(id);
+    const snap = await tx.get(ref);
+    const current = normalizeUploadCreditBalance(snap.exists ? snap.data() : undefined, now);
+    let source: UploadCreditSource | undefined;
+    if (current.starterRemaining > 0) {
+      current.starterRemaining -= 1;
+      source = "starter";
+    } else if (current.purchasedRemaining > 0) {
+      current.purchasedRemaining -= 1;
+      source = "purchased";
+    }
+    if (!source) return { ok: false, remaining: 0 };
+    current.updatedAt = now;
+    tx.set(ref, current, { merge: true });
+    return { ok: true, remaining: current.starterRemaining + current.purchasedRemaining, source };
+  });
+}
+
+async function refundFreeUploadCredit(subject: string, source: UploadCreditSource, count = 1): Promise<void> {
+  const amount = Math.max(0, Math.floor(count));
+  if (!amount) return;
+  const id = uploadCreditDocId(subject);
+  const col = uploadCreditCollection();
+  const now = isoNow();
+  if (!col) {
+    if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) return;
+    const current = normalizeUploadCreditBalance(uploadCreditMemory.get(id), now);
+    if (source === "starter") current.starterRemaining = Math.min(STARTER_UPLOAD_CREDITS, current.starterRemaining + amount);
+    else current.purchasedRemaining += amount;
+    current.updatedAt = now;
+    uploadCreditMemory.set(id, current);
+    return;
+  }
+  const fs = quotaStore();
+  if (!fs) throw new Error("firestore unavailable");
+  await fs.runTransaction(async (tx) => {
+    const ref = col.doc(id);
+    const snap = await tx.get(ref);
+    const current = normalizeUploadCreditBalance(snap.exists ? snap.data() : undefined, now);
+    if (source === "starter") current.starterRemaining = Math.min(STARTER_UPLOAD_CREDITS, current.starterRemaining + amount);
+    else current.purchasedRemaining += amount;
+    current.updatedAt = now;
+    tx.set(ref, current, { merge: true });
+  });
+}
+
+function uploadCreditPurchaseId(event: any): string {
+  return `ucp_${hashId(revenueCatEventId(event))}`;
+}
+
+function uploadCreditPurchaseFromEvent(event: any, status: UploadCreditPurchase["status"] = "granted"): UploadCreditPurchase {
+  const appUserId = revenueCatAppUserId(event);
+  const now = isoNow();
+  return {
+    id: uploadCreditPurchaseId(event),
+    appUserIdHash: appUserHash(appUserId),
+    productId: revenueCatProductId(event),
+    credits: UPLOAD_PACK_CREDITS,
+    purchasedAt: revenueCatPurchasedAt(event),
+    transactionId: cleanPortalText(event?.transaction_id || event?.transaction_identifier || "", 160),
+    originalTransactionId: cleanPortalText(event?.original_transaction_id || event?.original_transaction_identifier || "", 160),
+    store: cleanPortalText(event?.store || "", 80),
+    environment: cleanPortalText(event?.environment || "", 80),
+    status,
+    ...(status === "voided" ? { voidedAt: now } : {}),
+    updatedAt: now,
+  };
+}
+
+async function grantUploadPackFromRevenueCatEvent(event: any): Promise<"granted" | "ignored"> {
+  const appUserId = revenueCatAppUserId(event);
+  if (!appUserId || revenueCatProductId(event) !== UPLOAD_PACK_PRODUCT_ID) return "ignored";
+  const purchase = uploadCreditPurchaseFromEvent(event);
+  const purchases = uploadCreditPurchaseCollection();
+  const balances = uploadCreditCollection();
+  if (!purchases || !balances) {
+    if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) throw new Error("firestore unavailable");
+    if (uploadCreditPurchaseMemory.has(purchase.id)) return "ignored";
+    const balanceId = uploadCreditDocId(uploadCreditSubjectForRevenueCatUser(appUserId));
+    const balance = normalizeUploadCreditBalance(uploadCreditMemory.get(balanceId));
+    balance.purchasedRemaining += UPLOAD_PACK_CREDITS;
+    balance.updatedAt = isoNow();
+    uploadCreditMemory.set(balanceId, balance);
+    uploadCreditPurchaseMemory.set(purchase.id, purchase);
+    return "granted";
+  }
+  const fs = quotaStore();
+  if (!fs) throw new Error("firestore unavailable");
+  await fs.runTransaction(async (tx) => {
+    const purchaseRef = purchases.doc(purchase.id);
+    const balanceRef = balances.doc(uploadCreditDocId(uploadCreditSubjectForRevenueCatUser(appUserId)));
+    const existingPurchase = await tx.get(purchaseRef);
+    if (existingPurchase.exists) return;
+    const existingBalance = await tx.get(balanceRef);
+    const balance = normalizeUploadCreditBalance(existingBalance.exists ? existingBalance.data() : undefined);
+    balance.purchasedRemaining += UPLOAD_PACK_CREDITS;
+    balance.updatedAt = isoNow();
+    tx.set(balanceRef, balance, { merge: true });
+    tx.create(purchaseRef, purchase);
+  });
+  return "granted";
+}
+
+async function voidUploadPackFromRevenueCatEvent(event: any): Promise<"cleared" | "ignored"> {
+  const appUserId = revenueCatAppUserId(event);
+  if (!appUserId || revenueCatProductId(event) !== UPLOAD_PACK_PRODUCT_ID) return "ignored";
+  const transactionId = cleanPortalText(event?.transaction_id || event?.transaction_identifier || "", 160);
+  const originalTransactionId = cleanPortalText(event?.original_transaction_id || event?.original_transaction_identifier || "", 160);
+  const purchases = uploadCreditPurchaseCollection();
+  const balances = uploadCreditCollection();
+  if (!purchases || !balances) {
+    if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) throw new Error("firestore unavailable");
+    const matching = [...uploadCreditPurchaseMemory.values()].find((row) => row.appUserIdHash === appUserHash(appUserId)
+      && row.productId === UPLOAD_PACK_PRODUCT_ID
+      && [transactionId, originalTransactionId].filter(Boolean).some((id) => id === row.transactionId || id === row.originalTransactionId));
+    if (!matching || matching.status === "voided") return "ignored";
+    const balanceId = uploadCreditDocId(uploadCreditSubjectForRevenueCatUser(appUserId));
+    const balance = normalizeUploadCreditBalance(uploadCreditMemory.get(balanceId));
+    balance.purchasedRemaining = Math.max(0, balance.purchasedRemaining - UPLOAD_PACK_CREDITS);
+    balance.updatedAt = isoNow();
+    uploadCreditMemory.set(balanceId, balance);
+    uploadCreditPurchaseMemory.set(matching.id, { ...matching, status: "voided", voidedAt: isoNow(), updatedAt: isoNow() });
+    return "cleared";
+  }
+  const snap = await purchases
+    .where("appUserIdHash", "==", appUserHash(appUserId))
+    .limit(100)
+    .get();
+  const matching = snap.docs.find((doc) => {
+    const row = doc.data() as UploadCreditPurchase;
+    return row.status !== "voided" && [transactionId, originalTransactionId].filter(Boolean).some((id) => id === row.transactionId || id === row.originalTransactionId);
+  });
+  if (!matching) return "ignored";
+  const fs = quotaStore();
+  if (!fs) throw new Error("firestore unavailable");
+  await fs.runTransaction(async (tx) => {
+    const purchaseRef = purchases.doc(matching.id);
+    const balanceRef = balances.doc(uploadCreditDocId(uploadCreditSubjectForRevenueCatUser(appUserId)));
+    const purchaseSnap = await tx.get(purchaseRef);
+    if (!purchaseSnap.exists || (purchaseSnap.data() as any)?.status === "voided") return;
+    const balanceSnap = await tx.get(balanceRef);
+    const balance = normalizeUploadCreditBalance(balanceSnap.exists ? balanceSnap.data() : undefined);
+    balance.purchasedRemaining = Math.max(0, balance.purchasedRemaining - UPLOAD_PACK_CREDITS);
+    balance.updatedAt = isoNow();
+    tx.set(balanceRef, balance, { merge: true });
+    tx.set(purchaseRef, { status: "voided", voidedAt: isoNow(), updatedAt: isoNow() }, { merge: true });
+  });
+  return "cleared";
+}
 
 async function consumeFirestoreQuota(key: string, bucket: QuotaBucket, limit: number, month: string): Promise<QuotaCheck> {
   const fs = quotaStore();
@@ -942,6 +1748,19 @@ async function addUploadUsage(req: Request, extra: number): Promise<boolean> {
   if (!amount) return true;
   const meta = (req as any).ssQuota as QuotaChargeMeta | undefined;
   if (!meta) return false;
+  if (meta.uploadCreditSubject) {
+    const charged: UploadCreditSource[] = [];
+    for (let index = 0; index < amount; index += 1) {
+      const result = await consumeFreeUploadCredit(meta.uploadCreditSubject);
+      if (!result.ok || !result.source) {
+        for (const source of charged) await refundFreeUploadCredit(meta.uploadCreditSubject, source);
+        return false;
+      }
+      charged.push(result.source);
+    }
+    meta.uploadCreditCharges = [...(meta.uploadCreditCharges || []), ...charged];
+    return true;
+  }
   const limit = meta.limit ?? SERVER_QUOTAS[meta.tier || "free"].uploads;
   const fs = quotaStore();
   if (fs) {
@@ -985,7 +1804,16 @@ async function reserveAdditionalQuota(req: Request, bucket: QuotaBucket): Promis
 
 /** Refund upload usage when extraction fails or produces nothing usable. */
 async function refundUploadUsage(req: Request, count = 1): Promise<void> {
-  await adjustUploadUsage(req, -Math.max(0, count));
+  const meta = (req as any).ssQuota as QuotaChargeMeta | undefined;
+  const amount = Math.max(0, Math.floor(count));
+  if (meta?.uploadCreditSubject) {
+    const charges = meta.uploadCreditCharges || [];
+    const restore = charges.splice(Math.max(0, charges.length - amount), amount);
+    for (const source of restore) await refundFreeUploadCredit(meta.uploadCreditSubject, source);
+    meta.uploadCreditCharges = charges;
+    return;
+  }
+  await adjustUploadUsage(req, -amount);
 }
 
 async function adjustUploadUsage(req: Request, delta: number): Promise<void> {
@@ -1017,7 +1845,7 @@ function trustedAiRequestTier(req: Request): ServerTier {
 }
 
 /** Reject a premium AI feature before its handler reaches a model call. The quota
- * middleware runs first, so refund the reserved planner unit on this early exit. */
+ * middleware runs first, so refund the reserved unit on this early exit. */
 export async function serverTierFeatureGuard(
   req: Request,
   res: Response,
@@ -1025,8 +1853,9 @@ export async function serverTierFeatureGuard(
 ): Promise<boolean> {
   const trustedTier = trustedAiRequestTier(req);
   if (serverTierAllowsFeature(trustedTier, feature)) return true;
-  if (((req as any).ssQuota as QuotaChargeMeta | undefined)?.bucket === "planner") {
-    await refundQuotaUsage(req, "planner", 1);
+  const quota = (req as any).ssQuota as QuotaChargeMeta | undefined;
+  if (!(req as any).ssQuotaReused && (quota?.bucket === "planner" || quota?.bucket === "uploads")) {
+    await refundQuotaUsage(req, quota.bucket, 1);
   }
   const requiredTier: "plus" | "pro" = TIERS.plus.limits[feature] ? "plus" : "pro";
   res.status(403).json({ ok: false, error: "upgrade_required", tier: requiredTier });
@@ -1130,10 +1959,10 @@ function revenueCatValueProductId(key: string, value: any): string {
 }
 
 /** Resolve a signed-in Firebase uid against RevenueCat on the server. RevenueCat
- * uses that uid as app_user_id because the mobile SDK logs in with the same value.
+ * uses that uid as app_user_id because every Fasti client logs in with the same value.
  * A secret server key is required; public SDK keys are deliberately rejected. */
 async function revenueCatTierForAppUserId(appUserId: string): Promise<ServerTier | null> {
-  if (!REVENUECAT_SECRET_API_KEY || /^(appl_|goog_|test_)/.test(REVENUECAT_SECRET_API_KEY)) return null;
+  if (!REVENUECAT_SECRET_API_KEY || /^(appl_|goog_|test_|rcb_)/.test(REVENUECAT_SECRET_API_KEY)) return null;
   const cached = revenueCatTierCache.get(appUserId);
   if (cached && cached.expiresAt > Date.now()) return cached.tier;
   try {
@@ -1177,6 +2006,37 @@ async function revenueCatTierForAppUserId(appUserId: string): Promise<ServerTier
 function serverEntitlementCollection() {
   const fs = quotaStore();
   return fs ? fs.collection("server_entitlements") : null;
+}
+
+const subscriptionOutcomeMemory = new Map<string, SubscriptionOutcomeEvent>();
+let subscriptionOutcomeCache: { at: number; rows: SubscriptionOutcomeEvent[] } | undefined;
+export function subscriptionOutcomeFromWebhook(event: any, type: string): SubscriptionOutcomeEvent | null {
+  if (productTier(revenueCatProductId(event)) === "free" || !event?.id) return null;
+  const at = Number(event.event_timestamp_ms);
+  if (!Number.isFinite(at) || at <= 0) return null;
+  const userIds = [...new Set([revenueCatAppUserId(event), ...revenueCatAliases(event)].filter(Boolean).map(appUserHash))];
+  if (!userIds.length) return null;
+  return { id: hashId(`subscription-outcome:${event.id}`), userIds, transaction: event.original_transaction_id ? hashId(`subscription-transaction:${event.store}:${event.original_transaction_id}`) : "", type, environment: String(event.environment || "").toUpperCase(), at, purchasedAt: Number(event.purchased_at_ms) || at, expiresAt: Number(event.expiration_at_ms) > 0 ? Number(event.expiration_at_ms) : null, period: String(event.period_type || ""), trialConversion: event.is_trial_conversion === true, cancelReason: String(event.cancel_reason || ""), price: typeof event.price === "number" && Number.isFinite(event.price) ? event.price : null };
+}
+async function recordSubscriptionOutcome(event: any, type: string) {
+  const record = subscriptionOutcomeFromWebhook(event, type);
+  if (!record) return;
+  const fs = quotaStore();
+  if (fs) await fs.collection("subscription_outcomes").doc(record.id).set(record);
+  else if (ALLOW_IN_MEMORY_QUOTA_FALLBACK) {
+    subscriptionOutcomeMemory.set(record.id, record);
+    if (subscriptionOutcomeMemory.size > 20000) subscriptionOutcomeMemory.delete(subscriptionOutcomeMemory.keys().next().value!);
+  } else throw new Error("subscription_outcome_store_unavailable");
+  subscriptionOutcomeCache = undefined;
+}
+async function listSubscriptionOutcomes() {
+  if (subscriptionOutcomeCache && Date.now() - subscriptionOutcomeCache.at < 60000) return subscriptionOutcomeCache.rows;
+  const fs = quotaStore();
+  const rows = fs ? (await fs.collection("subscription_outcomes").orderBy("at", "desc").limit(20000).get()).docs.map((doc) => doc.data() as SubscriptionOutcomeEvent) : ALLOW_IN_MEMORY_QUOTA_FALLBACK ? [...subscriptionOutcomeMemory.values()] : null;
+  if (!rows) throw new Error("subscription_outcome_store_unavailable");
+  const valid = rows.filter((row) => row && typeof row.id === "string" && Array.isArray(row.userIds) && Number.isFinite(row.at));
+  subscriptionOutcomeCache = { at: Date.now(), rows: valid };
+  return valid;
 }
 
 function serverEntitlementDocToRecord(id: string, raw: any): ServerEntitlementRecord {
@@ -1447,8 +2307,12 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
     if (tier === "plus" || tier === "pro") {
       return { tier, subject: `rc:${revenueCatUser}`, source: "revenuecat" };
     }
+    // Anonymous customers also own starter and consumable upload credits. Keep
+    // their free-tier subject stable even when they have no subscription, so a
+    // guest upload-pack purchase is delivered to the same customer that bought it.
+    return { tier: "free", subject: `rc:${revenueCatUser}`, source: "revenuecat" };
   } else if (revenueCatUser) {
-    // A non-anonymous RC id is the user's Firebase uid (the mobile SDK logs in with it).
+    // A non-anonymous RC id is the user's Firebase uid (every Fasti client logs in with it).
     // The header alone can't grant a tier, but the server-WRITTEN webhook entitlement
     // cache (keyed by that uid) is trustworthy. Honor a cache HIT so a paying, signed-in
     // user whose Firebase bearer token momentarily failed to attach (cold launch /
@@ -2166,6 +3030,16 @@ async function applyServerEntitlementFromRevenueCatEvent(event: any, type: strin
   const id = `rc_${appUserHash(appUserId)}`;
   const now = isoNow();
   const productId = revenueCatProductId(event);
+  if (productId === UPLOAD_PACK_PRODUCT_ID) {
+    if (isVoidRevenueCatEvent(type)) return (await voidUploadPackFromRevenueCatEvent(event)) === "cleared" ? "cleared" : "ignored";
+    if (type === "NON_RENEWING_PURCHASE") return (await grantUploadPackFromRevenueCatEvent(event)) === "granted" ? "granted" : "ignored";
+    return "ignored";
+  }
+  const tier = productTier(productId);
+  // Theme purchases share this webhook but never control the plan entitlement.
+  // In particular, refunding a one-time theme must not revoke an unrelated
+  // active Plus or Pro subscription for the same Fasti account.
+  if (tier === "free") return "ignored";
   if (isEntitlementClearingRevenueCatEvent(type)) {
     const record: ServerEntitlementRecord = {
       id,
@@ -2184,8 +3058,6 @@ async function applyServerEntitlementFromRevenueCatEvent(event: any, type: strin
     return "cleared";
   }
   if (!isPositiveRevenueCatEvent(type)) return "ignored";
-  const tier = productTier(productId);
-  if (tier === "free") return "ignored";
   const purchasedAt = revenueCatPurchasedAt(event);
   const expiresAt = revenueCatExpirationAt(event) || fallbackExpirationForProduct(productId, purchasedAt);
   const record: ServerEntitlementRecord = {
@@ -2369,6 +3241,114 @@ function feedbackCollection() {
   return fs ? fs.collection("feedback") : null;
 }
 
+function feedbackRewardsCollection() {
+  const fs = feedbackStore();
+  return fs ? fs.collection("feedback_rewards") : null;
+}
+
+function cofounderAccountRewardForUser(user: { uid: string; email?: string }): FeedbackReward | null {
+  const userUid = cleanFeedbackText(user.uid, 160);
+  const email = normalizeEmail(user.email || "");
+  if (!userUid || !email || !COFOUNDER_ACCOUNT_EMAILS.has(email)) return null;
+  return {
+    feedbackId: `account_cofounder_${hashId(userUid).slice(0, 24)}`,
+    userUid,
+    ideaKey: "Founding Contributor",
+    xp: 0,
+    themeId: "cofounder_theme",
+    grantedAt: DEFAULT_COFOUNDER_GRANTED_AT,
+  };
+}
+
+/** Writes the account entitlement once, so a co-founder unlock remains tied to
+ * the Firebase uid and is not dependent on a local device or typed email. */
+export async function ensureCofounderAccountReward(user: { uid: string; email?: string }): Promise<FeedbackReward | null> {
+  const reward = cofounderAccountRewardForUser(user);
+  if (!reward) return null;
+  const memoryKey = `${reward.userUid}:cofounder_theme`;
+  const fs = feedbackStore();
+  if (!fs) {
+    const existing = accountFeedbackRewardMemory.get(memoryKey);
+    if (existing) return existing;
+    accountFeedbackRewardMemory.set(memoryKey, reward);
+    return reward;
+  }
+
+  const ref = fs.collection("account_rewards").doc(`cofounder_${hashId(reward.userUid)}`);
+  await fs.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (snap.exists) return;
+    tx.set(ref, {
+      ...reward,
+      source: "account_cofounder_seed",
+      createdAt: isoNow(),
+    });
+  });
+  return reward;
+}
+
+function feedbackKindFromRaw(value: unknown): FeedbackKind {
+  const kind = cleanFeedbackText(value, 24).toLowerCase();
+  return kind === "bug" || kind === "improvement" || kind === "idea" || kind === "flashcard" ? kind : "general";
+}
+
+function flashcardFeedbackContextFromRaw(raw: any): FlashcardFeedbackContext | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const cardId = cleanFeedbackText(raw.cardId, 120);
+  const question = cleanFeedbackText(raw.question, 1000);
+  const answer = cleanFeedbackText(raw.answer, 1800);
+  const courseId = cleanFeedbackText(raw.courseId, 120);
+  const courseName = cleanFeedbackText(raw.courseName, 180);
+  const cardType = cleanFeedbackText(raw.cardType, 32);
+  if (!cardId || !question || !answer || !courseId || !courseName || !["flashcard", "multipleChoice", "shortAnswer"].includes(cardType)) return undefined;
+  const cleanList = (value: unknown, count: number, length: number) => Array.isArray(value)
+    ? [...new Set(value.map((item) => cleanFeedbackText(item, length)).filter(Boolean))].slice(0, count)
+    : [];
+  const choices = cleanList(raw.choices, 6, 400);
+  const sourceIds = cleanList(raw.sourceIds, 20, 120);
+  const sourceTypes = cleanList(raw.sourceTypes, 10, 40);
+  const materialLabels = cleanList(raw.materialLabels, 20, 180);
+  const assessedSkills = cleanList(raw.assessedSkills, 40, 180);
+  const assessmentLabels = cleanList(raw.assessmentLabels, 20, 180);
+  const taxonomy = validateCourseCategoryResponse(raw.taxonomy);
+  const generatedAt = Number(raw.generatedAt);
+  return {
+    cardId,
+    question,
+    answer,
+    ...(cleanFeedbackText(raw.explanation, 1800) ? { explanation: cleanFeedbackText(raw.explanation, 1800) } : {}),
+    ...(choices.length ? { choices } : {}),
+    cardType: cardType as FlashcardFeedbackContext["cardType"],
+    ...(cleanFeedbackText(raw.topic, 180) ? { topic: cleanFeedbackText(raw.topic, 180) } : {}),
+    courseId,
+    courseCode: cleanFeedbackText(raw.courseCode, 80),
+    courseName,
+    ...(taxonomy ? { taxonomy } : {}),
+    ...(sourceIds.length ? { sourceIds } : {}),
+    ...(sourceTypes.length ? { sourceTypes } : {}),
+    ...(materialLabels.length ? { materialLabels } : {}),
+    ...(assessedSkills.length ? { assessedSkills } : {}),
+    ...(assessmentLabels.length ? { assessmentLabels } : {}),
+    ...(Number.isFinite(generatedAt) && generatedAt >= 0 ? { generatedAt: Math.floor(generatedAt) } : {}),
+  };
+}
+
+function feedbackStatusFromRaw(value: unknown): FeedbackStatus {
+  const status = cleanFeedbackText(value, 24).toLowerCase();
+  return status === "reviewing" || status === "planned" || status === "implemented" ? status : "new";
+}
+
+function feedbackRewardFromRaw(raw: any): FeedbackEntry["reward"] | undefined {
+  const xp = Math.round(Number(raw?.xp));
+  const grantedAt = cleanFeedbackText(raw?.grantedAt, 64);
+  if (!Number.isFinite(xp) || xp <= 0 || !grantedAt) return undefined;
+  return {
+    xp,
+    ...(raw?.themeId === "cofounder_theme" ? { themeId: "cofounder_theme" as const } : {}),
+    grantedAt,
+  };
+}
+
 function feedbackDocToEntry(id: string, raw: any): FeedbackEntry {
   const createdAtRaw = raw?.createdAt;
   const createdAt =
@@ -2377,6 +3357,8 @@ function feedbackDocToEntry(id: string, raw: any): FeedbackEntry {
       : typeof createdAtRaw === "string"
         ? createdAtRaw
         : isoNow();
+  const reward = feedbackRewardFromRaw(raw?.reward);
+  const flashcardContext = flashcardFeedbackContextFromRaw(raw?.flashcardContext);
   return {
     id,
     message: cleanFeedbackText(raw?.message, 4000),
@@ -2389,7 +3371,13 @@ function feedbackDocToEntry(id: string, raw: any): FeedbackEntry {
     appVersion: cleanFeedbackText(raw?.appVersion, 64),
     platform: cleanFeedbackText(raw?.platform, 64),
     page: cleanFeedbackText(raw?.page, 80),
-    status: "new",
+    kind: feedbackKindFromRaw(raw?.kind),
+    status: feedbackStatusFromRaw(raw?.status),
+    ...(cleanFeedbackText(raw?.userUid, 160) ? { userUid: cleanFeedbackText(raw?.userUid, 160) } : {}),
+    ...(cleanFeedbackText(raw?.ideaKey, 120) ? { ideaKey: cleanFeedbackText(raw?.ideaKey, 120) } : {}),
+    ...(cleanFeedbackText(raw?.implementedAt, 64) ? { implementedAt: cleanFeedbackText(raw?.implementedAt, 64) } : {}),
+    ...(reward ? { reward } : {}),
+    ...(flashcardContext ? { flashcardContext } : {}),
   };
 }
 
@@ -2406,11 +3394,12 @@ export type XpServerProfile = {
   avgGrade: number | null;
   badges: Badge[];
   updatedAt: string;
+  synthetic?: boolean;
 };
 export type XpServerGrant = {
   uid: string;
   guardKey: string;
-  source: XpSource;
+  source: XpSource | "feedback";
   action: string;
   itemId: string;
   occurredAt: string;
@@ -2573,6 +3562,7 @@ type ChatThreadRecord = {
 };
 type ChatMessageRecord = {
   id: string;
+  clientMsgId?: string;
   chatId: string;
   memberUids: string[];
   senderUid: string;
@@ -2900,15 +3890,17 @@ export function applyXpProfileInMemory(
 function xpSourceLimit(source: XpSource): number {
   if (source === "pomodoro") return XP_POMODORO;
   if (source === "streak") return XP_STREAK_DAY;
+  if (source === "checkIn") return XP_DAILY_CHECKIN;
   if (source === "manualItem") return XP_DAILY_CAP * XP_MANUAL_MULTIPLIER;
+  if (source === "flashcardSession") return XP_FLASHCARD_SESSION_MAX;
   return XP_DAILY_CAP;
 }
 
 function validateXpEventInput(uid: string, input: any, now: Date): { grant?: XpServerGrant; error?: string } {
   const source = cleanPortalText(input?.source, 30) as XpSource;
-  if (!["courseItem", "manualItem", "pomodoro", "streak"].includes(source)) return { error: "invalid_xp_source" };
+  if (!["courseItem", "manualItem", "pomodoro", "streak", "checkIn", "flashcardSession"].includes(source)) return { error: "invalid_xp_source" };
   const action = cleanPortalText(input?.action, 40);
-  const expectedAction = source === "pomodoro" ? "completed" : source === "streak" ? "continuation" : "completion";
+  const expectedAction = source === "pomodoro" || source === "checkIn" || source === "flashcardSession" ? "completed" : source === "streak" ? "continuation" : "completion";
   if (action !== expectedAction) return { error: "invalid_xp_action" };
   const itemId = cleanPortalText(input?.itemId ?? input?.eventId ?? input?.sessionId ?? input?.date, 180);
   if (!itemId) return { error: "xp_item_required" };
@@ -2917,7 +3909,7 @@ function validateXpEventInput(uid: string, input: any, now: Date): { grant?: XpS
   const amount = Math.round(Number(input?.amount) * 1000) / 1000;
   const limit = xpSourceLimit(source);
   if (!Number.isFinite(amount) || amount <= 0 || amount > limit) return { error: "invalid_xp_amount" };
-  if ((source === "pomodoro" && amount !== XP_POMODORO) || (source === "streak" && amount !== XP_STREAK_DAY)) return { error: "invalid_xp_amount" };
+  if ((source === "pomodoro" && amount !== XP_POMODORO) || (source === "streak" && amount !== XP_STREAK_DAY) || (source === "checkIn" && amount !== XP_DAILY_CHECKIN)) return { error: "invalid_xp_amount" };
   const rawCategoryKey = cleanPortalText(input?.categoryKey, 100);
   const categoryKey = rawCategoryKey && parseCourseCategoryKey(rawCategoryKey) ? rawCategoryKey : undefined;
   if (rawCategoryKey && !categoryKey) return { error: "invalid_category_key" };
@@ -3085,6 +4077,7 @@ export function listXpLeaderboardInMemory(
         displayName: profile.displayName,
         handle: profile.handle,
         totalXp,
+        ...(profile.synthetic ? { synthetic: true } : {}),
         ...(profile.revealAcademicDetail ? {
           detail: {
             avgGrade: profile.avgGrade,
@@ -3111,6 +4104,7 @@ function xpProfileFromData(uid: string, raw: any): XpServerProfile {
     avgGrade: nullableAcademicNumber(raw?.avgGrade, 150),
     badges: normalizeXpBadges(raw?.badges),
     updatedAt: cleanPortalText(raw?.updatedAt, 64) || isoNow(),
+    ...(raw?.synthetic === true ? { synthetic: true } : {}),
   };
 }
 
@@ -3118,9 +4112,9 @@ function xpGrantFromData(raw: any): XpServerGrant | null {
   if (!raw || typeof raw !== "object") return null;
   const uid = cleanPortalText(raw.uid, 160);
   const guardKey = cleanPortalText(raw.guardKey, 420);
-  const source = cleanPortalText(raw.source, 30) as XpSource;
+  const source = cleanPortalText(raw.source, 30) as XpSource | "feedback";
   const amount = Number(raw.amount);
-  if (!uid || !guardKey || !["courseItem", "manualItem", "pomodoro", "streak"].includes(source) || !Number.isFinite(amount)) return null;
+  if (!uid || !guardKey || !["courseItem", "manualItem", "pomodoro", "streak", "checkIn", "flashcardSession", "feedback"].includes(source) || !Number.isFinite(amount)) return null;
   return {
     uid,
     guardKey,
@@ -3229,15 +4223,30 @@ async function listXpLeaderboard(categoryKey: string, window: XpWindow, semester
       .where(cohortKey ? "cohortKeys" : "categoryKeys", "array-contains", cohortKey || categoryKey)
       .get();
     const temporary = createXpServerMemoryState();
-    await Promise.all(profilesSnap.docs.map(async (doc) => {
+    for (const doc of profilesSnap.docs) {
+      if (!ENABLE_SYNTHETIC_XP && (doc.data()?.synthetic === true || doc.id.startsWith("synth_"))) continue;
       const profile = xpProfileFromData(doc.id, doc.data());
       temporary.profiles.set(profile.uid, profile);
-      const grantsSnap = await fs.collection("xp_grants").where("uid", "==", profile.uid).get();
-      for (const grantDoc of grantsSnap.docs) {
-        const grant = xpGrantFromData(grantDoc.data());
-        if (grant) temporary.grants.set(grant.guardKey, grant);
-      }
-    }));
+    }
+    // Grants already carry category/semester/date. Query by category and let the
+    // pure ranking function apply the semester cohort rule so legacy grants that
+    // predate the semesterKey field can still be included by their date bounds.
+    let grantsQuery: any = fs.collection("xp_grants").where("categoryKey", "==", categoryKey);
+    if (window === "week") {
+      const start = mondayWindowStart(anchor).toISOString().slice(0, 10);
+      const endDate = new Date(mondayWindowStart(anchor)); endDate.setUTCDate(endDate.getUTCDate() + 7);
+      grantsQuery = grantsQuery.where("date", ">=", start).where("date", "<", endDate.toISOString().slice(0, 10));
+    } else if (window === "month") {
+      const start = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth(), 1));
+      const end = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth() + 1, 1));
+      grantsQuery = grantsQuery.where("date", ">=", start.toISOString().slice(0, 10)).where("date", "<", end.toISOString().slice(0, 10));
+    }
+    if (!temporary.profiles.size) return [];
+    const grantsSnap = await grantsQuery.get();
+    for (const grantDoc of grantsSnap.docs) {
+      const grant = xpGrantFromData(grantDoc.data());
+      if (grant && temporary.profiles.has(grant.uid)) temporary.grants.set(grant.guardKey, grant);
+    }
     return listXpLeaderboardInMemory(temporary, categoryKey, window, anchor, normalizedSemesterKey);
   } catch (error: any) {
     console.warn("[xp] leaderboard Firestore unavailable, using memory:", error?.message || error);
@@ -4204,7 +5213,9 @@ export function resolveSocialProfileInMemory(state: SocialMemoryState, handleOrU
   if (direct) return direct;
   const handle = normalizeSocialHandle(raw);
   const owner = state.handles.get(handle)?.uid;
-  const profile = owner ? state.profiles.get(owner) || null : null;
+  const profile = owner
+    ? state.profiles.get(owner) || null
+    : [...state.profiles.values()].find((candidate) => candidate.handle === handle) || null;
   if (!profile || !handleDiscoverable(profile)) return null;
   return profile;
 }
@@ -4612,6 +5623,56 @@ function socialStore(): Firestore | null {
   return quotaStore();
 }
 
+type StoredLmsConnection = LmsConnection & { uid: string };
+const lmsConnectionMemory = new Map<string, StoredLmsConnection>();
+
+function lmsConnectionStore(): Firestore | null {
+  return quotaStore();
+}
+
+function lmsConnectionDocId(uid: string, id: string): string {
+  return `${uid}_${id}`;
+}
+
+function lmsConnectionToClient(connection: StoredLmsConnection): LmsConnection {
+  const normalized = normalizeLmsConnection(connection);
+  if (!normalized) throw new Error("invalid_lms_connection");
+  return normalized;
+}
+
+function lmsProviderConfigured(_provider: LmsProvider): boolean {
+  // The first release deliberately reports false until an adapter and its secret
+  // are deployed. This prevents a UI record from implying that a school sync works
+  // when the institution has not enabled the provider yet.
+  return false;
+}
+
+async function listLmsConnections(uid: string): Promise<LmsConnection[]> {
+  const fs = lmsConnectionStore();
+  if (!fs) return [...lmsConnectionMemory.values()].filter((item) => item.uid === uid).map(lmsConnectionToClient);
+  const snap = await fs.collection("lms_connections").where("uid", "==", uid).limit(12).get();
+  return snap.docs.map((doc) => lmsConnectionToClient({ ...(doc.data() as StoredLmsConnection), id: String(doc.data()?.id || doc.id) })).filter(Boolean);
+}
+
+async function saveLmsConnection(connection: StoredLmsConnection): Promise<LmsConnection> {
+  const fs = lmsConnectionStore();
+  if (!fs) {
+    lmsConnectionMemory.set(lmsConnectionDocId(connection.uid, connection.id), connection);
+    return lmsConnectionToClient(connection);
+  }
+  await fs.collection("lms_connections").doc(lmsConnectionDocId(connection.uid, connection.id)).set(connection, { merge: true });
+  return lmsConnectionToClient(connection);
+}
+
+async function deleteLmsConnection(uid: string, id: string): Promise<void> {
+  const fs = lmsConnectionStore();
+  if (!fs) {
+    lmsConnectionMemory.delete(lmsConnectionDocId(uid, id));
+    return;
+  }
+  await fs.collection("lms_connections").doc(lmsConnectionDocId(uid, id)).delete();
+}
+
 async function acknowledgeSocialInboxActivity(user: AppUser): Promise<{ status: number; body: { ok: true } }> {
   const now = isoNow();
   const fs = socialStore();
@@ -4674,7 +5735,19 @@ async function getSocialProfileByHandle(handleRaw: string): Promise<SocialProfil
   if (!fs) return resolveSocialProfileInMemory(socialMemory, parsed.handle);
   const handleSnap = await fs.collection("social_handles").doc(parsed.handle).get();
   const uid = handleSnap.exists ? cleanPortalText(handleSnap.data()?.uid, 160) : "";
-  return uid ? getSocialProfileByUid(uid) : null;
+  if (uid) return getSocialProfileByUid(uid);
+
+  // Profiles created before the handle index was introduced (or restored from
+  // an older backup) can still contain a valid handle while their secondary
+  // lookup document is missing. The public invite must not depend on that
+  // denormalized index being perfect; fall back to the authoritative profile
+  // collection so existing shared links continue to work.
+  const profileSnap = await fs.collection("social_profiles")
+    .where("handle", "==", parsed.handle)
+    .limit(1)
+    .get();
+  const profileDoc = profileSnap.docs[0];
+  return profileDoc ? normalizeSocialProfile(profileDoc.id, profileDoc.data()) : null;
 }
 
 async function isSocialPairBlockedAsync(uidA: string, uidB: string): Promise<boolean> {
@@ -4744,7 +5817,9 @@ export function previewSocialProfileInviteInMemory(
   if (kind === "uid") return state.profiles.get(cleanPortalText(clean, 160)) || null;
   const handle = normalizeSocialHandle(clean);
   const owner = state.handles.get(handle)?.uid;
-  const profile = owner ? state.profiles.get(owner) || null : null;
+  const profile = owner
+    ? state.profiles.get(owner) || null
+    : [...state.profiles.values()].find((candidate) => candidate.handle === handle) || null;
   if (!profile || !handleDiscoverable(profile)) return null;
   return profile;
 }
@@ -5717,10 +6792,26 @@ async function deleteAccountDataFirestore(fs: Firestore, user: AppUser, installH
   ) ? { delete: true } : null));
 
   bumpDeletionSummary(summary, "pushTokens", await scanAndMutateFirestoreCollection(fs, "push_tokens", (_id, raw) => cleanUid(raw.uid) === uid ? { delete: true } : null));
+  bumpDeletionSummary(summary, "eventLiveActivities", await scanAndMutateFirestoreCollection(fs, "event_live_activities", (_id, raw) => cleanUid(raw.uid) === uid ? { delete: true } : null));
   bumpDeletionSummary(summary, "moderationConduct", await scanAndMutateFirestoreCollection(fs, "moderation_conduct", (id, raw) => id === uid || cleanUid(raw.uid) === uid ? { delete: true } : null));
   bumpDeletionSummary(summary, "moderationReports", await scanAndMutateFirestoreCollection(fs, "moderation_reports", (_id, raw) => cleanUid(raw.reporterUid) === uid || cleanUid(raw.targetUid) === uid || cleanUid(raw.targetId) === uid || JSON.stringify(raw.evidence || {}).includes(`"${uid}"`) ? { delete: true } : null));
 
   const hashes = accountDeletionIdentityHashes(uid, user.email || "");
+  // Follow alias links before deletion so historical anonymous receipts are
+  // removed as well. Paginated scans avoid the dashboard's 20k display cap.
+  const subscriptionAliases = new Set([hashes.rcUserHash]);
+  let aliasesChanged = true;
+  while (aliasesChanged) {
+    aliasesChanged = false;
+    await scanAndMutateFirestoreCollection(fs, "subscription_outcomes", (_id, raw) => {
+      const ids = uniqueCleanStrings(raw.userIds, 100, 160);
+      if (ids.some((id) => subscriptionAliases.has(id))) for (const id of ids) if (!subscriptionAliases.has(id)) { subscriptionAliases.add(id); aliasesChanged = true; }
+      return null;
+    });
+  }
+  bumpDeletionSummary(summary, "subscriptionOutcomes", await scanAndMutateFirestoreCollection(fs, "subscription_outcomes", (_id, raw) => uniqueCleanStrings(raw.userIds, 100, 160).some((id) => subscriptionAliases.has(id)) ? { delete: true } : null));
+  for (const [id, record] of subscriptionOutcomeMemory) if (record.userIds.some((alias) => subscriptionAliases.has(alias))) subscriptionOutcomeMemory.delete(id);
+  subscriptionOutcomeCache = undefined;
   bumpDeletionSummary(summary, "analytics", await scanAndMutateFirestoreCollection(fs, "analytics_events", (_id, raw) => raw.subjectHash === hashes.subjectHash || raw.rcUserHash === hashes.rcUserHash || (!!hashes.emailHash && raw.emailHash === hashes.emailHash) ? { delete: true } : null));
   const identityKeys = new Set([`subject:${hashes.subjectHash}`, `revenuecat:${hashes.rcUserHash}`]);
   bumpDeletionSummary(summary, "analyticsTestIdentities", await scanAndMutateFirestoreCollection(fs, "analytics_test_identities", (_id, raw) => identityKeys.has(cleanPortalText(raw.identityKey, 120)) ? { delete: true } : null));
@@ -5780,6 +6871,14 @@ async function deleteAccountData(user: AppUser, confirmUid: unknown, installHash
     : applyAccountDeletionInMemory({ social: socialMemory, shares: shareMemory, chats: chatMemory, proposals: proposalMemory, groups: groupMemory, links: shareLinkMemory, moderation: moderationMemory, pushTokens: pushTokenMemory, xp: xpMemory, challenges: challengeMemory }, user.uid, now);
   for (const [token, record] of pushTokenMemory) if (record.uid === user.uid) pushTokenMemory.delete(token);
   for (const [id, event] of analyticsMemory) if (event.subjectHash === hashId(`uid:${user.uid}`) || event.rcUserHash === appUserHash(user.uid)) analyticsMemory.delete(id);
+  const outcomeAliases = new Set([appUserHash(user.uid)]);
+  let outcomeAliasesChanged = true;
+  while (outcomeAliasesChanged) {
+    outcomeAliasesChanged = false;
+    for (const record of subscriptionOutcomeMemory.values()) if (record.userIds.some((id) => outcomeAliases.has(id))) for (const id of record.userIds) if (!outcomeAliases.has(id)) { outcomeAliases.add(id); outcomeAliasesChanged = true; }
+  }
+  for (const [id, record] of subscriptionOutcomeMemory) if (record.userIds.some((alias) => outcomeAliases.has(alias))) subscriptionOutcomeMemory.delete(id);
+  subscriptionOutcomeCache = undefined;
   moderationMemory.conductByUid.delete(user.uid);
   for (const [id, report] of moderationMemory.reports) if (report.reporterUid === user.uid || report.targetUid === user.uid) moderationMemory.reports.delete(id);
   return { status: 200, body: { ok: true, deleted: true, summary } };
@@ -7025,6 +8124,7 @@ function chatMessageData(record: ChatMessageRecord): Record<string, unknown> {
     type: record.type,
     text: record.text,
     ts: record.ts,
+    ...(record.clientMsgId ? { clientMsgId: record.clientMsgId } : {}),
     ...(record.replyToId ? { replyToId: record.replyToId } : {}),
     ...(record.replyPreview ? { replyPreview: record.replyPreview } : {}),
     ...(record.reactions ? { reactions: record.reactions } : {}),
@@ -7042,6 +8142,7 @@ function chatMessageFromRaw(id: string, raw: any): ChatMessageRecord {
     chatId: cleanPortalText(raw?.chatId, 180),
     memberUids: uniqueCleanStrings(raw?.memberUids, 500, 160),
     senderUid: cleanUid(raw?.senderUid),
+    ...(raw?.clientMsgId ? { clientMsgId: cleanPortalText(raw.clientMsgId, 120) } : {}),
     type,
     text: cleanChatText(raw?.text, 4000),
     ts: raw?.ts ? timestampToIso(raw.ts) : isoNow(),
@@ -7123,6 +8224,7 @@ export function applyChatSendInMemory(
   const id = nextMemoryId("msg", chatState.nextId++);
   const message: ChatMessageRecord = {
     id,
+    ...(clientMsgId ? { clientMsgId } : {}),
     chatId: thread.chatId,
     memberUids: thread.memberUids,
     senderUid: user.uid,
@@ -7185,8 +8287,11 @@ export function applyChatReactInMemory(
   if (!rawEmoji) delete reactions[user.uid];
   else if (CHAT_REACTIONS.has(rawEmoji) || [...rawEmoji].length <= 4) reactions[user.uid] = rawEmoji;
   else return collaborationFailure(400, "invalid_reaction");
-  chatState.messages.set(messageId, { ...message, reactions, editedAt: message.editedAt, ts: message.ts });
-  return { status: 200, body: { ok: true, message: chatState.messages.get(messageId), at: now } };
+  const next = { ...message, reactions, editedAt: message.editedAt, ts: message.ts };
+  chatState.messages.set(messageId, next);
+  const thread = chatState.threads.get(message.chatId);
+  if (thread && socialState) touchChatActivityInMemory(socialState, thread, user.uid, now);
+  return { status: 200, body: { ok: true, message: next, at: now } };
 }
 
 export function applyChatEditInMemory(
@@ -7207,6 +8312,8 @@ export function applyChatEditInMemory(
   if (Date.now() - Date.parse(message.ts) > CHAT_EDIT_WINDOW_MS) return collaborationFailure(409, "edit_window_closed");
   const next = { ...message, text, editedAt: now };
   chatState.messages.set(messageId, next);
+  const thread = chatState.threads.get(message.chatId);
+  if (thread && socialState) touchChatActivityInMemory(socialState, thread, user.uid, now);
   return { status: 200, body: { ok: true, message: next } };
 }
 
@@ -7246,11 +8353,14 @@ export function applyChatDeleteInMemory(
         updatedAt: now,
       });
     }
+    if (thread && socialState) touchChatActivityInMemory(socialState, thread, user.uid, now);
     return { status: 200, body: { ok: true, message: next } };
   }
   const deletedForUids = [...new Set([...(message.deletedForUids || []), user.uid])];
   const next = { ...message, deletedForUids };
   chatState.messages.set(messageId, next);
+  const thread = chatState.threads.get(message.chatId);
+  if (thread && socialState) touchChatActivityInMemory(socialState, thread, user.uid, now);
   return { status: 200, body: { ok: true, message: next } };
 }
 
@@ -7266,13 +8376,29 @@ export function applyChatReadInMemory(
   const thread = chatId ? chatState.threads.get(chatId) : null;
   if (!thread) return collaborationFailure(404, "chat_not_found");
   if (!chatThreadAllowsUserInMemory(thread, user.uid, groupState, socialState)) return collaborationFailure(404, "chat_not_found");
-  const unreadByChat = socialState.inbox.get(user.uid)?.unreadByChat || {};
+  const inbox = socialState.inbox.get(user.uid);
+  const unreadByChat = { ...(inbox?.unreadByChat || {}) };
   if (!Object.prototype.hasOwnProperty.call(unreadByChat, chatId)) {
     return { status: 200, body: { ok: true, idempotent: true } };
   }
-  const memberMeta = { ...thread.memberMeta, [user.uid]: { ...(thread.memberMeta[user.uid] || {}), lastReadTs: cleanPortalText(body?.ts, 64) || now } };
+  const readThroughAt = cleanPortalText(body?.ts, 64) || now;
+  const unreadAfter = [...chatState.messages.values()].filter((message) =>
+    message.chatId === chatId
+    && message.senderUid !== user.uid
+    && message.ts > readThroughAt
+    && !message.deletedAt
+    && !(message.deletedForUids || []).includes(user.uid),
+  ).length;
+  const memberMeta = { ...thread.memberMeta, [user.uid]: { ...(thread.memberMeta[user.uid] || {}), lastReadTs: readThroughAt } };
   chatState.threads.set(chatId, { ...thread, memberMeta, updatedAt: now });
-  clearChatUnreadInMemory(socialState, user.uid, chatId, now);
+  if (unreadAfter > 0) unreadByChat[chatId] = unreadAfter;
+  else delete unreadByChat[chatId];
+  socialState.inbox.set(user.uid, {
+    ...(inbox || { uid: user.uid, pendingRequests: 0, pendingShareOffers: 0, pendingProposals: 0, shareUpdates: 0 }),
+    uid: user.uid,
+    unreadByChat,
+    updatedAt: now,
+  });
   return { status: 200, body: { ok: true } };
 }
 
@@ -7367,7 +8493,8 @@ export function listChatMessagesInMemory(
   const page = withinCursor.slice(0, limit)
     .map(privacySafeChatMessage)
     .map((message) => proposalChatMessageForViewer(message, user.uid));
-  return { status: 200, body: { ok: true, messages: page, hasMore: withinCursor.length > limit, thread } };
+  const unread = socialState?.inbox.get(user.uid)?.unreadByChat?.[chatId] || 0;
+  return { status: 200, body: { ok: true, messages: page, hasMore: withinCursor.length > limit, thread: { ...thread, unread } } };
 }
 
 const CHAT_DEDUPE_TTL_MS = 10 * 60 * 1000;
@@ -7423,6 +8550,30 @@ async function bumpChatUnreadFirestore(fs: Firestore, chatId: string, memberUids
   }
 }
 
+/** Wake open chat listeners for mutations that do not create a new unread
+ * message. Edit/delete/reaction changes still need to propagate immediately to
+ * the other participants, but must not increment their notification badge. */
+function touchChatActivityInMemory(socialState: SocialMemoryState, thread: ChatThreadRecord, actorUid: string, now: string): void {
+  for (const uid of thread.memberUids) {
+    if (uid === actorUid) continue;
+    const previous = socialState.inbox.get(uid) || { uid, pendingRequests: 0, unreadByChat: {}, updatedAt: now };
+    socialState.inbox.set(uid, { ...previous, uid, updatedAt: now });
+  }
+}
+
+async function touchChatActivityFirestore(fs: Firestore, thread: ChatThreadRecord, actorUid: string, now: string): Promise<void> {
+  try {
+    await Promise.all(thread.memberUids.filter((uid) => uid !== actorUid).map((uid) => (
+      fs.collection("social_inbox").doc(uid).set({ uid, updatedAt: now }, { merge: true })
+    )));
+  } catch (error: any) {
+    // The chat mutation is already durable. A listener wake-up is an optimization,
+    // so a transient inbox write failure must not turn a successful edit/delete/
+    // reaction into a false error or cause a client retry.
+    console.warn("[chat] activity wake failed:", error?.message || error);
+  }
+}
+
 async function clearChatUnreadFirestore(fs: Firestore, uid: string, chatId: string, now: string): Promise<void> {
   clearChatUnreadInMemory(socialMemory, uid, chatId, now);
   const ref = fs.collection("social_inbox").doc(uid);
@@ -7432,8 +8583,7 @@ async function clearChatUnreadFirestore(fs: Firestore, uid: string, chatId: stri
     const raw = snap.data() || {};
     const unreadByChat = { ...(raw.unreadByChat && typeof raw.unreadByChat === "object" ? raw.unreadByChat : {}) };
     if (!Object.prototype.hasOwnProperty.call(unreadByChat, chatId)) return;
-    delete unreadByChat[chatId];
-    tx.set(ref, { uid, unreadByChat, updatedAt: now }, { merge: true });
+    tx.update(ref, new FieldPath("unreadByChat", chatId), FieldValue.delete(), "updatedAt", now);
   });
 }
 
@@ -7485,6 +8635,7 @@ async function applyChatSend(user: AppUser, body: any): Promise<ShareOperationRe
   const msgRef = fs.collection("chat_messages").doc();
   const message: ChatMessageRecord = {
     id: msgRef.id,
+    ...(clientMsgId ? { clientMsgId } : {}),
     chatId,
     memberUids,
     senderUid: user.uid,
@@ -7545,7 +8696,8 @@ async function applyChatReact(user: AppUser, body: any): Promise<ShareOperationR
   const messageId = cleanPortalText(body?.messageId, 180);
   const message = messageId ? await loadChatMessageFirestore(fs, messageId) : null;
   if (!message) return collaborationFailure(404, "message_not_found");
-  if (!(await resolveChatThreadForMember(message.chatId, user.uid))) return collaborationFailure(404, "message_not_found");
+  const thread = await resolveChatThreadForMember(message.chatId, user.uid);
+  if (!thread) return collaborationFailure(404, "message_not_found");
   const rawEmoji = body?.emoji == null ? "" : cleanPortalText(body.emoji, 8);
   const reactions = { ...(message.reactions || {}) };
   if (!rawEmoji) delete reactions[user.uid];
@@ -7554,6 +8706,8 @@ async function applyChatReact(user: AppUser, body: any): Promise<ShareOperationR
   const next = { ...message, reactions };
   await fs.collection("chat_messages").doc(messageId).set(chatMessageData(next), { merge: false });
   chatMemory.messages.set(messageId, next);
+  touchChatActivityInMemory(socialMemory, thread, user.uid, now);
+  await touchChatActivityFirestore(fs, thread, user.uid, now);
   return { status: 200, body: { ok: true, message: next, at: now } };
 }
 
@@ -7565,13 +8719,16 @@ async function applyChatEdit(user: AppUser, body: any): Promise<ShareOperationRe
   const message = messageId ? await loadChatMessageFirestore(fs, messageId) : null;
   const text = cleanChatText(body?.text);
   if (!message) return collaborationFailure(404, "message_not_found");
-  if (!(await resolveChatThreadForMember(message.chatId, user.uid))) return collaborationFailure(404, "message_not_found");
+  const thread = await resolveChatThreadForMember(message.chatId, user.uid);
+  if (!thread) return collaborationFailure(404, "message_not_found");
   if (message.senderUid !== user.uid) return collaborationFailure(403, "message_not_owned");
   if (!text) return collaborationFailure(400, "empty_message");
   if (Date.now() - Date.parse(message.ts) > CHAT_EDIT_WINDOW_MS) return collaborationFailure(409, "edit_window_closed");
   const next = { ...message, text, editedAt: now };
   await fs.collection("chat_messages").doc(messageId).set(chatMessageData(next), { merge: false });
   chatMemory.messages.set(messageId, next);
+  touchChatActivityInMemory(socialMemory, thread, user.uid, now);
+  await touchChatActivityFirestore(fs, thread, user.uid, now);
   return { status: 200, body: { ok: true, message: next } };
 }
 
@@ -7614,12 +8771,16 @@ async function applyChatDelete(user: AppUser, body: any): Promise<ShareOperation
     await batch.commit();
     chatMemory.messages.set(messageId, next);
     chatMemory.threads.set(message.chatId, nextThread);
+    touchChatActivityInMemory(socialMemory, nextThread, user.uid, now);
+    await touchChatActivityFirestore(fs, nextThread, user.uid, now);
     return { status: 200, body: { ok: true, message: next } };
   } else {
     next = { ...message, deletedForUids: [...new Set([...(message.deletedForUids || []), user.uid])] };
   }
   await fs.collection("chat_messages").doc(messageId).set(chatMessageData(next), { merge: false });
   chatMemory.messages.set(messageId, next);
+  touchChatActivityInMemory(socialMemory, thread, user.uid, now);
+  await touchChatActivityFirestore(fs, thread, user.uid, now);
   return { status: 200, body: { ok: true, message: next } };
 }
 
@@ -7792,22 +8953,44 @@ async function applyChatRead(user: AppUser, body: any): Promise<ShareOperationRe
     if (!currentThread || currentThread.closed || !currentThread.memberUids.includes(user.uid)) {
       return { idempotent: false as const, missing: true as const };
     }
+    const readThroughAt = cleanPortalText(body?.ts, 64) || now;
+    const messageSnap = await tx.get(fs.collection("chat_messages").where("chatId", "==", chatId).limit(5000));
+    const unreadAfter = messageSnap.docs.filter((messageDoc) => {
+      const message = chatMessageFromRaw(messageDoc.id, messageDoc.data());
+      return message.senderUid !== user.uid
+        && message.ts > readThroughAt
+        && !message.deletedAt
+        && !(message.deletedForUids || []).includes(user.uid);
+    }).length;
     const memberMeta = {
       ...currentThread.memberMeta,
-      [user.uid]: { ...(currentThread.memberMeta[user.uid] || {}), lastReadTs: cleanPortalText(body?.ts, 64) || now },
+      [user.uid]: { ...(currentThread.memberMeta[user.uid] || {}), lastReadTs: readThroughAt },
     };
     const next = { ...currentThread, memberMeta, updatedAt: now };
-    delete unreadByChat[chatId];
     tx.set(threadRef, chatThreadData(next), { merge: false });
-    tx.set(inboxRef, { uid: user.uid, unreadByChat, updatedAt: now }, { merge: true });
-    return { idempotent: false as const, next };
+    // A merge of the remaining object cannot delete a removed nested key.
+    // Update the exact map entry so A can be read while B remains unread.
+    tx.update(
+      inboxRef,
+      new FieldPath("unreadByChat", chatId),
+      unreadAfter > 0 ? unreadAfter : FieldValue.delete(),
+      "updatedAt",
+      now,
+    );
+    return { idempotent: false as const, next, unreadAfter };
   });
   if (result.idempotent) {
     return { status: 200, body: { ok: true, idempotent: true } };
   }
   if (!result.next) return collaborationFailure(404, "chat_not_found");
   mirrorChatToMemory(chatMemory, result.next);
-  clearChatUnreadInMemory(socialMemory, user.uid, chatId, now);
+  const mirroredInbox = socialMemory.inbox.get(user.uid);
+  if (mirroredInbox) {
+    const mirroredUnread = { ...(mirroredInbox.unreadByChat || {}) };
+    if (result.unreadAfter > 0) mirroredUnread[chatId] = result.unreadAfter;
+    else delete mirroredUnread[chatId];
+    socialMemory.inbox.set(user.uid, { ...mirroredInbox, unreadByChat: mirroredUnread, updatedAt: now });
+  }
   return { status: 200, body: { ok: true } };
 }
 
@@ -7889,16 +9072,23 @@ async function listChatMessages(user: AppUser, query: { chatId?: unknown; before
     const beforeSnap = await fs.collection("chat_messages").doc(before).get();
     if (beforeSnap.exists) q = q.startAfter(beforeSnap);
   }
-  const snap = await q.limit(limit + 1).get();
+  // Deleted-for-me rows are filtered after the query. Read a small cushion so
+  // those hidden rows do not make the client believe there is no older history.
+  const scanLimit = Math.min(200, Math.max(limit + 1, limit + 20));
+  const snap = await q.limit(scanLimit).get();
   const storedMessages = snap.docs
     .map((doc) => chatMessageFromRaw(doc.id, doc.data()))
     .filter((m) => !(m.deletedForUids || []).includes(user.uid))
     .map(privacySafeChatMessage);
   const all = storedMessages.map((message) => proposalChatMessageForViewer(message, user.uid));
   const page = all.slice(0, limit);
+  const inboxSnap = await fs.collection("social_inbox").doc(user.uid).get();
+  const unread = inboxSnap.exists && inboxSnap.data()?.unreadByChat && typeof inboxSnap.data()!.unreadByChat === "object"
+    ? Math.max(0, Number((inboxSnap.data()!.unreadByChat as Record<string, unknown>)[chatId]) || 0)
+    : 0;
   mirrorChatToMemory(chatMemory, thread);
   for (const message of storedMessages.slice(0, limit)) chatMemory.messages.set(message.id, message);
-  return { status: 200, body: { ok: true, messages: page, hasMore: all.length > limit, thread } };
+  return { status: 200, body: { ok: true, messages: page, hasMore: snap.size >= scanLimit && all.length >= limit, thread: { ...thread, unread } } };
 }
 
 function proposalTime(raw: any): ProposalTime | null {
@@ -9887,14 +11077,99 @@ export function findPlannerOverlapConflict(input: {
 // with the rest of the app's (pre-existing, not newly introduced) single-timezone
 // assumption rather than pretending to a precision the data doesn't support.
 type BusyInterval = { date: string; start: string; end: string };
+type AvailabilityEvent = {
+  id?: string;
+  date?: string;
+  endDate?: string;
+  start?: string;
+  end?: string;
+  allDay?: boolean;
+  reminder?: boolean;
+  cancelled?: boolean;
+  recurrence?: string;
+  recurrenceEnd?: string;
+  recurrenceStepDays?: number;
+  exDates?: string[];
+  rotationCycleId?: string;
+  rotationDayIndex?: number;
+};
+type FreeSlot = { date: string; start: string; end: string; untilNextDay?: true };
 
-export function eventBusyIntervals(events: Array<{ date?: string; start?: string; end?: string; allDay?: boolean; reminder?: boolean; cancelled?: boolean }>): BusyInterval[] {
-  // The app's event model guarantees end > start for every real event (creation
-  // rejects end <= start), so an end <= start value here is corrupt data, not a
-  // legitimate midnight-crossing event — drop it rather than mis-splitting it.
-  return events
-    .filter((e) => !e.allDay && !e.reminder && !e.cancelled && e.date && e.start && e.end && e.end > e.start)
-    .map((e) => ({ date: e.date as string, start: e.start as string, end: e.end as string }));
+function isRecurringAvailabilityEvent(event: AvailabilityEvent): boolean {
+  return !!event.rotationCycleId || (!!event.recurrence && event.recurrence !== "none");
+}
+
+function availabilityEventsInWindow(
+  events: AvailabilityEvent[],
+  opts?: { fromDate?: string; days?: number; expansionOptions?: EventExpansionOptions },
+): AvailabilityEvent[] {
+  if (!opts?.fromDate || !Number.isFinite(opts.days) || (opts.days as number) <= 0) return events;
+  const from = dayjs(opts.fromDate).startOf("day");
+  if (!from.isValid()) return events;
+  const to = from.add(Math.max(1, Math.min(366, Math.floor(opts.days as number))) - 1, "day").endOf("day");
+  const recurring = events.filter(isRecurringAvailabilityEvent);
+  const ordinary = events.filter((event) => !isRecurringAvailabilityEvent(event));
+  const expanded = recurring.length
+    ? expandEvents(recurring as SchedEvent[], from, to, opts.expansionOptions)
+    : [];
+  // Rotation events cannot be expanded without their cycle definition. Keep an
+  // in-window anchor as a conservative fallback; the client sends cycle metadata
+  // when it has it, so normal rotation schedules are expanded above.
+  const expandedKeys = new Set(expanded.map((event) => `${event.id}|${event.date}|${event.start}|${event.end}`));
+  const rotationFallbacks = recurring.filter((event) =>
+    event.rotationCycleId
+      && typeof event.date === "string"
+      && event.date >= from.format("YYYY-MM-DD")
+      && event.date <= to.format("YYYY-MM-DD")
+      && !expandedKeys.has(`${event.id}|${event.date}|${event.start}|${event.end}`),
+  );
+  return [...ordinary, ...expanded, ...rotationFallbacks];
+}
+
+function dateAtOffset(date: string, offset: number): string {
+  return addDaysToISODate(date, offset);
+}
+
+/** Convert only the calendars visible to the asker into busy intervals. The
+ * optional window expands recurring series and preserves multi-day all-day
+ * spans before the day subtraction happens. */
+export function eventBusyIntervals(
+  events: AvailabilityEvent[],
+  opts?: { fromDate?: string; days?: number; expansionOptions?: EventExpansionOptions },
+): BusyInterval[] {
+  const sources = availabilityEventsInWindow(events, opts);
+  const fromDate = opts?.fromDate;
+  const days = Number.isFinite(opts?.days) ? Math.max(1, Math.min(366, Math.floor(opts?.days as number))) : null;
+  const toDate = fromDate && days ? dateAtOffset(fromDate, days - 1) : null;
+  const intervals: BusyInterval[] = [];
+  for (const event of sources) {
+    if (event.reminder || event.cancelled || !event.date) continue;
+    if (event.allDay) {
+      const spanEnd = !isRecurringAvailabilityEvent(event) && event.endDate && event.endDate >= event.date
+        ? event.endDate
+        : event.date;
+      const startDate = fromDate && event.date < fromDate ? fromDate : event.date;
+      const endDate = toDate && spanEnd > toDate ? toDate : spanEnd;
+      if (startDate > endDate) continue;
+      let cursor = startDate;
+      while (cursor <= endDate) {
+        intervals.push({ date: cursor, start: "00:00", end: "24:00" });
+        cursor = dateAtOffset(cursor, 1);
+      }
+      continue;
+    }
+    if (!event.start || !event.end || event.date < (fromDate || "") || (toDate && event.date > toDate)) continue;
+    if (event.end > event.start) {
+      intervals.push({ date: event.date, start: event.start, end: event.end });
+    } else if (event.end < event.start) {
+      // Be defensive for imported/device data: an overnight event occupies the
+      // remainder of its start day and the beginning of the following day.
+      intervals.push({ date: event.date, start: event.start, end: "24:00" });
+      const nextDate = dateAtOffset(event.date, 1);
+      if (!toDate || nextDate <= toDate) intervals.push({ date: nextDate, start: "00:00", end: event.end });
+    }
+  }
+  return intervals;
 }
 
 /** Pure calendar-day increment — never touches hours/minutes, so it can't be
@@ -9928,13 +11203,13 @@ function minutesBetween(start: string, end: string): number {
 export function findCommonFreeSlots(
   allBusy: BusyInterval[],
   opts: { fromDate: string; days: number; workStart: string; workEnd: string; minDurationMin: number; maxSlots: number },
-): Array<{ date: string; start: string; end: string }> {
+): FreeSlot[] {
   const byDay = new Map<string, BusyInterval[]>();
   for (const b of allBusy) {
     if (!byDay.has(b.date)) byDay.set(b.date, []);
     byDay.get(b.date)!.push(b);
   }
-  const results: Array<{ date: string; start: string; end: string }> = [];
+  const results: FreeSlot[] = [];
   for (let d = 0; d < opts.days && results.length < opts.maxSlots; d++) {
     const dateStr = addDaysToISODate(opts.fromDate, d);
     const dayBusy = mergeBusyForDay(byDay.get(dateStr) || []);
@@ -9951,7 +11226,12 @@ export function findCommonFreeSlots(
       if (busy.end > cursor) cursor = busy.end;
     }
     if (cursor < opts.workEnd && minutesBetween(cursor, opts.workEnd) >= opts.minDurationMin) {
-      results.push({ date: dateStr, start: cursor, end: opts.workEnd });
+      results.push({
+        date: dateStr,
+        start: cursor,
+        end: opts.workEnd,
+        ...(opts.workEnd === "24:00" ? { untilNextDay: true } : {}),
+      });
     }
   }
   return results.slice(0, opts.maxSlots);
@@ -12256,7 +13536,7 @@ async function listSharesMine(user: AppUser): Promise<{ owned: ShareGrantSummary
   };
 }
 
-async function saveFeedback(entry: Omit<FeedbackEntry, "id">): Promise<FeedbackEntry> {
+export async function saveFeedback(entry: Omit<FeedbackEntry, "id">): Promise<FeedbackEntry> {
   const fsCol = feedbackCollection();
   if (!fsCol) {
     const id = `feedback_${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
@@ -12272,13 +13552,176 @@ async function saveFeedback(entry: Omit<FeedbackEntry, "id">): Promise<FeedbackE
   return { id: ref.id, ...entry };
 }
 
-async function listFeedback(limit = 200): Promise<FeedbackEntry[]> {
+export async function listFeedback(limit = 200): Promise<FeedbackEntry[]> {
   const fsCol = feedbackCollection();
   if (!fsCol) {
     return [...feedbackMemory.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit);
   }
   const snap = await fsCol.orderBy("createdAt", "desc").limit(Math.max(1, Math.min(limit, 500))).get();
   return snap.docs.map((doc) => feedbackDocToEntry(doc.id, doc.data()));
+}
+
+function cleanFeedbackId(value: unknown): string {
+  return String(value || "").trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 180);
+}
+
+function feedbackRewardDocId(feedbackId: string): string {
+  return xpFirestoreDocId(`feedback:${feedbackId}`);
+}
+
+function feedbackRewardForEntry(
+  feedbackId: string,
+  userUid: string,
+  ideaKey: string,
+  xp: number,
+  unlockCofounderTheme: boolean,
+  grantedAt: string,
+): FeedbackReward {
+  return {
+    feedbackId,
+    userUid,
+    ideaKey,
+    xp,
+    ...(unlockCofounderTheme ? { themeId: "cofounder_theme" as const } : {}),
+    grantedAt,
+  };
+}
+
+/**
+ * Marks one feedback item as shipped and, when it has a verified Firebase user,
+ * creates the XP grant and theme reward in the same transaction. The feedback id
+ * itself is the idempotency key, so retrying the dashboard action cannot pay twice.
+ */
+export async function implementFeedbackEntry(
+  rawFeedbackId: unknown,
+  input: { ideaKey: string; xp: number; unlockCofounderTheme: boolean },
+): Promise<{ entry: FeedbackEntry; rewarded: boolean; duplicate: boolean }> {
+  const feedbackId = cleanFeedbackId(rawFeedbackId);
+  if (!feedbackId) throw new Error("feedback_id_required");
+  const ideaKey = cleanFeedbackText(input.ideaKey, 120) || "Implemented community feedback";
+  const xp = Math.max(1, Math.min(500, Math.round(Number(input.xp) || 100)));
+  const now = isoNow();
+  const fs = feedbackStore();
+
+  if (!fs) {
+    const existing = feedbackMemory.get(feedbackId);
+    if (!existing) throw new Error("feedback_not_found");
+    const priorReward = feedbackRewardMemory.get(feedbackId);
+    let reward = priorReward;
+    let rewarded = false;
+    if (!reward && existing.userUid) {
+      reward = feedbackRewardForEntry(feedbackId, existing.userUid, ideaKey, xp, existing.kind === "flashcard" ? false : input.unlockCofounderTheme, now);
+      feedbackRewardMemory.set(feedbackId, reward);
+      xpMemory.grants.set(`${existing.userUid}:feedback:${feedbackId}:implemented`, {
+        uid: existing.userUid,
+        guardKey: `${existing.userUid}:feedback:${feedbackId}:implemented`,
+        source: "feedback",
+        action: "implemented",
+        itemId: feedbackId,
+        occurredAt: now,
+        date: now.slice(0, 10),
+        amount: reward.xp,
+      });
+      rewarded = true;
+    }
+    const entry: FeedbackEntry = {
+      ...existing,
+      status: "implemented",
+      ideaKey,
+      implementedAt: now,
+      ...(reward ? { reward: { xp: reward.xp, ...(reward.themeId ? { themeId: reward.themeId } : {}), grantedAt: reward.grantedAt } } : {}),
+    };
+    feedbackMemory.set(feedbackId, entry);
+    return { entry, rewarded, duplicate: !!priorReward };
+  }
+
+  const feedbackRef = fs.collection("feedback").doc(feedbackId);
+  return fs.runTransaction(async (tx) => {
+    const snap = await tx.get(feedbackRef);
+    if (!snap.exists) throw new Error("feedback_not_found");
+    const existing = feedbackDocToEntry(feedbackId, snap.data());
+    const existingReward = feedbackRewardFromRaw((snap.data() as any)?.reward);
+    let reward: FeedbackReward | undefined;
+    let rewarded = false;
+    let duplicate = false;
+
+    if (existing.userUid) {
+      const rewardRef = fs.collection("feedback_rewards").doc(feedbackRewardDocId(feedbackId));
+      const grantKey = `${existing.userUid}:feedback:${feedbackId}:implemented`;
+      const grantRef = fs.collection("xp_grants").doc(xpFirestoreDocId(grantKey));
+      const [rewardSnap, grantSnap] = await Promise.all([tx.get(rewardRef), tx.get(grantRef)]);
+      if (rewardSnap.exists || grantSnap.exists || existingReward) {
+        duplicate = true;
+      } else {
+        reward = feedbackRewardForEntry(feedbackId, existing.userUid, ideaKey, xp, existing.kind === "flashcard" ? false : input.unlockCofounderTheme, now);
+        tx.set(rewardRef, reward);
+        tx.set(grantRef, {
+          uid: existing.userUid,
+          guardKey: grantKey,
+          source: "feedback",
+          action: "implemented",
+          itemId: feedbackId,
+          occurredAt: now,
+          date: now.slice(0, 10),
+          amount: reward.xp,
+          createdAt: now,
+        });
+        rewarded = true;
+      }
+    }
+
+    const visibleReward = reward || existingReward;
+    tx.set(feedbackRef, {
+      status: "implemented",
+      ideaKey,
+      implementedAt: now,
+      updatedAt: now,
+      ...(visibleReward ? { reward: { xp: visibleReward.xp, ...(visibleReward.themeId ? { themeId: visibleReward.themeId } : {}), grantedAt: visibleReward.grantedAt } } : {}),
+    }, { merge: true });
+    return {
+      entry: {
+        ...existing,
+        status: "implemented" as const,
+        ideaKey,
+        implementedAt: now,
+        ...(visibleReward ? { reward: { xp: visibleReward.xp, ...(visibleReward.themeId ? { themeId: visibleReward.themeId } : {}), grantedAt: visibleReward.grantedAt } } : {}),
+      },
+      rewarded,
+      duplicate,
+    };
+  });
+}
+
+export async function listFeedbackRewardsForUser(rawUid: unknown): Promise<FeedbackReward[]> {
+  const userUid = cleanFeedbackText(rawUid, 160);
+  if (!userUid) return [];
+  const collection = feedbackRewardsCollection();
+  if (!collection) {
+    return [...feedbackRewardMemory.values()].filter((reward) => reward.userUid === userUid).sort((a, b) => b.grantedAt.localeCompare(a.grantedAt));
+  }
+  const snap = await collection.where("userUid", "==", userUid).get();
+  return snap.docs.map((doc) => {
+    const raw = doc.data();
+    return feedbackRewardForEntry(
+      cleanFeedbackText(raw.feedbackId, 180),
+      userUid,
+      cleanFeedbackText(raw.ideaKey, 120),
+      Math.max(1, Math.round(Number(raw.xp) || 0)),
+      raw.themeId === "cofounder_theme",
+      cleanFeedbackText(raw.grantedAt, 64) || isoNow(),
+    );
+  }).sort((a, b) => b.grantedAt.localeCompare(a.grantedAt));
+}
+
+/** The client only ever receives rewards for its own verified Firebase uid. */
+export async function listFeedbackRewardsForAccount(user: { uid: string; email?: string }): Promise<FeedbackReward[]> {
+  const [feedbackRewards, accountReward] = await Promise.all([
+    listFeedbackRewardsForUser(user.uid),
+    ensureCofounderAccountReward(user),
+  ]);
+  const byId = new Map(feedbackRewards.map((reward) => [reward.feedbackId, reward]));
+  if (accountReward) byId.set(accountReward.feedbackId, accountReward);
+  return [...byId.values()].sort((a, b) => b.grantedAt.localeCompare(a.grantedAt));
 }
 
 export function clientErrorFingerprint(message: string, componentStack: string): string {
@@ -12524,9 +13967,11 @@ export async function sendPushToUid(uid: string, notification: { title: string; 
   }
 }
 
-/** The OS icon badge should read the same total the People tab/app is showing: every
- *  still-pending request/offer/proposal/share-update, plus unread chat messages. Every
- *  push used to hard-code badge:1 regardless of the real count — this is the fix. */
+/** The OS icon badge follows the same attention model as People: exact unread chat
+ * messages, plus one slot for unresolved social/share activity while that activity
+ * is still unseen. Pending requests are intentionally not counted forever after a
+ * user has viewed People; the request remains actionable in the list, but it is no
+ * longer a notification. */
 async function totalBadgeCountForUid(uid: string): Promise<number> {
   try {
     const fs = quotaStore();
@@ -12537,13 +13982,22 @@ async function totalBadgeCountForUid(uid: string): Promise<number> {
     const unread = raw.unreadByChat && typeof raw.unreadByChat === "object"
       ? Object.values(raw.unreadByChat as Record<string, unknown>).reduce((sum: number, n) => sum + (Number(n) || 0), 0)
       : 0;
-    return Math.max(0, Math.round(
-      (Number(raw.pendingRequests) || 0)
+    const pendingActions = (Number(raw.pendingRequests) || 0)
       + (Number(raw.pendingShareOffers) || 0)
-      + (Number(raw.pendingProposals) || 0)
-      + (Number(raw.shareUpdates) || 0)
-      + unread,
-    ));
+      + (Number(raw.pendingProposals) || 0);
+    const activityUpdatedAt = Date.parse(String(raw.activityUpdatedAt || ""));
+    const activitySeenAt = Date.parse(String(raw.activitySeenAt || ""));
+    const activityUnseen = pendingActions > 0 && (
+      !Number.isFinite(activityUpdatedAt)
+      || !Number.isFinite(activitySeenAt)
+      || activityUpdatedAt > activitySeenAt
+    );
+    const shareUnseen = (Number(raw.shareUpdates) || 0) > 0 && (
+      !Number.isFinite(activityUpdatedAt)
+      || !Number.isFinite(activitySeenAt)
+      || activityUpdatedAt > activitySeenAt
+    );
+    return Math.max(0, Math.round(unread + Number(activityUnseen) + Number(shareUnseen)));
   } catch (e: any) {
     console.warn("[push] totalBadgeCountForUid failed:", e?.message || e);
     return 0;
@@ -12646,6 +14100,80 @@ async function buildFeedbackFixPrompt(entries: FeedbackEntry[]): Promise<{ promp
     },
   });
   return { prompt: (response.text || "").trim() || "Review recent user feedback, group issues by theme, prioritize by user impact, propose fixes, and include validation steps." };
+}
+
+export function buildWeeklyFlashcardFeedbackPrompt(entries: FeedbackEntry[], now = Date.now()): {
+  prompt: string;
+  count: number;
+  recentCount: number;
+  periodStart: string;
+  groups: Array<{ taxonomy: string; count: number }>;
+} {
+  const periodStartMs = now - 7 * 86_400_000;
+  const open = entries.filter((entry) => entry.kind === "flashcard" && entry.status !== "implemented" && entry.flashcardContext);
+  const recent = open.filter((entry) => {
+    const timestamp = Date.parse(entry.createdAt);
+    return Number.isFinite(timestamp) && timestamp >= periodStartMs && timestamp <= now + 86_400_000;
+  });
+  // A quiet week still includes older unresolved reports. Recent reports lead.
+  const selected = [...recent, ...open.filter((entry) => !recent.includes(entry))].slice(0, 100);
+  const groupCounts = new Map<string, number>();
+  for (const entry of selected) {
+    const category = entry.flashcardContext?.taxonomy;
+    const taxonomy = [category?.subject, category?.subcategory, category?.specialization].filter(Boolean).join(" > ") || "Unclassified";
+    groupCounts.set(taxonomy, (groupCounts.get(taxonomy) || 0) + 1);
+  }
+  const groups = [...groupCounts.entries()]
+    .map(([taxonomy, count]) => ({ taxonomy, count }))
+    .sort((left, right) => right.count - left.count || left.taxonomy.localeCompare(right.taxonomy));
+  const reports = selected.map((entry) => ({
+    feedbackId: entry.id,
+    createdAt: entry.createdAt,
+    reasonNotUseful: entry.message,
+    course: {
+      code: entry.flashcardContext!.courseCode,
+      name: entry.flashcardContext!.courseName,
+      taxonomy: entry.flashcardContext!.taxonomy || null,
+    },
+    card: {
+      type: entry.flashcardContext!.cardType,
+      topic: entry.flashcardContext!.topic || null,
+      question: entry.flashcardContext!.question,
+      answer: entry.flashcardContext!.answer,
+      explanation: entry.flashcardContext!.explanation || null,
+      choices: entry.flashcardContext!.choices || [],
+    },
+    grounding: {
+      materialLabels: entry.flashcardContext!.materialLabels || [],
+      sourceTypes: entry.flashcardContext!.sourceTypes || [],
+      assessedSkills: entry.flashcardContext!.assessedSkills || [],
+      assessmentLabels: entry.flashcardContext!.assessmentLabels || [],
+    },
+  }));
+  const periodStart = new Date(periodStartMs).toISOString();
+  const prompt = `Improve Fasti's flashcard and exercise generation using the structured user reports below.
+
+GOAL
+Make generated practice exam-useful for each course's actual syllabus and academic taxonomy. Fix root causes in classification, source selection, prompting, validation, or rendering; do not merely hard-code the reported question.
+
+REQUIRED WORK
+1. Read the relevant implementation and tests before editing, especially src/lib/courseCategory.ts, src/lib/flashcards.ts, src/lib/flashcardGeneration.ts, src/components/FlashcardReview.tsx, and the server flashcard route.
+2. Group reports by taxonomy and failure mode. Distinguish bad subject inference, wrong exercise format, weak grounding, ambiguous wording, incorrect answer, poor distractors, unsuitable difficulty, duplicate content, and display/notation problems.
+3. Treat syllabus instructional content as authoritative when present. Course code/title are fallback evidence. Never turn prerequisites, dates, grading, policies, or other syllabus logistics into study questions.
+4. Match practice to the taxonomy exercise profile: calculations and worked problems for quantitative courses; code tracing/debugging for computing; numerical/conceptual problems for physics and chemistry; cases/mechanisms/evidence for life and health sciences; source/causal analysis for humanities and social sciences; contextual production for languages; appropriate critique or performance tasks for creative subjects.
+5. Preserve privacy: source IDs and labels are diagnostic metadata, not permission to log or reproduce raw uploaded documents.
+6. Add regression tests representing repeated failure modes and verify the broader course, flashcard, feedback-reward, i18n, and TypeScript gates.
+7. Report which feedback IDs are fully addressed so an admin can mark only those entries implemented. Implemented flashcard feedback awards XP only. It must never unlock the co-founder theme.
+
+WEEKLY WINDOW
+Start: ${periodStart}
+Recent unresolved reports: ${recent.length}
+Total unresolved reports included: ${selected.length}
+Taxonomy groups: ${groups.map((group) => `${group.taxonomy} (${group.count})`).join(", ") || "none"}
+
+STRUCTURED REPORTS
+${JSON.stringify(reports, null, 2)}`;
+  return { prompt, count: selected.length, recentCount: recent.length, periodStart, groups };
 }
 
 function analyticsCollection() {
@@ -12838,6 +14366,11 @@ function scheduleUploadAnalyticsRecord(
       mode: input.mode,
       sourceKind: input.sourceKind,
       durable: input.durable,
+      // A direct request carrying the durable job key is the intentional
+      // queue-unavailable fallback. Reusing that key also reuses the analytics
+      // document, so the dashboard records one end-to-end upload rather than a
+      // failed queue receipt plus a second successful direct receipt.
+      queueFallback: !input.durable && !!req.get("x-ss-job-key"),
       identifiedAccount: trusted.source === "firebase" || trusted.subject.startsWith("uid:") || !!email,
       uploadIdHash: hashId(input.uploadId),
     },
@@ -12961,23 +14494,30 @@ async function saveAnalyticsBatch(req: Request): Promise<{ saved: number }> {
   return { saved: records.length };
 }
 
-async function listAnalyticsEvents(days = 30, limit = 5000): Promise<AnalyticsEventRecord[]> {
+// The admin dashboard uses this for cohort calculations, so a newest-event cap
+// can silently erase older users and turn a healthy funnel into 0/0. Keep a
+// larger, responsive guardrail for unusually busy periods, while retaining the
+// explicit `truncated` warning when even that guardrail is reached.
+async function listAnalyticsEvents(days = 30, limit = 20_000, force = false): Promise<AnalyticsEventRecord[]> {
   const safeDays = Math.max(1, Math.min(Math.round(days) || 30, 240));
-  const safeLimit = Math.max(100, Math.min(Math.round(limit) || 5000, 10000));
+  const safeLimit = Math.max(100, Math.min(Math.round(limit) || 20_000, 20_000));
+  const cacheKey = `${safeDays}:${safeLimit}`;
   const since = daysAgoIso(safeDays);
   const col = analyticsCollection();
-  if (!col) {
-    return [...analyticsMemory.values()]
-      .filter((entry) => eventInWindow(entry.createdAt, since))
-      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-      .slice(0, safeLimit);
-  }
-  const snap = await col
-    .where("createdAtIso", ">=", since)
-    .orderBy("createdAtIso", "desc")
-    .limit(safeLimit)
-    .get();
-  return snap.docs.map((doc) => analyticsDocToRecord(doc.id, doc.data()));
+  return analyticsReadCache.read(cacheKey, since, safeLimit, async (querySince, queryLimit) => {
+    const events = !col
+      ? [...analyticsMemory.values()]
+        .filter((entry) => eventInWindow(entry.createdAt, querySince))
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+        .slice(0, queryLimit)
+      : (await col
+        .where("createdAtIso", ">=", querySince)
+        .orderBy("createdAtIso", "desc")
+        .limit(queryLimit)
+        .get()).docs.map((doc) => analyticsDocToRecord(doc.id, doc.data()));
+    recordAiEvent("data_read", { component: "admin_analytics", documents: events.length, fullWindow: querySince === since });
+    return events;
+  }, force);
 }
 
 function analyticsUserKey(event: AnalyticsEventRecord): string {
@@ -13006,20 +14546,32 @@ function isSyntheticAnalyticsEvent(event: AnalyticsEventRecord): boolean {
   const platform = event.platform.toLowerCase().trim();
   const session = event.sessionId.toLowerCase();
   const version = event.appVersion.toLowerCase();
+  const testMarker = ["analyticsTest", "synthetic", "fixture", "testRun"]
+    .some((key) => event.meta?.[key] === true || String(event.meta?.[key] || "").toLowerCase() === "true");
   return platform === "smoke" ||
     platform === "e2e" ||
     platform === "playwright" ||
     platform === "puppeteer" ||
     platform.includes("smoke") ||
     session.includes("smoke") ||
-    version.includes("smoke");
+    version.includes("smoke") ||
+    testMarker;
 }
 
 function isQualifiedProductAnalyticsEvent(event: AnalyticsEventRecord): boolean {
+  // Marketing-site telemetry has its own endpoint and dashboard section. It
+  // must never become product usage, even when a visitor is already signed in
+  // or carries the same stable install header as the Web app.
+  if (isSiteAnalyticsEvent(event)) return false;
   const platform = event.platform.toLowerCase().trim();
   if (platform !== "web") return true;
   if (normalizeEmail(event.email)) return true;
-  return event.authSource === "firebase" || event.authSource === "revenuecat" || event.authSource === "override";
+  if (event.authSource === "firebase" || event.authSource === "revenuecat" || event.authSource === "override") return true;
+  // The Web app is an open free-tier product. Anonymous trial activity is real
+  // product usage when it carries the durable install id issued by the app.
+  // Reject IP-only Web traffic so bots and bare endpoint calls cannot inflate
+  // users, acquisition, activation, or retention.
+  return event.hasInstallId === true && !!event.installHash;
 }
 
 function topCounts(values: string[], limit = 8): AnalyticsCount[] {
@@ -13128,8 +14680,76 @@ function analyticsMetaText(event: AnalyticsEventRecord, key: string, max = 160):
   return cleanPortalText(event.meta?.[key], max);
 }
 
+// The client starts direct extraction immediately after the queue endpoint's
+// explicit 503. Production observations are 1–3 seconds apart; 30 seconds
+// leaves ample network headroom without folding a later manual retry into the
+// original attempt.
+const QUEUE_FALLBACK_RECONCILIATION_WINDOW_MS = 30 * 1000;
+
+/**
+ * Older clients created two receipts when the durable Cloud Tasks handoff was
+ * unavailable: a durable `error`, followed seconds later by a successful direct
+ * fallback. Reconcile those receipts into the direct request's final outcome.
+ *
+ * New clients reuse X-SS-Job-Key for the direct fallback, so Firestore contains
+ * one receipt with meta.queueFallback=true and no heuristic pairing is needed.
+ */
+export function reconcileScheduleUploadEvents(events: AnalyticsEventRecord[]): {
+  events: AnalyticsEventRecord[];
+  queueFallbacks: number;
+  recoveredFallbacks: number;
+} {
+  const uploads = eventsNamed(events, "schedule_upload_received")
+    .slice()
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  const removedIds = new Set<string>();
+  const claimedDirectIds = new Set<string>();
+  const replacements = new Map<string, AnalyticsEventRecord>();
+  const reconciliationKey = (event: AnalyticsEventRecord): string => {
+    const identity = analyticsPersonKey(event);
+    if (!identity) return "";
+    return [
+      identity,
+      analyticsMetaText(event, "mode", 24) || event.target || "schedule",
+      analyticsMetaText(event, "sourceKind", 24) || "unknown",
+      event.platform || "unknown",
+    ].join("|");
+  };
+
+  for (const failedDurable of uploads) {
+    if (analyticsMetaText(failedDurable, "status", 24) !== "error" || failedDurable.meta?.durable !== true) continue;
+    const failedAt = Date.parse(failedDurable.createdAt);
+    const key = reconciliationKey(failedDurable);
+    if (!key || !Number.isFinite(failedAt)) continue;
+    const directFallback = uploads.find((candidate) => {
+      if (candidate.meta?.durable !== false || claimedDirectIds.has(candidate.id)) return false;
+      if (reconciliationKey(candidate) !== key) return false;
+      const candidateAt = Date.parse(candidate.createdAt);
+      const delay = candidateAt - failedAt;
+      return Number.isFinite(candidateAt) && delay >= 0 && delay <= QUEUE_FALLBACK_RECONCILIATION_WINDOW_MS;
+    });
+    if (!directFallback) continue;
+    removedIds.add(failedDurable.id);
+    claimedDirectIds.add(directFallback.id);
+    replacements.set(directFallback.id, {
+      ...directFallback,
+      meta: { ...directFallback.meta, queueFallback: true },
+    });
+  }
+
+  const reconciled = uploads
+    .filter((event) => !removedIds.has(event.id))
+    .map((event) => replacements.get(event.id) || event);
+  const queueFallbacks = reconciled.filter((event) => event.meta?.queueFallback === true).length;
+  const recoveredFallbacks = reconciled.filter((event) => (
+    event.meta?.queueFallback === true && analyticsMetaText(event, "status", 24) === "done"
+  )).length;
+  return { events: reconciled, queueFallbacks, recoveredFallbacks };
+}
+
 export function buildScheduleUploadSummary(events: AnalyticsEventRecord[]): AnalyticsDashboard["scheduleUploads"] {
-  const uploads = eventsNamed(events, "schedule_upload_received");
+  const reconciled = reconcileScheduleUploadEvents(events);
+  const uploads = reconciled.events;
   type UploadRow = AnalyticsDashboard["scheduleUploads"]["uploaders"][number] & {
     modeSet: Set<string>;
   };
@@ -13146,6 +14766,8 @@ export function buildScheduleUploadSummary(events: AnalyticsEventRecord[]): Anal
       uploads: 0,
       completed: 0,
       failed: 0,
+      queueFallbacks: 0,
+      recoveredFallbacks: 0,
       lastUpload: upload.createdAt,
       platform: upload.platform,
       modes: [],
@@ -13156,6 +14778,8 @@ export function buildScheduleUploadSummary(events: AnalyticsEventRecord[]): Anal
     row.uploads += 1;
     if (status === "done") row.completed += 1;
     if (status === "error") row.failed += 1;
+    if (upload.meta?.queueFallback === true) row.queueFallbacks += 1;
+    if (upload.meta?.queueFallback === true && status === "done") row.recoveredFallbacks += 1;
     if (Date.parse(upload.createdAt) > Date.parse(row.lastUpload)) {
       row.lastUpload = upload.createdAt;
       row.platform = upload.platform || row.platform;
@@ -13174,6 +14798,8 @@ export function buildScheduleUploadSummary(events: AnalyticsEventRecord[]): Anal
     completed: uploads.filter((event) => analyticsMetaText(event, "status", 24) === "done").length,
     failed: uploads.filter((event) => analyticsMetaText(event, "status", 24) === "error").length,
     processing: uploads.filter((event) => !["done", "error"].includes(analyticsMetaText(event, "status", 24))).length,
+    queueFallbacks: reconciled.queueFallbacks,
+    recoveredFallbacks: reconciled.recoveredFallbacks,
     byMode: topCounts(uploads.map((event) => analyticsMetaText(event, "mode", 24) || event.target || "schedule"), 8),
     bySource: topCounts(uploads.map((event) => analyticsMetaText(event, "sourceKind", 24) || "unknown"), 8),
     uploaders,
@@ -13226,6 +14852,17 @@ function isStrictOnboardingCompletionEvent(event: AnalyticsEventRecord): boolean
 
 function isSiteAnalyticsEvent(event: AnalyticsEventRecord): boolean {
   return event.category === "site" || event.feature === "marketing" || event.name.startsWith("site_");
+}
+
+/** Performance probes are operational telemetry, not product usage. Keep them
+ * available to the Android health panel, but never let them create an active
+ * user, feature-adoption, acquisition, or retention signal. */
+function isAnalyticsDiagnosticEvent(event: AnalyticsEventRecord): boolean {
+  const feature = cleanPortalText(event.feature || event.screen, 80).toLowerCase().trim();
+  return event.category === "performance"
+    || feature === "runtime"
+    || feature === "performance"
+    || event.name.startsWith("runtime_");
 }
 
 function isPublicSiteAnalyticsInput(event: any): boolean {
@@ -13440,6 +15077,229 @@ function buildAnalyticsRetention(allEvents: AnalyticsEventRecord[], rangeDays: n
   };
 }
 
+// Admin-facing product taxonomy. Event names are kept stable for historical
+// joins, but labels must follow the current product language. `workspace` and
+// `courses` are legacy aliases for the current Study area.
+const PRODUCT_FEATURE_LABELS: Record<string, string> = {
+  calendar: "Calendar",
+  assistant: "AI planner",
+  import: "Schedule import",
+  study: "Study",
+  money: "Money",
+  people: "People & sharing",
+  themes: "Themes",
+  referral_prompt: "Referrals",
+};
+
+const PRODUCT_FEATURE_ALIASES: Record<string, string> = {
+  workspace: "study",
+  courses: "study",
+  study: "study",
+};
+
+const NON_PRODUCT_FEATURES = new Set([
+  "",
+  "app",
+  "auth",
+  "billing",
+  "marketing",
+  "onboarding",
+  "paywall",
+  "review_prompt",
+  "web_access_gate",
+  "whats_new",
+  "runtime",
+  "performance",
+]);
+
+function analyticsProductFeature(event: AnalyticsEventRecord): { key: string; label: string } | null {
+  const raw = cleanPortalText(event.feature || event.screen, 80).toLowerCase().trim();
+  if (NON_PRODUCT_FEATURES.has(raw)) return null;
+  const key = PRODUCT_FEATURE_ALIASES[raw] || raw;
+  if (!key) return null;
+  const label = PRODUCT_FEATURE_LABELS[key] || key.replace(/[_-]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+  return { key, label };
+}
+
+// Keep this list close to the dashboard taxonomy so adding a tracker without
+// updating the dashboard is visible as a health warning. Older names remain
+// recognized and reported separately instead of being mixed into current KPIs.
+const ANALYTICS_KNOWN_EVENT_NAMES = new Set([
+  "onboarding_example_selected", "onboarding_example_import_selected", "schedule_update_reviewed", "schedule_update_applied", "inline_upgrade_viewed", "inline_upgrade_selected", "inline_upgrade_dismissed", "calendar_connections_viewed", "share_preview_viewed", "share_claim_started", "share_claim_succeeded", "share_recipient_activated", "share_recipient_refresh_failed", "upgrade_intent_started", "upgrade_intent_unlocked", "upgrade_action_completed", "import_corrected", "calendar_duplicate_reviewed", "calendar_duplicate_reported",
+  "app_open", "app_resume", "screen_view", "ui_click", "geolocation",
+  "onboarding_started", "onboarding_step_view", "onboarding_ready_reached", "onboarding_paywall_shown", "onboarding_completed", "onboarding_complete",
+  "paywall_open_requested", "paywall_view", "paywall_navigate", "paywall_cta_click", "paywall_purchase_start", "paywall_purchase_success", "paywall_purchase_cancelled", "paywall_purchase_error", "paywall_restore_success", "paywall_restore_empty", "paywall_restore_error", "paywall_manage_failed", "paywall_skip", "paywall_close", "paywall_yearly_switch_success",
+  "event_created", "event_saved", "event_task_added", "event_tasks_saved",
+  "import_started", "import_ready", "import_failed", "import_deduped", "import_accepted", "schedule_upload_received",
+  "money_entry_saved", "money_entry_deleted", "money_goal_saved", "money_goal_deleted", "money_pay_source_toggled", "money_work_profile_saved", "money_work_profile_deleted",
+  "theme_shop_view", "theme_preview_view", "theme_purchase_started", "theme_purchase_completed",
+  "upload_pack_purchase_started", "upload_pack_purchase_completed",
+  "workspace_source_added", "workspace_source_ready", "workspace_source_failed", "workspace_course_saved", "workspace_course_deleted", "workspace_events_published", "workspace_study_plan_published", "workspace_event_linked", "workspace_event_unlinked", "workspace_event_deleted", "workspace_item_saved", "workspace_item_deleted", "workspace_flashcards_generated", "workspace_flashcards_generation_failed", "workspace_flashcard_session_completed",
+  "calendar_sync_enable_started", "calendar_sync_enabled", "calendar_sync_enable_failed", "calendar_sync_run_completed", "calendar_sync_run_failed", "calendar_sync_event_added",
+  "review_prompt_view", "review_prompt_requested", "review_prompt_unavailable", "review_manual_request", "review_store_open",
+  "runtime_startup", "runtime_frame_sample", "runtime_longtask_summary",
+  "whats_new_shown", "whats_new_action", "whats_new_feedback_action",
+  "referral_prompt_view", "referral_prompt_action",
+]);
+
+const ANALYTICS_LEGACY_EVENT_NAMES = new Set([
+  // Emitted by older builds before the paywall tracker was consolidated.
+  "paywall_shown", "purchase_started", "purchase_completed",
+]);
+
+export function buildTrackingHealth(
+  events: AnalyticsEventRecord[],
+  uploadSummary: Pick<AnalyticsDashboard["scheduleUploads"], "uploads" | "processing" | "queueFallbacks">,
+  nowMs = Date.now(),
+): AnalyticsTrackingHealth {
+  const lastEventAt = events
+    .map((event) => event.createdAt)
+    .filter(Boolean)
+    .sort()
+    .at(-1) || null;
+  const lastMs = lastEventAt ? Date.parse(lastEventAt) : NaN;
+  const minutesSinceLastEvent = Number.isFinite(lastMs) ? Math.max(0, Math.round((nowMs - lastMs) / 60_000)) : null;
+  const identifiedEvents = events.filter((event) => !!analyticsPersonKey(event)).length;
+  const legacyEvents = events.filter((event) => ANALYTICS_LEGACY_EVENT_NAMES.has(event.name)).length;
+  const unknownCounts = new Map<string, number>();
+  for (const event of events) {
+    if (ANALYTICS_KNOWN_EVENT_NAMES.has(event.name) || ANALYTICS_LEGACY_EVENT_NAMES.has(event.name)) continue;
+    unknownCounts.set(event.name, (unknownCounts.get(event.name) || 0) + 1);
+  }
+  const staleEventNames = [...unknownCounts.entries()]
+    .map(([label, count]) => ({ label, count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    .slice(0, 8);
+  const unknownEventTotal = [...unknownCounts.values()].reduce((sum, count) => sum + count, 0);
+  const identityCoveragePct = events.length ? Math.round((identifiedEvents / events.length) * 1000) / 10 : null;
+  const recognizedEvents = events.length - unknownEventTotal;
+  const knownEventPct = events.length ? Math.round((recognizedEvents / events.length) * 1000) / 10 : null;
+  const checks: AnalyticsTrackingHealth["checks"] = [];
+  if (!events.length) {
+    checks.push({ key: "event_stream", label: "Event stream", status: "critical", detail: "No product events were received in this selection." });
+  } else if (minutesSinceLastEvent != null && minutesSinceLastEvent > 24 * 60) {
+    checks.push({ key: "event_stream", label: "Event stream", status: "critical", detail: `Last product event was ${Math.round(minutesSinceLastEvent / 60)}h ago.` });
+  } else if (minutesSinceLastEvent != null && minutesSinceLastEvent > 6 * 60) {
+    checks.push({ key: "event_stream", label: "Event stream", status: "watch", detail: `Last product event was ${Math.round(minutesSinceLastEvent / 60)}h ago.` });
+  } else {
+    checks.push({ key: "event_stream", label: "Event stream", status: "ok", detail: "Recent product events are arriving." });
+  }
+  if (identityCoveragePct == null || identityCoveragePct < 50) {
+    checks.push({ key: "identity", label: "User identity", status: identityCoveragePct == null ? "critical" : "watch", detail: identityCoveragePct == null ? "No identifiable product events yet." : `${identityCoveragePct}% of events resolve to a stable user or install.` });
+  } else if (identityCoveragePct < 90) {
+    checks.push({ key: "identity", label: "User identity", status: "watch", detail: `${identityCoveragePct}% of events resolve to a stable user or install.` });
+  } else {
+    checks.push({ key: "identity", label: "User identity", status: "ok", detail: `${identityCoveragePct}% of events resolve to a stable user or install.` });
+  }
+  if (unknownEventTotal > 0) {
+    checks.push({ key: "catalog", label: "Event catalog", status: "watch", detail: `${unknownEventTotal} event(s) use names not in the current dashboard catalog.` });
+  } else if (legacyEvents > 0) {
+    checks.push({ key: "catalog", label: "Event catalog", status: "watch", detail: `${legacyEvents} legacy billing event(s) remain in the selected range.` });
+  } else {
+    checks.push({ key: "catalog", label: "Event catalog", status: "ok", detail: "All selected event names are recognized." });
+  }
+  if (uploadSummary.processing > 0) {
+    checks.push({ key: "imports", label: "Import outcomes", status: "watch", detail: `${uploadSummary.processing} import request(s) still have no final outcome.` });
+  } else if (uploadSummary.uploads > 0) {
+    checks.push({ key: "imports", label: "Import outcomes", status: "ok", detail: "Every recorded import has a final outcome." });
+  } else {
+    checks.push({ key: "imports", label: "Import outcomes", status: "ok", detail: "No imports in this selection." });
+  }
+  if (uploadSummary.queueFallbacks > 0) {
+    checks.push({ key: "queue", label: "Import queue", status: "watch", detail: `${uploadSummary.queueFallbacks} queue handoff(s) required direct fallback.` });
+  }
+  const critical = checks.filter((check) => check.status === "critical").length;
+  const watch = checks.filter((check) => check.status === "watch").length;
+  const status: AnalyticsTrackingHealth["status"] = critical ? "critical" : watch ? "watch" : "healthy";
+  const score = Math.max(0, Math.round(100 - critical * 35 - watch * 12));
+  return { status, score, lastEventAt, minutesSinceLastEvent, events: events.length, identifiedEvents, identityCoveragePct, knownEventPct, legacyEvents, unknownEvents: unknownEventTotal, staleEventNames, checks };
+}
+
+function buildAnalyticsProductMetrics(
+  productEvents: AnalyticsEventRecord[],
+  displayEvents: AnalyticsEventRecord[],
+  firstSeenByUser: ReadonlyMap<string, string>,
+  rangeDays: number,
+  todayKey: string,
+  platform: AnalyticsPlatform,
+): AnalyticsProductMetrics {
+  const periodDefs = [
+    { key: "daily" as const, label: "Daily", days: 1 },
+    { key: "weekly" as const, label: "Weekly", days: 7 },
+    { key: "monthly" as const, label: "Monthly", days: 30 },
+  ];
+  const inDays = (day: string, days: number) => {
+    const start = addDaysKey(todayKey, -(days - 1));
+    return day >= start && day <= todayKey;
+  };
+  const windowEvents = (days: number) => productEvents.filter((event) => inDays(analyticsDayKey(event.createdAt), days));
+  const uniqueEventUsers = (events: AnalyticsEventRecord[]) => distinctUsers(events).size;
+  const uniqueUploaders = (events: AnalyticsEventRecord[]) => new Set(events.map(analyticsUserKey)).size;
+  const finishedUsers = (events: AnalyticsEventRecord[]) => uniqueEventUsers(events.filter(isStrictOnboardingCompletionEvent));
+  const reconciledUploads = reconcileScheduleUploadEvents(productEvents).events;
+  const uploadEvents = (days: number) => reconciledUploads.filter((event) => inDays(analyticsDayKey(event.createdAt), days));
+  const periods = Object.fromEntries(periodDefs.map((definition) => {
+    const dayEvents = windowEvents(definition.days);
+    const start = addDaysKey(todayKey, -(definition.days - 1));
+    const newUsers = [...firstSeenByUser.values()].filter((day) => day >= start && day <= todayKey).length;
+    const uploads = uploadEvents(definition.days);
+    return [definition.key, {
+      key: definition.key,
+      label: definition.label,
+      start,
+      end: todayKey,
+      newUsers,
+      activeUsers: uniqueEventUsers(dayEvents),
+      onboardingFinished: finishedUsers(dayEvents),
+      uploads: uploads.length,
+      uploaders: uniqueUploaders(uploads),
+    } satisfies AnalyticsProductPeriod];
+  })) as AnalyticsProductMetrics["periods"];
+
+  const trend = Array.from({ length: Math.max(1, Math.min(rangeDays, 180)) }, (_, index) => {
+    const date = addDaysKey(todayKey, -(Math.min(rangeDays, 180) - 1 - index));
+    const dayEvents = productEvents.filter((event) => analyticsDayKey(event.createdAt) === date);
+    return {
+      date,
+      newUsers: [...firstSeenByUser.values()].filter((day) => day === date).length,
+      activeUsers: uniqueEventUsers(dayEvents),
+      onboardingFinished: finishedUsers(dayEvents),
+      uploads: reconciledUploads.filter((event) => analyticsDayKey(event.createdAt) === date).length,
+    };
+  });
+
+  const usage = new Map<string, { key: string; label: string; users: Set<string>; events: number }>();
+  const reconciledDisplayUploadIds = new Set(
+    reconcileScheduleUploadEvents(displayEvents).events.map((event) => event.id),
+  );
+  for (const event of displayEvents) {
+    if (isSiteAnalyticsEvent(event)) continue;
+    if (event.name === "schedule_upload_received" && !reconciledDisplayUploadIds.has(event.id)) continue;
+    const feature = analyticsProductFeature(event);
+    if (!feature) continue;
+    const row = usage.get(feature.key) || { key: feature.key, label: feature.label, users: new Set<string>(), events: 0 };
+    row.events += 1;
+    const user = analyticsPersonKey(event);
+    if (user) row.users.add(user);
+    usage.set(feature.key, row);
+  }
+  const features = [...usage.values()]
+    .map((row) => ({ key: row.key, label: row.label, users: row.users.size, events: row.events }))
+    .sort((a, b) => b.users - a.users || b.events - a.events || a.label.localeCompare(b.label));
+
+  return {
+    platform,
+    periods,
+    trend,
+    featureUsage: {
+      totalUsers: distinctUsers(displayEvents.filter((event) => !isSiteAnalyticsEvent(event))).size,
+      features,
+      mostUsed: features[0] || null,
+      leastUsed: features.at(-1) || null,
+    },
+  };
+}
+
 // ── decision-layer helpers ─────────────────────────────────────────────────
 // Every rate ships as {num, den, rate|null}: below the sample-size gate the
 // percentage is never serialized, so neither the UI nor the AI can quote it.
@@ -13644,6 +15504,167 @@ export function buildRevenueSummary(
   };
 }
 
+function financeMonthLabel(month: number, nowMs: number): string {
+  const date = new Date(nowMs);
+  date.setUTCMonth(date.getUTCMonth() + month);
+  return date.toLocaleDateString("en-CA", { month: "short", year: "numeric", timeZone: "UTC" });
+}
+
+function financeMonthsToTarget(projections: AdminFinanceProjection[], target: number, field: "activeUsers" | "payingUsers"): number | null {
+  if (projections[0]?.[field] >= target) return 0;
+  const match = projections.find((row) => row.month > 0 && row[field] >= target);
+  return match ? match.month : null;
+}
+
+/** Build a conservative operating model from observed product usage and
+ * RevenueCat subscription truth. Peer numbers are deliberately supplied as
+ * editable assumptions rather than presented as live competitor data. */
+export function buildAdminFinanceSnapshot(
+  record: AdminFinanceRecord,
+  dashboard: AnalyticsDashboard,
+  nowMs = Date.now(),
+  googleCloud: AdminGoogleCloudCostSnapshot = emptyGoogleCloudCostSnapshot("not_configured", "Google Cloud billing is not connected.", nowMs),
+): AdminFinanceSnapshot {
+  const config = cleanAdminFinanceConfig(record.config);
+  const provisionalGoogleCloudMonthToDate = Math.max(0, roundMoney(Number(config.googleCloudProvisionalMonthToDate || 0)));
+  const expenses = record.expenses.map(cleanFinanceExpense).filter(Boolean) as AdminFinanceExpense[];
+  const revenue = dashboard.revenue || {
+    productionActive: 0, estMrr: 0, newProduction: 0, churnedProduction: 0,
+  } as AnalyticsRevenueSummary;
+  const monthlyPeriod = dashboard.productMetrics?.periods?.monthly;
+  const active30d = Math.max(0, Math.round(Number(monthlyPeriod?.activeUsers || dashboard.overview?.users || 0)));
+  const new30d = Math.max(0, Math.round(Number(monthlyPeriod?.newUsers || 0)));
+  const activeSubscribers = Math.max(0, Math.round(Number(revenue.productionActive || 0)));
+  const actualConversion = active30d >= 10 ? roundMoney((activeSubscribers / active30d) * 100) : null;
+  const d30Actual = dashboard.retention?.summary?.d30?.rate == null ? null : roundMoney(Number(dashboard.retention.summary.d30.rate));
+  const grossPerPayer = activeSubscribers > 0 && Number(revenue.estMrr) > 0
+    ? roundMoney(Number(revenue.estMrr) / activeSubscribers)
+    : config.revenuePerPayer;
+  const netPerPayer = roundMoney(grossPerPayer * (1 - config.paymentFeePct / 100));
+
+  const byCategory = new Map<string, number>();
+  let recurringMonthly = 0;
+  let oneTime = 0;
+  for (const expense of expenses) {
+    const monthly = expense.cadence === "annual" ? expense.amount / 12 : expense.cadence === "monthly" ? expense.amount : 0;
+    if (expense.cadence === "one_time") oneTime += expense.amount;
+    recurringMonthly += monthly;
+    if (monthly > 0) byCategory.set(expense.category, roundMoney((byCategory.get(expense.category) || 0) + monthly));
+  }
+  const variableMonthly = roundMoney(config.variableCostPerActiveUser * active30d);
+  const acquisitionMonthly = roundMoney(config.acquisitionCostPerNewUser * new30d);
+  const googleCloudCurrencyMatches = googleCloud.status === "live" && (!googleCloud.currency || googleCloud.currency === config.currency);
+  const monthDate = new Date(nowMs);
+  const monthStartMs = Date.UTC(monthDate.getUTCFullYear(), monthDate.getUTCMonth(), 1);
+  const monthDays = new Date(Date.UTC(monthDate.getUTCFullYear(), monthDate.getUTCMonth() + 1, 0)).getUTCDate();
+  const elapsedDays = Math.max(1, Math.floor((Date.UTC(monthDate.getUTCFullYear(), monthDate.getUTCMonth(), monthDate.getUTCDate()) - monthStartMs) / (24 * 60 * 60 * 1000)) + 1);
+  const provisionalRunRate = provisionalGoogleCloudMonthToDate > 0 ? roundMoney((provisionalGoogleCloudMonthToDate / elapsedDays) * monthDays) : 0;
+  const provisionalIsNewer = googleCloudCurrencyMatches && provisionalGoogleCloudMonthToDate > Number(googleCloud.monthToDate || 0);
+  const googleCloudMonthly = googleCloudCurrencyMatches
+    ? roundMoney(provisionalIsNewer ? provisionalRunRate : googleCloud.monthlyRunRate)
+    : 0;
+  const displayedGoogleCloud = googleCloudCurrencyMatches && provisionalIsNewer
+    ? {
+        ...googleCloud,
+        monthToDate: provisionalGoogleCloudMonthToDate,
+        monthlyRunRate: googleCloudMonthly,
+        runRateBasis: "provisional_current_month" as const,
+        note: `${googleCloud.note} Provisional Google Cloud month-to-date cost is being used until the export catches up.`,
+      }
+    : googleCloud;
+  if (googleCloudCurrencyMatches && googleCloud.status === "live") byCategory.set("Google Cloud", googleCloudMonthly);
+  const totalMonthly = roundMoney(recurringMonthly + googleCloudMonthly + variableMonthly + acquisitionMonthly);
+  const netMrr = roundMoney(Number(revenue.estMrr || 0) * (1 - config.paymentFeePct / 100));
+  const currentMonthlyProfit = roundMoney(netMrr - totalMonthly);
+  const breakEvenPayers = netPerPayer > 0 ? Math.ceil(totalMonthly / netPerPayer) : 0;
+  const breakEvenNetMrr = roundMoney(totalMonthly);
+
+  const projects: AdminFinanceProjection[] = [{
+    month: 0,
+    label: "Now",
+    activeUsers: active30d,
+    payingUsers: activeSubscribers,
+    grossRevenue: roundMoney(activeSubscribers * grossPerPayer),
+    netRevenue: netMrr,
+    costs: totalMonthly,
+    profit: currentMonthlyProfit,
+    cumulativeProfit: roundMoney(-oneTime),
+  }];
+  let users = active30d;
+  let payers = activeSubscribers;
+  let cumulativeProfit = -oneTime;
+  const monthlyRetention = Math.max(0, 1 - config.monthlyChurnPct / 100);
+  for (let month = 1; month <= 12; month++) {
+    const newUsers = new30d * Math.pow(1 + config.monthlyGrowthPct / 100, month - 1);
+    users = Math.max(0, Math.round(users * monthlyRetention + newUsers));
+    payers = Math.max(0, Math.round(payers * monthlyRetention + newUsers * config.paidConversionPct / 100));
+    const grossRevenue = roundMoney(payers * grossPerPayer);
+    const netRevenue = roundMoney(grossRevenue * (1 - config.paymentFeePct / 100));
+    const costs = roundMoney(recurringMonthly + googleCloudMonthly + users * config.variableCostPerActiveUser + newUsers * config.acquisitionCostPerNewUser);
+    const profit = roundMoney(netRevenue - costs);
+    cumulativeProfit = roundMoney(cumulativeProfit + profit);
+    projects.push({ month, label: financeMonthLabel(month, nowMs), activeUsers: users, payingUsers: payers, grossRevenue, netRevenue, costs, profit, cumulativeProfit });
+  }
+  const profitableMonth = projects.find((row) => row.month > 0 && row.profit >= 0)?.month ?? null;
+  const milestones = config.milestoneUsers.map((target) => ({
+    target,
+    current: active30d,
+    monthsAway: financeMonthsToTarget(projects, target, "activeUsers"),
+    reached: active30d >= target,
+  }));
+  const nextUserMilestone = milestones.find((row) => !row.reached);
+  const breakEvenReached = currentMonthlyProfit >= 0;
+  const nextMilestone = breakEvenReached
+    ? (nextUserMilestone
+      ? { type: "users" as const, label: `${nextUserMilestone.target.toLocaleString()} active users`, target: nextUserMilestone.target, current: active30d, monthsAway: nextUserMilestone.monthsAway }
+      : { type: "none" as const, label: "All configured milestones reached", target: active30d, current: active30d, monthsAway: 0 })
+    : { type: "break_even" as const, label: `${breakEvenPayers.toLocaleString()} paying users to break even`, target: breakEvenPayers, current: activeSubscribers, monthsAway: financeMonthsToTarget(projects, breakEvenPayers, "payingUsers") };
+  const comparisons: AdminFinanceComparison[] = [
+    { key: "paidConversion", label: "Paid conversion", actual: actualConversion, benchmark: config.paidConversionPct, unit: "%", status: actualConversion == null ? "unknown" : actualConversion >= config.paidConversionPct ? "ahead" : "behind" },
+    { key: "d30Retention", label: "D30 retention", actual: d30Actual, benchmark: config.d30RetentionPct, unit: "%", status: d30Actual == null ? "unknown" : d30Actual >= config.d30RetentionPct ? "ahead" : "behind" },
+    { key: "revenuePerPayer", label: "Revenue / payer", actual: activeSubscribers ? grossPerPayer : null, benchmark: config.revenuePerPayer, unit: "CAD", status: activeSubscribers ? (grossPerPayer >= config.revenuePerPayer ? "ahead" : "behind") : "unknown" },
+  ];
+  const issues: AdminFinanceSnapshot["issues"] = [];
+  if (currentMonthlyProfit < 0) issues.push({ severity: "red", title: "Operating burn", detail: `The current model is ${Math.abs(currentMonthlyProfit).toLocaleString(undefined, { style: "currency", currency: "CAD" })} below break-even per month.` });
+  if (actualConversion != null && actualConversion < config.paidConversionPct) issues.push({ severity: "amber", title: "Monetization gap", detail: `Paid conversion is ${actualConversion}% versus the ${config.paidConversionPct}% benchmark.` });
+  if (d30Actual != null && d30Actual < config.d30RetentionPct) issues.push({ severity: "amber", title: "Retention gap", detail: `D30 retention is ${d30Actual}% versus the ${config.d30RetentionPct}% benchmark.` });
+  if (dashboard.activation?.biggestLeak) issues.push({ severity: "amber", title: "Activation leak", detail: `The largest product drop-off is ${dashboard.activation.biggestLeak}. Fixing activation usually improves the economics before adding acquisition spend.` });
+  if (googleCloud.status === "not_configured") issues.push({ severity: "amber", title: "Google Cloud costs not connected", detail: "Configure the Cloud Billing BigQuery export so the model includes actual Google Cloud spend." });
+  if (googleCloud.status === "error") issues.push({ severity: "amber", title: "Google Cloud cost feed unavailable", detail: googleCloud.note });
+  if (googleCloud.status === "live" && googleCloud.currency && googleCloud.currency !== config.currency) issues.push({ severity: "amber", title: "Cloud cost currency mismatch", detail: `Google Cloud is reporting ${googleCloud.currency}, while the finance model is in ${config.currency}; the cloud amount is shown separately and excluded from the CAD profitability model.` });
+  if (googleCloud.status === "live" && googleCloud.runRateBasis === "last_30d_estimate" && !provisionalIsNewer) issues.push({ severity: "amber", title: "Cloud cost estimate in use", detail: "The current-month billing export is delayed, so profitability uses the last 30 exported days as the monthly cloud-cost estimate." });
+  if (provisionalIsNewer) issues.push({ severity: "amber", title: "Provisional Cloud cost in use", detail: `Google Cloud month-to-date is provisionally ${config.currency} ${provisionalGoogleCloudMonthToDate.toLocaleString(undefined, { maximumFractionDigits: 2 })}; profitability uses its current-month pace until finalized export rows arrive.` });
+  if (!issues.length) issues.push({ severity: "grey", title: "No critical issue detected", detail: "Add more operating costs and let another cohort mature before treating this as a stable forecast." });
+  return {
+    config,
+    expenses,
+    revenue: { activeSubscribers, estMrr: roundMoney(Number(revenue.estMrr || 0)), netMrr, newSubscribers: Number(revenue.newProduction || 0), churnedSubscribers: Number(revenue.churnedProduction || 0), source: "RevenueCat entitlements + webhook ledger" },
+    users: { active30d, new30d, payingConversionPct: actualConversion },
+    costs: { recurringMonthly: roundMoney(recurringMonthly), googleCloudMonthly, googleCloudMonthToDate: roundMoney(displayedGoogleCloud.monthToDate), oneTime: roundMoney(oneTime), variableMonthly, acquisitionMonthly, totalMonthly, byCategory: [...byCategory.entries()].map(([category, monthly]) => ({ category, monthly })).sort((a, b) => b.monthly - a.monthly) },
+    profitability: { currentMonthlyProfit, breakEvenPayers, breakEvenNetMrr, status: active30d || activeSubscribers || totalMonthly ? (currentMonthlyProfit >= 0 ? "profitable" : "burning") : "insufficient_data", monthsToBreakEven: breakEvenReached ? 0 : profitableMonth, breakEvenLabel: breakEvenReached ? "Already above modeled break-even" : profitableMonth ? `Projected in month ${profitableMonth}` : "Not reached in 12-month projection", projectedProfit12m: projects.at(-1)?.profit || 0, cumulativeProfit12m: projects.at(-1)?.cumulativeProfit || 0 },
+    nextMilestone,
+    milestones,
+    projections: projects,
+    peerComparisons: comparisons,
+    issues,
+    notes: [
+      "Revenue is current production subscription MRR from RevenueCat, less the configured payment/store fee; sandbox/TestFlight is excluded.",
+      "User counts are observed active users in the last 30 days, not App Store downloads.",
+      "Peer comparisons are editable benchmark assumptions, not live competitor data.",
+      "Forecast uses a linear cohort model with configurable growth, churn, conversion, and cost assumptions; treat it as a planning range, not accounting advice.",
+      googleCloud.status === "live"
+        ? provisionalIsNewer
+          ? `Google Cloud exported month-to-date is ${googleCloud.currency || config.currency} ${googleCloud.monthToDate.toLocaleString(undefined, { maximumFractionDigits: 2 })}; the provisional Console amount is ${config.currency} ${provisionalGoogleCloudMonthToDate.toLocaleString(undefined, { maximumFractionDigits: 2 })}, so the model uses a ${config.currency} ${googleCloudMonthly.toLocaleString(undefined, { maximumFractionDigits: 2 })} projected monthly pace until export rows catch up.`
+          : googleCloud.runRateBasis === "last_30d_estimate"
+            ? `Google Cloud has ${googleCloud.currency || config.currency} ${googleCloud.monthToDate.toLocaleString(undefined, { maximumFractionDigits: 2 })} exported month-to-date; current-month rows are delayed, so the model uses the last 30 exported days (${googleCloud.currency || config.currency} ${googleCloud.monthlyRunRate.toLocaleString(undefined, { maximumFractionDigits: 2 })}) as an estimated monthly run rate.`
+            : `Google Cloud actual net spend is ${googleCloud.currency || config.currency} ${googleCloud.monthToDate.toLocaleString(undefined, { maximumFractionDigits: 2 })} month-to-date; the model uses a ${googleCloud.currency || config.currency} ${googleCloud.monthlyRunRate.toLocaleString(undefined, { maximumFractionDigits: 2 })} monthly run rate.`
+        : googleCloud.note,
+    ],
+    googleCloud: displayedGoogleCloud,
+    updatedAt: googleCloud.fetchedAt || record.updatedAt,
+  };
+}
+
 /**
  * Rule-based alerts. Rates only gate rate-based rules — a single production
  * cancellation is a fact worth a red row at any sample size.
@@ -13709,6 +15730,7 @@ export function buildAnalyticsDashboard(
   opts: {
     truncated?: boolean;
     segment?: "real" | "sandbox" | "all";
+    platform?: AnalyticsPlatform;
     envOf?: (event: AnalyticsEventRecord) => AnalyticsEnvironment;
     envOfKey?: (key: string) => AnalyticsEnvironment;
     appVersion?: string;
@@ -13732,10 +15754,12 @@ export function buildAnalyticsDashboard(
   // Sandbox/real segmentation. "real" keeps everything that isn't a CONFIRMED
   // test identity (production + unknown); "sandbox" keeps only confirmed testers.
   const segment = opts.segment || "all";
+  const platform = opts.platform || "all";
   const envOf = opts.envOf || (() => "unknown" as AnalyticsEnvironment);
   const envOfKey = opts.envOfKey || (() => "unknown" as AnalyticsEnvironment);
   const inSegment = (event: AnalyticsEventRecord) =>
     segment === "all" ? true : segment === "sandbox" ? envOf(event) === "sandbox" : envOf(event) !== "sandbox";
+  const inPlatform = (event: AnalyticsEventRecord) => platform === "all" || event.platform.toLowerCase().trim() === platform;
   const appVersionFilter = cleanPortalText(opts.appVersion, 64);
   const minBuildFilter = Number.isFinite(opts.minBuild) && Number(opts.minBuild) > 0 ? Math.round(Number(opts.minBuild)) : null;
   const inVersionFilter = (event: AnalyticsEventRecord) => {
@@ -13748,7 +15772,11 @@ export function buildAnalyticsDashboard(
   };
   // Full-picture segment counts (before filtering) over the display-window
   // product events, so the UI can say how many testers are being hidden.
-  const windowProductEvents = analyticsEvents.filter(isQualifiedProductAnalyticsEvent).filter((event) => eventInWindow(event.createdAt, rangeSince));
+  const windowProductEvents = analyticsEvents
+    .filter(isQualifiedProductAnalyticsEvent)
+    .filter(inPlatform)
+    .filter((event) => !isAnalyticsDiagnosticEvent(event))
+    .filter((event) => eventInWindow(event.createdAt, rangeSince));
   const segmentCounts = { real: { users: 0, events: 0 }, sandbox: { users: 0, events: 0 }, unknown: { users: 0, events: 0 } };
   const segUserSets = { real: new Set<string>(), sandbox: new Set<string>(), unknown: new Set<string>() };
   for (const event of windowProductEvents) {
@@ -13761,11 +15789,18 @@ export function buildAnalyticsDashboard(
   segmentCounts.real.users = segUserSets.real.size;
   segmentCounts.sandbox.users = segUserSets.sandbox.size;
   segmentCounts.unknown.users = segUserSets.unknown.size;
-  const segmentedProductEvents = analyticsEvents.filter(isQualifiedProductAnalyticsEvent).filter(inSegment);
-  const windowSegmentedProductEvents = segmentedProductEvents.filter((event) => eventInWindow(event.createdAt, rangeSince));
+  const segmentedProductEvents = analyticsEvents.filter(isQualifiedProductAnalyticsEvent).filter(inSegment).filter(inPlatform);
+  const windowSegmentedProductEvents = segmentedProductEvents
+    .filter((event) => !isAnalyticsDiagnosticEvent(event))
+    .filter((event) => eventInWindow(event.createdAt, rangeSince));
   const versionCohorts = analyticsVersionCohorts(windowSegmentedProductEvents);
   const qualifiedAnalyticsEvents = segmentedProductEvents.filter(inVersionFilter);
-  const events = qualifiedAnalyticsEvents.filter((event) => eventInWindow(event.createdAt, rangeSince));
+  // Keep diagnostics in qualifiedAnalyticsEvents for the Android health panel,
+  // but keep the main dashboard event stream product-only so probes cannot
+  // become users, sessions, acquisition, or retention.
+  const events = qualifiedAnalyticsEvents
+    .filter((event) => !isAnalyticsDiagnosticEvent(event))
+    .filter((event) => eventInWindow(event.createdAt, rangeSince));
   const versionFilter = {
     appVersion: appVersionFilter,
     minBuild: minBuildFilter,
@@ -13774,6 +15809,7 @@ export function buildAnalyticsDashboard(
   };
   const siteEvents = analyticsEvents
     .filter(isSiteAnalyticsEvent)
+    .filter(inPlatform)
     .filter((event) => eventInWindow(event.createdAt, rangeSince));
   const sitePageViews = eventsNamed(siteEvents, "site_page_view");
   const siteVisits = eventsNamed(siteEvents, "site_visit");
@@ -13867,6 +15903,77 @@ export function buildAnalyticsDashboard(
   }).sort((a, b) => Date.parse(b.lastSeen) - Date.parse(a.lastSeen));
   const userRows = allUserRows.slice(0, 60);
   const metric = (names: string | string[]) => analyticsMetric(eventsNamed(events, names));
+  const androidEvents = qualifiedAnalyticsEvents
+    .filter((event) => event.platform.toLowerCase().trim() === "android")
+    .filter((event) => eventInWindow(event.createdAt, rangeSince));
+  const androidNow = Date.now();
+  const androidLast24h = androidEvents.filter((event) => {
+    const at = Date.parse(event.createdAt);
+    return Number.isFinite(at) && at >= androidNow - 24 * 60 * 60 * 1000;
+  });
+  const androidLast7d = androidEvents.filter((event) => {
+    const at = Date.parse(event.createdAt);
+    return Number.isFinite(at) && at >= androidNow - 7 * 24 * 60 * 60 * 1000;
+  });
+  const androidActivityMetric = (source: AnalyticsEventRecord[], newUsers = 0) => {
+    const productSource = source.filter((event) => !isAnalyticsDiagnosticEvent(event));
+    return {
+    newUsers,
+    activeUsers: distinctUsers(productSource).size,
+    sessions: new Set(productSource.map((event) => event.sessionId).filter(Boolean)).size,
+    events: productSource.length,
+    appOpens: productSource.filter((event) => event.name === "app_open").length,
+    importsAccepted: productSource.filter((event) => event.name === "import_accepted").length,
+    eventsCreated: productSource.filter((event) => event.name === "event_created" || event.name === "event_saved").length,
+    runtime: (() => {
+      const frameSamples = source.filter((event) => event.name === "runtime_frame_sample");
+      const longTaskEvents = source.filter((event) => event.name === "runtime_longtask_summary");
+      const numberMeta = (event: AnalyticsEventRecord, key: string) => {
+        const value = Number(event.meta?.[key]);
+        return Number.isFinite(value) ? value : 0;
+      };
+      return {
+        frameSamples: frameSamples.length,
+        sampledSurfaces: topCounts(frameSamples.map((event) => analyticsMetaText(event, "surface", 40) || event.screen || "unknown"), 8),
+        droppedFrames: Math.round(frameSamples.reduce((sum, event) => sum + numberMeta(event, "droppedFrames"), 0)),
+        maxFrameGapMs: frameSamples.length
+          ? Math.round(Math.max(...frameSamples.map((event) => numberMeta(event, "maxFrameGapMs"))) * 10) / 10
+          : null,
+        longTasks: Math.round(longTaskEvents.reduce((sum, event) => sum + numberMeta(event, "longTaskCount"), 0)),
+        longTaskDurationMs: Math.round(longTaskEvents.reduce((sum, event) => sum + numberMeta(event, "longTaskDurationMs"), 0)),
+      } satisfies AnalyticsRuntimeHealth;
+    })(),
+    };
+  };
+  const androidSeries = Array.from({ length: Math.min(7, safeDays) }, (_, i) => {
+    const date = addDaysKey(todayKey, -(Math.min(7, safeDays) - 1 - i));
+    const dayEvents = androidEvents.filter((event) => analyticsDayKey(event.createdAt) === date);
+    const day = androidActivityMetric(dayEvents);
+    return { date, activeUsers: day.activeUsers, sessions: day.sessions, events: day.events, importsAccepted: day.importsAccepted, eventsCreated: day.eventsCreated };
+  });
+  const latestAndroidEvent = androidEvents.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+  const firstAndroidEventByUser = new Map<string, number>();
+  for (const event of qualifiedAnalyticsEvents) {
+    if (event.platform.toLowerCase().trim() !== "android") continue;
+    if (isAnalyticsDiagnosticEvent(event)) continue;
+    const key = analyticsPersonKey(event);
+    const at = Date.parse(event.createdAt);
+    if (!key || !Number.isFinite(at)) continue;
+    const previous = firstAndroidEventByUser.get(key);
+    if (previous == null || at < previous) firstAndroidEventByUser.set(key, at);
+  }
+  const androidNewUsers24h = [...firstAndroidEventByUser.values()].filter((at) => at >= androidNow - 24 * 60 * 60 * 1000).length;
+  const androidNewUsers7d = [...firstAndroidEventByUser.values()].filter((at) => at >= androidNow - 7 * 24 * 60 * 60 * 1000).length;
+  const androidSources = topCounts(androidEvents.map(analyticsTrafficSource).filter((source) => source && source !== "direct"), 8);
+  const androidActivity: AnalyticsDashboard["androidActivity"] = {
+    available: androidEvents.length > 0,
+    note: "First-party Android app activity. It updates when the app flushes events; Google Play download/install reports can arrive later.",
+    last24h: androidActivityMetric(androidLast24h, androidNewUsers24h),
+    last7d: androidActivityMetric(androidLast7d, androidNewUsers7d),
+    series: androidSeries,
+    sources: androidSources,
+    lastEventAt: latestAndroidEvent?.createdAt || "",
+  };
   const paywallPurchaseErrors = eventsNamed(events, "paywall_purchase_error");
   const paywallCancelLikeErrors = paywallPurchaseErrors.filter(isAnalyticsPurchaseCancelError);
   const paywallPurchaseOperationalErrors = paywallPurchaseErrors.filter((event) => !isAnalyticsPurchaseCancelError(event));
@@ -13887,12 +15994,12 @@ export function buildAnalyticsDashboard(
   // from one consistent per-person view.
   const productEvents = qualifiedAnalyticsEvents.filter((event) => !isSiteAnalyticsEvent(event));
   const CORE_VALUE_EVENT_LABELS: Record<string, string> = {
-    import_ready: "Import ready",
+    import_accepted: "Schedule imported",
     event_created: "Calendar event created",
     event_saved: "Calendar event saved",
-    workspace_events_published: "Workspace events published",
+    workspace_events_published: "Study events published",
     workspace_course_saved: "Course saved",
-    workspace_item_saved: "Workspace item saved",
+    workspace_item_saved: "Study item saved",
     money_entry_saved: "Money entry saved",
   };
   const CORE_VALUE_EVENTS = new Set(Object.keys(CORE_VALUE_EVENT_LABELS));
@@ -13931,12 +16038,14 @@ export function buildAnalyticsDashboard(
   }
   for (const row of identityMap.values()) row.firstDay = analyticsDayKey(new Date(row.firstMs).toISOString());
   const identities = [...identityMap.values()];
+  const firstSeenByUser = new Map(identities.map((row) => [row.id, row.firstDay]));
+  const productMetrics = buildAnalyticsProductMetrics(productEvents, events, firstSeenByUser, safeDays, todayKey, platform);
 
   // Coverage of the fetched (non-synthetic) event log — everything downstream
   // must be honest about how much history actually exists.
   let coverageStartMs = Number.POSITIVE_INFINITY;
   let coverageEndMs = 0;
-  for (const event of analyticsEvents) {
+  for (const event of analyticsEvents.filter(inPlatform)) {
     const at = Date.parse(event.createdAt);
     if (!Number.isFinite(at)) continue;
     if (at < coverageStartMs) coverageStartMs = at;
@@ -14189,7 +16298,7 @@ export function buildAnalyticsDashboard(
     { family: "calendar", names: ["event_created", "event_saved"] },
     { family: "tasks", names: ["event_tasks_saved"] },
     { family: "import", names: ["import_started", "import_ready"] },
-    { family: "workspace", names: ["workspace_course_saved", "workspace_item_saved", "workspace_source_added"] },
+    { family: "study", names: ["workspace_course_saved", "workspace_item_saved", "workspace_source_added"] },
     { family: "money", names: ["money_entry_saved", "money_goal_saved", "money_work_profile_saved"] },
   ];
   const familyByName = new Map<string, string>();
@@ -14255,8 +16364,9 @@ export function buildAnalyticsDashboard(
   // Upload receipts are created by the API, not the app binary, so they do not
   // carry a trustworthy client build. Keep them range/segment filtered while
   // intentionally independent of the optional app-build filter.
-  const authoritativeUploads = eventsNamed(windowSegmentedProductEvents, "schedule_upload_received");
+  const authoritativeUploads = reconcileScheduleUploadEvents(windowSegmentedProductEvents).events;
   const scheduleUploads = buildScheduleUploadSummary(windowSegmentedProductEvents);
+  const trackingHealth = buildTrackingHealth(events, scheduleUploads);
   const importStartUsers = new Set(
     (authoritativeUploads.length ? authoritativeUploads : eventsNamed(events, "import_started")).map(analyticsUserKey),
   );
@@ -14273,15 +16383,22 @@ export function buildAnalyticsDashboard(
 
   const dataNotes = [
     hasCoverage ? `Event log covers ${coverage.days} day(s) (${coverageStartDay} → ${todayKey})${coverage.truncated ? " — fetch cap reached, older events are missing" : ""}.` : "No analytics events recorded yet.",
-    "paywall_purchase_success events include TestFlight sandbox purchases; production truth comes from RevenueCat entitlements (see revenue).",
-    "Analytics identity (email/install) and RevenueCat identity (appUserIdHash) are separate keyspaces — reconcile only at aggregate level.",
-    "Below each sample-size gate, percentages are withheld on purpose; counts are still shown.",
+    platform === "all" ? "Platform filter: all product surfaces combined." : `Platform filter: ${platform}. Users are counted inside this platform selection only.`,
+    "Client checkout success can include trials or sandbox purchases. Subscription lifecycle uses production RevenueCat webhooks; revenue snapshot estimates are separate.",
+    "Activation outcomes link known email/account/RevenueCat IDs across devices; anonymous installs join only when exactly one account is known. Never equate unrelated IDs across systems.",
+    "Read denominators and pending windows beside rates. Very small cohorts are diagnostic only, not evidence of uplift.",
     segment === "all"
       ? "Showing ALL traffic — real users and TestFlight sandbox testers combined."
       : segment === "sandbox"
         ? "Showing SANDBOX/TestFlight testers only — this is your own test traffic, not real users."
         : `Showing REAL users — ${segmentCounts.sandbox.users} confirmed sandbox/test identit${segmentCounts.sandbox.users === 1 ? "y is" : "ies are"} hidden. Sandbox = matched a TestFlight entitlement, a sandbox build tag, or a debug login.`,
   ];
+  if (platform === "web" || platform === "all") {
+    dataNotes.push("Web product metrics include signed-in users and anonymous free-trial installs with a stable app install ID. Marketing-site visits stay separate, and IP-only Web traffic is excluded.");
+  }
+  if (scheduleUploads.queueFallbacks > 0) {
+    dataNotes.push(`${scheduleUploads.queueFallbacks} durable queue handoff${scheduleUploads.queueFallbacks === 1 ? "" : "s"} fell back to direct extraction; ${scheduleUploads.recoveredFallbacks} completed successfully. These are counted once in upload outcomes.`);
+  }
   if ((users.size || 0) < 50) dataNotes.push(`Only ${users.size} users in range — differences under n=50 are noise, not signal.`);
   if (versionFilter.minBuild != null || versionFilter.appVersion) {
     const label = versionFilter.minBuild != null ? `build ${versionFilter.minBuild}+` : versionFilter.appVersion;
@@ -14292,6 +16409,8 @@ export function buildAnalyticsDashboard(
 
   return {
     rangeDays: safeDays,
+    platform,
+    androidActivity,
     overview: {
       events: events.length,
       clicks: clicks.length,
@@ -14333,6 +16452,14 @@ export function buildAnalyticsDashboard(
       recent: siteEvents.slice(0, 80),
     },
     funnels: {
+      outcomes: buildActivationOutcomes(events, activationPersonResolver(qualifiedAnalyticsEvents), now),
+      experiences: [...new Set(events.map((event) => analyticsMetaText(event, "experienceVersion", 80)).filter(Boolean))].map((version) => {
+        const cohort = events.filter((event) => analyticsMetaText(event, "experienceVersion", 80) === version);
+        const users = (name?: string) => new Set(cohort.filter((event) => !name || event.name === name).map(analyticsUserKey)).size;
+        const flowVersions = [...new Set(cohort.map((event) => analyticsMetaText(event, "onboardingFlowVersion", 80)).filter(Boolean))];
+        const paywallVersions = [...new Set(cohort.map((event) => analyticsMetaText(event, "onboardingPaywallVersion", 80)).filter(Boolean))];
+        return { version, users: users(), importsAccepted: users("import_accepted"), updateReviewers: users("schedule_update_reviewed"), updateAppliers: users("schedule_update_applied"), inlineOfferViewers: users("inline_upgrade_viewed"), inlineOfferSelectors: users("inline_upgrade_selected"), shareClaimants: users("share_claim_succeeded"), shareActivated: users("share_recipient_activated"), flowVersions, paywallVersions };
+      }),
       paywall: {
         views: metric("paywall_view"),
         skips: metric("paywall_skip"),
@@ -14355,6 +16482,7 @@ export function buildAnalyticsDashboard(
         onboardingCompleted: analyticsMetric(events.filter(isOnboardingCompletionEvent)),
         importsStarted: authoritativeUploads.length ? analyticsMetric(authoritativeUploads) : metric("import_started"),
         importsReady: authoritativeUploads.length ? analyticsMetric(completedAuthoritativeUploads) : metric("import_ready"),
+        importsAccepted: metric("import_accepted"),
         eventsCreated: metric(["event_created", "event_saved"]),
         eventTasksSaved: metric("event_tasks_saved"),
         moneyEntriesSaved: metric("money_entry_saved"),
@@ -14365,14 +16493,18 @@ export function buildAnalyticsDashboard(
         workspaceSourcesAdded: metric("workspace_source_added"),
       },
     },
-    retention: buildAnalyticsRetention(qualifiedAnalyticsEvents, safeDays, todayKey),
+    retention: buildAnalyticsRetention(qualifiedAnalyticsEvents.filter((event) => !isAnalyticsDiagnosticEvent(event)), safeDays, todayKey),
     featureAdoption: {
       totalUsers: users.size,
       features: DISCOVERABLE_FEATURES.map((key) => ({
-        label: key,
-        count: distinctUsers(events.filter((event) => event.feature === key || event.screen === key)).size,
+        label: PRODUCT_FEATURE_ALIASES[key] || key,
+        count: key === "webapp"
+          ? distinctUsers(events.filter((event) => event.feature === "web" || event.screen === "web" || event.feature === "webapp" || event.screen === "webapp")).size
+          : distinctUsers(events.filter((event) => analyticsProductFeature(event)?.key === (PRODUCT_FEATURE_ALIASES[key] || key))).size,
       })),
     },
+    productMetrics,
+    trackingHealth,
     users: userRows,
     recent: events.slice(0, 100),
     coverage,
@@ -14415,6 +16547,8 @@ async function answerAnalyticsQuestionWithAI(question: string, dashboard: Analyt
     paywallFunnel: dashboard.paywallFunnel,
     atRisk: dashboard.atRisk.map((row) => ({ ...row, email: row.email ? "known-user" : "anonymous", id: undefined })),
     retentionWeekly: dashboard.retentionWeekly,
+    platform: dashboard.platform,
+    productMetrics: dashboard.productMetrics,
     tierUsage: dashboard.tierUsage,
     acquisition: dashboard.acquisition,
     scheduleUploads: {
@@ -14482,6 +16616,7 @@ async function answerAnalyticsQuestionWithAI(question: string, dashboard: Analyt
             `- With fewer than ~50 users, differences are usually noise — prefer the largest ABSOLUTE count gap when recommending what to fix.\n` +
             `- The dataNotes and alerts arrays are authoritative caveats; respect them.\n` +
             `- segments.active tells you whether these numbers are real users, sandbox/TestFlight testers, or all combined; never conflate sandbox testing with real traction.\n` +
+            `- platform is the selected product surface (all, Android, iOS, or Web); compare only within that selection.\n` +
             `Avoid exposing raw identifiers unless the question asks about user follow-up; prefer segments and behavior patterns.\n\n` +
             `Question: ${q}\n\n` +
             `Analytics dashboard JSON:\n${JSON.stringify(compact)}`,
@@ -14517,6 +16652,13 @@ function routePath(req: Request): string {
   return (req.originalUrl || req.path).split("?")[0];
 }
 
+function normalizedAiOperationPath(req: Request): string {
+  const path = routePath(req);
+  return path
+    .replace(/^\/api\/extract\/jobs\/[^/]+\/run$/, "/api/internal/extract/jobs/:id/run")
+    .replace(/^\/api\/extract\/jobs\/[^/]+$/, "/api/extract/jobs/:id");
+}
+
 function jsonPayloadGuard(req: Request, res: Response, next: NextFunction) {
   const max = JSON_BODY_LIMITS[routePath(req)];
   if (!max) return next();
@@ -14545,6 +16687,7 @@ function aiRateLimit(req: Request, res: Response, next: NextFunction) {
 // AI helpers. The subject is trusted Firebase uid when present, otherwise IP
 // (client-provided install ids are intentionally not trusted in production).
 export async function serverQuotaGuard(req: Request, res: Response, next: NextFunction) {
+  if (!ENABLE_AUTOMATIC_AI_EXTRAS && ["/api/recommend", "/api/links"].includes(routePath(req))) return next();
   const bucket = quotaBucket(routePath(req));
   if (!bucket) return next();
   // Local/dev only: the same flag that opens the protected API also lifts the usage cap,
@@ -14576,8 +16719,18 @@ export async function serverQuotaGuard(req: Request, res: Response, next: NextFu
   }
 
   let result: QuotaCheck;
+  let uploadCreditSubject: string | undefined;
+  let uploadCreditSource: UploadCreditSource | undefined;
   try {
-    result = await consumeFirestoreQuota(key, bucket, limit, month);
+    if (bucket === "uploads" && tier === "free") {
+      await migrateAnonymousUploadCredits(req, trusted);
+      uploadCreditSubject = uploadCreditSubjectForRequest(req, trusted);
+      const creditResult = await consumeFreeUploadCredit(uploadCreditSubject);
+      result = creditResult;
+      uploadCreditSource = creditResult.source;
+    } else {
+      result = await consumeFirestoreQuota(key, bucket, limit, month);
+    }
   } catch {
     if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) {
       return res.status(503).json({ error: "quota_store_unavailable", message: "Usage verification is temporarily unavailable" });
@@ -14592,11 +16745,24 @@ export async function serverQuotaGuard(req: Request, res: Response, next: NextFu
       quota: bucket,
       tier,
       limit,
-      message: `${bucket} monthly limit reached for ${tier}`,
+      message: bucket === "uploads" && tier === "free"
+        ? "Free upload credits used. Buy 2 more uploads or upgrade for more."
+        : `${bucket} monthly limit reached for ${tier}`,
     });
   }
   res.set("X-SS-Quota-Remaining", String(result.remaining));
-  const meta = { key, bucket, month, tier, limit } satisfies QuotaChargeMeta;
+  const meta = {
+    key,
+    bucket,
+    month,
+    tier,
+    limit,
+    ...(uploadCreditSubject ? {
+      uploadCreditSubject,
+      uploadCreditSource,
+      uploadCreditCharges: uploadCreditSource ? [uploadCreditSource] : [],
+    } : {}),
+  } satisfies QuotaChargeMeta;
   res.locals.ssQuota = meta;
   (req as any).ssQuota = meta;
   next();
@@ -14610,6 +16776,11 @@ setInterval(() => {
 }, 6 * 60 * 60 * 1000).unref();
 
 app.use(AI_ROUTE_PATHS, aiRateLimit, jsonPayloadGuard, serverQuotaGuard);
+app.use(AI_ROUTE_PATHS, (req, _res, next) => {
+  const trusted = (req as any).ssTrustedRequest as TrustedRequestContext | undefined;
+  return withAiContext(normalizedAiOperationPath(req), trusted?.subject, next,
+    trusted?.email && isInternalAnalyticsEmail(trusted.email) ? "internal_test" : trusted ? "user" : "unknown");
+});
 
 // Public trust stats reuse the server-authored import receipts and app-open events
 // that already power the private analytics dashboard. The aggregate runs at most
@@ -14692,6 +16863,92 @@ app.get("/api/config", socialLimit, async (_req, res) => {
   } catch (e: any) {
     console.error("[social] config error:", e?.message || e);
     return res.status(503).json({ error: "config_unavailable" });
+  }
+});
+
+// School-platform connections are metadata only until the corresponding provider
+// adapter is configured. Tokens are intentionally not accepted from the client or
+// written into this collection.
+app.get("/api/lms/providers", requireAppUser, (_req, res) => {
+  return res.json({
+    providers: LMS_PROVIDERS.map((provider) => ({
+      ...provider,
+      configured: lmsProviderConfigured(provider.id),
+    })),
+  });
+});
+
+app.get("/api/lms/connections", requireAppUser, async (_req, res) => {
+  try {
+    return res.json({ ok: true, connections: await listLmsConnections(currentAppUser(res).uid) });
+  } catch (e: any) {
+    console.error("[lms] connection list failed:", e?.message || e);
+    return res.status(500).json({ ok: false, error: "lms_connections_unavailable" });
+  }
+});
+
+app.post("/api/lms/connections", requireAppUser, async (req, res) => {
+  try {
+    const provider = isLmsProvider(req.body?.provider) ? req.body.provider : null;
+    const baseUrl = normalizeLmsBaseUrl(req.body?.baseUrl);
+    if (!provider || !baseUrl) return res.status(400).json({ ok: false, error: "invalid_lms_connection" });
+    if (provider === "studium" && new URL(baseUrl).hostname !== "studium.umontreal.ca") {
+      return res.status(400).json({ ok: false, error: "invalid_studium_domain", message: "Use https://studium.umontreal.ca for StudiUM." });
+    }
+    const user = currentAppUser(res);
+    const existing = (await listLmsConnections(user.uid)).find((item) => item.provider === provider && item.baseUrl === baseUrl);
+    const now = Date.now();
+    const connection: StoredLmsConnection = {
+      uid: user.uid,
+      id: existing?.id || randomBytes(12).toString("hex"),
+      provider,
+      baseUrl,
+      label: cleanPortalText(req.body?.label, 80) || lmsProviderDefinition(provider).name,
+      status: "needs_setup",
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+      ...(existing?.lastSyncedAt ? { lastSyncedAt: existing.lastSyncedAt } : {}),
+      importedCourseIds: existing?.importedCourseIds || [],
+    };
+    return res.status(existing ? 200 : 201).json({
+      ok: true,
+      connection: await saveLmsConnection(connection),
+      configured: lmsProviderConfigured(provider),
+      setupNote: lmsProviderDefinition(provider).setupNote,
+    });
+  } catch (e: any) {
+    console.error("[lms] connection save failed:", e?.message || e);
+    return res.status(500).json({ ok: false, error: "lms_connection_save_failed" });
+  }
+});
+
+app.post("/api/lms/connections/:id/sync", requireAppUser, async (req, res) => {
+  try {
+    const user = currentAppUser(res);
+    const connection = (await listLmsConnections(user.uid)).find((item) => item.id === req.params.id);
+    if (!connection) return res.status(404).json({ ok: false, error: "lms_connection_not_found" });
+    if (!lmsProviderConfigured(connection.provider)) {
+      return res.status(409).json({
+        ok: false,
+        code: "provider_setup_required",
+        provider: connection.provider,
+        message: lmsProviderDefinition(connection.provider).setupNote,
+      });
+    }
+    return res.status(501).json({ ok: false, error: "lms_adapter_not_available" });
+  } catch (e: any) {
+    console.error("[lms] sync failed:", e?.message || e);
+    return res.status(500).json({ ok: false, error: "lms_sync_failed" });
+  }
+});
+
+app.delete("/api/lms/connections/:id", requireAppUser, async (req, res) => {
+  try {
+    await deleteLmsConnection(currentAppUser(res).uid, cleanPortalText(req.params.id, 120));
+    return res.json({ ok: true });
+  } catch (e: any) {
+    console.error("[lms] connection delete failed:", e?.message || e);
+    return res.status(500).json({ ok: false, error: "lms_connection_delete_failed" });
   }
 });
 
@@ -14889,6 +17146,7 @@ app.post("/api/internal/xp/topup", async (req, res) => {
   if (!EXTRACT_WORKER_KEY || !safeSecretEqual(suppliedWorkerKey, EXTRACT_WORKER_KEY)) {
     return res.status(401).json({ ok: false, error: "unauthorized" });
   }
+  if (!ENABLE_SYNTHETIC_XP) return res.json({ ok: true, disabled: true, profilesTouched: 0, written: 0 });
   const fs = quotaStore();
   if (!fs) return res.status(503).json({ ok: false, error: "store_unavailable" });
 
@@ -14909,6 +17167,11 @@ app.post("/api/internal/xp/topup", async (req, res) => {
     .filter((dayISO) => dayISO >= semesterStart && dayISO <= semesterEnd);
 
   try {
+    const runRef = fs.collection("xp_topup_runs").doc(`${semesterKey}_${dayISOAt(0)}`);
+    const runSnap = await runRef.get();
+    if (runSnap.exists && runSnap.data()?.status === "done") {
+      return res.json({ ok: true, idempotent: true, profilesTouched: 0, written: 0, days: eligibleDays.length, semesterKey });
+    }
     let written = 0;
     let profilesTouched = 0;
     for (const subject of COURSE_SUBJECTS) {
@@ -14918,6 +17181,7 @@ app.post("/api/internal/xp/topup", async (req, res) => {
         const profilePatches = Array.from({ length: PROFILES_PER_CATEGORY }, (_, index) => ({
           ref: fs.collection("xp_profiles").doc(syntheticUidFor(categoryKey, index)),
           data: {
+            ...syntheticProfileFor(categoryKey, index, cohortKey, now.toISOString()),
             // Synthetic profiles are deliberately enrolled in one current academic cohort.
             // Replacing this array, rather than arrayUnion-ing, prevents last semester's fake
             // rows from leaking into a historical semester after the term rolls over.
@@ -14954,6 +17218,7 @@ app.post("/api/internal/xp/topup", async (req, res) => {
         }
       }
     }
+    await runRef.set({ status: "done", days: eligibleDays, semesterKey, updatedAt: now.toISOString() }, { merge: true });
     console.log(`[xp] synthetic top-up touched ${profilesTouched} profiles and wrote ${written} grants across ${eligibleDays.length} eligible day(s) for ${semesterKey}`);
     return res.json({ ok: true, profilesTouched, written, days: eligibleDays.length, semesterKey });
   } catch (error: any) {
@@ -15508,6 +17773,10 @@ app.post("/api/chat/planner", chatLimit, requireAppUser, async (req, res) => {
         reminder: (s.event as any).reminder === true,
         cancelled: (s.event as any).cancelled === true,
         ...(isIsoDateText((s.event as any).endDate) ? { endDate: (s.event as any).endDate } : {}),
+        ...((s.event as any).recurrence ? { recurrence: cleanPortalText((s.event as any).recurrence, 20) } : {}),
+        ...(isIsoDateText((s.event as any).recurrenceEnd) ? { recurrenceEnd: (s.event as any).recurrenceEnd } : {}),
+        ...(Number.isFinite(Number((s.event as any).recurrenceStepDays)) ? { recurrenceStepDays: Number((s.event as any).recurrenceStepDays) } : {}),
+        ...(Array.isArray((s.event as any).exDates) ? { exDates: (s.event as any).exDates.filter((date: unknown) => isIsoDateText(date)).slice(0, 120) } : {}),
       }))
       .filter((c) => c.eventId && c.date && c.start && c.end);
 
@@ -15516,6 +17785,16 @@ app.post("/api/chat/planner", chatLimit, requireAppUser, async (req, res) => {
     // its own event list; the server never persists it, only reasons over it for
     // this one reply.
     const myEventsRaw = Array.isArray(req.body?.myEvents) ? req.body.myEvents.slice(0, 2000) : [];
+    // Availability is a separate, minimal channel so a large calendar is not
+    // truncated by the richer action context above. It contains scheduling
+    // metadata only and is never persisted or shown to the other participant.
+    const availabilityEventsRaw: AvailabilityEvent[] = Array.isArray(req.body?.availabilityEvents)
+      ? req.body.availabilityEvents.slice(0, 10000) as AvailabilityEvent[]
+      : myEventsRaw as AvailabilityEvent[];
+    const plannerExpansionOptions: EventExpansionOptions = {
+      rotationCycles: Array.isArray(req.body?.rotationCycles) ? req.body.rotationCycles.slice(0, 100) as RotationCycle[] : [],
+      breaks: Array.isArray(req.body?.breaks) ? req.body.breaks.slice(0, 100) as Break[] : [],
+    };
     const myEventById = new Map<string, any>(myEventsRaw.map((e: any) => [String(e?.id || ""), e]));
     const myEventsForPrompt: PlannerChatOwnEventPrompt[] = myEventsRaw
       .map((raw: unknown) => plannerChatOwnEventForPrompt(raw))
@@ -15571,12 +17850,16 @@ app.post("/api/chat/planner", chatLimit, requireAppUser, async (req, res) => {
     // from data already visible to the asker (their own calendar + whatever others
     // have explicitly shared with them) — never expands what anyone can see.
     const today = cleanPortalText(req.body?.today, 20) || new Date().toISOString().slice(0, 10);
-    const allBusy = eventBusyIntervals([...myEventsForPrompt, ...candidates]);
+    const allBusy = eventBusyIntervals([...availabilityEventsRaw, ...candidates], {
+      fromDate: today,
+      days: 14,
+      expansionOptions: plannerExpansionOptions,
+    });
     const freeSlots = findCommonFreeSlots(allBusy, {
       fromDate: today,
       days: 14,
       workStart: "08:00",
-      workEnd: "22:00",
+      workEnd: "24:00",
       minDurationMin: 30,
       maxSlots: 30,
     });
@@ -15612,7 +17895,7 @@ ${isGroup ? `ACCEPTED GROUP PLAN EVENTS (these are already accepted group events
 ${JSON.stringify(acceptedGroupPlanEvents.map(({ sharedPlanId: _sharedPlanId, sourceProposalId: _sourceProposalId, ...event }) => event))}` : ""}
 SHARED EVENTS (sharedEvents — propose-only, copy shareId + eventId exactly):
 ${JSON.stringify(candidates)}
-FREE SLOTS (already computed for you — everyone in this conversation is free during every one of these windows, over the next 14 days, work-hours 08:00–22:00; this is the ONLY correct source for "when are we free" — never guess or compute it yourself from the raw event lists):
+    FREE SLOTS (already computed for you — everyone in this conversation is free during every one of these windows, over the next 14 days, from 08:00 through the end of the day at 24:00; this is the ONLY correct source for "when are we free" — never guess or compute it yourself from the raw event lists. An end of "24:00" and untilNextDay=true means the window continues through midnight to the next day boundary; report that precisely, never as an unbounded promise):
 ${JSON.stringify(freeSlots)}
 Rules:
 - Resolve relative dates ("tomorrow", "friday") against today = ${today}.
@@ -16294,21 +18577,48 @@ app.post("/api/analytics/track", rateLimit({ windowMs: 60_000, max: 180 }), asyn
   }
 });
 
-app.post("/api/feedback", async (req, res) => {
+async function feedbackIdentityFromRequest(req: Request): Promise<{ uid: string; email?: string } | null> {
+  const header = req.get("authorization") || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  if (!token) return null;
+  try {
+    const verified = await verifyFirebaseIdToken(token);
+    return { uid: verified.uid, email: verified.email };
+  } catch {
+    // Feedback must remain available before sign-in or when a stale token is
+    // being refreshed. It simply remains ineligible for account rewards.
+    return null;
+  }
+}
+
+app.post("/api/feedback", feedbackLimit, async (req, res) => {
   try {
     const message = cleanFeedbackText(req.body?.message, 4000);
-    const email = cleanFeedbackText(req.body?.email, 240);
+    const suppliedEmail = normalizeEmail(req.body?.email).slice(0, 240);
     const platform = cleanFeedbackText(req.body?.platform, 64);
     const page = cleanFeedbackText(req.body?.page, 80);
     const appVersion = cleanFeedbackText(req.get("x-ss-version") || req.body?.appVersion, 64);
-    if (message.length < 8) {
+    const kind = feedbackKindFromRaw(req.body?.kind);
+    if (message.length < (kind === "flashcard" ? 2 : 8)) {
       return res.status(400).json({ error: "feedback_too_short", message: "Please share a bit more detail." });
     }
+    if (suppliedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(suppliedEmail)) {
+      return res.status(400).json({ error: "feedback_email_invalid", message: "Enter a valid reply email or leave it blank." });
+    }
     const installId = (req.get("x-ss-install") || req.ip || req.get("x-forwarded-for") || "unknown").slice(0, 160);
-    const trusted = await trustedRequestContext(req);
+    const [trusted, identity] = await Promise.all([
+      trustedRequestContext(req).catch(() => ({ tier: "free" as const })),
+      feedbackIdentityFromRequest(req),
+    ]);
+    const flashcardContext = flashcardFeedbackContextFromRaw(req.body?.flashcardContext);
+    if (kind === "flashcard" && !flashcardContext) {
+      return res.status(400).json({ error: "flashcard_feedback_context_invalid", message: "That study question could not be identified. Reopen it and try again." });
+    }
     const entry = await saveFeedback({
       message,
-      email,
+      // A form email is for replies only. Reward ownership always comes from
+      // the verified uid below, never from user-supplied text.
+      email: identity?.email || suppliedEmail,
       createdAt: isoNow(),
       installId,
       installHash: hashId(installId),
@@ -16317,12 +18627,25 @@ app.post("/api/feedback", async (req, res) => {
       appVersion,
       platform,
       page,
+      kind,
       status: "new",
+      ...(identity?.uid ? { userUid: identity.uid } : {}),
+      ...(flashcardContext ? { flashcardContext } : {}),
     });
     return res.json({ ok: true, id: entry.id });
   } catch (e: any) {
     console.error("[feedback] submit failed:", e?.message || e);
     return res.status(500).json({ error: "feedback_submit_failed" });
+  }
+});
+
+app.get("/api/feedback/rewards", requireAppUser, async (_req, res) => {
+  try {
+    const rewards = await listFeedbackRewardsForAccount(currentAppUser(res));
+    return res.json({ ok: true, rewards });
+  } catch (e: any) {
+    console.error("[feedback] rewards failed:", e?.message || e);
+    return res.status(500).json({ error: "feedback_rewards_failed" });
   }
 });
 
@@ -16385,6 +18708,62 @@ app.get("/api/client-error/admin", requireFeedbackAdmin, async (req, res) => {
   }
 });
 
+const eventActivityTasks = new CloudTasksClient();
+const eventActivities = eventLiveActivityService({
+  store: quotaStore,
+  enqueue: async (id, revision, at) => {
+    if (!SERVICE_URL || !EXTRACT_WORKER_KEY) throw new Error("live_activity_worker_unconfigured");
+    const parent = eventActivityTasks.queuePath(PROJECT, LOCATION, process.env.LIVE_ACTIVITY_QUEUE || "fasti-live-activity");
+    try {
+      await eventActivityTasks.createTask({ parent, task: {
+        name: `${parent}/tasks/${id}-${revision}-${at}`,
+        ...(at ? { scheduleTime: { seconds: Math.ceil(at / 1000) } } : {}),
+        httpRequest: { httpMethod: "POST", url: `${SERVICE_URL}/api/internal/live-activity/${id}/${revision}`,
+          headers: { "Content-Type": "application/json", "X-SS-Worker": EXTRACT_WORKER_KEY },
+          body: Buffer.from("{}").toString("base64") },
+      } });
+    } catch (error: any) { if (error?.code !== 6) throw error; } // idempotent retry
+  },
+  send: async message => {
+    const client = await fcmAuth().getClient();
+    const token = (await client.getAccessToken())?.token;
+    if (!token) throw new Error("live_activity_fcm_auth_failed");
+    const response = await fetch(`https://fcm.googleapis.com/v1/projects/${PROJECT}/messages:send`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(message), signal: AbortSignal.timeout(15_000),
+    });
+    // A dismissed/expired ActivityKit token cannot be revived by retrying.
+    if (response.status === 404) return;
+    if (!response.ok) throw new Error(`live_activity_fcm_${response.status}`);
+  },
+});
+
+app.post("/api/widgets/event-activity", pushLimit, requireAppUser, async (req, res) => {
+  try {
+    await eventActivities.register(currentAppUser(res).uid, req.body);
+    return res.json({ ok: true });
+  } catch (error: any) {
+    const code = String(error?.message || "live_activity_registration_failed");
+    const invalid = /^(invalid_|too_many_|stale_snapshot)/.test(code);
+    console.warn("[event-activity] registration failed:", invalid ? code : "worker_unavailable",
+      "rpcCode", Number.isInteger(error?.code) ? error.code : "none");
+    return res.status(invalid ? 400 : 503).json({ error: invalid ? code : "live_activity_worker_unavailable" });
+  }
+});
+
+app.post("/api/internal/live-activity/:id/:revision", async (req, res) => {
+  if (!EXTRACT_WORKER_KEY || !safeSecretEqual(String(req.get("x-ss-worker") || ""), EXTRACT_WORKER_KEY)) {
+    return res.status(401).json({ error: "unauthorized" });
+  }
+  try {
+    await eventActivities.run(String(req.params.id), String(req.params.revision));
+    return res.json({ ok: true });
+  } catch {
+    // Non-2xx deliberately lets Cloud Tasks retry transient delivery failures.
+    return res.status(503).json({ error: "live_activity_delivery_failed" });
+  }
+});
+
 app.post("/api/push/register", pushLimit, requireAppUser, async (req, res) => {
   try {
     const result = await registerPushToken(currentAppUser(res).uid, req.body || {});
@@ -16435,6 +18814,16 @@ app.post("/api/feedback/admin/priorities", requireFeedbackAdmin, async (_req, re
   } catch (e: any) {
     console.error("[feedback] priorities failed:", e?.message || e);
     return res.status(500).json({ error: "feedback_priorities_failed" });
+  }
+});
+
+app.post("/api/feedback/admin/flashcards/prompt", requireFeedbackAdmin, async (_req, res) => {
+  try {
+    const result = buildWeeklyFlashcardFeedbackPrompt(await listFeedback(500));
+    return res.json({ ok: true, ...result, ...(result.count ? {} : { message: "No unresolved flashcard feedback yet." }) });
+  } catch (e: any) {
+    console.error("[feedback] flashcard prompt failed:", e?.message || e);
+    return res.status(500).json({ error: "flashcard_feedback_prompt_failed" });
   }
 });
 
@@ -16570,6 +18959,40 @@ app.get("/api/portal/admin/feedback", requirePortalAdmin, async (req, res) => {
   }
 });
 
+app.post("/api/portal/admin/feedback/implement", requirePortalAdmin, async (req, res) => {
+  try {
+    const entryIds = [...new Set(
+      (Array.isArray(req.body?.entryIds) ? req.body.entryIds : [])
+        .map((value: unknown) => cleanFeedbackId(value))
+        .filter(Boolean),
+    )].slice(0, 100);
+    if (!entryIds.length) return res.status(400).json({ error: "feedback_entries_required", message: "Select at least one feedback item." });
+    const ideaKey = cleanFeedbackText(req.body?.ideaKey, 120) || "Implemented community feedback";
+    const xp = Math.max(1, Math.min(500, Math.round(Number(req.body?.xp) || 100)));
+    const unlockCofounderTheme = req.body?.unlockCofounderTheme !== false;
+    const results: Array<Awaited<ReturnType<typeof implementFeedbackEntry>>> = [];
+    // Small batches keep a large community rollout responsive without creating a
+    // burst of Firestore transactions that contend with normal app traffic.
+    for (let start = 0; start < entryIds.length; start += 10) {
+      const batch = await Promise.all(entryIds.slice(start, start + 10).map((id) => (
+        implementFeedbackEntry(id, { ideaKey, xp, unlockCofounderTheme })
+      )));
+      results.push(...batch);
+    }
+    return res.json({
+      ok: true,
+      updated: results.length,
+      rewarded: results.filter((result) => result.rewarded).length,
+      alreadyRewarded: results.filter((result) => result.duplicate).length,
+      themeUnlocks: results.filter((result) => result.rewarded && result.entry.reward?.themeId === "cofounder_theme").length,
+    });
+  } catch (e: any) {
+    console.error("[portal] feedback implement failed:", e?.message || e);
+    const status = e?.message === "feedback_not_found" ? 404 : 500;
+    return res.status(status).json({ error: "portal_feedback_implement_failed", message: e?.message || "Could not mark feedback as implemented." });
+  }
+});
+
 app.post("/api/portal/admin/feedback/summary", requirePortalAdmin, async (_req, res) => {
   try {
     const entries = await listFeedback(150);
@@ -16603,6 +19026,16 @@ app.post("/api/portal/admin/feedback/priorities", requirePortalAdmin, async (_re
   }
 });
 
+app.post("/api/portal/admin/feedback/flashcards/prompt", requirePortalAdmin, async (_req, res) => {
+  try {
+    const result = buildWeeklyFlashcardFeedbackPrompt(await listFeedback(500));
+    return res.json({ ok: true, ...result, ...(result.count ? {} : { message: "No unresolved flashcard feedback yet." }) });
+  } catch (e: any) {
+    console.error("[portal] flashcard feedback prompt failed:", e?.message || e);
+    return res.status(500).json({ error: "portal_flashcard_feedback_prompt_failed" });
+  }
+});
+
 /** One dashboard payload: event analytics + entitlement revenue + alerts.
  * Fetches up to 2× the range (capped) so previous-window deltas are honest,
  * and marks truncation when the event cap was hit. */
@@ -16610,23 +19043,34 @@ function normalizeAnalyticsSegment(raw: unknown): "real" | "sandbox" | "all" {
   return raw === "sandbox" || raw === "all" ? raw : "real";
 }
 
+function normalizeAnalyticsPlatform(raw: unknown): AnalyticsPlatform {
+  const value = String(raw ?? "").trim().toLowerCase();
+  return value === "android" || value === "ios" || value === "web" ? value : "all";
+}
+
 async function composeAdminAnalyticsDashboard(
   days: number,
   segment: "real" | "sandbox" | "all" = "real",
-  limit = 6000,
-  filters: { appVersion?: string; minBuild?: number | null } = {},
+  limit = 20_000,
+  filters: { appVersion?: string; minBuild?: number | null; platform?: AnalyticsPlatform; refreshGoogleCloud?: boolean; refreshEvents?: boolean } = {},
 ): Promise<AnalyticsDashboard> {
+  const nowMs = Date.now();
   const fetchDays = Math.max(days + 31, Math.min(days * 2, 180));
-  const [events, entitlements, ledger, testIdentityKeys] = await Promise.all([
-    listAnalyticsEvents(fetchDays, limit),
+  let testExclusionsAvailable = true;
+  const [events, entitlements, ledger, testIdentityKeys, financeRecord, googleCloud, subscriptionHistory] = await Promise.all([
+    listAnalyticsEvents(fetchDays, limit, filters.refreshEvents),
     listServerEntitlements().catch((e) => { console.warn("[portal] entitlements read failed:", e?.message || e); return []; }),
     listRecentPartnerLedger().catch((e) => { console.warn("[portal] ledger read failed:", e?.message || e); return []; }),
-    listAnalyticsTestIdentityKeys().catch((e) => { console.warn("[portal] test identity read failed:", e?.message || e); return new Set<string>(); }),
+    listAnalyticsTestIdentityKeys().catch((e) => { testExclusionsAvailable = false; console.warn("[portal] test identity read failed:", e?.message || e); return new Set<string>(); }),
+    readAdminFinanceRecord().catch((e) => { console.warn("[portal] finance settings read failed:", e?.message || e); return { config: DEFAULT_ADMIN_FINANCE_CONFIG, expenses: [], updatedAt: isoNow() }; }),
+    readGoogleCloudCostSnapshot(nowMs, filters.refreshGoogleCloud).catch((e) => { console.warn("[portal] Google Cloud billing read failed:", e?.message || e); return emptyGoogleCloudCostSnapshot("error", "Google Cloud billing could not be read.", nowMs); }),
+    listSubscriptionOutcomes().catch(() => null),
   ]);
   const classifier = classifyAnalyticsEnvironments(events, entitlements);
   const dashboard = buildAnalyticsDashboard(events, days, {
     truncated: events.length >= limit,
     segment,
+    platform: filters.platform || "all",
     envOf: classifier.ofEvent,
     envOfKey: classifier.ofKey,
     appVersion: filters.appVersion,
@@ -16635,25 +19079,59 @@ async function composeAdminAnalyticsDashboard(
   });
   // Revenue is always production truth (entitlement-environment based) regardless
   // of which analytics segment is shown.
-  dashboard.revenue = buildRevenueSummary(entitlements, ledger, Date.now(), daysAgoIso(days));
+  dashboard.revenue = buildRevenueSummary(entitlements, ledger, nowMs, daysAgoIso(days));
+  const excludedSubscribers = new Set([...testIdentityKeys].filter((key) => key.startsWith("revenuecat:")).map((key) => key.slice("revenuecat:".length)));
+  for (const event of events) if (isExcludedAnalyticsEvent(event, testIdentityKeys) && event.rcUserHash) excludedSubscribers.add(event.rcUserHash);
+  dashboard.revenue.subscriptionOutcomes = { ...buildSubscriptionOutcomes(subscriptionHistory || [], Date.parse(daysAgoIso(days)), nowMs, excludedSubscribers), available: subscriptionHistory !== null && testExclusionsAvailable, truncated: (subscriptionHistory?.length || 0) >= 20000 };
+  dashboard.finance = buildAdminFinanceSnapshot(financeRecord, dashboard, nowMs, googleCloud);
   dashboard.alerts = buildAlerts(dashboard, dashboard.revenue);
   return dashboard;
 }
 
 app.get("/api/portal/admin/analytics", requirePortalAdmin, async (req, res) => {
   try {
+    res.set("Cache-Control", "no-store, max-age=0");
     const days = Math.max(1, Math.min(Number(req.query.days) || 30, 180));
     const segment = normalizeAnalyticsSegment(req.query.segment);
+    const platform = normalizeAnalyticsPlatform(req.query.platform);
     const minBuildRaw = Number(req.query.minBuild);
     const minBuild = Number.isFinite(minBuildRaw) && minBuildRaw > 0 ? Math.round(minBuildRaw) : null;
-    const dashboard = await composeAdminAnalyticsDashboard(days, segment, Number(req.query.limit) || 6000, {
+    const dashboard = await composeAdminAnalyticsDashboard(days, segment, Number(req.query.limit) || 20_000, {
+      refreshEvents: req.query.refresh === "1",
       appVersion: cleanPortalText(req.query.appVersion, 64),
       minBuild,
+      platform,
     });
     return res.json({ ok: true, dashboard });
   } catch (e: any) {
     console.error("[portal] analytics dashboard failed:", e?.message || e);
     return res.status(500).json({ error: "portal_analytics_failed" });
+  }
+});
+
+app.get("/api/portal/admin/finance", requirePortalAdmin, async (req, res) => {
+  try {
+    res.set("Cache-Control", "no-store, max-age=0");
+    const days = Math.max(1, Math.min(Number(req.query.days) || 30, 180));
+    const dashboard = await composeAdminAnalyticsDashboard(days, "real", 20_000, { refreshGoogleCloud: String(req.query.refresh || "") === "1" });
+    return res.json({ ok: true, finance: dashboard.finance });
+  } catch (e: any) {
+    console.error("[portal] finance dashboard failed:", e?.message || e);
+    return res.status(500).json({ error: "portal_finance_failed" });
+  }
+});
+
+app.put("/api/portal/admin/finance", requirePortalAdmin, async (req, res) => {
+  try {
+    const saved = await saveAdminFinanceRecord(req.body?.config, req.body?.expenses);
+    const dashboard = await composeAdminAnalyticsDashboard(30, "real");
+    // The compose call reads the just-saved record from Firestore. In the
+    // in-memory test fallback, use the saved value directly if needed.
+    const finance = dashboard.finance || buildAdminFinanceSnapshot(saved, dashboard, Date.now());
+    return res.json({ ok: true, finance });
+  } catch (e: any) {
+    console.error("[portal] finance save failed:", e?.message || e);
+    return res.status(500).json({ error: "portal_finance_save_failed" });
   }
 });
 
@@ -16665,6 +19143,7 @@ app.post("/api/portal/admin/analytics/ask", requirePortalAdmin, async (req, res)
     const dashboard = await composeAdminAnalyticsDashboard(days, normalizeAnalyticsSegment(req.body?.segment), 6000, {
       appVersion: cleanPortalText(req.body?.appVersion, 64),
       minBuild,
+      platform: normalizeAnalyticsPlatform(req.body?.platform),
     });
     const answer = await answerAnalyticsQuestionWithAI(req.body?.question, dashboard);
     return res.json({ ok: true, ...answer });
@@ -16718,22 +19197,33 @@ function safeJsonParse<T = any>(text: string | undefined | null, fallback: T): T
   }
 }
 
+const aiResultCache = new AiResultCache();
+async function cachedAiResult<T>(req: Request, operation: string, input: unknown, work: () => Promise<T>, valid: (value: T) => boolean, ttlMs = 5 * 60_000): Promise<T> {
+  const trusted: TrustedRequestContext = (req as any).ssTrustedRequest || await trustedRequestContext(req);
+  // Never share private results on an IP-based anonymous identity.
+  if (!["firebase", "override"].includes(trusted.source)) return work();
+  const key = stableAiKey(`${trusted.subject}:${trusted.tier}:${operation}:v1`, {
+    input, date: new Date().toISOString().slice(0, 10), persona: req.get("x-ss-persona"),
+    models: GEMINI_RUNTIME,
+  });
+  const result = await aiResultCache.run(key, ttlMs, work, valid);
+  if (result.reused) {
+    const quota = (req as any).ssQuota as QuotaChargeMeta | undefined;
+    if (quota && !(req as any).ssQuotaReused) await refundQuotaUsage(req, quota.bucket, 1);
+    recordAiEvent("ai_cache_reuse", { cacheOperation: operation, key });
+  }
+  return result.value;
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function withOperationTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<T>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label}_timeout`)), timeoutMs);
-    (timer as any).unref?.();
-  });
-  return Promise.race([promise, timeout]).finally(() => {
-    if (timer) clearTimeout(timer);
-  });
+function withOperationTimeout<T>(work: () => Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return withAiDeadline(work, timeoutMs, label);
 }
 
 function generateContentWithTimeout(args: any, timeoutMs = AI_REQUEST_TIMEOUT_MS): Promise<any> {
   const request = prepareGeminiGenerationRequest(args);
-  return withOperationTimeout(aiClient().models.generateContent(request), timeoutMs, "ai_generate_content");
+  return runAiCall(request, timeoutMs, (request) => aiClient().models.generateContent(request));
 }
 
 /**
@@ -16754,16 +19244,18 @@ async function generateRobust(
   let lastErr: any;
   for (const model of models) {
     for (let i = 0; i < attempts; i++) {
+      throwIfAiAborted();
       try {
         const modelTimeout = typeof timeoutMs === "function" ? timeoutMs(model) : timeoutMs;
         const r = await generateContentWithTimeout({ ...base, model }, modelTimeout);
         if (r && typeof r.text === "string" && r.text.trim()) return r;
         lastErr = new Error("empty model response");
       } catch (e: any) {
+        throwIfAiAborted();
         lastErr = e;
         console.warn(`[ai] ${model} attempt ${i + 1} failed:`, e?.message || e);
       }
-      await sleep(350 * (i + 1));
+      if (i + 1 < attempts) await sleep(350 * (i + 1));
     }
   }
   throw lastErr || new Error("generation failed");
@@ -16801,6 +19293,7 @@ async function generateHedged(
   const primaryPromise = generateOneModel(base, primaryModel, modelTimeout(primaryModel));
   const startHedge = () => {
     if (done) return new Promise<any>(() => {});
+    if (!hedgeState.promise) recordAiEvent("ai_hedge_started", { primaryModel, hedgeModel, hedgeAfterMs });
     hedgeState.promise ||= generateOneModel(base, hedgeModel, modelTimeout(hedgeModel));
     return hedgeState.promise;
   };
@@ -17565,6 +20058,51 @@ const CHANGE_SCHEMA = {
   required: ["op"],
 };
 
+/**
+ * Model output is untrusted input. Normalize it into the same change shape
+ * the client applies, then simulate it against the user's complete schedule
+ * before returning anything that can mutate the calendar.
+ */
+function safeModelCalendarChanges(
+  raw: unknown,
+  events: unknown,
+  expansionOptions: EventExpansionOptions = {},
+  policy?: (changes: readonly EventChange[]) => boolean,
+): { changes: any[]; unsafe: boolean } {
+  if (!Array.isArray(raw)) return { changes: [], unsafe: false };
+  const normalizedRaw = normalizePlannerCalendarChanges(raw.filter((change) => change && typeof change === "object") as any[]) as any[];
+  const normalized: EventChange[] = [];
+  for (const change of normalizedRaw) {
+    if (change?.op === "add" && change.event && typeof change.event === "object") {
+      normalized.push({ type: "add", event: change.event as Omit<SchedEvent, "id"> });
+    } else if (change?.op === "edit" && typeof change.id === "string" && change.patch && typeof change.patch === "object") {
+      normalized.push({ type: "edit", id: change.id, patch: change.patch as Partial<SchedEvent> });
+    } else if (change?.op === "delete" && typeof change.id === "string") {
+      normalized.push({ type: "delete", id: change.id });
+    }
+  }
+  if (normalized.length !== normalizedRaw.length) return { changes: [], unsafe: true };
+  if (policy && !policy(normalized)) return { changes: [], unsafe: true };
+  const safety = validatePlannerChanges(
+    Array.isArray(events) ? events as SchedEvent[] : [],
+    normalized,
+    { maxBufferDayMinutes: 12 * 60, expansionOptions },
+  );
+  return { changes: safety.safe ? normalizedRaw : [], unsafe: !safety.safe };
+}
+
+function calendarSafetyReply(lang: unknown): string {
+  const code = String(lang || "en").toLowerCase().split(/[-_]/)[0];
+  const replies: Record<string, string> = {
+    en: "I left your calendar unchanged because that adjustment would overlap or overload your existing schedule.",
+    es: "Dejé tu calendario sin cambios porque ese ajuste solaparía o sobrecargaría tu agenda actual.",
+    fr: "J'ai laissé ton agenda inchangé, car cet ajustement créerait un chevauchement ou surchargerait ton planning.",
+    de: "Ich habe deinen Kalender unverändert gelassen, weil diese Anpassung deinen bestehenden Zeitplan überschneiden oder überlasten würde.",
+    pt: "Mantive o teu calendário sem alterações porque esse ajuste criaria uma sobreposição ou sobrecarregaria a tua agenda atual.",
+  };
+  return replies[code] || replies.en;
+}
+
 const APP_CHANGE_PAYLOAD_SCHEMA = {
   type: Type.OBJECT,
   properties: {
@@ -17685,7 +20223,7 @@ const APP_CHANGE_PAYLOAD_SCHEMA = {
 const APP_CHANGE_SCHEMA = {
   type: Type.OBJECT,
   properties: {
-    domain: { type: Type.STRING, description: "expense | debt | goal | course | courseItem | courseSource | workProfile | investmentProfile | settings" },
+  domain: { type: Type.STRING, description: "expense | debt | goal | course | courseItem | courseSource | workProfile | investmentProfile | pomodoro | settings" },
     op: { type: Type.STRING, description: "add | edit | delete | set | contribute | merge | append | remove | toggle | increment | setPath" },
     id: { type: Type.STRING, description: "existing item id for edit/delete/contribute" },
     data: APP_CHANGE_PAYLOAD_SCHEMA,
@@ -17798,7 +20336,13 @@ function reconcileExtractedSyllabusItems(items: any[], sourceText: string): any[
     return Number.isFinite(parsed) && parsed > 0 && parsed <= 100 ? parsed : null;
   };
   const merged: any[] = [];
-  for (const item of clean) {
+  // Models occasionally return a valid leading number followed by stray schema
+  // fragments. Keep the recognized value, but never persist the malformed tail.
+  const normalizedClean = clean.map((item) => {
+    const weight = weightNumber(item?.weight);
+    return weight == null ? item : { ...item, weight: `${Number(weight.toFixed(6))}%` };
+  });
+  for (const item of normalizedClean) {
     const itemIdentity = !meetingTypes.has(String(item?.type || "")) && weightNumber(item?.weight) != null
       ? identity(String(item?.title || ""))
       : "";
@@ -18141,6 +20685,7 @@ const FLASHCARD_GENERATION_SCHEMA = {
           type: { type: Type.STRING, enum: ["flashcard", "multipleChoice", "shortAnswer"] },
           prompt: { type: Type.STRING },
           answer: { type: Type.STRING },
+          explanation: { type: Type.STRING },
           choices: { type: Type.ARRAY, items: { type: Type.STRING } },
           topic: { type: Type.STRING },
         },
@@ -18153,29 +20698,69 @@ const FLASHCARD_GENERATION_SCHEMA = {
 
 export async function generateCourseFlashcardsWithAi(input: FlashcardGenerationInput, today: string) {
   const material = flashcardGenerationMaterial(input);
-  const response = await withOperationTimeout(
-    generateRobust(
-      {
-        contents: [{ role: "user", parts: [{ text: buildFlashcardGenerationPrompt(input, today) }] }],
-        config: { responseMimeType: "application/json", responseSchema: FLASHCARD_GENERATION_SCHEMA, temperature: 0.2 },
-      },
-      [EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL],
-    ),
-    SYLLABUS_AI_TIMEOUT_MS,
-    "flashcard_generation_ai",
-  );
-  const parsed: any = safeJsonParse(response.text, { flashcards: [] });
   const createdAt = Date.now();
-  return (Array.isArray(parsed?.flashcards) ? parsed.flashcards : [])
+  const normalizeDraft = (value: unknown, generation: number) => (Array.isArray(value) ? value : [])
     .slice(0, material.count)
     .flatMap((raw: unknown, index: number) => {
       const card = normalizeFlashcard(raw, {
         courseId: input.courseId,
-        id: `fc_${createdAt.toString(36)}_${index.toString(36)}_${randomBytes(5).toString("hex")}`,
+        id: `fc_${createdAt.toString(36)}_${generation.toString(36)}_${index.toString(36)}_${randomBytes(5).toString("hex")}`,
         createdAt,
       });
       return card ? [card] : [];
     });
+
+  const requestDraft = async (prompt: string, generation: number) => {
+    const response = await withOperationTimeout(
+      () => generateHedged(
+        {
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          config: { responseMimeType: "application/json", responseSchema: FLASHCARD_GENERATION_SCHEMA, temperature: 0.2 },
+        },
+        FLASHCARD_MODEL,
+        EXTRACT_FALLBACK_MODEL,
+        0,
+        (model) => model === EXTRACT_FALLBACK_MODEL ? Math.min(SYLLABUS_AI_TIMEOUT_MS, 45_000) : SYLLABUS_AI_TIMEOUT_MS,
+      ),
+      // A fallback is intentionally still available after a slow primary. The
+      // deadline covers both sequential attempts; otherwise the outer timer
+      // aborts the fallback two seconds after the primary times out.
+      SYLLABUS_AI_TIMEOUT_MS * 2 + 2_000,
+      "flashcard_generation_ai",
+    );
+    const parsed: any = safeJsonParse(response.text, { flashcards: [] });
+    return normalizeDraft(parsed?.flashcards, generation);
+  };
+
+  const basePrompt = buildFlashcardGenerationPrompt(input, today);
+  const firstDraft = await withAiStage("flashcards_initial", () => requestDraft(basePrompt, 0));
+  const firstAudit = auditFlashcardDeck(firstDraft, input);
+  if (!firstAudit.issues.length) return firstAudit.cards.slice(0, material.count);
+
+  const repairPrompt = `${basePrompt}
+
+QUALITY CORRECTION — replace the entire draft. The previous deck failed because it contained: ${firstAudit.issues.join("; ")}.
+Do not paraphrase or salvage administrative questions. Produce a fresh full deck that satisfies every rule, especially the discipline-specific application minimum.`;
+  recordAiEvent("ai_quality_repair", { component: "flashcards", acceptedCards: firstAudit.cards.length,
+    rejectedAdministrative: firstAudit.rejectedAdministrative, rejectedDuplicate: firstAudit.rejectedDuplicate,
+    rejectedLowQuality: firstAudit.rejectedLowQuality });
+  const secondDraft = await withAiStage("flashcards_repair", () => requestDraft(repairPrompt, 1));
+  const merged = auditFlashcardDeck([...secondDraft, ...firstAudit.cards], input).cards.slice(0, material.count);
+  const finalAudit = auditFlashcardDeck(merged, input);
+  // A complete, clean deck should not fail just because the model under-shot the
+  // application target after the repair pass. Keep the floor meaningful (at least
+  // roughly two-thirds of the required application cards), while rejecting any
+  // deck that is incomplete, administrative, duplicated, malformed, or missing a
+  // card format. This avoids turning a useful lecture-heavy deck into a generic
+  // "try again" error when the source does not contain many worked examples.
+  const onlyApplicationShortfall = finalAudit.issues.length === 1
+    && finalAudit.issues[0].includes("solvable application problems")
+    && finalAudit.cards.length >= material.count
+    && finalAudit.applicationCount >= Math.max(1, Math.floor(finalAudit.requiredApplicationCount * 0.66));
+  if (finalAudit.issues.length && !onlyApplicationShortfall) {
+    throw new Error(`flashcard_quality_failed:${finalAudit.issues.join("|")}`);
+  }
+  return finalAudit.cards;
 }
 
 const PERFORMANCE_INSIGHTS_SCHEMA = {
@@ -18213,7 +20798,7 @@ Each array entry must be exactly one complete sentence.
 COMPUTED PERFORMANCE STATISTICS:
 ${JSON.stringify(input)}`;
   const response = await withOperationTimeout(
-    generateRobust(
+    () => generateRobust(
       {
         contents: [{ role: "user", parts: [{ text: prompt }] }],
         config: { responseMimeType: "application/json", responseSchema: PERFORMANCE_INSIGHTS_SCHEMA, temperature: 0.2 },
@@ -19214,56 +21799,6 @@ app.get("/api/referral/status", async (req, res) => {
   }
 });
 
-// ───────────────────────────────────────── Web subscriptions (Square)
-// Mobile uses RevenueCat (App Store / Play Billing). The WEB build can sell
-// subscriptions via Square. The public landing page routes people to the app
-// for trials; this endpoint remains for optional web/PWA billing builds.
-// Configure these env vars + create the subscription
-// plan variations in the Square Dashboard, then set their IDs here:
-//   SQUARE_ACCESS_TOKEN, SQUARE_ENVIRONMENT (sandbox|production), SQUARE_LOCATION_ID
-//   SQUARE_PLAN_PLUS_MONTHLY, SQUARE_PLAN_PLUS_YEARLY, SQUARE_PLAN_PRO_MONTHLY, SQUARE_PLAN_PRO_YEARLY
-//   SQUARE_CHECKOUT_REDIRECT_URL (where Square returns the user after paying)
-// If a web build uses this endpoint, the free-trial rule lives on the Square
-// subscription plan variation assigned to SQUARE_PLAN_PLUS_MONTHLY.
-// A Square webhook (subscription.created/updated) should then write the user's
-// entitlement so the app can read their tier on next launch.
-let _square: any = null;
-const WEB_BILLING_MODE = process.env.WEB_BILLING || process.env.VITE_WEB_BILLING || "";
-
-function squareWebBillingEnabled(): boolean {
-  return WEB_BILLING_MODE === "square";
-}
-
-function squareRedirectUrl(): string | undefined {
-  const raw = String(process.env.SQUARE_CHECKOUT_REDIRECT_URL || "").trim();
-  if (!raw) return undefined;
-  try {
-    const url = new URL(raw);
-    const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-    if (url.protocol !== "https:" && !(local && url.protocol === "http:")) return undefined;
-    if (!local && WEB_ORIGINS.length && !WEB_ORIGINS.includes(url.origin)) return undefined;
-    return url.toString();
-  } catch {
-    return undefined;
-  }
-}
-
-async function squareClient(): Promise<any | null> {
-  if (!process.env.SQUARE_ACCESS_TOKEN) return null;
-  if (_square) return _square;
-  try {
-    const { SquareClient, SquareEnvironment } = await import("square");
-    _square = new SquareClient({
-      token: process.env.SQUARE_ACCESS_TOKEN,
-      environment: process.env.SQUARE_ENVIRONMENT === "production" ? SquareEnvironment.Production : SquareEnvironment.Sandbox,
-    });
-    return _square;
-  } catch (e: any) {
-    console.error("[square] init failed:", e?.message || e);
-    return null;
-  }
-}
-
 app.post("/api/billing/revenuecat/webhook", billingLimit, async (req, res) => {
   try {
     if (!revenueCatWebhookAuthorized(req)) {
@@ -19275,6 +21810,7 @@ app.post("/api/billing/revenuecat/webhook", billingLimit, async (req, res) => {
     const type = revenueCatEventType(event);
     if (!event || !type) return res.status(400).json({ error: "invalid_revenuecat_event" });
     const entitlementAction = await applyServerEntitlementFromRevenueCatEvent(event, type);
+    await recordSubscriptionOutcome(event, type);
 
     if (isVoidRevenueCatEvent(type)) {
       const voided = await voidPartnerLedgerForRevenueCatEvent(event);
@@ -19297,6 +21833,59 @@ app.post("/api/billing/revenuecat/webhook", billingLimit, async (req, res) => {
   } catch (e: any) {
     console.error("[billing] RevenueCat webhook failed:", e?.message || e);
     return res.status(500).json({ error: "revenuecat_webhook_failed" });
+  }
+});
+
+app.get("/api/billing/uploads", billingLimit, async (req, res) => {
+  try {
+    const trusted = await trustedRequestContext(req);
+    const tier = trusted.tier;
+    if (tier === "free") {
+      await migrateAnonymousUploadCredits(req, trusted);
+      const subject = uploadCreditSubjectForRequest(req, trusted);
+      const balance = await readUploadCreditBalance(subject);
+      const available = balance.starterRemaining + balance.purchasedRemaining;
+      return res.json({
+        ok: true,
+        tier,
+        available,
+        starterRemaining: balance.starterRemaining,
+        purchasedRemaining: balance.purchasedRemaining,
+        monthlyUsed: 0,
+        monthlyLimit: -1,
+        source: balance.starterRemaining > 0 ? "starter" : balance.purchasedRemaining > 0 ? "purchased" : "none",
+        packSize: UPLOAD_PACK_CREDITS,
+        packPrice: UPLOAD_PACK_FALLBACK_PRICE,
+      });
+    }
+    const limit = SERVER_QUOTAS[tier].uploads;
+    const key = quotaUsageKey(quotaMonth(), trusted.subject);
+    let used = 0;
+    const fs = quotaStore();
+    if (fs) {
+      const snap = await fs.collection("ai_usage").doc(key).get();
+      used = Math.max(0, Math.floor(Number((snap.data() as any)?.uploads) || 0));
+    } else if (ALLOW_IN_MEMORY_QUOTA_FALLBACK) {
+      used = Math.max(0, Math.floor(Number(quotaHits.get(key)?.uploads) || 0));
+    } else {
+      throw new Error("firestore unavailable");
+    }
+    const available = limit < 0 ? Number.MAX_SAFE_INTEGER : Math.max(0, limit - used);
+    return res.json({
+      ok: true,
+      tier,
+      available,
+      starterRemaining: 0,
+      purchasedRemaining: 0,
+      monthlyUsed: used,
+      monthlyLimit: limit,
+      source: limit < 0 || available > 0 ? "monthly" : "none",
+      packSize: UPLOAD_PACK_CREDITS,
+      packPrice: UPLOAD_PACK_FALLBACK_PRICE,
+    });
+  } catch (err: any) {
+    console.error("[billing] upload allowance error:", err?.message || err);
+    return res.status(503).json({ error: "upload_allowance_unavailable" });
   }
 });
 
@@ -19350,45 +21939,6 @@ app.post("/api/billing/debug-tier", billingLimit, async (req, res) => {
   }
 });
 
-app.post("/api/billing/checkout", billingLimit, async (req, res) => {
-  try {
-    if (!squareWebBillingEnabled()) return res.status(404).json({ error: "web_billing_disabled" });
-    const tier = req.body?.tier === "pro" ? "pro" : req.body?.tier === "plus" ? "plus" : null;
-    const interval = req.body?.interval === "yearly" ? "yearly" : req.body?.interval === "monthly" ? "monthly" : null;
-    if (!tier || !interval) return res.status(400).json({ error: "Choose a valid Fasti plan" });
-    if (tier !== "pro") return res.status(400).json({ error: "web_requires_pro", message: "The web app requires Fasti Pro" });
-
-    const trusted = await trustedRequestContext(req);
-    if (trusted.source !== "firebase") {
-      return res.status(401).json({ error: "sign_in_required", message: "Sign in before starting web checkout" });
-    }
-
-    const planId = process.env[`SQUARE_PLAN_${tier.toUpperCase()}_${interval.toUpperCase()}`];
-    const client = await squareClient();
-    if (!client || !planId) return res.status(400).json({ error: "Square is not configured for web subscriptions" });
-    const redirectUrl = squareRedirectUrl();
-    if (process.env.SQUARE_CHECKOUT_REDIRECT_URL && !redirectUrl) {
-      return res.status(500).json({ error: "Square checkout redirect is not allowed" });
-    }
-
-    const checkout = await withOperationTimeout(client.checkout.paymentLinks.create({
-      idempotencyKey: `sub_${tier}_${interval}_${randomBytes(12).toString("hex")}`,
-      checkoutOptions: {
-        subscriptionPlanId: planId,
-        redirectUrl,
-      },
-      description: `Fasti ${tier} (${interval})`,
-    } as any), 15_000, "square_checkout");
-    const anyRes = checkout as any;
-    const url = anyRes?.paymentLink?.url || anyRes?.result?.paymentLink?.url;
-    if (!url) return res.status(502).json({ error: "Square did not return a checkout URL" });
-    res.json({ ok: true, url, checkoutUrl: url, tier, interval });
-  } catch (err: any) {
-    console.error("[billing] checkout error:", err?.message || err);
-    res.status(502).json({ error: "checkout_failed" });
-  }
-});
-
 // ───────────────────────────────────────── Syllabus → typed course items + context
 // Standalone schema for the focused grading-contract repair pass (mirrors the
 // gradingContract sub-schema in SYLLABUS_SCHEMA).
@@ -19437,6 +21987,87 @@ function gradingBreakdownText(items: any[], context: any): string {
   return [context?.gradingSummary ? `Summary: ${context.gradingSummary}` : "", ...rows].filter(Boolean).join("\n");
 }
 
+export function normalizeSyllabusClock(value: string): string | null {
+  const raw = value.trim().toLowerCase().replace(/\s+/g, "");
+  const meridiem = /p\.?m\.?$/.test(raw) ? "pm" : /a\.?m\.?$/.test(raw) ? "am" : "";
+  const clean = raw.replace(/[ap]\.?m\.?$/, "");
+  const match = /^(\d{1,2})(?::|h)?(\d{2})?$/.exec(clean);
+  if (!match) return null;
+  let hour = Number(match[1]);
+  const minute = Number(match[2] || 0);
+  if (minute > 59 || hour > 23) return null;
+  if (meridiem === "pm" && hour < 12) hour += 12;
+  if (meridiem === "am" && hour === 12) hour = 0;
+  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
+/** Recover facts that are explicitly printed in a text PDF without spending another
+ * model call. This is deliberately narrow: it only fills a field when the source has
+ * an unambiguous labelled timetable or grading-cap line. */
+export function deterministicSyllabusRepair(items: any[], context: any, sourceText: string, courseHint?: string): { items: any[]; context: any } {
+  const out = Array.isArray(items) ? items.map((item) => ({ ...item })) : [];
+  const hasMeeting = (type: string, start: string, end: string) => out.some((item) => item.type === type && item.start === start && item.end === end);
+  const addMeeting = (type: string, title: string, startRaw: string, endRaw: string) => {
+    const start = normalizeSyllabusClock(startRaw);
+    const end = normalizeSyllabusClock(endRaw);
+    if (!start || !end || hasMeeting(type, start, end)) return;
+    const incomplete = out.filter((item) => item.type === type && item.start === start && !item.end);
+    if (incomplete.length) {
+      // A model may have already created dated occurrences but omitted their end.
+      // Complete those occurrences instead of appending a duplicate generic meeting.
+      if (type !== "officeHours") incomplete.forEach((item) => { item.end = end; });
+      else incomplete[0].end = end;
+      return;
+    }
+    if (out.some((item) => item.type === type && item.start === start && type !== "officeHours")) return;
+    out.push({ type, title, start, end, recurrence: "weekly", confidence: 1, notes: "Recovered from an explicit labelled timetable line." });
+  };
+  const sourceLines = sourceText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  // PDF text extraction can split digits with spaces (for example `10: 0 0 - 1 1 : 3 0`).
+  // Collapse only digit-to-digit spaces for the meeting-line pass; keep the original
+  // source untouched for context and grading parsing.
+  const meetingSourceLines = sourceLines.map((line) => line
+    .replace(/(?<=\d)\s+(?=[:h])/gi, "")
+    .replace(/(?<=[:h])\s+/gi, "")
+    .replace(/(?<=\d)\s+(?=\d)/g, ""));
+  const clockRangeRe = /(\d{1,2}(?:(?::|h)\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?)\s*[–-]\s*(\d{1,2}(?:(?::|h)\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?)/i;
+  for (const line of meetingSourceLines) {
+    if (/\blectures?\s*:/i.test(line) || /\blecture\s+hours?\s*:/i.test(line)) {
+      const match = line.match(clockRangeRe);
+      if (match) addMeeting("lecture", "Lecture", match[1], match[2]);
+    }
+    if (/^tutorials?:|\btutorial\s+[A-Z]{1,3}\b/i.test(line)) {
+      const match = line.match(clockRangeRe);
+      if (match) addMeeting("lecture", "Tutorial", match[1], match[2]);
+    }
+    if (/office\s+hours?/i.test(line)) {
+      const pairs = [...line.matchAll(new RegExp(clockRangeRe.source, "gi"))];
+      pairs.forEach((pair, index) => addMeeting("officeHours", `Office Hours${pairs.length > 1 ? ` ${index + 1}` : ""}`, pair[1], pair[2]));
+    }
+  }
+
+  const repairedContext = { ...(context && typeof context === "object" ? context : {}) };
+  const identity = `${courseHint || ""}\n${sourceText.slice(0, 3000)}`;
+  if (!repairedContext.courseCode) repairedContext.courseCode = identity.match(/\b[A-Z]{2,6}\s*\d{3}\b/)?.[0]?.replace(/\s+/g, " ");
+  if (!repairedContext.term) repairedContext.term = identity.match(/\b(?:Winter|Summer|Fall|Spring)\s+20\d{2}\b/i)?.[0];
+
+  const cap = sourceText.match(/maximum\s+combined\s+mark\s+for\s+the\s+three\s+components\s*\(([^)]+)\)\s+is\s*(\d+(?:\.\d+)?)\s*%/i)
+    || sourceText.match(/maximum\s+combined\s+mark\s+for\s+([^\n]+?)\s+is\s*(\d+(?:\.\d+)?)\s*%/i);
+  if (cap && !structuredContractPresent(repairedContext.gradingContract)) {
+    const componentNames = String(cap[1]).split(/\+|,|\band\b/i).map((value) => value.trim()).filter(Boolean);
+    const keyFor = (value: string) => /web\s*work/i.test(value) ? "webwork" : /quiz/i.test(value) ? "quizzes" : /project/i.test(value) ? "project" : value.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+    const components = out.filter((item) => item.weight && !["lecture", "lab", "officeHours"].includes(item.type)).map((item) => ({
+      key: keyFor(String(item.title || "")), label: String(item.title || ""), weight: syllabusWeightPct(item.weight),
+    })).filter((item) => item.weight != null);
+    const unique = [...new Map(components.map((item) => [item.key, item])).values()];
+    const keys = componentNames.map(keyFor);
+    if (unique.length >= 3 && keys.every((key) => unique.some((item) => item.key === key))) {
+      repairedContext.gradingContract = { components: unique, caps: [{ keys, cap: Number(cap[2]) }], note: `The combined contribution of ${componentNames.join(" + ")} is capped at ${cap[2]}%.` };
+    }
+  }
+  return { items: out, context: repairedContext };
+}
+
 /** Focused second pass: given the grading breakdown (and the source, when available),
  *  produce ONLY the structured gradingContract. Narrow tasks are far more reliable than
  *  hoping the omnibus extraction fills the field, so this is where the reliability comes from. */
@@ -19465,36 +22096,65 @@ ${gradingText}${sourceText ? `\n\nFULL SYLLABUS TEXT (authoritative — read the
   return structuredContractPresent(parsed?.gradingContract) ? parsed.gradingContract : null;
 }
 
-export async function classifyCourseCategoryWithAi(input: { code?: unknown; name?: unknown; topics?: unknown }) {
+export async function classifyCourseCategoryWithAi(input: { code?: unknown; name?: unknown; topics?: unknown; syllabusText?: unknown; materialTitles?: unknown }) {
   const code = cleanPortalText(input.code, 80);
   const name = cleanPortalText(input.name, 160);
   const topics = Array.isArray(input.topics)
     ? input.topics.map((topic) => cleanPortalText(topic, 120)).filter(Boolean).slice(0, 30)
     : [];
+  const syllabusText = typeof input.syllabusText === "string" ? cleanPortalText(input.syllabusText, 18_000) : "";
+  const materialTitles = Array.isArray(input.materialTitles)
+    ? input.materialTitles.map((title) => cleanPortalText(title, 160)).filter(Boolean).slice(0, 20)
+    : [];
   if (!code && !name) throw new Error("course_identity_required");
-  const response = await generateRobust({
-    contents: [{ role: "user", parts: [{ text: courseClassificationPrompt({ code, name, topics }) }] }],
-    config: {
-      responseMimeType: "application/json",
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          subject: { type: Type.STRING, enum: [...COURSE_SUBJECTS] },
-          level: { type: Type.STRING, enum: [...COURSE_LEVELS] },
+  const basePrompt = courseClassificationPrompt({ code, name, topics, syllabusText, materialTitles });
+  let previousRaw = "";
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const repair = attempt > 0
+      ? `\n\nREPAIR REQUIRED: Your previous JSON used a subcategory/specialization pair that was not on one parent-child path. Re-read TAXONOMY and return one exact path. Previous output: ${previousRaw.slice(0, 800)}`
+      : "";
+    const response = await generateRobust({
+      contents: [{ role: "user", parts: [{ text: `${basePrompt}${repair}` }] }],
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            subject: { type: Type.STRING, enum: [...COURSE_SUBJECTS] },
+            // The full hierarchy is intentionally validated in application code.
+            // Sending hundreds of leaf labels as schema enums exceeds Vertex's
+            // request-schema limit before the model can answer.
+            subcategory: { type: Type.STRING },
+            specialization: { type: Type.STRING },
+            level: { type: Type.STRING, enum: [...COURSE_LEVELS] },
+            evidenceSource: { type: Type.STRING, enum: [...COURSE_CLASSIFICATION_EVIDENCE] },
+          },
+          required: ["subject", "subcategory", "specialization", "level", "evidenceSource"],
         },
-        required: ["subject", "level"],
+        temperature: 0,
       },
-      temperature: 0,
-    },
-  }, [EXTRACT_FAST_MODEL, EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL], { attempts: 1, timeoutMs: extractionModelTimeout });
-  const category = validateCourseCategoryResponse(safeJsonParse(response.text, null));
-  if (!category) throw new Error("invalid_course_classification");
-  return category;
+    }, [EXTRACT_FAST_MODEL, EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL], { attempts: 1, timeoutMs: extractionModelTimeout });
+    previousRaw = response.text;
+    const parsed = safeJsonParse(response.text, null);
+    const category = validateCourseCategoryResponse(parsed);
+    if (category) return category;
+    if (attempt === 1 && parsed && typeof parsed === "object") {
+      const fallback = defaultCourseTaxonomy(
+        cleanPortalText((parsed as any).subject, 80),
+        cleanPortalText((parsed as any).level, 40),
+        COURSE_CLASSIFICATION_EVIDENCE.includes((parsed as any).evidenceSource)
+          ? (parsed as any).evidenceSource
+          : (syllabusText ? "syllabus" : materialTitles.length || topics.length ? "courseMaterials" : "courseIdentity"),
+      );
+      if (fallback) return fallback;
+    }
+  }
+  throw new Error("invalid_course_classification");
 }
 
 app.post("/api/course/classify", async (req, res) => {
   try {
-    const category = await classifyCourseCategoryWithAi(req.body || {});
+    const category = await cachedAiResult(req, "classification", req.body || {}, () => classifyCourseCategoryWithAi(req.body || {}), Boolean);
     return res.json({ ok: true, category });
   } catch (error: any) {
     await refundQuotaUsage(req, "planner", 1);
@@ -19515,10 +22175,32 @@ app.post("/api/course/flashcards", async (req, res) => {
         message: "Choose a course before generating flashcards.",
       });
     }
+    const rawFocus = req.body?.focus && typeof req.body.focus === "object" && !Array.isArray(req.body.focus)
+      ? req.body.focus as Record<string, unknown>
+      : null;
+    const focusKind: FlashcardFocus["kind"] | undefined = rawFocus?.kind === "topics" || rawFocus?.kind === "assessment" ? rawFocus.kind : rawFocus?.kind === "all" ? "all" : undefined;
+    const focusAssessment: FlashcardFocus["assessment"] = rawFocus?.assessment === "midterm" || rawFocus?.assessment === "final" ? rawFocus.assessment : undefined;
+    const focus: FlashcardFocus | undefined = focusKind && typeof rawFocus?.label === "string"
+      ? {
+          kind: focusKind,
+          label: cleanPortalText(rawFocus.label, 120),
+          ...(Array.isArray(rawFocus.topics) ? { topics: rawFocus.topics.map((topic: unknown) => cleanPortalText(topic, 120)).filter(Boolean).slice(0, 20) } : {}),
+          ...(focusAssessment ? { assessment: focusAssessment } : {}),
+        }
+      : undefined;
     const input: FlashcardGenerationInput = {
       courseId,
+      courseCode: cleanPortalText(req.body?.courseCode, 80) || undefined,
+      courseName: cleanPortalText(req.body?.courseName, 160) || undefined,
+      subject: cleanPortalText(req.body?.subject, 80) || undefined,
+      subcategory: cleanPortalText(req.body?.subcategory, 120) || undefined,
+      specialization: cleanPortalText(req.body?.specialization, 120) || undefined,
+      exerciseProfile: cleanPortalText(req.body?.exerciseProfile, 40) as FlashcardGenerationInput["exerciseProfile"] || undefined,
+      level: cleanPortalText(req.body?.level, 80) || undefined,
       sourceText: typeof req.body?.sourceText === "string" ? req.body.sourceText : undefined,
       topics: Array.isArray(req.body?.topics) ? req.body.topics : undefined,
+      assessmentLabels: Array.isArray(req.body?.assessmentLabels) ? req.body.assessmentLabels : undefined,
+      focus,
       count: req.body?.count,
     };
     // Validate grounding before a model call. The same builder used by the prompt
@@ -19527,7 +22209,9 @@ app.post("/api/course/flashcards", async (req, res) => {
     const today = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body?.today || ""))
       ? String(req.body.today)
       : new Date().toISOString().slice(0, 10);
-    const flashcards = await generateCourseFlashcardsWithAi(input, today);
+    const flashcards = await cachedAiResult(req, "flashcards", { input, today, generationId: req.body?.generationId },
+      () => generateCourseFlashcardsWithAi(input, today), cards => cards.length > 0,
+      req.body?.generationId ? 30 * 60_000 : 30_000);
     if (!flashcards.length) throw new Error("flashcard_generation_empty");
     return res.json({ flashcards });
   } catch (error: any) {
@@ -19592,6 +22276,7 @@ app.post("/api/course/insights", async (req, res) => {
 });
 
 app.post("/api/syllabus", upload.single("file"), async (req, res) => {
+  if (!(await serverTierFeatureGuard(req, res, "syllabusAi"))) return;
   let sourceText = String(req.body?.text || "").trim();
   try {
     const todayISO: string = req.body?.today || new Date().toISOString().slice(0, 10);
@@ -19628,8 +22313,11 @@ Read the ${req.file ? "document/image" : "text"} and extract a structured, app-r
 Be thorough but do not invent dates you cannot infer. Return ONLY JSON matching the schema.${sourceText ? `\n\nSYLLABUS TEXT:\n${sourceText}` : ""}`;
     parts.push({ text: instruction });
 
-    const response = await withOperationTimeout(
-      generateRobust(
+    const response = await cachedAiResult(req, "syllabus", {
+      courseHint, todayISO, sourceText,
+      fileHash: req.file ? createHash("sha256").update(req.file.buffer).digest("hex") : null,
+    }, () => withOperationTimeout(
+      () => generateRobust(
         {
           contents: [{ role: "user", parts }],
           config: { responseMimeType: "application/json", responseSchema: SYLLABUS_SCHEMA, temperature: 0 },
@@ -19638,11 +22326,13 @@ Be thorough but do not invent dates you cannot infer. Return ONLY JSON matching 
       ),
       SYLLABUS_AI_TIMEOUT_MS,
       "syllabus_ai",
-    );
+    ), (value: any) => typeof value?.text === "string" && value.text.trim().length > 0, 30 * 60_000);
 
     const data: any = safeJsonParse(response.text, { items: [], context: {} });
-    const items = reconcileExtractedSyllabusItems(data.items || [], sourceText);
-    const context = data.context || {};
+    const reconciled = reconcileExtractedSyllabusItems(data.items || [], sourceText);
+    const repaired = deterministicSyllabusRepair(reconciled, data.context || {}, sourceText, courseHint);
+    const items = repaired.items;
+    const context = repaired.context;
     // Reliability repair: a non-standard grade rule (a capped group, or a best-of/flexible
     // scheme) is easy for the omnibus pass to miss. When the signals are present but no
     // structured gradingContract came back, retry once with a focused ask that re-reads the
@@ -19657,7 +22347,11 @@ Be thorough but do not invent dates you cannot infer. Return ONLY JSON matching 
       }
     }
     if (!items.length) await refundUploadUsage(req, 1);
-    res.json({ items, context });
+    // Return deterministic text extracted from text-based PDFs so a later
+    // flashcard request can ground itself in the entire course library, not
+    // only in the syllabus items produced by this first pass. The client caps
+    // what it persists per source; the server cap keeps this response bounded.
+    res.json({ items, context, ...(sourceText ? { sourceText } : {}) });
   } catch (err: any) {
     console.error("[syllabus] error:", err?.message || err);
     // A text-based PDF still has a deterministic useful path when the model is
@@ -19671,6 +22365,7 @@ Be thorough but do not invent dates you cannot infer. Return ONLY JSON matching 
           context: {
             summary: "Imported explicit syllabus grading rows locally; review dates that could not be confirmed.",
           },
+          sourceText,
           fallback: "embedded_pdf_text",
         });
       }
@@ -19781,7 +22476,20 @@ async function deleteExtractSource(objectName: string): Promise<void> {
 }
 
 // ───────────────────────────────────────── extract events from image / pdf / text
-async function extractFromRequest(
+export async function extractFromRequest(
+  req: Request,
+  options: { manageQuota?: boolean } = {},
+): Promise<{ events: any[]; scheduleCount: number }> {
+  // The hash is over bytes, not file name or OCR text: revised shifts are different inputs.
+  // The worker already owns quota accounting; keep that path independent.
+  if (options.manageQuota === false) return extractFromRequestUncached(req, options);
+  return cachedAiResult(req, "extract", {
+    body: req.body, file: req.file ? { name: req.file.originalname, mime: req.file.mimetype,
+      hash: createHash("sha256").update(req.file.buffer).digest("hex") } : null,
+  }, () => extractFromRequestUncached(req, options), result => result.events.length > 0);
+}
+
+async function extractFromRequestUncached(
   req: Request,
   options: { manageQuota?: boolean } = {},
 ): Promise<{ events: any[]; scheduleCount: number }> {
@@ -20101,6 +22809,7 @@ ${JSON.stringify(events)}${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`;
 }
 
 app.post("/api/extract", upload.single("file"), async (req, res) => {
+  if (req.body?.mode === "syllabus" && !(await serverTierFeatureGuard(req, res, "syllabusAi"))) return;
   const uploadId = extractJobId(req);
   const trusted = (req as any).ssTrustedRequest as TrustedRequestContext | undefined || await trustedRequestContext(req);
   const audit = scheduleUploadAnalyticsRecord(req, trusted, {
@@ -20126,6 +22835,7 @@ app.post("/api/extract", upload.single("file"), async (req, res) => {
 });
 
 app.post("/api/extract/jobs", upload.single("file"), async (req, res) => {
+  if (req.body?.mode === "syllabus" && !(await serverTierFeatureGuard(req, res, "syllabusAi"))) return;
   const now = Date.now();
   const id = extractJobId(req);
   const sourceKind = req.file ? "file" : "text";
@@ -20158,7 +22868,7 @@ app.post("/api/extract/jobs", upload.single("file"), async (req, res) => {
     today: String(req.body?.today || new Date().toISOString().slice(0, 10)),
     mode: req.body?.mode === "syllabus" ? "syllabus" : "schedule",
     quota,
-    analyticsEventId: audit?.id,
+    ...(audit?.id ? { analyticsEventId: audit.id } : {}),
   };
 
   let created = false;
@@ -20264,7 +22974,12 @@ app.post("/api/internal/extract/jobs/:id/run", async (req, res) => {
       } : {}),
       ssQuota: claimedJob.quota,
     } as unknown as Request;
-    const result = await extractFromRequest(workerReq);
+    // The durable job already reserved quota before it was written to Firestore.
+    // Run the worker through the uncached, quota-neutral path: workerReq is a
+    // deliberately minimal internal request and is not an Express Request, so
+    // the request-context/cache path would call req.get() and crash every task.
+    const result = await withAiContext("/api/internal/extract/jobs/:id/run", claimedJob.quota?.key,
+      () => extractFromRequest(workerReq, { manageQuota: false }));
     await ref.set({
       status: "done",
       result,
@@ -20807,6 +23522,7 @@ SELF-CORRECTION: If USER CONTEXT.plannerState.lastApplyResult.app.failedOps has 
 - domain "courseSource": a syllabus/file/manual source for a course (title, type), linked like courseItem. If the user pastes syllabus text or says "remember this syllabus/source/rubric/schedule for CHEM 101", create a courseSource with rawText and the best source type, then courseItems only for explicit dates/deadlines you can extract.
 - STUDY PLANS: prioritize upcoming work by deadline/exam proximity, grade weight, the score needed for the user's grade target, and low-mastery topics. Allocate more time to weak, high-impact material instead of spreading every topic evenly. Put study blocks directly into genuine free calendar time, preserve existing commitments, and include concrete recall/practice tasks inside each block. Practice is a companion to the schedule, not a detached exercise list. If syllabus detail is missing, use neutral diagnosis/practice/error-review steps and say better source detail would improve the plan; never fabricate content.
 - WORKSPACE FOLLOW-UPS: "add this to MATH", "same course", "make that quiz worth 20%", "move the midterm", "delete the syllabus" must resolve from existing workspace context/recent app apply result before changing anything. If one recent course/item/source is unambiguous, use it; if several match, ask. Never create a second course just because a follow-up omitted the code.
+- domain "pomodoro": edit the user's focus timer. Use data:{ settings:{ workMinutes, shortBreakMinutes, longBreakMinutes, cyclesBeforeLongBreak }, action:"start|pause|resume|skip|reset" }. Include only settings the user requested; zero is valid and means skip that phase. "start a 45 minute pomodoro" must set workMinutes:45 and action:"start". Starting without explicit durations uses the saved defaults.
 - domain "settings": only safe preferences: themeMode (light|dark|system), accent, mapsProvider, soundEffectsEnabled, language/languageAuto, todayCards, bottomTabs, userProfile, notifPrefs, and "goals" — a nested object for the user's personal targets: { studyTarget (weekly study hours), sleepTarget (nightly hours), maxWorkHours (weekly), wage (hourly $), commuteBuffer (minutes) }. e.g. "study 20h/week, sleep 8" -> settings edit data:{ goals:{ studyTarget:20, sleepTarget:8 } }.
 GENERIC FUTURE-SERVER OPS: The client can safely apply known-domain generic ops (merge, append, remove, toggle, increment, setPath) through validators. Use them only for safe known fields when a newer server-side behavior needs no app build, never for identity/billing/account/tier/subscription fields.
 RULES: If the user pastes a LIST, emit ONE fully-populated appChange per line — transcribe every amount, date and cadence exactly. Keep "reply" a short, HONEST confirmation of what you actually changed (the app verifies and will flag anything that didn't apply); the data goes in appChanges, not just prose.`
@@ -20828,7 +23544,7 @@ You also have a "financial" object: weekly take-home, expenses, discretionary ca
 OUTPUT FORMAT: Respond with ONLY a single JSON object (no markdown, no prose outside it) with exactly these keys:
 - "reply": string, in ${langName(lang)} — a short, honest confirmation of what you did.
 - "changes": array of calendar event changes (as described above), or [] if none.
-- "appChanges": array of app-data changes, or [] if none. Each item: { "domain": one of expense|debt|goal|course|courseItem|courseSource|workProfile|investmentProfile|settings, "op": one of add|edit|delete|set|contribute|merge|append|remove|toggle|increment|setPath, "id": string (REQUIRED for edit/delete/contribute and usually required for generic ops on record domains — resolved from USER CONTEXT), "data": { the fields, for op "add" or generic op }, "patch": { the changed fields, for op "edit" } }. Put numbers as numbers (amount: 30, not "$30") and dates as "YYYY-MM-DD". Emit one fully-populated item per thing the user listed; never an empty item.
+- "appChanges": array of app-data changes, or [] if none. Each item: { "domain": one of expense|debt|goal|course|courseItem|courseSource|workProfile|investmentProfile|pomodoro|settings, "op": one of add|edit|delete|set|contribute|merge|append|remove|toggle|increment|setPath, "id": string (REQUIRED for edit/delete/contribute and usually required for generic ops on record domains — resolved from USER CONTEXT), "data": { the fields, for op "add" or generic op }, "patch": { the changed fields, for op "edit" } }. Put numbers as numbers (amount: 30, not "$30") and dates as "YYYY-MM-DD". Emit one fully-populated item per thing the user listed; never an empty item.
 
 USER CONTEXT (JSON):
 ${JSON.stringify(context ?? {}, null, 0)}`;
@@ -21112,12 +23828,17 @@ EVENTS: ${JSON.stringify((events ?? []).slice(0, 60))}`;
 
 // ───────────────────────────────────────── rolling personalized recommendations
 app.post("/api/recommend", async (req, res) => {
+  if (!ENABLE_AUTOMATIC_AI_EXTRAS) {
+    recordAiEvent("ai_work_avoided", { reason: "automatic_recommendations_disabled" });
+    return res.json({ recommendations: [] });
+  }
   try {
     const { metrics, events, goals, lang, calendarSync, deviceCalendarSync } = req.body || {};
-    const prompt = `You are a schedule coach. From the user's week, produce 3-5 short, fresh, actionable
+    const prompt = `You are a schedule coach. From the user's week, produce at most 2 short, high-signal, actionable
 recommendations or tips tailored to THEIR specific data (study gap, pay, sleep, busy days, commutes, balance).
 ${personaLine(req)}
-Each: a 2-4 word title and one concise sentence. Vary them; be practical and encouraging.
+Only return a recommendation when the data supports a clear, useful nudge; otherwise return an empty list.
+Each: a 2-4 word title and one concise sentence. Be practical and encouraging. Do not repeat generic advice.
 Write ALL text in ${langName(lang)}.
 ${APP_EVENT_KIND_POLICY}
 ${FASTI_APP_MODEL_POLICY}
@@ -21128,11 +23849,11 @@ GOALS: ${JSON.stringify(goals ?? {})}
 DEVICE CALENDAR SYNC: ${JSON.stringify(deviceCalendarSync ?? calendarSync ?? {})}
 EVENTS: ${JSON.stringify((events ?? []).slice(0, 50))}`;
 
-    const response = await generateContentWithTimeout({
-      model: MODEL,
+    const response = await generateRobust({
       contents: prompt,
       config: {
-        temperature: 0.8,
+        temperature: 0.4,
+        maxOutputTokens: 120,
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.OBJECT,
@@ -21153,10 +23874,10 @@ EVENTS: ${JSON.stringify((events ?? []).slice(0, 50))}`;
           required: ["recommendations"],
         },
       },
-    });
+    }, uniqueModels([PLANNER_FAST_MODEL, PLANNER_FALLBACK_MODEL]), { attempts: 1 });
 
     const data = safeJsonParse(response.text, { recommendations: [] });
-    res.json(data);
+    res.json({ recommendations: Array.isArray(data?.recommendations) ? data.recommendations.slice(0, 2) : [] });
   } catch (err: any) {
     console.error("[recommend] error:", err?.message || err);
     // Recommendations are optional coaching sugar. If the model is temporarily
@@ -21167,6 +23888,10 @@ EVENTS: ${JSON.stringify((events ?? []).slice(0, 50))}`;
 
 // ───────────────────────────────────────── detect event dependencies / links
 app.post("/api/links", async (req, res) => {
+  if (!ENABLE_AUTOMATIC_AI_EXTRAS) {
+    recordAiEvent("ai_work_avoided", { reason: "local_dependency_detection" });
+    return res.json({ links: [] });
+  }
   try {
     const { newEvents, events } = req.body || {};
     const prompt = `You detect DEPENDENCIES between calendar events. A dependency means one event is a
@@ -21225,7 +23950,7 @@ EXISTING_EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, ki
 app.post("/api/gameplan", async (req, res) => {
   try {
     if (!(await serverTierFeatureGuard(req, res, "gamePlan"))) return;
-    const { request, courseName, midtermDate, syllabus, priorSessions, events, goals, calendarSync, today, lang } = req.body || {};
+    const { request, courseName, midtermDate, syllabus, priorSessions, events, goals, calendarSync, rotationCycles, breaks, today, lang } = req.body || {};
     const prompt = `You are a focused-prep planner. ${personaLine(req)}
 Build (or REVISE) a "game plan" of concrete prep/study sessions
 leading up to an exam/midterm, returned as calendar events in "changes" (all op "add").
@@ -21251,7 +23976,9 @@ EXAM/MIDTERM DATE: ${midtermDate || "(infer from request)"}
 SYLLABUS / TOPICS: ${syllabus || "(not provided — do not invent topics; use neutral diagnose, practice, and error-review stages)"}
 PRIOR PLAN SESSIONS: ${JSON.stringify(priorSessions ?? [])}
 CALENDAR SYNC: ${JSON.stringify(calendarSync ?? {})}
-EXISTING EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty })))}
+ROTATION CYCLES: ${JSON.stringify(Array.isArray(rotationCycles) ? rotationCycles : [])}
+SCHOOL BREAKS: ${JSON.stringify(Array.isArray(breaks) ? breaks : [])}
+EXISTING EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, cancelled: e.cancelled, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty, sharedPlanId: e.sharedPlanId, shareId: e.shareId, shareOwnerUid: e.shareOwnerUid })))}
 GOALS: ${JSON.stringify(goals ?? {})}`;
 
     const response = await generateContentWithTimeout({
@@ -21272,7 +23999,21 @@ GOALS: ${JSON.stringify(goals ?? {})}`;
         },
       },
     });
-    res.json(safeJsonParse(response.text, { reply: "I couldn't build that plan.", changes: [] }));
+    const parsed = safeJsonParse(response.text, { reply: "I couldn't build that plan.", changes: [] }) as { reply?: unknown; courseName?: unknown; midtermDate?: unknown; changes?: unknown };
+    const guarded = safeModelCalendarChanges(parsed.changes, events, {
+      rotationCycles: Array.isArray(rotationCycles) ? rotationCycles as RotationCycle[] : [],
+      breaks: Array.isArray(breaks) ? breaks as Break[] : [],
+    });
+    res.json({
+      reply: typeof parsed.reply === "string"
+        ? guarded.unsafe
+          ? calendarSafetyReply(lang)
+          : parsed.reply
+        : "I couldn't build that plan.",
+      ...(typeof parsed.courseName === "string" ? { courseName: parsed.courseName } : {}),
+      ...(typeof parsed.midtermDate === "string" ? { midtermDate: parsed.midtermDate } : {}),
+      changes: guarded.changes,
+    });
   } catch (err: any) {
     console.error("[gameplan] error:", err?.message || err);
     res.status(500).json({ reply: "The planner is unreachable right now.", changes: [] });
@@ -21283,7 +24024,7 @@ GOALS: ${JSON.stringify(goals ?? {})}`;
 app.post("/api/checkin", async (req, res) => {
   try {
     if (!(await serverTierFeatureGuard(req, res, "aiEdits"))) return;
-    const { answers, dayEvents, events, goals, calendarSync, today, lang } = req.body || {};
+    const { answers, dayEvents, events, goals, calendarSync, rotationCycles, breaks, today, lang } = req.body || {};
     const prompt = `The user just did an end-of-day reflection. Turn it into a SHORT, empathetic note plus concrete
 calendar fixes returned in "changes".
 ${personaLine(req)}
@@ -21291,9 +24032,15 @@ ${personaLine(req)}
 Guidance:
 - If events were MISSED, reschedule them to the soonest realistic free slot (op "edit" with the id + a patch of date/start/end),
   or if recurring/optional, suggest it gently. Prefer edits over deletes.
-- If they needed more commute time, propose a small earlier "leave-by"/buffer (a short op "add" event before the trip, or shift the event's start a bit).
+- If REFLECTION.rescheduleMissedTo is set, those selected missed events have already been moved there safely by the app. Do not move them again.
+- If they needed more commute time, propose a small earlier "leave-by"/buffer (a short op "add" event before the trip, or shift the event's start a bit). Title every added buffer exactly "Prep buffer for <event title>".
 - For a reminder/to-do/check item, add reminder=true so it appears in the reminder header, not as a timeline block.
 - If the day felt rough/overloaded, lighten the next day where possible.
+- Treat the full calendar context as authoritative. Before proposing any change, simulate the complete resulting schedule for every affected date, including events outside today's list.
+- Never propose an optional buffer if it creates a new overlap, duplicate, invalid time, pushes a day beyond 12 hours, or makes one day materially heavier than the surrounding days. Prefer no change over a risky buffer.
+- All-day events and reminders are not 24-hour blocking time and must not be used as overlap targets or counted as timed load.
+- Received shared projections are context only; do not treat another person's shared event as the user's personal collision target.
+- Only return changes that can be justified from the provided event ids. Do not invent ids or silently delete/replace unrelated events.
 - Keep it minimal — only the few changes that matter. Write "reply" in ${langName(lang)} (2-3 warm sentences).
 - Today is ${today}.
 ${APP_EVENT_KIND_POLICY}
@@ -21302,8 +24049,10 @@ ${PLANNER_SYNC_POLICY}
 
 REFLECTION: ${JSON.stringify(answers ?? {})}
 CALENDAR SYNC: ${JSON.stringify(calendarSync ?? {})}
-TODAY'S EVENTS (with ids): ${JSON.stringify((dayEvents ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, location: e.location, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty })))}
-UPCOMING EVENTS: ${JSON.stringify((events ?? []).slice(0, 40).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty })))}
+ROTATION CYCLES: ${JSON.stringify(Array.isArray(rotationCycles) ? rotationCycles : [])}
+SCHOOL BREAKS: ${JSON.stringify(Array.isArray(breaks) ? breaks : [])}
+TODAY'S EVENTS (with ids): ${JSON.stringify((dayEvents ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, cancelled: e.cancelled, location: e.location, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty, sharedPlanId: e.sharedPlanId, shareId: e.shareId, shareOwnerUid: e.shareOwnerUid })))}
+UPCOMING EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, cancelled: e.cancelled, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty, sharedPlanId: e.sharedPlanId, shareId: e.shareId, shareOwnerUid: e.shareOwnerUid })))}
 GOALS: ${JSON.stringify(goals ?? {})}`;
 
     const response = await generateContentWithTimeout({
@@ -21321,8 +24070,34 @@ GOALS: ${JSON.stringify(goals ?? {})}`;
           required: ["reply"],
         },
       },
+    }, 25_000);
+    const parsed = safeJsonParse(response.text, { reply: "Thanks for checking in.", changes: [] }) as { reply?: unknown; changes?: unknown };
+    const expansionOptions = {
+      rotationCycles: Array.isArray(rotationCycles) ? rotationCycles as RotationCycle[] : [],
+      breaks: Array.isArray(breaks) ? breaks as Break[] : [],
+    };
+    const lockedEventIds = answers?.rescheduleMissedTo && Array.isArray(answers?.missedIds)
+      ? new Set<string>(answers.missedIds.filter((id: unknown): id is string => typeof id === "string"))
+      : undefined;
+    const guarded = safeModelCalendarChanges(
+      parsed.changes,
+      events,
+      expansionOptions,
+      (changes) => areCheckInSuggestedChangesAllowed(changes, {
+        events: Array.isArray(events) ? events as SchedEvent[] : [],
+        expansionOptions,
+        lockedEventIds,
+      }),
+    );
+    res.json({
+      reply: typeof parsed.reply === "string"
+        ? guarded.unsafe
+          ? calendarSafetyReply(lang)
+          : parsed.reply
+        : "Thanks for checking in.",
+      changes: guarded.changes,
+      unsafe: guarded.unsafe,
     });
-    res.json(safeJsonParse(response.text, { reply: "Thanks for checking in.", changes: [] }));
   } catch (err: any) {
     console.error("[checkin] error:", err?.message || err);
     res.status(500).json({ reply: "Couldn't reach the planning service, but your check-in was saved.", changes: [] });

@@ -30,7 +30,7 @@ const PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const PLANNER_ACTION_FORBIDDEN_FIELDS = new Set([
   "id", "extId", "deviceSyncIds", "deviceDirty", "deviceDeletePending",
   "deviceLocalEditAt", "deviceLocalRevision", "deviceRemoteModifiedAt",
-  "deviceSyncBaseline", "origin", "importJobId", "seriesKey", "confidence",
+  "deviceSyncBaseline", "deviceObservedContent", "calendarKeepSeparate", "importBaseline", "importLatestJobId", "importRevisionHistory", "combinationSource", "combinationNativeSource", "combinationMemberships", "combinedSources", "combinedGroupIds", "origin", "importJobId", "seriesKey", "confidence",
   "shareId", "shareOwnerUid", "shareOwnerName", "shareOwnerHandle",
   "shareSourceUid", "shareSourceEventId", "shareRev", "sharePermissions",
   "sourceProposalId",

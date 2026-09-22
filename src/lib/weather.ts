@@ -12,6 +12,8 @@ export interface WeatherHour {
 
 export interface WeatherDay {
   date: string;
+  /** Used only for hemisphere-aware seasonal recommendations. */
+  latitude?: number;
   tempMaxC: number;
   tempMinC: number;
   precipMm: number;
@@ -131,6 +133,7 @@ export async function getWeatherDay(dateISO: string, opts: { location?: string |
         .filter((h) => dayjs(h.time).format("YYYY-MM-DD") === dateISO);
       const day: WeatherDay = {
         date: dateISO,
+        latitude: resolved.point.lat,
         tempMaxC: Number(data.daily?.temperature_2m_max?.[0] ?? 0),
         tempMinC: Number(data.daily?.temperature_2m_min?.[0] ?? 0),
         precipMm: Number(data.daily?.precipitation_sum?.[0] ?? 0),

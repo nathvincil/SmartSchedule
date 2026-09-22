@@ -7,6 +7,8 @@ import { compareEventTimes } from "./eventSanitize";
 import { isDuplicateLikeEvent } from "./eventIdentity";
 import { bufferTitleFor, isBufferEvent } from "./eventMeta";
 import { isReceivedSharedProjection } from "./sharedEventIdentity";
+import { validateScheduleCandidate } from "./scheduleSafety";
+import { isCheckInTrackableEvent } from "./checkInPlan";
 
 export type RetentionIntent =
   | "confirmToday"
@@ -52,6 +54,13 @@ export interface RetentionProgress {
   streakFreezeDates?: string[];
   lastStreakTick?: { date: string; state: "started" | "continued" | "freeze" | "break" };
   lastActionAt?: number;
+  /** Conflict keys snoozed until a timestamp; unlike completion, this does not
+   * pretend the overlap was fixed. */
+  conflictReminders?: Record<string, number>;
+  /** Conflict keys the user explicitly chose never to be prompted about again. */
+  conflictNeverAsk?: string[];
+  /** The Launch Week card was dismissed for this local calendar day. */
+  launchWeekDismissedDate?: string;
 }
 
 function normalizeRetentionProgress(progress?: RetentionProgress | null): RetentionProgress {
@@ -63,7 +72,19 @@ function normalizeRetentionProgress(progress?: RetentionProgress | null): Retent
     streakFreezeDates: Array.isArray(base.streakFreezeDates) ? base.streakFreezeDates : [],
     ...(base.lastStreakTick && typeof base.lastStreakTick === "object" ? { lastStreakTick: base.lastStreakTick } : {}),
     ...(typeof base.lastActionAt === "number" ? { lastActionAt: base.lastActionAt } : {}),
+    conflictReminders: base.conflictReminders && typeof base.conflictReminders === "object"
+      ? Object.fromEntries(Object.entries(base.conflictReminders).filter(([, value]) => typeof value === "number" && Number.isFinite(value)).slice(0, 300))
+      : {},
+    conflictNeverAsk: Array.isArray(base.conflictNeverAsk) ? base.conflictNeverAsk.filter((x) => typeof x === "string").slice(0, 300) : [],
+    ...(typeof base.launchWeekDismissedDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(base.launchWeekDismissedDate)
+      ? { launchWeekDismissedDate: base.launchWeekDismissedDate }
+      : {}),
   };
+}
+
+/** Stable identity for the same two events, regardless of list order. */
+export function conflictAlertKey(first: Pick<SchedEvent, "id" | "date">, second: Pick<SchedEvent, "id" | "date">): string {
+  return `conflict:${first.date}:${[first.id, second.id].sort().join(":")}`;
 }
 
 export interface WeekHealth {
@@ -116,9 +137,12 @@ export function buildFirstWeekLoop(args: {
   const expanded = expandEvents(events, start, end, { rotationCycles: args.rotationCycles, breaks: args.breaks }).filter((e) => !e.cancelled);
   const todayISO = now.format("YYYY-MM-DD");
   const todays = expanded.filter((e) => e.date === todayISO);
+  const trackableToday = todays.filter(isCheckInTrackableEvent);
   const actions: FirstWeekAction[] = [];
+  const launchWeekDismissedToday = progress.launchWeekDismissedDate === todayISO;
 
   const add = (action: FirstWeekAction) => {
+    if (launchWeekDismissedToday) return;
     if (completed.has(action.id) || dismissed.has(action.id)) return;
     actions.push(action);
   };
@@ -140,13 +164,14 @@ export function buildFirstWeekLoop(args: {
     });
   }
 
-  const conflict = firstOverlap(expanded);
+  const conflict = firstOverlap(expanded, progress, now.valueOf());
+  const conflictKey = conflict?.key || "";
   if (conflict) {
     const whenLabel = dayjs(conflict.first.date).isSame(dayjs(todayISO), "day")
       ? `Today ${fmtTime(conflict.first.start)}`
       : `${dayjs(conflict.first.date).format("ddd, MMM D")} · ${fmtTime(conflict.first.start)}`;
     add({
-      id: `ret:conflict:${conflict.first.id}:${conflict.second.id}:${conflict.first.date}`,
+      id: `ret:conflict:${conflictKey}`,
       day,
       intent: "fixConflict",
       priority: "high",
@@ -237,7 +262,10 @@ export function buildFirstWeekLoop(args: {
     });
   }
 
-  const checkinDue = !checkIns.some((c) => c.date === todayISO) && (now.hour() >= 16 || todays.some((e) => dayjs(`${e.date}T${e.end}`).isBefore(now)));
+  const checkinDue = !checkIns.some((c) => c.date === todayISO) && (
+    now.hour() >= 16
+    || trackableToday.some((e) => dayjs(`${e.date}T${e.end}`).isBefore(now))
+  );
   if (checkinDue) {
     add({
       id: `ret:checkin:${todayISO}`,
@@ -254,14 +282,14 @@ export function buildFirstWeekLoop(args: {
     });
   }
 
-  if (todays.length > 0) {
+  if (trackableToday.length > 0) {
     add({
       id: `ret:confirm:${todayISO}`,
       day,
       intent: "confirmToday",
       priority: "low",
       title: "Confirm today's plan",
-      body: `${todays.length} event${todays.length === 1 ? "" : "s"} today. Make sure the first move is clear.`,
+      body: `${trackableToday.length} event${trackableToday.length === 1 ? "" : "s"} today. Make sure the first move is clear.`,
       cta: "Looks right",
       icon: "calendar",
       accent: "#60a5fa",
@@ -313,22 +341,29 @@ export function buildFirstWeekLoop(args: {
   const priorityRank = { high: 0, medium: 1, low: 2 };
   return {
     day,
-    health: computeWeekHealth(args.metrics, args.goals, expanded, progress, args.breaks),
+    health: computeWeekHealth(args.metrics, args.goals, expanded, progress, args.breaks, now.valueOf()),
     actions: actions.sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority]).slice(0, 5),
   };
 }
 
-export function computeWeekHealth(metrics: WeekMetrics, goals: Goals, expandedEvents: SchedEvent[], progress: RetentionProgress, breaks: readonly Break[] = []): WeekHealth {
+export function computeWeekHealth(
+  metrics: WeekMetrics,
+  goals: Goals,
+  expandedEvents: SchedEvent[],
+  progress: RetentionProgress,
+  breaks: readonly Break[] = [],
+  nowMs = Date.now(),
+): WeekHealth {
   const safeProgress = normalizeRetentionProgress(progress);
   const activePerDay = metrics.perDay.filter((d) => !dateFallsInBreak(d.date, breaks));
   const activeTransitions = metrics.tightTransitions.filter((item) => !dateFallsInBreak(item.date, breaks));
   const activeEvents = expandedEvents.filter((event) => !dateFallsInBreak(event.date, breaks));
   const overloadedDays = activePerDay.filter((d) => d.load >= 10).length;
-  const conflicts = countOverlaps(activeEvents);
+  const conflicts = actionableConflicts(activeEvents, safeProgress, nowMs).length;
   const studyGap = Math.max(0, Math.round((metrics.requiredStudy - goals.studyTarget) * 10) / 10);
   const workOver = Math.max(0, metrics.workHours - goals.maxWorkHours);
   const completedThisWeek = safeProgress.completedActionIds.filter((id) => id.startsWith("ret:")).length;
-  const streak = currentStreak(safeProgress.streakDates, dayjs(), breaks, safeProgress.streakFreezeDates);
+  const streak = currentStreak(safeProgress.streakDates, dayjs(nowMs), breaks, safeProgress.streakFreezeDates);
   // An overlap is an actionable warning, not a verdict on the whole week. Keep
   // it below a heavy day or repeated tight transitions in the health score.
   const penalty = overloadedDays * 9 + activeTransitions.length * 8 + conflicts * 5 + Math.min(16, studyGap * 2) + Math.min(12, workOver * 1.4);
@@ -358,45 +393,55 @@ export function computeWeekHealth(metrics: WeekMetrics, goals: Goals, expandedEv
   };
 }
 
-function firstOverlap(events: SchedEvent[]) {
+export interface ConflictPair {
+  first: SchedEvent;
+  second: SchedEvent;
+  minutes: number;
+  key: string;
+}
+
+/** Enumerate every factual, non-duplicate overlap once in stable order. */
+export function enumerateConflicts(events: SchedEvent[]): ConflictPair[] {
   const byDay = new Map<string, SchedEvent[]>();
   // Received shared projections remain visible for coordination, but they are
   // never candidates for a personal "Fix conflict" action. Filtering them
   // before sorting also prevents one shared event from hiding an own-vs-own
   // overlap that happens on either side of it in the timeline.
-  for (const e of events.filter((event) => isTimedEvent(event) && !isReceivedSharedProjection(event))) {
+  for (const e of events.filter((event) => isTimedEvent(event) && !event.cancelled && !isReceivedSharedProjection(event))) {
     byDay.set(e.date, [...(byDay.get(e.date) || []), e]);
   }
+  const pairs: ConflictPair[] = [];
   for (const dayEvents of byDay.values()) {
     const sorted = dayEvents.sort((a, b) => compareEventTimes(a.start, b.start));
-    for (let i = 1; i < sorted.length; i++) {
-      const first = sorted[i - 1];
-      const second = sorted[i];
-      const minutes = overlapMinutes(first.start, first.end, second.start, second.end);
-      if (minutes > 0 && !isDuplicateLikeEvent(first, second)) {
-        return { first, second, minutes };
+    for (let i = 0; i < sorted.length; i++) {
+      for (let j = i + 1; j < sorted.length; j++) {
+        const first = sorted[i];
+        const second = sorted[j];
+        if (toMin(second.start) >= toMin(first.end)) break;
+        const overlap = overlapMinutes(first.start, first.end, second.start, second.end);
+        if (overlap > 0 && !isDuplicateLikeEvent(first, second)) {
+          pairs.push({ first, second, minutes: overlap, key: conflictAlertKey(first, second) });
+        }
       }
     }
   }
-  return null;
+  return pairs;
 }
 
-function countOverlaps(events: SchedEvent[]): number {
-  let n = 0;
-  const byDay = new Map<string, SchedEvent[]>();
-  for (const e of events.filter((event) => isTimedEvent(event) && !isReceivedSharedProjection(event))) {
-    byDay.set(e.date, [...(byDay.get(e.date) || []), e]);
-  }
-  for (const dayEvents of byDay.values()) {
-    const sorted = dayEvents.sort((a, b) => compareEventTimes(a.start, b.start));
-    for (let i = 1; i < sorted.length; i++) {
-      if (
-        overlapMinutes(sorted[i - 1].start, sorted[i - 1].end, sorted[i].start, sorted[i].end) > 0
-        && !isDuplicateLikeEvent(sorted[i - 1], sorted[i])
-      ) n++;
-    }
-  }
-  return n;
+export function actionableConflicts(events: SchedEvent[], progress: RetentionProgress, nowMs = Date.now()): ConflictPair[] {
+  const safeProgress = normalizeRetentionProgress(progress);
+  const neverAsk = new Set(safeProgress.conflictNeverAsk || []);
+  return enumerateConflicts(events).filter((pair) => {
+    if (neverAsk.has(pair.key)) return false;
+    const snoozedUntil = Number(safeProgress.conflictReminders?.[pair.key] || 0);
+    return !Number.isFinite(snoozedUntil) || snoozedUntil <= nowMs;
+  });
+}
+
+function firstOverlap(events: SchedEvent[], progress?: RetentionProgress, nowMs = Date.now()) {
+  const pairs = enumerateConflicts(events);
+  if (!progress) return pairs[0] || null;
+  return actionableConflicts(events, progress, nowMs)[0] || null;
 }
 
 function bufferEventFor(
@@ -405,13 +450,21 @@ function bufferEventFor(
   goals: Goals
 ): Omit<SchedEvent, "id"> | null {
   if (isBufferEvent({ title: tight.from, notes: "" }) || isBufferEvent({ title: tight.to, notes: "" })) return null;
-  const dayEvents = events.filter((e) => e.date === tight.date).sort((a, b) => compareEventTimes(a.start, b.start));
-  const next = dayEvents.find((e) => e.title === tight.to && !isBufferEvent(e));
-  if (!next) return null;
+  const dayEvents = events
+    .filter((e) => e.date === tight.date && isTimedEvent(e) && !e.cancelled && !isReceivedSharedProjection(e))
+    .sort((a, b) => compareEventTimes(a.start, b.start));
+  const pairIndex = dayEvents.findIndex((event, index) => (
+    index < dayEvents.length - 1
+    && event.title === tight.from
+    && dayEvents[index + 1].title === tight.to
+    && !isBufferEvent(event)
+    && !isBufferEvent(dayEvents[index + 1])
+  ));
+  if (pairIndex < 0) return null;
+  const prev = dayEvents[pairIndex];
+  const next = dayEvents[pairIndex + 1];
   const bufferLabel = bufferTitleFor(next.title);
   if (dayEvents.some((e) => e.title === bufferLabel || isBufferEvent(e) && e.title.toLowerCase().includes(next.title.toLowerCase()))) return null;
-  const prev = dayEvents.find((e) => e.title === tight.from && !isBufferEvent(e));
-  if (!prev) return null;
   const gapMin = Math.max(0, minutes(prev.end, next.start));
   if (gapMin < 1) return null;
   const length = Math.max(5, Math.min(gapMin, Math.min(30, Math.max(10, goals.commuteBuffer - tight.gapMin))));
@@ -419,7 +472,7 @@ function bufferEventFor(
   const start = fromMin(toMin(end) - length);
   if (toMin(start) < toMin(prev.end)) return null;
   if (toMin(start) >= toMin(end)) return null;
-  return {
+  const candidate: Omit<SchedEvent, "id"> = {
     title: bufferLabel,
     category: "personal",
     date: tight.date,
@@ -428,17 +481,30 @@ function bufferEventFor(
     recurrence: "none",
     notes: "Added from first-week commute loop",
   };
+  return validateScheduleCandidate(events, candidate, { maxBufferDayMinutes: 12 * 60 }).safe ? candidate : null;
 }
 
 function firstFreeBlock(events: SchedEvent[], now: dayjs.Dayjs, durationMin: number): { date: string; start: string; end: string } | null {
   for (let d = 0; d < 7; d++) {
     const day = now.add(d, "day");
     const iso = day.format("YYYY-MM-DD");
-    const dayEvents = events.filter((e) => e.date === iso);
+    const dayEvents = events.filter((e) => e.date === iso && isTimedEvent(e) && !e.cancelled && !isReceivedSharedProjection(e));
     for (let start = d === 0 ? Math.max(17 * 60, Math.ceil((now.hour() * 60 + now.minute()) / 30) * 30 + 60) : 16 * 60; start <= 21 * 60 - durationMin; start += 30) {
       const end = start + durationMin;
       const busy = dayEvents.some((e) => toMin(e.start) < end && start < toMin(e.end));
-      if (!busy) return { date: iso, start: fromMin(start), end: fromMin(end) };
+      if (busy) continue;
+      const candidate: Omit<SchedEvent, "id"> = {
+        title: "Focused study block",
+        category: "school",
+        date: iso,
+        start: fromMin(start),
+        end: fromMin(end),
+        recurrence: "none",
+        notes: "Added from first-week loop",
+      };
+      if (validateScheduleCandidate(events, candidate).safe) {
+        return { date: iso, start: candidate.start, end: candidate.end };
+      }
     }
   }
   return null;

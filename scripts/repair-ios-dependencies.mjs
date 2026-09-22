@@ -13,6 +13,7 @@ const duplicateName = / \d+(?=(\.[^.]+)?$)/;
 
 const storeKitConfig = path.join(iosAppDir, "Fasti.storekit");
 const sharedScheme = path.join(iosAppDir, "App.xcodeproj", "xcshareddata", "xcschemes", "App.xcscheme");
+const xcodeBuildDir = path.join(iosAppDir, "build");
 
 const canaryFiles = [
   "Pods/AppAuth/Sources/AppAuthCore/OIDAuthStateChangeDelegate.h",
@@ -116,8 +117,19 @@ async function ensureStoreKitScheme() {
   }
 }
 
+async function removeStaleXcodeBuildOutput() {
+  // Capacitor's iOS dependency update runs `xcodebuild clean`. A build directory
+  // left by a previous tool, IDE, or interrupted build can lack Xcode's ownership
+  // xattr and make that clean fail before CocoaPods is even evaluated. This is
+  // disposable generated output; the real device build uses ~/Library/Caches.
+  if (!(await exists(xcodeBuildDir))) return;
+  await rm(xcodeBuildDir, { recursive: true, force: true });
+  console.log("[repair:ios] removed stale ios/App/build output");
+}
+
 async function main() {
   await ensureStoreKitScheme();
+  await removeStaleXcodeBuildOutput();
   const healed = await healDuplicateEntries(podsDir);
   if (healed > 0) console.log(`[repair:ios] healed ${healed} iCloud conflict path(s)`);
 

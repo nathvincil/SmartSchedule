@@ -8,3 +8,15 @@ export async function retryUnauthorizedOnce(
   if (first.status !== 401 || !(await refresh())) return first;
   return request(true);
 }
+
+/** Avoid background read loops after a refresh has already failed. Bounded so
+ * an externally repaired session can recover without restarting the app. */
+export function createAuthReadBackoff(now = Date.now, cooldownMs = 60_000) {
+  let failedUid = "";
+  let retryAt = 0;
+  return {
+    allows(uid: string) { return uid !== failedUid || now() >= retryAt; },
+    failed(uid: string) { failedUid = uid; retryAt = now() + cooldownMs; },
+    clear(uid: string) { if (uid === failedUid) { failedUid = ""; retryAt = 0; } },
+  };
+}

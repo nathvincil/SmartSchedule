@@ -103,13 +103,18 @@ check("a read conversation no longer produces a person-row indicator", activitie
 // ── UI route: a notification tap must reach the item that caused it ─────────
 const peopleScreenSource = await readFile(new URL("../src/screens/PeopleScreen.tsx", import.meta.url), "utf8");
 check(
-  "an unread person row opens the conversation rather than only the profile sheet",
-  /if \(chatActivity\)[\s\S]{0,500}setChatWith\(connection\.profile\);/.test(peopleScreenSource),
+  "an unread person row opens the profile sheet so message, share, challenge, report, and block remain available",
+  /const openConnection = \(connection: SocialConnection\)[\s\S]{0,700}setSelected\(connection\);/.test(peopleScreenSource),
   true,
 );
 check(
   "share-only activity keeps the focused profile preview route",
   /const shareActivity = shareActivityByUid\.get\(uid\);[\s\S]{0,500}setSelected\(connection\);/.test(peopleScreenSource),
+  true,
+);
+check(
+  "the profile sheet can explicitly open the conversation",
+  /onMessage=\{\(profile\) => \{[\s\S]{0,260}setChatWith\(profile\);/.test(peopleScreenSource),
   true,
 );
 

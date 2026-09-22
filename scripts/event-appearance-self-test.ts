@@ -6,8 +6,10 @@ import {
   EXTENDED_EVENT_COLORS,
   eventAppearanceStyle,
   normalizeEventAppearance,
+  resolveEventColor,
 } from "../src/lib/eventAppearance";
 import { sanitizeEventDraft } from "../src/lib/eventSanitize";
+import { extraEventDetails } from "../src/lib/eventDetailFields";
 
 const base: SchedEvent = {
   id: "appearance-test",
@@ -21,6 +23,9 @@ const base: SchedEvent = {
 
 assert.equal(EXTENDED_EVENT_COLORS.length, 24);
 assert.equal(EVENT_APPEARANCE_GROUPS.reduce((count, group) => count + group.items.length, 0), 16);
+assert.equal(resolveEventColor({ color: "auto" }, "#ff9500"), "#ff9500");
+assert.equal(resolveEventColor({ color: "not-a-color" }, "#ff9500"), "#ff9500");
+assert.equal(resolveEventColor({ color: "#ABCDEF" }, "#ff9500"), "#abcdef");
 assert.deepEqual(normalizeEventAppearance(null), undefined);
 assert.deepEqual(normalizeEventAppearance({ pattern: "solid" }), undefined);
 assert.deepEqual(normalizeEventAppearance({ pattern: "stripes", angle: 90, scale: "large", patternColor: "#ABCDEF" }), {
@@ -68,17 +73,38 @@ const richTask = sanitizeEventDraft({
     text: "Draft essay",
     done: false,
     type: "essay",
+    trackProgress: true,
     progress: 42.6,
-    subtasks: [{ id: "outline", text: "Outline", done: true, type: "revision", progress: 140, subtasks: [{ id: "too-deep", text: "Too deep", done: false }] }],
+    subtasks: [{ id: "outline", text: "Outline", done: true, type: "revision", trackProgress: true, progress: 140, subtasks: [{ id: "too-deep", text: "Too deep", done: false }] }],
   }],
 });
 assert.deepEqual(richTask.tasks, [{
   id: "essay",
   text: "Draft essay",
-  done: false,
+  done: true,
   type: "essay",
-  progress: 43,
-  subtasks: [{ id: "outline", text: "Outline", done: true, type: "revision", progress: 100 }],
+  trackProgress: true,
+  subtasks: [{ id: "outline", text: "Outline", done: true, type: "revision", trackProgress: true, progress: 100 }],
 }]);
+
+const weightedTask = sanitizeEventDraft({
+  ...base,
+  color: "auto",
+  createdAt: 1787073851097,
+  tasks: [{
+    id: "weighted",
+    text: "Weighted work",
+    done: true,
+    progress: 100,
+    subtasks: [
+      { id: "major", text: "Major step", done: true, progress: 100, weight: 3 },
+      { id: "minor", text: "Minor step", done: false, progress: 0, weight: 1 },
+    ],
+  }],
+});
+assert.equal(weightedTask.color, undefined);
+assert.equal(weightedTask.tasks?.[0].done, false);
+assert.equal(weightedTask.tasks?.[0].progress, undefined);
+assert.equal(extraEventDetails({ ...base, createdAt: 1787073851097, completedAt: 1787073851098 }).some((field) => field.label === "Created At" || field.label === "Completed At"), false);
 
 console.log("event appearance self-test passed");

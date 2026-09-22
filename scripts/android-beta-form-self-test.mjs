@@ -7,6 +7,20 @@ const client = fs.readFileSync(new URL("../web/android-beta.js", import.meta.url
 const server = fs.readFileSync(new URL("../server.ts", import.meta.url), "utf8");
 
 const form = html.match(/<form class="beta-form" id="android-beta-form">([\s\S]*?)<\/form>/)?.[1] || "";
+
+// The page becomes a production landing page once Android is live. Keep the
+// original form contract covered for a beta page, but do not fail because a
+// deliberately retired signup form has been removed.
+if (!form && /data-page="android_live"/.test(html)) {
+  assert.match(html, /Fasti is live on Android\./, "Android live page is explicit");
+  assert.match(html, /play\.google\.com\/store\/apps\/details\?id=com\.getfasti\.app/, "live Google Play link is present");
+  assert.match(html, /"operatingSystem": "Android"/, "Android application metadata is present");
+  assert.match(html, /Production release/, "live release status is visible");
+  assert.doesNotMatch(html, /id="android-beta-form"/, "retired beta form is not shown on the live page");
+  console.log("Android live-page self-test passed: production link, metadata, release status, and retired form guard verified.");
+  process.exit(0);
+}
+
 assert.ok(form, "Android beta form exists");
 
 function fieldTag(name) {

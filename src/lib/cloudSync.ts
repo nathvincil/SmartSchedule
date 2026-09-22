@@ -3,11 +3,12 @@ import { GoogleAuthProvider, OAuthProvider, getRedirectResult, onAuthStateChange
 import { deleteDoc, doc, getDoc, onSnapshot, runTransaction, serverTimestamp, setDoc, type Unsubscribe } from "firebase/firestore";
 import dayjs from "dayjs";
 import { auth, db, firebaseReady } from "./firebase";
-import { migrateBottomTabs, normalizeInvestmentProfile, normalizeSharedEventLocalOverrides, useStore } from "./store";
+import { migrateBottomTabs, migrateTodayCards, normalizeInvestmentProfile, normalizeSharedEventLocalOverrides, TODAY_CARDS_VERSION, useStore } from "./store";
 import { expandEvents } from "./date";
 import { repairEventCollection, sanitizeStoredEvent, type EventRepairResult } from "./eventSanitize";
 import { isDuplicateLikeEvent } from "./eventIdentity";
 import { isReceivedSharedProjection } from "./sharedEventIdentity";
+import { annotateCombinations, sanitizeEventCombinations } from "./eventCombinations";
 import type { BottomDockTab, EventLink, InvestmentProfile, NotifPrefs, Persona, SchedEvent, SharedEventLocalOverride, UserProfile } from "./types";
 import { syncLog } from "./syncDebug";
 import { runSyncTransaction } from "./syncCoordinator";
@@ -22,7 +23,9 @@ const STORAGE_KEY = "smartschedule-v1";
 const META_KEY = "smartschedule-sync-meta-v1";
 const DEVICE_KEY = "smartschedule-device-id";
 const SYNC_DOC_PATH = ["apps", "smartschedule", "users"] as const;
-const CLOUD_PUSH_QUIET_MS = 1500;
+// A short quiet window coalesces rapid edits without making a second device feel
+// stale. The Firestore listener remains live independently of this write debounce.
+const CLOUD_PUSH_QUIET_MS = 350;
 const DELETED_RECORD_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 // What syncs to the cloud = cross-device data plus a versioned account-preferences envelope.
@@ -35,6 +38,7 @@ const SYNC_KEYS = [
   "areas",
   "goals",
   "events",
+  "eventCombinations",
   "expenses",
   "debts",
   "userGoals",
@@ -42,6 +46,8 @@ const SYNC_KEYS = [
   "courses",
   "courseSources",
   "courseItems",
+  "flashcards",
+  "lmsConnections",
   "earnedBadges",
   "usage",
   "comments",
@@ -67,9 +73,11 @@ interface AccountPreferences {
   soundEffectsEnabled: boolean;
   notifPrefs: NotifPrefs;
   calendarAutoSync: boolean;
+  whatsNewEnabled: boolean;
   widgetOrder: string[];
   todayCards: string[];
   todayCardsVersion: number;
+  todaySourceSelection: string[] | null;
   tourSeen: boolean;
   seenFlows: Record<string, boolean>;
   pendingImportDemo: boolean;
@@ -86,6 +94,7 @@ interface AccountPreferences {
 type SyncState = Partial<Record<SyncKey, unknown>> & { accountPrefs?: AccountPreferences };
 const RECORD_SYNC_KEYS = [
   "events",
+  "eventCombinations",
   "expenses",
   "debts",
   "userGoals",
@@ -93,6 +102,7 @@ const RECORD_SYNC_KEYS = [
   "courses",
   "courseSources",
   "courseItems",
+  "flashcards",
   "comments",
   "links",
   "history",
@@ -483,7 +493,11 @@ export function startRealtimeSync(
   const ref = syncRef(user);
   const deviceId = getDeviceId();
   let ready = false;
+  let disposed = false;
   let debounce: ReturnType<typeof setTimeout> | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectAttempt = 0;
+  let unsubscribeDoc: Unsubscribe = () => {};
   pausedForConflict = false;
 
   emitStatus({ active: true, syncing: true, paused: false, userEmail: user.email || user.displayName || undefined, error: undefined });
@@ -491,7 +505,19 @@ export function startRealtimeSync(
   const surfaceCurrentConflict = async (): Promise<boolean> => {
     const conflict = await loadCurrentSyncConflict(user);
     if (!conflict) return false;
-    handlers.onConflict(conflict);
+    // A cloud write race is not a user-facing conflict by itself. The payload
+    // merge is record-aware and deterministic, so reconcile it automatically
+    // and only surface schedule overlaps (which are a separate, real UX issue).
+    try {
+      const scheduleConflicts = await resolveSyncConflict(user, conflict, "merge");
+      if (scheduleConflicts.length) handlers.onScheduleConflicts?.(scheduleConflicts);
+    } catch {
+      // The other device may have written again while we were reconciling. The
+      // listener will deliver that revision; leave the retry path armed rather
+      // than freezing sync behind a local/cloud chooser.
+      pausedForConflict = false;
+      emitStatus({ active: true, syncing: true, paused: false, message: "Syncing changes", error: undefined });
+    }
     return true;
   };
 
@@ -512,9 +538,24 @@ export function startRealtimeSync(
     schedulePushIfChanged();
   });
 
-  const unsubscribeDoc = onSnapshot(
-    ref,
-    (snap) => {
+  const reconnectDelays = [500, 1_500, 4_000, 8_000] as const;
+  const scheduleDocReconnect = (err: Error) => {
+    emitStatus({ active: true, syncing: false, paused: false, error: err.message });
+    if (disposed || reconnectTimer) return;
+    const delay = reconnectDelays[Math.min(reconnectAttempt, reconnectDelays.length - 1)];
+    reconnectAttempt += 1;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      startDocListener();
+    }, delay);
+  };
+  const startDocListener = () => {
+    if (disposed) return;
+    unsubscribeDoc();
+    unsubscribeDoc = onSnapshot(
+      ref,
+      (snap) => {
+        reconnectAttempt = 0;
       void runSyncTransaction("cloud:snapshot", async () => {
         const data = snap.data() as CloudDoc | undefined;
         if (cloudResetsInFlight.has(user.uid)) {
@@ -590,19 +631,32 @@ export function startRealtimeSync(
         }
         if (localChanged && remoteChanged) {
           ready = true;
-          pausedForConflict = true;
           const mergedPayload = mergePayloads(localPayload, data.payload);
-          handlers.onConflict({
-            remotePayload: data.payload,
-            remoteRevision: data.revision,
-            remoteDeviceId: data.deviceId,
-            remoteUpdatedAt: data.clientUpdatedAt,
-            localPayload,
-            localHash,
-            remoteHash,
-            conflicts: findScheduleConflicts(payloadEvents(mergedPayload)),
-          });
-          emitStatus({ active: true, syncing: false, paused: true, message: "Sync conflict", error: undefined });
+          const mergedHash = hashPayload(mergedPayload);
+          if (mergedHash === remoteHash) {
+            // The local delta was only a stale ordering/defaults difference.
+            // Applying the remote baseline is enough; do not manufacture a
+            // conflict or write an identical document back to Firestore.
+            applyPayloadUnsafe(data.payload, data.revision, remoteHash);
+            return;
+          }
+
+          // Both sides changed since the last common baseline. Merge the
+          // record sets and immediately publish the result against the exact
+          // revision we just read. Firestore's transaction still protects us
+          // if a third write lands during this operation; in that case the
+          // next snapshot retries the same reconciliation.
+          applyPayloadUnsafe(mergedPayload, data.revision, remoteHash);
+          try {
+            await pushLocalStateUnsafe(user, data.revision);
+          } catch (err) {
+            if (!isCloudSyncConflictError(err)) throw err;
+            pausedForConflict = false;
+            emitStatus({ active: true, syncing: true, paused: false, message: "Syncing changes", error: undefined });
+            schedulePushIfChanged();
+          }
+          const scheduleConflicts = findScheduleConflicts(payloadEvents(mergedPayload));
+          if (scheduleConflicts.length) handlers.onScheduleConflicts?.(scheduleConflicts);
           return;
         }
 
@@ -611,11 +665,18 @@ export function startRealtimeSync(
         const conflicts = findScheduleConflicts(payloadEvents(data.payload));
         if (conflicts.length) handlers.onScheduleConflicts?.(conflicts);
       }).catch((err) => emitStatus({ active: true, syncing: false, paused: false, error: err instanceof Error ? err.message : "Sync failed" }));
-    },
-    (err) => emitStatus({ active: true, syncing: false, paused: false, error: err.message })
-  );
+      },
+      (err) => scheduleDocReconnect(err instanceof Error ? err : new Error("Realtime sync disconnected")),
+    );
+  };
+  startDocListener();
 
   return () => {
+    disposed = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
     // Flush a queued push instead of dropping it: a change made within the debounce window
     // (user added a task, then the listener tore down because the app backgrounded or the
     // entitlement effect re-ran) would otherwise never reach the cloud. pushIfChanged is
@@ -826,7 +887,7 @@ export async function resolveSyncConflict(user: User, conflict: SyncConflict, re
 
     await pushLocalStateUnsafe(user, conflict.remoteRevision);
     pausedForConflict = false;
-    return findScheduleConflicts(useStore.getState().events || []);
+    return findScheduleConflicts(annotateCombinations(useStore.getState().events || [], useStore.getState().eventCombinations));
   });
 }
 
@@ -924,7 +985,7 @@ function isDeviceMirror(e: unknown): boolean {
  *  mean anything on the device that created them, and the flag toggling true→false every
  *  calendar sync would churn the cloud hash and trigger a needless push each run. */
 function stripDeviceLinkage(e: SchedEvent): SchedEvent {
-  if (e.extId === undefined && e.deviceSyncIds === undefined && !e.deviceDirty && !e.deviceDeletePending && e.deviceLocalEditAt === undefined && e.deviceLocalRevision === undefined && e.deviceRemoteModifiedAt === undefined && e.deviceSyncBaseline === undefined) return e;
+  if (e.extId === undefined && e.deviceSyncIds === undefined && !e.deviceDirty && !e.deviceDeletePending && e.deviceLocalEditAt === undefined && e.deviceLocalRevision === undefined && e.deviceRemoteModifiedAt === undefined && e.deviceSyncBaseline === undefined && e.deviceObservedContent === undefined) return e;
   const {
     extId: _x,
     deviceSyncIds: _d,
@@ -934,6 +995,7 @@ function stripDeviceLinkage(e: SchedEvent): SchedEvent {
     deviceLocalRevision: _localRevision,
     deviceRemoteModifiedAt: _remoteModifiedAt,
     deviceSyncBaseline: _syncBaseline,
+    deviceObservedContent: _observedContent,
     ...rest
   } = e;
   return rest as SchedEvent;
@@ -1113,10 +1175,11 @@ function accountPreferencesFromSource(source: Record<string, unknown>): AccountP
   const todayCardsVersion = typeof source.todayCardsVersion === "number" && Number.isFinite(source.todayCardsVersion)
     ? Math.max(1, Math.floor(source.todayCardsVersion))
     : 1;
-  const sourceTodayCards = safeStringArray(source.todayCards, 24);
-  const todayCards = todayCardsVersion >= 2
-    ? sourceTodayCards
-    : ["launch", ...sourceTodayCards.filter((id) => id !== "launch")];
+  const sourceTodayCards = Array.isArray(source.todayCards) ? safeStringArray(source.todayCards, 24) : undefined;
+  const todayCards = migrateTodayCards(sourceTodayCards, todayCardsVersion);
+  const todaySourceSelection = !Object.prototype.hasOwnProperty.call(source, "todaySourceSelection") || source.todaySourceSelection === null
+    ? null
+    : safeStringArray(source.todaySourceSelection, 200);
   const rawNicknames = source.contactNicknames && typeof source.contactNicknames === "object" && !Array.isArray(source.contactNicknames)
     ? source.contactNicknames as Record<string, unknown>
     : {};
@@ -1156,9 +1219,11 @@ function accountPreferencesFromSource(source: Record<string, unknown>): AccountP
       chatNotifications: true,
     }),
     calendarAutoSync: safeBoolean(rawCalendarSync.auto, true),
+    whatsNewEnabled: safeBoolean(source.whatsNewEnabled, true),
     widgetOrder: safeStringArray(source.widgetOrder, 24),
     todayCards,
-    todayCardsVersion: 2,
+    todayCardsVersion: TODAY_CARDS_VERSION,
+    todaySourceSelection,
     tourSeen: safeBoolean(source.tourSeen, false),
     seenFlows,
     pendingImportDemo: safeBoolean(source.pendingImportDemo, false),
@@ -1215,9 +1280,11 @@ function accountPreferencesPatch(preferences: AccountPreferences, current: Recor
     // Only the user's auto-sync intent follows the account. `enabled`, native ids,
     // sync timestamps, and permission/nudge state remain specific to this device.
     calendarSync: { ...currentCalendarSync, auto: preferences.calendarAutoSync },
+    whatsNewEnabled: preferences.whatsNewEnabled,
     widgetOrder: preferences.widgetOrder,
     todayCards: preferences.todayCards,
     todayCardsVersion: preferences.todayCardsVersion,
+    todaySourceSelection: preferences.todaySourceSelection,
     tourSeen: preferences.tourSeen,
     seenFlows: preferences.seenFlows,
     pendingImportDemo: preferences.pendingImportDemo,
@@ -1327,6 +1394,7 @@ function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
                 deviceLocalRevision: deviceContentChanged ? (local.deviceLocalRevision || 0) + 1 : local.deviceLocalRevision,
                 deviceRemoteModifiedAt: local.deviceRemoteModifiedAt,
                 deviceSyncBaseline: local.deviceSyncBaseline,
+                deviceObservedContent: local.deviceObservedContent,
               }
             : e;
         });
@@ -1374,6 +1442,7 @@ function parsePayload(payload: string): { state: SyncState; version?: number; de
     }
   }
   const accountPrefs = parseAccountPreferences(input.accountPrefs);
+  if ("eventCombinations" in state) state.eventCombinations = sanitizeEventCombinations(state.eventCombinations);
   if (accountPrefs) state.accountPrefs = accountPrefs;
   return { state, version: typeof raw?.version === "number" ? raw.version : 0, deleted: normalizeDeletedRecords(raw?.deleted) };
 }
@@ -1397,7 +1466,8 @@ function mergePayloads(localPayload: string, remotePayload: string) {
     remote.importJobs,
     remote.courses,
     remote.courseSources,
-    remote.courseItems,
+      remote.courseItems,
+      remote.flashcards,
   ].some((value) => Array.isArray(value) && value.length > 0);
   merged.onboarded = remote.onboarded === true || local.onboarded === true || remoteHasSavedData;
 
@@ -1409,10 +1479,12 @@ function mergePayloads(localPayload: string, remotePayload: string) {
   merged.syllabi = { ...(remote.syllabi as object | undefined), ...(local.syllabi as object | undefined) };
 
   merged.events = mergeRecords(remote.events, local.events, deleted.events, mergeSyncedEventRecord);
+  merged.eventCombinations = mergeRecords(remote.eventCombinations, local.eventCombinations, deleted.eventCombinations);
   merged.userGoals = mergeRecords(remote.userGoals, local.userGoals, deleted.userGoals, mergeUserGoalRecord);
   merged.courses = mergeRecords(remote.courses, local.courses, deleted.courses, mergeUpdatedRecord);
   merged.courseSources = mergeRecords(remote.courseSources, local.courseSources, deleted.courseSources, mergeUpdatedRecord);
   merged.courseItems = mergeRecords(remote.courseItems, local.courseItems, deleted.courseItems, mergeUpdatedRecord);
+  merged.flashcards = mergeRecords(remote.flashcards, local.flashcards, deleted.flashcards, mergeUpdatedRecord);
   for (const key of ["expenses", "debts", "importJobs", "comments", "links", "history", "checkIns"] as SyncKey[]) {
     merged[key] = mergeRecords(remote[key], local[key], deleted[key as RecordSyncKey]);
   }
@@ -1538,6 +1610,7 @@ function mergeSyncedEventRecord(remoteValue: unknown, localValue: unknown): unkn
     deviceLocalRevision: Math.max(local.deviceLocalRevision || 0, remote.deviceLocalRevision || 0) || undefined,
     deviceRemoteModifiedAt: Math.max(local.deviceRemoteModifiedAt || 0, remote.deviceRemoteModifiedAt || 0) || undefined,
     deviceSyncBaseline: local.deviceSyncBaseline || remote.deviceSyncBaseline,
+    deviceObservedContent: local.deviceObservedContent,
     done: completion.done,
     doneDates: completion.doneDates,
     undoneDates: completion.undoneDates,
@@ -1736,7 +1809,7 @@ function recordKey(item: unknown) {
 function payloadEvents(payload: string): SchedEvent[] {
   const state = parsePayload(payload).state;
   return Array.isArray(state.events)
-    ? repairEventCollection((state.events as SchedEvent[]).filter((event) => !isReceivedSharedProjection(event))).events
+    ? annotateCombinations(repairEventCollection((state.events as SchedEvent[]).filter((event) => !isReceivedSharedProjection(event))).events, sanitizeEventCombinations(state.eventCombinations))
     : [];
 }
 
@@ -2167,9 +2240,20 @@ function makeRevision() {
 }
 
 function hashPayload(payload: string) {
+  // Firestore payloads are semantically JSON documents, but object insertion
+  // order can differ after Zustand hydration or a record-aware merge. Hash a
+  // canonical representation so equivalent local/cloud state does not look
+  // like a concurrent edit and trigger the conflict sheet.
+  let canonical = payload;
+  try {
+    canonical = stableRecordString(JSON.parse(payload));
+  } catch {
+    // Keep the old behavior for malformed/legacy payloads; parsePayload will
+    // report those through the existing error path when they are applied.
+  }
   let h = 2166136261;
-  for (let i = 0; i < payload.length; i++) {
-    h ^= payload.charCodeAt(i);
+  for (let i = 0; i < canonical.length; i++) {
+    h ^= canonical.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
   return (h >>> 0).toString(36);
@@ -2185,6 +2269,7 @@ export const __cloudSyncInternalsForTests = {
   currentSyncPayload,
   getSyncMeta,
   mergePayloads,
+  hashPayload,
   parsePayload,
   syncKeys: SYNC_KEYS,
   setSyncMeta,

@@ -15,7 +15,8 @@ import sharp from "sharp";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(DIR, "..", "..");
-const OUT = path.join(DIR, "out");
+const option = (name) => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null;
+const OUT = option("--out-dir") ? path.resolve(option("--out-dir")) : path.join(DIR, "out");
 const TMP = path.join(OUT, ".reel");
 const APP_REELS = path.join(DIR, "assets", "app-reels");
 const selectedId = process.argv.includes("--id") ? process.argv[process.argv.indexOf("--id") + 1] : null;
@@ -215,7 +216,7 @@ async function verifyOutput(id, target, expected) {
 }
 
 async function main() {
-  const manifest = JSON.parse(await fs.readFile(path.join(DIR, "reel-scripts.json"), "utf8"));
+  const manifest = JSON.parse(await fs.readFile(option("--manifest") || path.join(DIR, "reel-scripts.json"), "utf8"));
   const entries = Object.entries(manifest.concepts).filter(([id]) => !selectedId || id === selectedId);
   if (!entries.length) throw new Error(`Unknown reel concept: ${selectedId}`);
   await fs.mkdir(OUT, { recursive: true });

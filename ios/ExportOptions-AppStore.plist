@@ -10,8 +10,15 @@
 	<false/>
 	<key>method</key>
 	<string>app-store-connect</string>
+	<key>provisioningProfiles</key>
+	<dict>
+		<key>com.getfasti.app</key>
+		<string>Fasti App Store Profile 2026-08-04</string>
+		<key>com.getfasti.app.widgets</key>
+		<string>Fasti Widgets App Store Profile</string>
+	</dict>
 	<key>signingStyle</key>
-	<string>automatic</string>
+	<string>manual</string>
 	<key>stripSwiftSymbols</key>
 	<true/>
 	<key>teamID</key>

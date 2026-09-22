@@ -180,7 +180,7 @@ function CheckToggle({ checked }: { checked: boolean }) {
   return (
     <span
       className="w-5 h-5 rounded-full flex items-center justify-center shrink-0"
-      style={{ background: checked ? "var(--accent)" : "var(--fill)", border: checked ? "none" : "1px solid var(--card-border)" }}
+      style={{ background: checked ? "var(--accent-control)" : "var(--fill)", border: checked ? "none" : "1px solid var(--card-border)" }}
     >
       {checked && <Check size={12} color="#fff" strokeWidth={3} />}
     </span>

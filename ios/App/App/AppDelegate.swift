@@ -2,6 +2,7 @@ import UIKit
 import Capacitor
 import FirebaseCore
 import FirebaseMessaging
+import WidgetKit
 
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate, MessagingDelegate {
@@ -9,6 +10,20 @@ class AppDelegate: UIResponder, UIApplicationDelegate, MessagingDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        // Deterministic widget QA without loading the web app/account or
+        // replacing calendar data. The fixture writes only app-group prefs.
+        if ProcessInfo.processInfo.environment["FASTI_WIDGET_QA"] == "1" {
+            let testWindow = UIWindow(frame: UIScreen.main.bounds)
+            let controller = UIViewController()
+            controller.view.backgroundColor = .systemBackground
+            testWindow.rootViewController = controller
+            window = testWindow
+            testWindow.makeKeyAndVisible()
+            WidgetCenter.shared.reloadTimelines(ofKind: "FastiUpNext")
+            return true
+        }
+        #endif
         // Firebase Authentication may configure Firebase later when its plugin
         // loads. Messaging needs the app configured at launch so it can turn an
         // APNs token into the FCM registration token our API sends to.
@@ -60,9 +75,52 @@ class AppDelegate: UIResponder, UIApplicationDelegate, MessagingDelegate {
     }
 
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
-        // Called when the app was launched with a url. Feel free to add additional processing here,
-        // but if you want the App API to support tracking app url opens, make sure to keep this call
-        return ApplicationDelegateProxy.shared.application(app, open: url, options: options)
+        let widgetPomodoroAction: String? = {
+            guard url.scheme?.lowercased() == "fasti", url.host?.lowercased() == "widget" else { return nil }
+            switch url.path.lowercased() {
+            case "/pomodoro/start", "/focus/start": return "start"
+            case "/pomodoro/toggle", "/focus/toggle": return "toggle"
+            case "/pomodoro/skip", "/focus/skip": return "skip"
+            case "/pomodoro/reset", "/focus/reset": return "reset"
+            default: return nil
+            }
+        }()
+        if let action = widgetPomodoroAction {
+            // The Lock Screen and widget controls must mutate native shared
+            // state before Capacitor launches. This is intentionally not a
+            // best-effort WebView callback: the Live Activity is synchronized
+            // immediately so it remains visible after the user locks the phone.
+            if #available(iOS 17.0, *) {
+                guard FastiPomodoroIntentStore.apply(action) else { return false }
+                Task {
+                    let active = await FastiPomodoroLiveActivityManager.syncStoredNow()
+                    NSLog("Fasti Pomodoro URL action %@; Live Activity active: %@", action, active ? "true" : "false")
+                }
+            } else {
+                let type: String
+                switch action {
+                case "start": type = "startFocus"
+                case "toggle": type = "toggleFocusPause"
+                case "skip": type = "skipFocus"
+                default: type = "resetFocus"
+                }
+                FastiWidgetStore.queueAction(type: type)
+                FastiPomodoroLiveActivityManager.syncStored()
+            }
+        }
+        if url.scheme?.lowercased() == "fasti", url.host?.lowercased() == "widget" {
+            switch url.path.lowercased() {
+            case "/event/next":
+                FastiUpNextSelection.advance(1)
+                if #available(iOS 16.1, *) { FastiEventLiveActivityManager.shift(1) }
+            case "/event/previous":
+                FastiUpNextSelection.advance(-1)
+                if #available(iOS 16.1, *) { FastiEventLiveActivityManager.shift(-1) }
+            default: break
+            }
+        }
+        let handledByCapacitor = ApplicationDelegateProxy.shared.application(app, open: url, options: options)
+        return handledByCapacitor || widgetPomodoroAction != nil
     }
 
     func application(_ application: UIApplication, continue userActivity: NSUserActivity, restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void) -> Bool {
@@ -83,6 +141,8 @@ class FastiBridgeViewController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         bridge?.registerPluginInstance(BackgroundUploadPlugin())
         bridge?.registerPluginInstance(FastiPushBridgePlugin())
+        bridge?.registerPluginInstance(WidgetBridgePlugin())
+        bridge?.registerPluginInstance(ThemeIconBridgePlugin())
     }
 }
 

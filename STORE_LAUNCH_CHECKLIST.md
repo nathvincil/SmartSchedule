@@ -23,9 +23,9 @@ Create matching product identifiers in App Store Connect, Google Play Console, a
 
 | Tier | Billing | Product ID | Price | Unlocks |
 | --- | --- | --- | --- | --- |
-| Plus | Monthly | `fasti_plus_monthly` | CA$6.99/mo | Calendar edits from chat, check-in fixes, 10 imports/mo, 100 planner asks/mo |
+| Plus | Monthly | `fasti_plus_monthly` | CA$6.99/mo | Calendar edits from chat, check-in fixes, 60 imports/mo, 100 planner asks/mo, AI syllabus import |
 | Plus | Yearly | `fasti_plus_yearly` | CA$59.99/yr | Same as Plus monthly, about 28% less than monthly |
-| Pro | Monthly | `fasti_pro_monthly` | CA$13.99/mo | Study game plans, 30 imports/mo, 300 planner asks/mo |
+| Pro | Monthly | `fasti_pro_monthly` | CA$13.99/mo | Study game plans, 200 imports/mo, 300 planner asks/mo |
 | Pro | Yearly | `fasti_pro_yearly` | CA$119.99/yr | Same as Pro monthly, about 29% less than monthly |
 
 ## RevenueCat Setup

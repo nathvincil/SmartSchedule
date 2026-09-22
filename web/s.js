@@ -1,7 +1,7 @@
 (function () {
   var API_BASE = (window.FASTI_API_BASE || "https://smartschedule-api-896231089376.us-central1.run.app").replace(/\/$/, "");
   var APP_STORE_URL = "https://apps.apple.com/app/id6775917727";
-  var ANDROID_URL = "/android-beta";
+  var ANDROID_URL = "https://play.google.com/store/apps/details?id=com.getfasti.app";
   var content = document.getElementById("content");
 
   function escapeHtml(value) {
@@ -30,7 +30,7 @@
     content.innerHTML =
       '<h1>This share was turned off.</h1>' +
       '<p>The owner may have revoked the link, changed the share, or the invite may have expired.</p>' +
-      '<div class="actions"><a class="btn" href="' + APP_STORE_URL + '">Download Fasti</a><a class="btn secondary" href="' + ANDROID_URL + '">Android beta</a></div>';
+      '<div class="actions"><a class="btn" href="' + APP_STORE_URL + '">Download Fasti</a><a class="btn secondary" href="' + ANDROID_URL + '">Get it on Google Play</a></div>';
   }
 
   function renderError(message) {
@@ -56,18 +56,21 @@
       (hiddenCount ? '<p>' + hiddenCount + ' more event' + (hiddenCount === 1 ? "" : "s") + ' will appear in Fasti after you accept.</p>' : '') +
       (data.claimCode ? '<p>Fallback code</p><div class="code" aria-label="Share claim code">' + escapeHtml(data.claimCode) + '</div>' : '') +
       '<div class="actions">' +
-      '<a class="btn" data-open-app href="' + deepLink + '">Open in Fasti</a>' +
+      '<a class="btn" data-open-app href="' + deepLink + '">Add to my Fasti calendar</a>' +
       '<a class="btn secondary" href="' + APP_STORE_URL + '">Download on iPhone</a>' +
-      '<a class="btn secondary" href="' + ANDROID_URL + '">Android beta</a>' +
+      '<a class="btn secondary" href="' + ANDROID_URL + '">Get it on Google Play</a>' +
       '</div>' +
-      '<p>This preview updates from the live share. Full edit, filter, and sync controls are inside Fasti.</p>';
+      '<p>Accepting does not share your own calendar. Device-calendar sync is a separate setup inside Fasti.</p>';
 
     var opener = content.querySelector("[data-open-app]");
     if (opener) {
       opener.addEventListener("click", function () {
-        setTimeout(function () {
-          if (!document.hidden) location.href = APP_STORE_URL;
-        }, 900);
+        // Do not send a slow app launch to the store on a timer. The explicit
+        // store links remain available, and the fallback code survives install.
+        var hint = document.createElement("p");
+        hint.textContent = "If Fasti did not open, install it using a store link above, then enter the fallback code to accept this schedule.";
+        hint.setAttribute("role", "status");
+        if (!content.querySelector('[role="status"]')) content.appendChild(hint);
       });
     }
   }

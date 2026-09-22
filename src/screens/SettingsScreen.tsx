@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "firebase/auth";
+import { Capacitor } from "@capacitor/core";
 import { AnimatePresence, motion } from "motion/react";
 import dayjs from "dayjs";
-import { Sun, Moon, Smartphone, Check, Lock, ChevronRight, ChevronDown, RefreshCw, XCircle, Shield, FileText, Info, LifeBuoy, UserX, GraduationCap, UsersRound, Cake, Globe2, ThumbsUp, AlertTriangle, Trash2, Volume2, type LucideIcon } from "lucide-react";
+import { Sun, Moon, Smartphone, Palette, Check, Lock, ChevronRight, ChevronDown, Store, RefreshCw, XCircle, Shield, FileText, Info, LifeBuoy, UserX, Cake, Globe2, ThumbsUp, AlertTriangle, Trash2, Volume2, MessageSquarePlus, Sparkles, Search, BellRing, CalendarDays, UserRound, SlidersHorizontal, GraduationCap, Upload, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
 import { useT } from "../lib/useT";
 import { LANGS, LANG_META, type Lang } from "../lib/i18n";
-import { ALL_ACCENTS, ACCENT_META, TIERS, accentUnlocked, type Accent, type Tier } from "../lib/tiers";
+import { ALL_ACCENTS, ACCENT_META, THEME_FALLBACK_PRICES, THEME_PRODUCT_IDS, TIERS, accentUnlocked, themeUpgradeTier, type Accent, type PurchasableTheme, type ThemeUpgradeTier, type Tier } from "../lib/tiers";
 import { PrimaryButton, Sheet, Tap, spring } from "../components/ui";
 import Paywall from "../components/Paywall";
 import NotificationSettings from "../components/NotificationSettings";
@@ -14,39 +15,79 @@ import ReferralCard from "../components/ReferralCard";
 import PermissionsSettings from "../components/PermissionsSettings";
 import CalendarSyncSettings from "../components/CalendarSyncSettings";
 import AccountSyncSettings from "../components/AccountSyncSettings";
+import LmsConnectionsSettings from "../components/LmsConnectionsSettings";
 import SocialProfileSettings from "../components/SocialProfileSettings";
 import ClassScheduleSettings from "../components/ClassScheduleSettings";
+import FeedbackSheet from "../components/FeedbackSheet";
 import PomodoroSettings from "../components/PomodoroSettings";
+import HomeWidgetSettings from "../components/HomeWidgetSettings";
 import GuideCenter from "../components/tour/GuideCenter";
+import ThemePreviewSheet, { ThemeTile } from "../components/ThemePreviewSheet";
+import ThemeShopSheet from "../components/ThemeShopSheet";
 import { useTour } from "../lib/tour/controller";
 import { settingsSectionForTourAnchor } from "../lib/tour/flows";
 import { haptics } from "../lib/haptics";
 import { soundFeedback } from "../lib/soundFeedback";
-import { billingMode, getBillingDiagnostics, manageSubscription, type BillingDiagnostics } from "../lib/billing";
-import { deleteCloudAccount, resetLocalAndCloudData, watchCloudUser } from "../lib/cloudSync";
+import { billingMode, getBillingDiagnostics, getStorePlanPrices, getStoreThemePrices, getStoreUploadPackPrice, manageSubscription, purchaseTheme, type BillingDiagnostics, type StorePlanPrices, type StoreThemePrices } from "../lib/billing";
+import { authErrorMessage, deleteCloudAccount, resetLocalAndCloudData, signInWithApple, signInWithGoogle, watchCloudUser } from "../lib/cloudSync";
+import { hydrateSignedInAccount } from "../lib/accountHydration";
 import { isOwnerDebugEmail, setDebugBillingTier } from "../lib/debugEntitlement";
 import { friendlyApiError } from "../lib/apiErrors";
 import { firebaseReady } from "../lib/firebase";
-import { detectRegionFromLocation, regionLabel } from "../lib/region";
+import { defaultRegionFromLocale, detectRegionFromLocation, regionLabel } from "../lib/region";
 import type { PaywallContext } from "../lib/paywallContext";
+import { featuredThemesForShop } from "../lib/themeShop";
+import { fetchUploadAllowance, UPLOAD_ALLOWANCE_CHANGED_EVENT, type UploadAllowance } from "../lib/uploadCredits";
+import { startVisiblePolling } from "../lib/visiblePolling";
+import { balancePollDelay } from "../lib/shareRefreshPolicy";
+import { pppPriceFor, pppThemePriceFor, pppUploadPackPriceForRegion } from "../lib/pppPricing";
 
 // Debug tier switcher visibility: on in dev, or when VITE_DEBUG_TIERS=true in .env.local.
 // Leave it unset for App Store / Play release builds.
 const META_ENV = (import.meta as unknown as { env?: Record<string, string | undefined> & { DEV?: boolean } }).env || {};
 const DEBUG_TIERS = !!META_ENV.DEV || META_ENV.VITE_DEBUG_TIERS === "true";
-const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.7.4";
+const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.7.15";
 const SHOW_BILLING_DIAGNOSTICS = DEBUG_TIERS || META_ENV.VITE_DEBUG_BILLING === "true";
+const APPLE_SIGN_IN_AVAILABLE = Capacitor.getPlatform() === "ios" && META_ENV.VITE_ENABLE_APPLE_SIGN_IN !== "false";
 const VISIBLE_ACCENT_COUNT = 6;
-export default function SettingsScreen() {
+type SettingsNavigation = { id?: string; focus?: "themes" | "widgets"; theme?: Accent };
+type SettingsScreenProps = { initialSection?: string; initialFocus?: "themes" | "widgets"; initialTheme?: Accent; onInitialNavigationHandled?: () => void };
+type SettingsCategory = "account" | "schedule" | "personalize" | "help";
+function categoryForSettingsSection(id: string): SettingsCategory {
+  if (["notifications", "calendarSync", "classSchedules", "focusTimer", "presets"].includes(id)) return "schedule";
+  if (["personalization", "appearance", "feedback", "maps", "language"].includes(id)) return "personalize";
+  if (["guide", "about", "devBilling"].includes(id)) return "help";
+  return "account";
+}
+const SETTINGS_DESTINATIONS: { id: string; title: string; detail: string; keywords: string; icon: LucideIcon }[] = [
+  { id: "subscription", title: "Subscription & usage", detail: "Plan, billing, and monthly limits", keywords: "upgrade plus pro billing plan usage", icon: Sparkles },
+  { id: "account", title: "Account & sync", detail: "Sign in, backup, and connected devices", keywords: "login cloud backup sign in account", icon: UserRound },
+  { id: "schoolIntegrations", title: "School integrations", detail: "Coming soon: bring courses, assignments, and grades into Fasti", keywords: "school portal canvas brightspace moodle studium courses grades assignments coming soon", icon: GraduationCap },
+  { id: "access", title: "App permissions", detail: "Calendar, notifications, location, and photos", keywords: "access permission privacy location camera", icon: Shield },
+  { id: "notifications", title: "Notifications", detail: "Event reminders, check-ins, and summaries", keywords: "alerts reminder morning checkin", icon: BellRing },
+  { id: "calendarSync", title: "Calendar sync", detail: "Connect and update your device calendar", keywords: "apple google calendar sync", icon: CalendarDays },
+  { id: "classSchedules", title: "Class schedules", detail: "Rotation cycles, breaks, and school presets", keywords: "school term cycle rotation break schedule", icon: CalendarDays },
+  { id: "focusTimer", title: "Pomodoro", detail: "Focus and break timer defaults", keywords: "timer focus study break", icon: BellRing },
+  { id: "presets", title: "Planning presets", detail: "Sleep, study, work, and commute goals", keywords: "targets defaults work study sleep commute", icon: SlidersHorizontal },
+  { id: "appearance", title: "Appearance & widgets", detail: "Theme, colors, and home-screen widgets", keywords: "dark light color theme widget", icon: Palette },
+  { id: "language", title: "Language", detail: "Automatic or manual app language", keywords: "locale translation region", icon: Globe2 },
+  { id: "guide", title: "Guide", detail: "Replay feature walkthroughs", keywords: "help tutorial tour learn", icon: LifeBuoy },
+  { id: "feedback", title: "Feedback & sounds", detail: "Product feedback, updates, and sound effects", keywords: "support request audio whats new", icon: MessageSquarePlus },
+  { id: "about", title: "About & privacy", detail: "Support, legal, version, and account deletion", keywords: "terms privacy support delete version", icon: Info },
+];
+
+export default function SettingsScreen({ initialSection, initialFocus, initialTheme, onInitialNavigationHandled }: SettingsScreenProps) {
   const t = useT();
   const {
-    tier, language, themeMode, accent, events, mapsProvider, subscription,
-    goals, bottomTabs, userProfile, sharingConfig,
-    soundEffectsEnabled, languageAuto,
-    setLanguage, setLanguageAuto, setThemeMode, setAccent, setMapsProvider, setSoundEffectsEnabled, changeInterval, cancelSubscription, freshUsage, setGoals, setTier, setBottomTabs, setUserProfile,
+    tier, language, themeMode, accent, ownedThemes, events, mapsProvider, subscription,
+    goals, userProfile, sharingConfig,
+    soundEffectsEnabled, languageAuto, whatsNewEnabled,
+    setLanguage, setLanguageAuto, setThemeMode, setAccent, setOwnedThemes, setMapsProvider, setSoundEffectsEnabled, setWhatsNewEnabled, changeInterval, cancelSubscription, freshUsage, setGoals, setTier, setUserProfile,
   } = useStore();
   const usage = freshUsage();
   const limits = TIERS[tier].limits;
+  const pricingRegion = userProfile.region || defaultRegionFromLocale();
+  const mode = billingMode();
   const [paywall, setPaywall] = useState(false);
   const [paywallContext, setPaywallContext] = useState<PaywallContext | undefined>(undefined);
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -58,18 +99,176 @@ export default function SettingsScreen() {
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [debugTierBusy, setDebugTierBusy] = useState<Tier | null>(null);
   const [debugTierMsg, setDebugTierMsg] = useState("");
-  const [moreThemesOpen, setMoreThemesOpen] = useState(false);
+  const [themeShopOpen, setThemeShopOpen] = useState(false);
+  const [themeShopFeaturedTheme, setThemeShopFeaturedTheme] = useState<Accent | null>(initialTheme || null);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [themePrices, setThemePrices] = useState<StoreThemePrices | null>(null);
+  const [planPrices, setPlanPrices] = useState<StorePlanPrices | null>(null);
+  const [buyingTheme, setBuyingTheme] = useState<PurchasableTheme | null>(null);
+  const [themePurchaseMsg, setThemePurchaseMsg] = useState("");
+  const [themePreview, setThemePreview] = useState<Accent | null>(null);
+  const [themeAuthBusy, setThemeAuthBusy] = useState<"apple" | "google" | null>(null);
+  const [themeAuthError, setThemeAuthError] = useState("");
+  const [appearanceView, setAppearanceView] = useState<"app" | "widgets">("app");
+  const [settingsQuery, setSettingsQuery] = useState("");
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("account");
+  const [uploadPackPrice, setUploadPackPrice] = useState(() => pppUploadPackPriceForRegion(pricingRegion));
+  const [uploadAllowance, setUploadAllowance] = useState<UploadAllowance | null>(null);
   const signedIn = !!cloudUser;
   const ownerDebug = isOwnerDebugEmail(cloudUser?.email);
   const showTierSwitcher = DEBUG_TIERS || ownerDebug;
-  const pinnedAccents = ALL_ACCENTS.slice(0, VISIBLE_ACCENT_COUNT);
-  const moreAccents = ALL_ACCENTS.slice(VISIBLE_ACCENT_COUNT);
-  const selectedMoreAccent = moreAccents.includes(accent);
-  const visibleAccents = moreThemesOpen
-    ? ALL_ACCENTS
-    : selectedMoreAccent
-      ? [...pinnedAccents.slice(0, VISIBLE_ACCENT_COUNT - 1), accent]
-      : pinnedAccents;
+  const pppThemePrices = useMemo<StoreThemePrices>(() => Object.fromEntries(
+    Object.entries(THEME_FALLBACK_PRICES).map(([theme]) => [theme, {
+      price: pppThemePriceFor(theme as PurchasableTheme, pricingRegion),
+      productIdentifier: THEME_PRODUCT_IDS[theme as PurchasableTheme],
+    }]),
+  ) as StoreThemePrices, [pricingRegion]);
+  const visibleAccents = useMemo(() => featuredThemesForShop({
+    region: userProfile.region,
+    requestedTheme: themeShopFeaturedTheme,
+    currentTheme: accent,
+    limit: VISIBLE_ACCENT_COUNT,
+  }), [accent, themeShopFeaturedTheme, userProfile.region]);
+
+  const openSettingsSection = (detail: SettingsNavigation) => {
+    const requestedId = detail.id?.trim();
+    if (!requestedId) return;
+    // Preserve old deep links now that Home Screen Widgets lives inside Appearance.
+    const id = requestedId === "homeWidgets" ? "appearance" : requestedId;
+    setSettingsCategory(categoryForSettingsSection(id));
+    const focus = detail.focus || (requestedId === "homeWidgets" ? "widgets" : undefined);
+    const state = useStore.getState();
+    if (state.collapsedSettingsSections.includes(id)) state.toggleSettingsSection(id);
+    window.setTimeout(() => {
+      document.getElementById(`settings-section-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (id === "appearance") {
+        setAppearanceView(focus === "widgets" ? "widgets" : "app");
+      }
+      if (id === "appearance" && focus === "themes") {
+        setThemeShopFeaturedTheme(detail.theme || null);
+        setThemeShopOpen(true);
+        if (detail.theme) setThemePreview(detail.theme);
+        window.setTimeout(() => document.getElementById("settings-theme-gallery")?.scrollIntoView({ behavior: "smooth", block: "center" }), 120);
+      }
+    }, 80);
+  };
+
+  useEffect(() => {
+    const onOpenSection = (event: Event) => {
+      openSettingsSection((event as CustomEvent<SettingsNavigation>).detail || {});
+    };
+    window.addEventListener("fasti-open-settings-section", onOpenSection);
+    return () => window.removeEventListener("fasti-open-settings-section", onOpenSection);
+  }, []);
+
+  useEffect(() => {
+    if (!initialSection) return;
+    openSettingsSection({ id: initialSection, focus: initialFocus, theme: initialTheme });
+    onInitialNavigationHandled?.();
+  }, [initialSection, initialFocus, initialTheme, onInitialNavigationHandled]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (mode !== "revenuecat") return;
+    getStorePlanPrices().then((prices) => {
+      if (!cancelled && prices) setPlanPrices(prices);
+    }).catch(() => {});
+    getStoreThemePrices().then((prices) => {
+      if (!cancelled && prices) setThemePrices(prices);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [cloudUser?.uid, mode]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (tier !== "free") {
+      setUploadAllowance(null);
+      return;
+    }
+    setUploadPackPrice(mode === "simulated" ? pppUploadPackPriceForRegion(pricingRegion) : "—");
+    let purchaseAt = 0;
+    const refresh = async () => {
+      if (cancelled) return;
+      await fetchUploadAllowance().then((allowance) => {
+        if (!cancelled) setUploadAllowance(allowance);
+      }).catch(() => {});
+    };
+    const poll = startVisiblePolling(refresh, {
+      minMs: 120_000, maxMs: 120_000, delay: () => balancePollDelay(purchaseAt),
+    });
+    // The purchase flow emits this after success. Allow a bounded webhook catch-up
+    // window; ordinary Settings visits and visibility changes use the slow rate.
+    const onAllowanceChanged = () => {
+      purchaseAt = Date.now();
+      poll.trigger();
+    };
+    window.addEventListener(UPLOAD_ALLOWANCE_CHANGED_EVENT, onAllowanceChanged);
+    getStoreUploadPackPrice().then((price) => {
+      if (!cancelled && price?.price) setUploadPackPrice(price.price);
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+      window.removeEventListener(UPLOAD_ALLOWANCE_CHANGED_EVENT, onAllowanceChanged);
+      poll.stop();
+    };
+  }, [tier, cloudUser?.uid, usage.uploads, pricingRegion, mode]);
+
+  const buyTheme = async (theme: PurchasableTheme, appUserID = cloudUser?.uid) => {
+    if (buyingTheme) return;
+    if (mode === "revenuecat" && !appUserID) {
+      setThemeAuthError("Sign in to keep this permanent theme linked to your Fasti account.");
+      haptics.warning();
+      return;
+    }
+    setBuyingTheme(theme);
+    setThemePurchaseMsg("");
+    try {
+    const result = await purchaseTheme(theme, { appUserID, pricingRegion });
+      if (result.ownedThemes?.length) {
+        setOwnedThemes(Array.from(new Set([...ownedThemes, ...result.ownedThemes])));
+        setAccent(theme);
+        setThemePreview(null);
+        haptics.success();
+      } else if (!result.cancelled) {
+        setThemePurchaseMsg(result.error || "We couldn't unlock that theme right now. Please try again.");
+        haptics.error();
+      }
+    } catch (error) {
+      setThemePurchaseMsg(error instanceof Error && error.message ? error.message : "We couldn't open the purchase right now. Please try again.");
+      haptics.error();
+    } finally {
+      setBuyingTheme(null);
+    }
+  };
+
+  const signInForThemePurchase = async (provider: "apple" | "google") => {
+    if (!themePreview || themePreview === "default" || themePreview === "cofounder" || themeAuthBusy) return;
+    const selectedTheme = themePreview as PurchasableTheme;
+    setThemeAuthBusy(provider);
+    setThemeAuthError("");
+    setThemePurchaseMsg("");
+    try {
+      const user = provider === "apple" ? await signInWithApple() : await signInWithGoogle();
+      const hydration = await hydrateSignedInAccount(user);
+      if (hydration.stale) throw new Error("Your signed-in account changed before checkout. Please try again.");
+      if (hydration.cloudError) throw hydration.cloudError;
+      setCloudUser(user);
+      await buyTheme(selectedTheme, user.uid);
+    } catch (error) {
+      setThemeAuthError(authErrorMessage(error, provider));
+      haptics.error();
+    } finally {
+      setThemeAuthBusy(null);
+    }
+  };
+
+  const openThemeUpgrade = (targetTier: ThemeUpgradeTier) => {
+    setThemePreview(null);
+    setThemeShopOpen(false);
+    setPaywallContext(targetTier === "pro" ? "seasonalThemes" : "accents");
+    setPaywall(true);
+    haptics.selection();
+  };
 
   const fmtLimit = (n: number) => (n < 0 ? t("settings.unlimited") : String(n));
   const confirmCancel = () => {
@@ -78,7 +277,26 @@ export default function SettingsScreen() {
     setCancelOpen(false);
     haptics.warning();
   };
-  const storeManagedSubscription = subscription?.source === "store" || billingMode() === "revenuecat";
+  const storeManagedSubscription = subscription?.source === "store" || mode === "revenuecat";
+  const individualThemePurchaseAvailable = mode === "simulated"
+    || Object.keys(themePrices || {}).length > 0;
+  const themeCanBePurchased = (): boolean =>
+    mode === "simulated" || mode === "revenuecat";
+  const themeStorePrice = (theme: PurchasableTheme): string | undefined =>
+    mode === "simulated"
+      ? pppThemePriceFor(theme, pricingRegion)
+      : themePrices?.[theme]?.price;
+  const previewThemeUnlocked = themePreview ? accentUnlocked(themePreview, tier, ownedThemes) : false;
+  const previewThemeCanPurchase = !!themePreview
+    && themePreview !== "default"
+    && themePreview !== "cofounder"
+    && individualThemePurchaseAvailable
+    && themeCanBePurchased()
+    && (mode === "simulated" || !!themeStorePrice(themePreview as PurchasableTheme));
+  const previewThemeRequiresAccount = previewThemeCanPurchase && mode === "revenuecat" && !signedIn;
+  const previewThemePrice = themePreview && themePreview !== "default" && themePreview !== "cofounder"
+    ? themeStorePrice(themePreview as PurchasableTheme)
+    : undefined;
   const subscriptionIsPaidStoreAccess = !!subscription && subscription.source === "store" && tier !== "free";
   const subscriptionHasFutureDate = !!subscription && subscription.renewsAt > Date.now();
   const subscriptionStatusText = !subscription
@@ -162,12 +380,14 @@ export default function SettingsScreen() {
     }
   };
 
-  const planPrice = tier === "free" ? null : (subscription?.interval === "yearly" ? TIERS[tier].priceYearly : TIERS[tier].priceMonthly);
-  const toggleDockTab = (id: "courses" | "people") => {
-    const next = bottomTabs.includes(id) ? bottomTabs.filter((tab) => tab !== id) : [...bottomTabs, id];
-    setBottomTabs(next);
-    haptics.selection();
-  };
+  const localizedPlanPrice = (targetTier: Exclude<Tier, "free">, interval: "monthly" | "yearly") =>
+    planPrices?.[targetTier]?.[interval]?.price || (mode === "revenuecat" ? "—" : pppPriceFor(targetTier, interval, pricingRegion));
+  const planPrice = tier === "free" ? null : localizedPlanPrice(tier, subscription?.interval === "yearly" ? "yearly" : "monthly");
+  const settingsMatches = useMemo(() => {
+    const needle = settingsQuery.trim().toLowerCase();
+    if (!needle) return [];
+    return SETTINGS_DESTINATIONS.filter((item) => `${item.title} ${item.detail} ${item.keywords}`.toLowerCase().includes(needle));
+  }, [settingsQuery]);
   const switchDebugTier = async (nextTier: Tier) => {
     if (debugTierBusy) return;
     setDebugTierMsg("");
@@ -197,7 +417,63 @@ export default function SettingsScreen() {
         <p className="text-[13px] mt-1.5" style={{ color: "var(--text-dim)" }}>{t("settings.subtitle")}</p>
       </div>
 
+      <div className="mb-6 space-y-3">
+        <label className="glass flex min-h-12 items-center gap-3 rounded-2xl px-4" aria-label={t("ui.searchSettings")}>
+          <Search size={18} color="var(--text-dim)" className="shrink-0" />
+          <input
+            value={settingsQuery}
+            onChange={(event) => setSettingsQuery(event.target.value)}
+            placeholder={t("ui.searchSettings")}
+            className="min-w-0 flex-1 bg-transparent py-3 text-[14px] outline-none placeholder:text-[var(--text-dim)]"
+          />
+          {settingsQuery && <Tap ariaLabel="Clear settings search" haptic="light" onClick={() => setSettingsQuery("")} className="h-9 w-9 rounded-full flex items-center justify-center" style={{ background: "var(--fill)" }}><XCircle size={16} /></Tap>}
+        </label>
+
+        {settingsQuery.trim() ? (
+          <div className="glass overflow-hidden rounded-3xl" aria-live="polite">
+            {settingsMatches.length ? settingsMatches.map((item, index) => {
+              const Icon = item.icon;
+              return (
+                <Tap
+                  key={item.id}
+                  haptic="light"
+                  onClick={() => { setSettingsQuery(""); openSettingsSection({ id: item.id }); }}
+                  className="flex min-h-[62px] w-full items-center gap-3 px-4 py-3 text-left"
+                  style={{ borderTop: index ? "1px solid var(--card-border)" : undefined }}
+                >
+                  <span className="h-10 w-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}><Icon size={18} color="var(--accent-soft)" /></span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[14px] font-semibold">{item.title}</span>
+                    <span className="block truncate text-[11.5px]" style={{ color: "var(--text-dim)" }}>{item.detail}</span>
+                  </span>
+                  <ChevronRight size={17} color="var(--text-dim)" />
+                </Tap>
+              );
+            }) : <div className="p-5 text-center text-[13px]" style={{ color: "var(--text-dim)" }}>{t("ui.noMatchingSetting")}</div>}
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-2">
+            {[
+              { category: "account" as const, id: "subscription", title: "Account & plan", detail: "Billing and sync", icon: UserRound, color: "#60a5fa" },
+              { category: "schedule" as const, id: "notifications", title: "Schedule & alerts", detail: "Reminders and calendar", icon: BellRing, color: "#fb923c" },
+              { category: "personalize" as const, id: "appearance", title: "Personalize", detail: "Themes and widgets", icon: Palette, color: "#ec4899" },
+              { category: "help" as const, id: "guide", title: "Help & about", detail: "Guides and support", icon: LifeBuoy, color: "#34d399" },
+            ].map(({ category, id, title, detail, icon: Icon, color }) => {
+              const active = settingsCategory === category;
+              return (
+              <Tap key={id} haptic="light" ariaPressed={active} onClick={() => { setSettingsCategory(category); haptics.selection(); }} className="min-h-[98px] rounded-3xl p-4 text-left" style={{ background: active ? "color-mix(in srgb, var(--accent) 11%, var(--card))" : "var(--card)", border: active ? "1px solid color-mix(in srgb, var(--accent) 44%, var(--card-border))" : "1px solid var(--card-border)", boxShadow: active ? "0 10px 26px -22px var(--accent)" : undefined }}>
+                <span className="h-9 w-9 rounded-xl flex items-center justify-center" style={{ background: `color-mix(in srgb, ${color} 16%, var(--fill))` }}><Icon size={17} color={color} /></span>
+                <span className="mt-2 block text-[13.5px] font-bold">{title}</span>
+                <span className="mt-0.5 block text-[11px]" style={{ color: "var(--text-dim)" }}>{detail}</span>
+              </Tap>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {/* Account / plan hero */}
+      {settingsCategory === "account" && (
       <Section id="subscription" title={t("settings.subscription")}>
         <Tap haptic="light" data-tour="tour-settings-subscription-card" onClick={() => { setPaywallContext(undefined); setPaywall(true); }} className="w-full">
           <div className="relative overflow-hidden rounded-[28px] p-5" style={{ background: "var(--grad)" }}>
@@ -220,6 +496,19 @@ export default function SettingsScreen() {
           </div>
         </Tap>
 
+        {tier === "free" && (
+          <Tap haptic="medium" onClick={() => { setPaywallContext("uploadLimit"); setPaywall(true); }} className="mt-3 flex w-full items-center gap-3 rounded-3xl p-4 text-left" style={{ background: "color-mix(in srgb, var(--accent) 9%, var(--card))", border: "1px solid color-mix(in srgb, var(--accent) 28%, var(--card-border))" }}>
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl" style={{ background: "color-mix(in srgb, var(--accent) 18%, transparent)" }}>
+              <Upload size={18} color="var(--accent-soft)" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[13.5px] font-bold">{t("uploadPack.title")}</span>
+              <span className="mt-0.5 block text-[12px] leading-snug" style={{ color: "var(--text-dim)" }}>{t("uploadPack.cta", { price: uploadPackPrice })}</span>
+            </span>
+            <ChevronRight size={17} color="var(--accent-soft)" />
+          </Tap>
+        )}
+
         {/* billing details */}
         {subscription && (
           <div className="glass rounded-3xl p-4 mt-3">
@@ -232,7 +521,7 @@ export default function SettingsScreen() {
                   {subscriptionStatusText}
                 </div>
               </div>
-              <span className="text-[15px] font-bold">{subscription.interval === "yearly" ? TIERS[subscription.tier].priceYearly : TIERS[subscription.tier].priceMonthly}</span>
+              <span className="text-[15px] font-bold">{localizedPlanPrice(subscription.tier, subscription.interval === "yearly" ? "yearly" : "monthly")}</span>
             </div>
             {subscription.status === "active" && (
               <div className="flex gap-2 mt-3">
@@ -249,34 +538,32 @@ export default function SettingsScreen() {
           </div>
         )}
 
-        {tier === "free" && events.length > 0 && (
-          <div className="glass rounded-3xl p-4 mt-3 flex items-start gap-3" style={{ border: "1px solid color-mix(in srgb, var(--accent) 28%, transparent)" }}>
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 14%, transparent)" }}>
-              <Shield size={16} color="var(--accent-soft)" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-[13.5px] font-bold">{t("settings.scheduleStays")}</div>
-              <div className="text-[12px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>
-                Downgrading only locks Plus/Pro-only actions. Existing events, imports, course links, and notes remain saved on this device.
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* usage meters */}
         <div className="glass rounded-3xl p-4 mt-3 space-y-3.5">
           <div className="text-[11px] uppercase tracking-wide font-semibold" style={{ color: "var(--text-dim)" }}>
             {t("settings.usage")}
           </div>
-          <Meter label={t("settings.uploadsUsed")} used={usage.uploads} limit={limits.uploadsPerMonth} fmtLimit={fmtLimit} />
+          {tier === "free" && uploadAllowance ? (
+            <div className="flex items-center justify-between rounded-2xl px-3 py-2.5" style={{ background: "var(--fill)" }}>
+              <span className="text-[13px]">{t("settings.uploadsUsed")}</span>
+              <span className="text-[12px] font-semibold tabular-nums" style={{ color: uploadAllowance.available === 0 ? "#ff6b6b" : "var(--text-dim)" }}>
+                <AnimatedRemaining value={uploadAllowance.available} copy={t("uploadPack.remaining", { n: "__FASTI_COUNT__" })} />
+              </span>
+            </div>
+          ) : tier !== "free" ? (
+            <Meter label={t("settings.uploadsUsed")} used={usage.uploads} limit={limits.uploadsPerMonth} fmtLimit={fmtLimit} />
+          ) : (
+            <div className="text-[12px]" style={{ color: "var(--text-dim)" }}>{t("settings.uploadsUsed")}: {t("uploadPack.body")}</div>
+          )}
           <Meter label={t("settings.aiUsed")} used={usage.aiAsks} limit={limits.aiAsksPerMonth} fmtLimit={fmtLimit} />
           <Meter label={t("settings.eventsUsed")} used={events.length} limit={limits.activeEvents} fmtLimit={fmtLimit} />
         </div>
       </Section>
+      )}
 
       {/* Developer-only tier switcher. In production, only the owner debug account sees
           the server-backed version; dev builds still get the local override. */}
-      {showTierSwitcher && (
+      {settingsCategory === "account" && showTierSwitcher && (
         <Section id="devTierOverride" title={ownerDebug ? "Owner · Subscription tester" : "Developer · Tier override"}>
           <div className="glass rounded-3xl p-3">
             <div className="flex gap-2">
@@ -306,72 +593,59 @@ export default function SettingsScreen() {
       )}
 
       {/* Invite & earn (referral) */}
+      {settingsCategory === "account" && (
       <Section id="referral" title={t("settings.inviteEarn")}>
         <ReferralCard />
       </Section>
+      )}
 
       {/* Access / permissions */}
-      <PermissionsSettings />
+      {settingsCategory === "account" && <div id="settings-section-access" className="scroll-mt-6"><PermissionsSettings /></div>}
 
       {/* Notifications */}
-      <NotificationSettings />
+      {settingsCategory === "schedule" && <div id="settings-section-notifications" className="scroll-mt-6"><NotificationSettings /></div>}
 
       {/* Device calendar sync */}
-      <CalendarSyncSettings />
+      {settingsCategory === "schedule" && <div id="settings-section-calendarSync" className="scroll-mt-6"><CalendarSyncSettings /></div>}
 
       {/* Guides — replay any interactive walkthrough */}
-      <Section id="guide" title="Guide" tourAnchor="tour-settings-guide">
+      {settingsCategory === "help" && (
+      <Section id="guide" title={t("settings.guide")} tourAnchor="tour-settings-guide">
         <GuideCenter />
       </Section>
-
-      {/* Bottom bar */}
-      <Section id="bottomBar" title={t("settings.bottomBar")}>
-        <div data-tour="tour-settings-bottom-bar-toggle">
-          <Group>
-            <DockToggleRow
-              icon={GraduationCap}
-              color="#5b8cff"
-              label={t("settings.courseHub")}
-              sub={t("settings.courseHubSub")}
-              active={bottomTabs.includes("courses")}
-              onClick={() => toggleDockTab("courses")}
-            />
-            {sharingConfig?.sharing.enabled && (
-              <>
-                <RowDivider />
-                <DockToggleRow
-                  icon={UsersRound}
-                  color="#a78bfa"
-                  label={t("nav.people")}
-                  sub={t("settings.peopleTabSub")}
-                  active={bottomTabs.includes("people")}
-                  onClick={() => toggleDockTab("people")}
-                />
-              </>
-            )}
-          </Group>
-        </div>
-      </Section>
+      )}
 
       {/* Account sync */}
-      <AccountSyncSettings />
+      {settingsCategory === "account" && <AccountSyncSettings />}
 
-      {sharingConfig?.sharing.enabled && signedIn && (
+      {/* School platform connections */}
+      {settingsCategory === "account" && (
+        <Section id="schoolIntegrations" title={t("settings.schoolIntegrations")}>
+          <LmsConnectionsSettings />
+        </Section>
+      )}
+
+      {settingsCategory === "account" && sharingConfig?.sharing.enabled && signedIn && (
         <Section id="socialProfile" title={t("people.profile.title")}>
           <SocialProfileSettings user={cloudUser} />
         </Section>
       )}
 
       {/* Presets */}
+      {settingsCategory === "schedule" && (
       <Section id="classSchedules" title={t("schedule.title")}>
         <ClassScheduleSettings />
       </Section>
+      )}
 
+      {settingsCategory === "schedule" && (
       <Section id="focusTimer" title={t("pomodoro.settingsSection")}>
         <PomodoroSettings />
       </Section>
+      )}
 
       {/* Presets */}
+      {settingsCategory === "schedule" && (
       <Section id="presets" title={t("settings.presets")}>
         <div className="glass rounded-3xl p-4 space-y-4">
           <div>
@@ -384,20 +658,22 @@ export default function SettingsScreen() {
           <NumberField label={t("onboard.commuteBuffer")} value={goals.commuteBuffer} suffix="m" step={5} onChange={(commuteBuffer) => setGoals({ commuteBuffer })} />
         </div>
       </Section>
+      )}
 
       {/* Personalization */}
-      <Section id="personalization" title="Personalization">
+      {settingsCategory === "personalize" && (
+      <Section id="personalization" title={t("settings.personalization")}>
         <div className="glass rounded-3xl p-4 space-y-4">
           <div>
             <div className="text-[14px] font-semibold">{t("settings.birthdayRegion")}</div>
             <div className="text-[12px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>
-              Optional, used only for birthday and regional holiday greetings.
+              {t("settings.birthdaySub")}
             </div>
           </div>
           <ProfileField
             icon={Cake}
             color="#f472b6"
-            label="Birthday"
+            label={t("settings.birthday")}
             type="date"
             value={userProfile.birthday || ""}
             onChange={(birthday) => setUserProfile({ birthday })}
@@ -405,10 +681,40 @@ export default function SettingsScreen() {
           <ProfileRegionField value={userProfile.region || ""} onChange={(region) => setUserProfile({ region })} />
         </div>
       </Section>
+      )}
 
       {/* Appearance */}
+      {settingsCategory === "personalize" && (
       <Section id="appearance" title={t("settings.appearance")}>
-        <div className="glass rounded-3xl p-4">
+        <div className="grid grid-cols-2 gap-1 p-1 mb-3 rounded-2xl border" style={{ background: "var(--fill)", borderColor: "var(--card-border)" }} role="tablist" aria-label={t("settings.appearance")}>
+          {([
+            { id: "app", label: t("settings.appAppearance"), Icon: Palette },
+            { id: "widgets", label: t("settings.homeScreenWidgets"), Icon: Smartphone },
+          ] as const).map(({ id, label, Icon }) => {
+            const active = appearanceView === id;
+            return (
+              <Tap
+                key={id}
+                role="tab"
+                haptic="selection"
+                ariaLabel={label}
+                ariaPressed={active}
+                ariaControls={`appearance-view-${id}`}
+                onClick={() => setAppearanceView(id)}
+                className="relative min-h-11 px-2 rounded-xl flex items-center justify-center gap-1.5 text-[12px] font-semibold text-center"
+              >
+                {active && <motion.div layoutId="appearance-view-pill" className="absolute inset-0 rounded-xl" style={{ background: "var(--grad)" }} transition={spring} />}
+                <Icon size={15} className="relative z-10 shrink-0" color={active ? "#fff" : "var(--text-dim)"} />
+                <span className="relative z-10 leading-tight" style={{ color: active ? "#fff" : "var(--text-dim)" }}>{label}</span>
+              </Tap>
+            );
+          })}
+        </div>
+
+        <AnimatePresence initial={false} mode="wait">
+          {appearanceView === "app" ? (
+            <motion.div key="appearance-app" id="appearance-view-app" role="tabpanel" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.16 }}>
+              <div className="glass rounded-3xl p-4">
           <div className="text-[13px] font-semibold mb-3">{t("settings.mode")}</div>
           <div className="flex gap-2 p-1 rounded-2xl mb-5" style={{ background: "var(--fill)" }}>
             {(["light", "dark", "system"] as const).map((m) => {
@@ -427,35 +733,65 @@ export default function SettingsScreen() {
 
           <div className="flex items-center justify-between gap-3 mb-3">
             <div className="text-[13px] font-semibold">{t("settings.accent")}</div>
-            {moreAccents.length > 0 && (
-              <Tap
-                haptic="selection"
-                ariaExpanded={moreThemesOpen}
-                onClick={() => setMoreThemesOpen((open) => !open)}
-                className="h-8 px-3 rounded-full flex items-center gap-1.5 text-[12px] font-semibold shrink-0"
-                style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}
-              >
-                <span>{moreThemesOpen ? "Less" : "More"}</span>
-                <motion.span animate={{ rotate: moreThemesOpen ? 180 : 0 }} transition={spring}>
-                  <ChevronDown size={14} />
-                </motion.span>
-              </Tap>
-            )}
           </div>
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="text-[12px] leading-snug mb-3" style={{ color: "var(--text-dim)" }}>
+            Plus includes every evergreen theme. Pro also includes every seasonal, holiday, and event drop. Anyone can permanently unlock a theme here and use it across signed-in devices.
+          </div>
+          <div id="settings-theme-gallery" className="grid grid-cols-3 gap-2.5 scroll-mt-6">
             {visibleAccents.map((a) => (
-              <AccentSwatch key={a} accent={a} active={accent === a} unlocked={accentUnlocked(a, tier)}
+              <AccentSwatch key={a} accent={a} active={accent === a} unlocked={accentUnlocked(a, tier, ownedThemes)}
                 onPick={() => {
-                  if (!accentUnlocked(a, tier)) { haptics.warning(); setPaywallContext("accents"); setPaywall(true); return; }
-                  setAccent(a); haptics.success();
+                  setThemePreview(a);
+                  haptics.selection();
                 }} />
             ))}
           </div>
-        </div>
+          {ALL_ACCENTS.length > VISIBLE_ACCENT_COUNT && (
+            <div className="mt-4">
+              <Tap
+                haptic="selection"
+                onClick={() => {
+                  setThemeShopFeaturedTheme(null);
+                  setThemeShopOpen(true);
+                }}
+                className="w-full h-11 px-4 rounded-2xl flex items-center justify-center gap-2 text-[13px] font-semibold"
+                style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}
+              >
+                <Store size={16} />
+                <span>{t("ui.openThemeShop")}</span>
+                <ChevronRight size={15} />
+              </Tap>
+            </div>
+          )}
+          {themePurchaseMsg && <div className="mt-3 text-center text-[12px] leading-snug" style={{ color: "#ff9b9b" }}>{themePurchaseMsg}</div>}
+              </div>
+            </motion.div>
+          ) : (
+            <motion.div key="appearance-widgets" id="appearance-view-widgets" role="tabpanel" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.16 }}>
+              <HomeWidgetSettings appAccent={accent} tier={tier} ownedThemes={ownedThemes} />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </Section>
+      )}
 
+      {settingsCategory === "personalize" && (
       <Section id="feedback" title={t("settings.feedback")}>
         <Group>
+          <LinkRow icon={MessageSquarePlus} color="#f5a623" label={t("settings.sendFeedback")} onClick={() => setFeedbackOpen(true)} />
+          <RowDivider />
+          <DockToggleRow
+            icon={Sparkles}
+            color="#8b5cf6"
+            label={t("settings.whatsNew")}
+            sub={t("settings.whatsNewSub")}
+            active={whatsNewEnabled}
+            onClick={() => {
+              setWhatsNewEnabled(!whatsNewEnabled);
+              haptics.selection();
+            }}
+          />
+          <RowDivider />
           <DockToggleRow
             icon={Volume2}
             color="#22c55e"
@@ -471,8 +807,10 @@ export default function SettingsScreen() {
           />
         </Group>
       </Section>
+      )}
 
       {/* Maps */}
+      {settingsCategory === "personalize" && (
       <Section id="maps" title={t("maps.provider")}>
         <div className="glass rounded-3xl p-2 flex gap-2">
           {(["auto", "apple", "google"] as const).map((mp) => {
@@ -488,8 +826,10 @@ export default function SettingsScreen() {
           })}
         </div>
       </Section>
+      )}
 
       {/* Language */}
+      {settingsCategory === "personalize" && (
       <Section id="language" title={t("settings.language")}>
         <div className="glass rounded-3xl p-2 space-y-1">
           <Tap haptic="selection" onClick={() => { setLanguageAuto(!languageAuto); haptics.impact("light"); }}
@@ -524,14 +864,16 @@ export default function SettingsScreen() {
           ))}
         </div>
       </Section>
+      )}
 
       {/* About */}
-      {SHOW_BILLING_DIAGNOSTICS && (
+      {settingsCategory === "help" && SHOW_BILLING_DIAGNOSTICS && (
         <Section id="devBilling" title={t("settings.devBilling")}>
           <BillingDiagnosticsCard />
         </Section>
       )}
 
+      {settingsCategory === "help" && (
       <Section id="about" title={t("settings.about")}>
         <Group>
           <LinkRow icon={ThumbsUp} color="#f5a623" label={t("settings.rate")} onClick={() => { haptics.impact("light"); import("../lib/review").then((m) => m.requestReviewNow()).catch(() => {}); }} />
@@ -553,8 +895,11 @@ export default function SettingsScreen() {
           </div>
         </Group>
       </Section>
+      )}
 
       {/* danger */}
+      {settingsCategory === "help" && (
+      <>
       <div className="mt-2 mb-2">
         <Tap haptic="heavy" disabled={resetting} onClick={resetAllData}
           className="w-full text-center py-3.5 text-[13px] font-semibold rounded-2xl" style={{ color: "#ff6b6b", background: "rgba(255,80,80,0.08)", border: "1px solid rgba(255,80,80,0.16)", opacity: resetting ? 0.6 : 1 }}>
@@ -562,8 +907,83 @@ export default function SettingsScreen() {
         </Tap>
       </div>
       <p className="text-center text-[11px] mt-3 mb-2" style={{ color: "var(--text-dim)" }}>{t("settings.madeWith")}</p>
+      </>
+      )}
 
       <Paywall open={paywall} onClose={() => { setPaywall(false); setPaywallContext(undefined); }} source="settings" context={paywallContext} />
+      <ThemeShopSheet
+        open={themeShopOpen}
+        currentTheme={accent}
+        tier={tier}
+        ownedThemes={ownedThemes}
+        prices={themePrices || (mode === "simulated" ? pppThemePrices : null)}
+        purchaseAvailable={individualThemePurchaseAvailable}
+        featuredThemes={visibleAccents}
+        onClose={() => setThemeShopOpen(false)}
+        onPreview={(theme) => {
+          setThemePreview(theme);
+          haptics.selection();
+        }}
+        onUpgradeToTier={openThemeUpgrade}
+      />
+      <ThemePreviewSheet
+        open={themePreview !== null}
+        theme={themePreview}
+        tier={tier}
+        unlocked={previewThemeUnlocked}
+        canPurchase={previewThemeCanPurchase}
+        accountRequired={previewThemeRequiresAccount}
+        price={previewThemePrice}
+        busy={!!themePreview && buyingTheme === themePreview}
+        authBusy={themeAuthBusy}
+        authError={themeAuthError}
+        appleSignInAvailable={APPLE_SIGN_IN_AVAILABLE}
+        onClose={() => {
+          setThemePreview(null);
+          setThemeAuthError("");
+        }}
+        onSignIn={(provider) => {
+          void signInForThemePurchase(provider);
+        }}
+        onUse={() => {
+          if (!themePreview) return;
+          if (previewThemeUnlocked) {
+            setAccent(themePreview);
+            setThemePreview(null);
+            haptics.success();
+            return;
+          }
+          if (themePreview === "cofounder") {
+            setThemePurchaseMsg("The Founding Contributor theme is earned through implemented feedback.");
+            setThemePreview(null);
+            haptics.warning();
+            return;
+          }
+          if (previewThemeRequiresAccount) {
+            void signInForThemePurchase("google");
+            return;
+          }
+          if (!previewThemeCanPurchase) {
+            const targetTier = themeUpgradeTier(themePreview, tier);
+            if (targetTier) openThemeUpgrade(targetTier);
+            return;
+          }
+          void buyTheme(themePreview as PurchasableTheme);
+        }}
+        onUpgradeToTier={openThemeUpgrade}
+      />
+      <FeedbackSheet
+        open={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+        signedIn={signedIn}
+        accountEmail={cloudUser?.email}
+        onRequestSignIn={() => {
+          setFeedbackOpen(false);
+          window.setTimeout(() => {
+            document.getElementById("settings-section-account")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }, 180);
+        }}
+      />
       <Sheet open={cancelOpen} onClose={() => setCancelOpen(false)} title={t("billing.cancelConfirmTitle")}>
         <div className="space-y-4 pb-2">
           <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("billing.cancelConfirmBody")}</p>
@@ -621,6 +1041,7 @@ export default function SettingsScreen() {
 }
 
 function BillingDiagnosticsCard() {
+  const t = useT();
   const [info, setInfo] = useState<BillingDiagnostics | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -655,7 +1076,7 @@ function BillingDiagnosticsCard() {
     <div className="glass rounded-3xl p-4 space-y-3">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <div className="text-[14px] font-semibold">RevenueCat diagnostics</div>
+          <div className="text-[14px] font-semibold">{t("ui.revenueCatDiagnostics")}</div>
           <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>
             Quick iOS sanity check for keys, offerings, and linked account state.
           </div>
@@ -931,15 +1352,54 @@ function openUrl(url: string) {
   }
 }
 
+function AnimatedCount({ value }: { value: number }) {
+  const previous = useRef(value);
+  const direction = value === previous.current ? 0 : value > previous.current ? 1 : -1;
+  useEffect(() => {
+    previous.current = value;
+  }, [value]);
+  return (
+    <span className="inline-flex min-w-[1ch] overflow-hidden align-baseline" aria-live="polite">
+      <AnimatePresence initial={false} mode="popLayout">
+        <motion.span
+          key={value}
+          className="inline-block"
+          initial={{ opacity: 0, y: direction >= 0 ? 8 : -8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: direction >= 0 ? -8 : 8 }}
+          transition={{ duration: 0.24, ease: "easeOut" }}
+        >
+          {value}
+        </motion.span>
+      </AnimatePresence>
+    </span>
+  );
+}
+
+function AnimatedRemaining({ value, copy }: { value: number; copy: string }) {
+  const marker = "__FASTI_COUNT__";
+  const markerIndex = copy.indexOf(marker);
+  if (markerIndex < 0) return <AnimatedCount value={value} />;
+  return (
+    <>
+      {copy.slice(0, markerIndex)}
+      <AnimatedCount value={value} />
+      {copy.slice(markerIndex + marker.length)}
+    </>
+  );
+}
+
 function Meter({ label, used, limit, fmtLimit }: { label: string; used: number; limit: number; fmtLimit: (n: number) => string }) {
+  const t = useT();
   const pct = limit < 0 ? 0.12 : Math.min(1, used / Math.max(1, limit));
   const full = limit >= 0 && used >= limit;
+  const over = limit >= 0 && used > limit;
   return (
     <div>
       <div className="flex justify-between items-baseline mb-1.5">
         <span className="text-[13px]">{label}</span>
         <span className="text-[12px] tabular-nums" style={{ color: full ? "#ff6b6b" : "var(--text-dim)" }}>
-          {used} / {fmtLimit(limit)}
+          <AnimatedCount value={used} /> / {fmtLimit(limit)}{over ? ` · ${t("settings.overLimit", { n: used - limit })}` : ""}
         </span>
       </div>
       <div className="h-1.5 rounded-full overflow-hidden" style={{ background: "var(--fill-2)" }}>
@@ -951,23 +1411,28 @@ function Meter({ label, used, limit, fmtLimit }: { label: string; used: number; 
 }
 
 function AccentSwatch({ accent, active, unlocked, onPick }: { accent: Accent; active: boolean; unlocked: boolean; onPick: () => void }) {
+  const t = useT();
   const meta = ACCENT_META[accent];
   return (
-    <Tap haptic="none" onClick={onPick} className="flex flex-col items-center gap-1.5">
-      <div className="relative w-full rounded-2xl flex items-center justify-center" style={{ height: 52, background: `linear-gradient(135deg, ${meta.colors[0]}, ${meta.colors[1]})`, opacity: unlocked ? 1 : 0.4 }}>
+    <Tap haptic="none" onClick={onPick} className="flex flex-col items-center gap-1.5 min-w-0">
+      <div className="relative w-full rounded-2xl overflow-hidden">
+        <ThemeTile theme={accent} className="w-full aspect-[1.55] rounded-2xl p-1" />
         {active && (
           <motion.div initial={{ scale: 0 }} animate={{ scale: 1 }} transition={spring}
-            className="w-6 h-6 rounded-full flex items-center justify-center" style={{ background: "rgba(0,0,0,0.35)" }}>
+            className="absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center" style={{ background: "rgba(0,0,0,0.58)" }}>
             <Check size={14} color="#fff" strokeWidth={3} />
           </motion.div>
         )}
         {!unlocked && (
-          <div className="absolute inset-0 flex items-center justify-center rounded-2xl" style={{ background: "rgba(0,0,0,0.35)" }}>
-            <Lock size={16} color="#fff" />
-          </div>
+          <span className="absolute top-2 left-2 w-6 h-6 rounded-full flex items-center justify-center" style={{ background: "rgba(8,8,14,0.72)", border: "1px solid rgba(255,255,255,0.16)" }} aria-label={t("ui.themeAvailable")}>
+            <Lock size={13} color="#fff" />
+          </span>
         )}
       </div>
-      <span className="text-[11px]" style={{ color: active ? "var(--accent-soft)" : "var(--text-dim)" }}>{meta.label}</span>
+      <span className="text-[11px] text-center leading-tight" style={{ color: active ? "var(--accent-soft)" : "var(--text)" }}>{meta.label}</span>
+      <span className="text-[10px] font-semibold -mt-1 flex items-center gap-1" style={{ color: "var(--accent-soft)" }}>
+        {unlocked ? "Available" : meta.kind === "evergreen" ? "Preview" : "Pro drop · Preview"}
+      </span>
     </Tap>
   );
 }

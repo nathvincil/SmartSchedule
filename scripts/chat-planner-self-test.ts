@@ -477,14 +477,52 @@ function seed() {
 {
   const intervals = eventBusyIntervals([
     { date: "2026-07-13", start: "09:00", end: "10:00" },
-    { date: "2026-07-13", start: "23:00", end: "23:30", allDay: true }, // all-day never blocks a specific time
+    { date: "2026-07-13", start: "00:00", end: "23:59", allDay: true }, // all-day reserves the whole day for availability
     { date: "2026-07-13", start: "00:00", end: "23:59", reminder: true }, // inferred full-day reminder is still non-blocking
     { date: "2026-07-13", start: "11:00", end: "12:00", cancelled: true }, // cancelled records never reserve time
     { date: "", start: "09:00", end: "10:00" }, // missing date dropped
-    { date: "2026-07-13", start: "10:00", end: "09:00" }, // end <= start dropped
+    { date: "2026-07-13", start: "10:00", end: "09:00" }, // defensive overnight split
   ]);
-  assert.equal(intervals.length, 1);
+  assert.equal(intervals.length, 4);
   assert.deepEqual(intervals[0], { date: "2026-07-13", start: "09:00", end: "10:00" });
+  assert.deepEqual(intervals[1], { date: "2026-07-13", start: "00:00", end: "24:00" });
+  assert.deepEqual(intervals[2], { date: "2026-07-13", start: "10:00", end: "24:00" });
+  assert.deepEqual(intervals[3], { date: "2026-07-14", start: "00:00", end: "09:00" });
+}
+
+{
+  // Availability expands a recurring class for every occurrence in the search
+  // window and explicitly preserves the tail of the day through midnight.
+  const recurring = eventBusyIntervals([
+    { date: "2026-07-13", start: "09:00", end: "10:00", recurrence: "weekly", recurrenceEnd: "2026-07-31" },
+  ], { fromDate: "2026-07-13", days: 14 });
+  assert.deepEqual(recurring.map((item) => item.date), ["2026-07-13", "2026-07-20"]);
+  const slots = findCommonFreeSlots(recurring, {
+    fromDate: "2026-07-13", days: 1, workStart: "08:00", workEnd: "24:00", minDurationMin: 30, maxSlots: 10,
+  });
+  assert.deepEqual(slots, [
+    { date: "2026-07-13", start: "08:00", end: "09:00" },
+    { date: "2026-07-13", start: "10:00", end: "24:00", untilNextDay: true },
+  ], "the final availability window reaches the next-day boundary");
+}
+
+{
+  // The asker contributes every own event; the other calendar contributes only
+  // the events that were shared. Reversing the asker/counterparty roles changes
+  // the source sets, not the intersection algorithm.
+  const ownFullCalendar = [
+    { date: "2026-07-13", start: "08:00", end: "09:00" },
+    { date: "2026-07-13", start: "18:30", end: "19:30" },
+  ];
+  const friendSharedClassSchedule = [{ date: "2026-07-13", start: "10:00", end: "12:00" }];
+  const slots = findCommonFreeSlots(eventBusyIntervals([...ownFullCalendar, ...friendSharedClassSchedule]), {
+    fromDate: "2026-07-13", days: 1, workStart: "08:00", workEnd: "24:00", minDurationMin: 30, maxSlots: 10,
+  });
+  assert.deepEqual(slots, [
+    { date: "2026-07-13", start: "09:00", end: "10:00" },
+    { date: "2026-07-13", start: "12:00", end: "18:30" },
+    { date: "2026-07-13", start: "19:30", end: "24:00", untilNextDay: true },
+  ], "full asker calendar plus authorized friend schedule produces the precise intersection");
 }
 
 // Header items use normalized clock values for storage, but they must never

@@ -118,6 +118,24 @@ const repairedPayments = mergePlannerAppChangesFromText(
 assert.equal(repairedPayments.length, 11, "a malformed model item should be replaced by deterministic parsed payments");
 assert.equal(repairedPayments.find((change) => change.data?.title === "Apple Developer")?.data?.amount, 52);
 
+const pomodoroCommand = mergePlannerAppChangesFromText(
+  "Start a 45 minute pomodoro with a 5 minute short break and no long break",
+  [],
+  "2026-06-27",
+);
+assert.deepEqual(pomodoroCommand, [{
+  domain: "pomodoro",
+  op: "edit",
+  data: { settings: { workMinutes: 45, shortBreakMinutes: 5, longBreakMinutes: 0 }, action: "start" },
+}], "Planner should deterministically parse Pomodoro start settings, including a zero long break");
+
+const precisePomodoroCommand = mergePlannerAppChangesFromText(
+  "Set the Pomodoro short break to 2 minutes 30 seconds",
+  [],
+  "2026-06-27",
+);
+assert.equal(precisePomodoroCommand[0]?.data?.settings?.shortBreakSeconds, 150, "Planner should preserve seconds in a Pomodoro break");
+
 reset();
 let blocked = useStore.getState().applyAppChanges(promptListChanges.slice(0, 1), "Planner test");
 assert.equal(blocked.set, null, "planner app mutations must stay Pro-only");

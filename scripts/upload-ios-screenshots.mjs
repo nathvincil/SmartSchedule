@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
+import sharp from "sharp";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 for (const file of [".env", ".env.local", ".env.production", ".env.production.local"]) {
@@ -18,17 +19,22 @@ const keyId = process.env.APP_STORE_CONNECT_API_KEY || "L6DVJ52H7T";
 const issuerId = process.env.APP_STORE_CONNECT_ISSUER_ID || "";
 const p8Path = process.env.APP_STORE_CONNECT_P8_PATH || path.join(root, ".secrets", "app-store-connect", `AuthKey_${keyId}.p8`);
 const bundleId = process.env.IOS_BUNDLE_ID || "com.getfasti.app";
-const versionString = process.argv[2] || process.env.IOS_VERSION_STRING;
-if (!versionString) throw new Error("Pass the App Store version string, e.g. node scripts/upload-ios-screenshots.mjs 1.6.8");
-if (!issuerId.trim()) throw new Error("Missing APP_STORE_CONNECT_ISSUER_ID.");
-if (!fs.existsSync(p8Path)) throw new Error(`API key file not found: ${p8Path}`);
-const privateKey = fs.readFileSync(p8Path, "utf8");
+const args = process.argv.slice(2);
+const versionString = args.find((arg) => !arg.startsWith("--")) || process.env.IOS_VERSION_STRING;
+const localeFilter = args.find((arg) => arg.startsWith("--locale="))?.slice("--locale=".length) || "";
+const includeEnglish = args.includes("--include-english");
+const checkOnly = args.includes("--check");
+if (!versionString && !checkOnly) throw new Error("Pass the App Store version string, e.g. node scripts/upload-ios-screenshots.mjs 1.6.8");
+let privateKey = "";
 const apiBase = "https://api.appstoreconnect.apple.com";
 
 function base64url(input) {
   return Buffer.from(input).toString("base64").replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
 }
 function jwt() {
+  if (!issuerId.trim()) throw new Error("Missing APP_STORE_CONNECT_ISSUER_ID.");
+  if (!fs.existsSync(p8Path)) throw new Error(`API key file not found: ${p8Path}`);
+  if (!privateKey) privateKey = fs.readFileSync(p8Path, "utf8");
   const header = base64url(JSON.stringify({ alg: "ES256", kid: keyId, typ: "JWT" }));
   const payload = base64url(JSON.stringify({ iss: issuerId, aud: "appstoreconnect-v1", exp: Math.floor(Date.now() / 1000) + 18 * 60 }));
   const signingInput = `${header}.${payload}`;
@@ -78,14 +84,36 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // auto-scales the 6.5" set for the newest iPhone display class). Re-verify the enum
 // list (via a deliberately-wrong POST) if Apple's schema changes in the future.
 const SCREENSHOT_SETS = [
-  { dir: "ios-65-appstore-upload", displayType: "APP_IPHONE_65" },
-  { dir: "ipad-appstore-upload", displayType: "APP_IPAD_PRO_3GEN_129" },
+  { dir: "ios-65-appstore-upload", displayType: "APP_IPHONE_65", width: 1242, height: 2688 },
+  { dir: "ipad-appstore-upload", displayType: "APP_IPAD_PRO_3GEN_129", width: 2064, height: 2752 },
 ];
 
+function listingManifests() {
+  const marketing = path.join(root, "marketing");
+  const files = fs.readdirSync(marketing)
+    .filter((file) => /^appstore-listing\.[A-Za-z]{2}-[A-Za-z]{2}\.json$/.test(file))
+    .sort((a, b) => a.localeCompare(b));
+  const manifests = files.map((file) => JSON.parse(fs.readFileSync(path.join(marketing, file), "utf8")));
+  const selected = localeFilter
+    ? manifests.filter((manifest) => manifest.locale === localeFilter)
+    : manifests.filter((manifest) => includeEnglish || manifest.locale !== "en-US");
+  if (!selected.length) throw new Error(localeFilter ? `No App Store manifest found for ${localeFilter}` : "No App Store listing manifests found");
+  return selected;
+}
+
+function localizedAssetDir(locale, dir) {
+  return locale === "en-US"
+    ? path.join(root, "marketing", dir)
+    : path.join(root, "marketing", "localized", locale, dir);
+}
+
 function orderedFiles(dir) {
-  return fs.readdirSync(path.join(root, "marketing", dir))
+  if (!fs.existsSync(dir)) throw new Error(`Missing localized screenshot directory: ${dir}`);
+  const files = fs.readdirSync(dir)
     .filter((f) => /^\d\d-.*\.png$/i.test(f))
     .sort((a, b) => a.localeCompare(b));
+  if (files.length !== 8) throw new Error(`${dir} has ${files.length} screenshots; expected 8`);
+  return files;
 }
 
 function md5OfFile(filePath) {
@@ -96,6 +124,14 @@ function md5OfFile(filePath) {
     stream.on("end", () => resolve(hash.digest("hex")));
     stream.on("error", reject);
   });
+}
+
+async function validateScreenshotAssets(files, width, height) {
+  for (const file of files) {
+    const metadata = await sharp(file).metadata();
+    if (metadata.width !== width || metadata.height !== height) throw new Error(`${file} is ${metadata.width}x${metadata.height}; expected ${width}x${height}`);
+    if (metadata.hasAlpha) throw new Error(`${file} has transparency; App Store artwork must be opaque`);
+  }
 }
 
 async function ensureScreenshotSet(localizationId, displayType) {
@@ -188,6 +224,16 @@ async function orderScreenshots(setId, orderedIds) {
 }
 
 async function main() {
+  const manifests = listingManifests();
+  for (const manifest of manifests) {
+    for (const { dir, width, height } of SCREENSHOT_SETS) {
+      const assetDir = localizedAssetDir(manifest.locale, dir);
+      const files = orderedFiles(assetDir).map((file) => path.join(assetDir, file));
+      await validateScreenshotAssets(files, width, height);
+      console.log(`[screenshots:ios] checked ${manifest.locale} ${path.basename(assetDir)} (${files.length} opaque ${width}x${height} files)`);
+    }
+  }
+  if (checkOnly) return;
   console.log(`[screenshots:ios] looking for ${bundleId} version ${versionString}`);
   const app = (await asc(`/v1/apps?filter[bundleId]=${bundleId}&limit=1`)).data[0];
   if (!app) throw new Error(`No app found for bundle id ${bundleId}`);
@@ -195,11 +241,16 @@ async function main() {
   if (!ver) throw new Error(`Version ${versionString} not found`);
   console.log(`[screenshots:ios] version state=${ver.attributes.appStoreState} id=${ver.id}`);
   const locs = (await asc(`/v1/appStoreVersions/${ver.id}/appStoreVersionLocalizations`)).data || [];
-  for (const loc of locs) {
-    console.log(`[screenshots:ios] locale ${loc.attributes.locale}`);
-    for (const { dir, displayType } of SCREENSHOT_SETS) {
-      const files = orderedFiles(dir).map((f) => path.join(root, "marketing", dir, f));
-      console.log(` ${displayType} <- ${dir} (${files.length} files: ${files.map((f) => path.basename(f)).join(", ")})`);
+  const localizationsByLocale = new Map(locs.map((loc) => [loc.attributes.locale, loc]));
+  for (const manifest of manifests) {
+    const loc = localizationsByLocale.get(manifest.locale);
+    if (!loc) throw new Error(`Version ${versionString} has no ${manifest.locale} localization. Publish metadata first with scripts/publish-ios-listing.mjs --write.`);
+    console.log(`[screenshots:ios] locale ${manifest.locale} (${manifest.country || "localized"})`);
+    for (const { dir, displayType, width, height } of SCREENSHOT_SETS) {
+      const assetDir = localizedAssetDir(manifest.locale, dir);
+      const files = orderedFiles(assetDir).map((f) => path.join(assetDir, f));
+      await validateScreenshotAssets(files, width, height);
+      console.log(` ${displayType} <- ${path.relative(root, assetDir)} (${files.length} localized files)`);
       const set = await ensureScreenshotSet(loc.id, displayType);
       await clearScreenshotSet(set.id);
       const ids = [];

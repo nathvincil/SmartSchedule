@@ -18,7 +18,7 @@ export default function AddSheet({
 }) {
   const t = useT();
   const rows: { icon: typeof Target; label: string; sub: string; onClick: () => void; color: string }[] = [];
-  if (onNewEvent) rows.push({ icon: CalendarPlus, label: t("add.event"), sub: t("add.eventSub"), onClick: onNewEvent, color: "var(--accent)" });
+  if (onNewEvent) rows.push({ icon: CalendarPlus, label: t("add.event"), sub: t("add.eventSub"), onClick: onNewEvent, color: "var(--accent-soft)" });
   if (onNewExpense) rows.push({ icon: Receipt, label: t("add.expense"), sub: t("add.expenseSub"), onClick: onNewExpense, color: "#ff6b6b" });
   if (onNewGoal) rows.push({ icon: Target, label: t("add.goal"), sub: t("add.goalSub"), onClick: onNewGoal, color: "#ff6b9d" });
 

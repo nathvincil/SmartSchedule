@@ -658,7 +658,7 @@ for (const tier of TIER_NAMES) {
   }
 }
 
-for (const mode of ["revenuecat", "square", "simulated"] as BillingMode[]) {
+for (const mode of ["revenuecat", "simulated"] as BillingMode[]) {
   for (const identity of ["synced", "unavailable", "failed"] as RevenueCatIdentitySyncResult[]) {
     entitlementMatrix.scenario(`${mode}/${identity}`, () => {
       entitlementMatrix.equal(accountBilling.shouldFailClosedForAccountBilling(mode, identity), false, "temporary identity state must never fail closed");

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Capacitor } from "@capacitor/core";
 import type { User } from "firebase/auth";
@@ -7,15 +7,16 @@ import "dayjs/locale/de";
 import "dayjs/locale/es";
 import "dayjs/locale/fr";
 import "dayjs/locale/pt";
-import { CalendarPlus, CheckCircle2, SunMedium, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, LogIn, LogOut, UsersRound, type LucideIcon } from "lucide-react";
-import { useStore, visibleBottomTabsForSharing } from "./lib/store";
+import { CalendarPlus, CheckCircle2, SunMedium, CalendarDays, ClipboardList, Plus, Upload, Target, AlertCircle, X, GraduationCap, WalletCards, SlidersHorizontal, LogIn, LogOut, UsersRound, LayoutGrid, TimerReset, type LucideIcon } from "lucide-react";
+import { hubAttentionCount, hubUnseenSourceCount, useStore } from "./lib/store";
 import { useT } from "./lib/useT";
 import { haptics } from "./lib/haptics";
 import { pageTransition, PrimaryButton, Sheet, Spinner, Tap, spring } from "./components/ui";
-import type { BottomDockTab, Recurrence, SchedEvent } from "./lib/types";
+import type { Recurrence, SchedEvent } from "./lib/types";
 import { alignImportDateToPeriod, importRecurrenceEnd, type BackgroundImportInput } from "./lib/importJob";
 import { deleteImportPayload, loadImportPayload, saveImportPayload, type ResumableImportInput } from "./lib/importPayloadStore";
-import { TIERS, tierAllowsImportKind, type Tier } from "./lib/tiers";
+import { importFingerprint } from "./lib/importFingerprint";
+import { ACCENT_META, TIERS, tierAllowsImportKind, themeCssVariables, type Accent, type Tier } from "./lib/tiers";
 import { todayISO } from "./lib/date";
 import { normalizeTimeValue, sanitizeEventDraft } from "./lib/eventSanitize";
 import { filterDuplicateMeetings } from "./lib/courseSync";
@@ -27,15 +28,23 @@ import CalendarMatchPrompt from "./components/CalendarMatchPrompt";
 import NotificationController from "./components/NotificationController";
 import CalendarSyncController from "./components/CalendarSyncController";
 import WidgetController from "./components/WidgetController";
+import PomodoroController from "./components/PomodoroController";
+import {
+  consumeWidgetPomodoroOpenToken,
+  isWidgetPomodoroUrl,
+  shouldHandleWidgetPomodoroOpen,
+  takePendingWidgetPomodoroOpen,
+  WIDGET_POMODORO_OPEN_EVENT,
+} from "./lib/widgetNavigation";
 import CalendarAccessPrompt from "./components/CalendarAccessPrompt";
 import CalendarSyncNudge from "./components/CalendarSyncNudge";
 import CourseSyncController from "./components/CourseSyncController";
 import AccountSyncController from "./components/AccountSyncController";
 import CommuteActionPrompt from "./components/CommuteActionPrompt";
 import ErrorBoundary from "./components/ErrorBoundary";
-import EventEditor from "./components/EventEditor";
-import Paywall from "./components/Paywall";
-import GoalEditor from "./components/GoalEditor";
+const EventEditor = lazy(() => import("./components/EventEditor"));
+const Paywall = lazy(() => import("./components/Paywall"));
+const GoalEditor = lazy(() => import("./components/GoalEditor"));
 import TourOverlay from "./components/tour/TourOverlay";
 import TourImportWatcher from "./components/tour/TourImportWatcher";
 import { useTour } from "./lib/tour/controller";
@@ -58,11 +67,22 @@ import PeopleProfileInviteScreen from "./components/PeopleProfileInviteScreen";
 import SharingNotifyController from "./components/SharingNotifyController";
 import ShareSyncController from "./components/ShareSyncController";
 import ReferralPrompt from "./components/ReferralPrompt";
+import WhatsNewCard from "./components/WhatsNewCard";
 import { claimReferralExpiryPaywall, REFERRAL_PROMO_EXPIRED_EVENT, type ReferralPromoExpiry } from "./lib/referralExpiry";
 import type { PaywallContext } from "./lib/paywallContext";
+import { fetchFeedbackRewards } from "./lib/feedback";
+import { notifyUploadAllowanceChanged } from "./lib/uploadCredits";
+import { WHATS_NEW_ITEMS, cofounderThemeWhatsNewItem, dailyThemeWhatsNewItem, shouldShowWhatsNewToday, whatsNewDayKey, whatsNewItemsSince, whatsNewPreviewEnabled, type WhatsNewDestination, type WhatsNewItem } from "./lib/whatsNew";
+import { getWeatherDay, type WeatherDay } from "./lib/weather";
+import { applyThemeIcon } from "./lib/themeIcon";
+import { applyNativeThemeIcon } from "./lib/nativeThemeIcon";
+import { ThemeBackdrop, ThemeBrandMark } from "./components/ThemeVisuals";
+import { useActivePriorityPanelKind, usePriorityPanel } from "./lib/panelPriority";
+import { isAndroidNative } from "./lib/platform";
+import { initRuntimeTelemetry, recordRuntimeSurface } from "./lib/runtimeTelemetry";
 
-export type Tab = "home" | "calendar" | "assistant" | "import" | "settings" | "courses" | "money" | "people";
-type ImportRunInput = ({ source: "file"; file: File } | { source: "text"; text: string } | { source: "server"; serverJobId: string }) & Omit<BackgroundImportInput, "source">;
+export type Tab = "home" | "calendar" | "assistant" | "hub" | "import" | "settings" | "courses" | "money" | "people";
+type ImportRunInput = ({ source: "file"; file: File } | { source: "text"; text: string } | { source: "server"; serverJobId: string }) & Omit<BackgroundImportInput, "source"> & { clientJobKey?: string };
 const MAX_ENTITLEMENT_RETRY_ATTEMPTS = 3;
 // The web app is an open free-tier trial: anyone can plan on desktop with no
 // account and no wall. Signing in is optional and unlocks cloud sync (Plus+),
@@ -76,6 +96,9 @@ const WEB_CLOUD_SYNC_AVAILABLE =
 // interval just burned radio/CPU on a long-open session.
 const WEB_ACCESS_RECHECK_MS = 600_000;
 const APP_DOWNLOAD_URL = "https://getfasti.com";
+const LOCAL_WHATS_NEW_PREVIEW = whatsNewPreviewEnabled(
+  (import.meta as unknown as { env?: { DEV?: boolean; PROD?: boolean } }).env || {},
+);
 
 const Onboarding = lazy(() => import("./screens/Onboarding"));
 const HomeScreen = lazy(() => import("./screens/HomeScreen"));
@@ -86,14 +109,16 @@ const SettingsScreen = lazy(() => import("./screens/SettingsScreen"));
 const CourseHubScreen = lazy(() => import("./screens/CourseHubScreen"));
 const MoneyScreen = lazy(() => import("./screens/MoneyScreen"));
 const PeopleScreen = lazy(() => import("./screens/PeopleScreen"));
+const HubScreen = lazy(() => import("./screens/HubScreen"));
 
 const TABS: { key: Tab; icon: LucideIcon; labelKey?: string; label?: string }[] = [
   { key: "home", icon: SunMedium, labelKey: "nav.today", label: "Today" },
   { key: "calendar", icon: CalendarDays, labelKey: "nav.calendar", label: "Calendar" },
-  { key: "courses", icon: GraduationCap, labelKey: "nav.courses", label: "Workspace" },
+  { key: "assistant", icon: ClipboardList, labelKey: "nav.planner", label: "Planner" },
+  { key: "hub", icon: LayoutGrid, label: "Hub" },
+  { key: "courses", icon: GraduationCap, labelKey: "nav.courses", label: "Courses" },
   { key: "money", icon: WalletCards, labelKey: "money.title", label: "Money" },
   { key: "people", icon: UsersRound, labelKey: "nav.people", label: "People" },
-  { key: "assistant", icon: ClipboardList, labelKey: "nav.planner", label: "Planner" },
 ];
 
 type TranslateFn = (key: string, vars?: Record<string, string | number>) => string;
@@ -142,8 +167,13 @@ function useThemeController() {
     const root = document.documentElement;
     root.setAttribute("data-theme", effective);
     root.setAttribute("data-accent", accent);
+    root.setAttribute("data-theme-motion", ACCENT_META[accent]?.motion || "drift");
+    root.setAttribute("data-theme-pattern", ACCENT_META[accent]?.pattern || "aurora");
+    for (const [name, value] of Object.entries(themeCssVariables(accent))) root.style.setProperty(name, value);
     root.style.background = bg;
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", bg);
+    applyThemeIcon(accent);
+    void applyNativeThemeIcon(accent).catch(() => {});
     // keep the native status bar in sync with the in-app theme (no-op on web)
     (async () => {
       try {
@@ -186,10 +216,6 @@ function AppLoading() {
 }
 
 function applyVerifiedWebAccess(status: WebBillingStatus) {
-  if (status.tier !== "pro") {
-    useStore.getState().setTier("free");
-    return;
-  }
   const referralUntil = status.entitlementSource === "referral"
     ? Date.parse(status.entitlementExpiresAt || "")
     : Number.NaN;
@@ -197,33 +223,25 @@ function applyVerifiedWebAccess(status: WebBillingStatus) {
     useStore.getState().applyPromoGrantUntil(referralUntil, "referral");
     return;
   }
-  useStore.getState().applyStoreEntitlement({
-    tier: status.tier,
-    productIdentifier: `server_verified_web_${status.tier}`,
-    renewsAt: Date.now() + 32 * 86_400_000,
-    willRenew: null,
-  });
+  useStore.getState().applyAccountEntitlement(status.tier);
 }
 
 function clearVerifiedWebAccess() {
-  useStore.getState().setTier("free");
-}
-
-/** Signed in *and* entitled to cloud sync (Plus+). Free accounts still get the
- *  full web app — they just keep a local workspace instead of a synced one. */
-function webStatusAllowsSync(status: WebBillingStatus): boolean {
-  return status.authenticated === true && status.webAccess === true && TIERS[status.tier].limits.cloudSync;
+  useStore.getState().applyAccountEntitlement("free");
 }
 
 
 export default function App() {
   const onboarded = useStore((s) => s.onboarded);
+  const accent = useStore((s) => s.accent);
   const reconcileBilling = useStore((s) => s.reconcileBilling);
   const notifEnabled = useStore((s) => s.notifPrefs.enabled);
   const chatNotificationsEnabled = useStore((s) => s.notifPrefs.chatNotifications !== false);
   const mutedChatIds = useStore((s) => s.mutedChatIds);
   const events = useStore((s) => s.events);
+  const hubActivityCount = useStore(hubAttentionCount);
   const tier = useStore((s) => s.tier);
+  const ownedThemes = useStore((s) => s.ownedThemes);
   const addEvent = useStore((s) => s.addEvent);
   const bumpUploads = useStore((s) => s.bumpUploads);
   const addImportJob = useStore((s) => s.addImportJob);
@@ -231,15 +249,38 @@ export default function App() {
   const failStaleImports = useStore((s) => s.failStaleImports);
   const retentionLaunchActionId = useStore((s) => s.retentionLaunchActionId);
   const userProfile = useStore((s) => s.userProfile);
-  const bottomTabs = useStore((s) => s.bottomTabs);
   const tourSeen = useStore((s) => s.tourSeen);
+  const lastOpenedAt = useStore((s) => s.lastOpenedAt);
+  const touchRetentionDay = useStore((s) => s.touchRetentionDay);
   const activeTourFlowId = useTour((s) => s.flowId);
   const activeTourStepIndex = useTour((s) => s.stepIndex);
   const setTourSeen = useStore((s) => s.setTourSeen);
+  const whatsNewEnabled = useStore((s) => s.whatsNewEnabled);
+  const whatsNewLastShownDate = useStore((s) => s.whatsNewLastShownDate);
+  const markWhatsNewShown = useStore((s) => s.markWhatsNewShown);
+  const cofounderThemeGrantedAt = useStore((s) => s.cofounderThemeGrantedAt);
+  const cofounderThemeAccountUid = useStore((s) => s.cofounderThemeAccountUid);
+  const cofounderThemeAnnouncedAt = useStore((s) => s.cofounderThemeAnnouncedAt);
+  const markCofounderThemeAnnounced = useStore((s) => s.markCofounderThemeAnnounced);
   const [tourPromptOpen, setTourPromptOpen] = useState(false);
+  const presentedTourPromptOpen = usePriorityPanel(tourPromptOpen, "guide");
+  const activePriorityPanelKind = useActivePriorityPanelKind();
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+  const [whatsNewItems, setWhatsNewItems] = useState<WhatsNewItem[]>([]);
+  const [featuredThemeWeather, setFeaturedThemeWeather] = useState<WeatherDay | null>(null);
   const [launchOpen, setLaunchOpen] = useState(onboarded);
   const onboardedOnMount = useRef(onboarded);
+  // A newly completed onboarding session should land on Today without a chain
+  // of promotional/educational modals. Returning users get at most one
+  // unsolicited discovery surface per foreground session.
+  const suppressInitialPromptsRef = useRef(!onboarded);
+  const unsolicitedPromptShownRef = useRef(false);
+  const launchOpenedAt = useRef<number | null>(onboarded ? Date.now() : null);
   const [storeHydrated, setStoreHydrated] = useState(() => useStore.persist.hasHydrated());
+  // Local persistence can be ready before Firebase/RevenueCat has restored the
+  // account. Keep native UI and widget snapshots behind that second barrier so
+  // the default theme is never published as the user's real appearance.
+  const [accountHydrationReady, setAccountHydrationReady] = useState(() => !Capacitor.isNativePlatform());
   const [tab, setTab] = useState<Tab>("home");
   const [calendarDate, setCalendarDate] = useState(todayISO());
   // Set when a night-before notification is tapped → jump Home to that day. The nonce lets
@@ -247,27 +288,74 @@ export default function App() {
   const [dayJump, setDayJump] = useState<{ date: string; n: number } | null>(null);
   const [weeklyReviewJump, setWeeklyReviewJump] = useState(0);
   const [checkInJump, setCheckInJump] = useState(0);
+  const [pomodoroJump, setPomodoroJump] = useState(0);
+  const [todayWidgetsJump, setTodayWidgetsJump] = useState(0);
   const [editorOpen, setEditorOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
   const [paywallSource, setPaywallSource] = useState("app");
   const [paywallContext, setPaywallContext] = useState<PaywallContext | undefined>(undefined);
   const [paywallInitialInterval, setPaywallInitialInterval] = useState<"monthly" | "yearly">("yearly");
-  const [webAccessUserId, setWebAccessUserId] = useState<string | null>(null);
   const [webCloudUser, setWebCloudUser] = useState<User | null>(null);
   const [webAuthReady, setWebAuthReady] = useState(!WEB_CLOUD_SYNC_AVAILABLE);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [settingsNavigation, setSettingsNavigation] = useState<{ id: string; focus?: "themes" | "widgets"; theme?: Accent } | null>(null);
+  const [workspaceViewJump, setWorkspaceViewJump] = useState<"performance" | null>(null);
   const [pendingShareLinkToken, setPendingShareLinkToken] = useState<string | null>(null);
   const [pendingGroupInviteToken, setPendingGroupInviteToken] = useState<string | null>(null);
   const [pendingPeopleInvite, setPendingPeopleInvite] = useState<string | null>(null);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
+  // Firebase can take a moment to restore native auth persistence. Until its
+  // first result lands, a null user is unknown rather than a real sign-out.
+  const [cloudIdentityReady, setCloudIdentityReady] = useState(false);
+  // Kept in memory on purpose. A persisted reward makes the theme resilient to
+  // receipt refreshes, but an announcement needs a successful entitlement
+  // lookup in this app session before it may be shown.
+  const [cofounderThemeVerifiedUid, setCofounderThemeVerifiedUid] = useState<string | null>(null);
   const runningImportIds = useRef<Set<string>>(new Set());
+  const previousAppOpenedAtRef = useRef<number | null | undefined>(undefined);
+  const whatsNewShownThisSessionRef = useRef(false);
+  const whatsNewDismissedDayRef = useRef<string | null>(null);
+  const whatsNewDay = whatsNewDayKey();
   const preTourFocusRef = useRef<HTMLElement | null>(null);
+  const lastWidgetPomodoroOpenAtRef = useRef(0);
   // When the app was last backgrounded. An import whose run started before this was
   // suspended mid-fetch by the OS, so on resume we force-restart it (its in-memory
   // "running" flag is stale) instead of waiting on a dead promise forever.
   const backgroundedAtRef = useRef<number | null>(null);
+  const openPomodoroFromWidget = useCallback(() => {
+    const now = Date.now();
+    if (!shouldHandleWidgetPomodoroOpen(lastWidgetPomodoroOpenAtRef.current, now)) return;
+    lastWidgetPomodoroOpenAtRef.current = now;
+    // A home-screen widget is an explicit navigation request. Do not leave it
+    // waiting behind the cosmetic launch cover or a slow account refresh; the
+    // persisted schedule is safe to render while reconciliation continues.
+    launchOpenedAt.current = null;
+    setAccountHydrationReady(true);
+    setLaunchOpen(false);
+    whatsNewDismissedDayRef.current = whatsNewDayKey();
+    setActionMenuOpen(false);
+    setWhatsNewOpen(false);
+    setTab("home");
+    setPomodoroJump((value) => value + 1);
+  }, []);
+
+  // This is deliberately separate from the account-aware launch timing below.
+  // Native auth, billing, or a theme entitlement request must never be able to
+  // keep the greeting mounted forever if one of those dependencies stalls.
+  useEffect(() => {
+    if (!onboarded || !launchOpen) return;
+    const timer = window.setTimeout(() => {
+      setAccountHydrationReady(true);
+      setLaunchOpen(false);
+      launchOpenedAt.current = null;
+    }, 5_500);
+    return () => window.clearTimeout(timer);
+  }, [launchOpen, onboarded]);
+  const handlePomodoroOpenHandled = useCallback((handledToken: number) => {
+    setPomodoroJump((current) => consumeWidgetPomodoroOpenToken(current, handledToken));
+  }, []);
   const sharingConfig = useStore((s) => s.sharingConfig);
   const sharingEnabled = sharingConfig?.sharing.enabled === true;
   const openAppPaywall = useCallback((source = "app", initialInterval: "monthly" | "yearly" = "yearly", context?: PaywallContext) => {
@@ -275,21 +363,22 @@ export default function App() {
     setPaywallInitialInterval(initialInterval);
     setPaywallContext(context);
     setPaywallOpen(true);
-    // Activation signal for attribution: did this install ever see a reason to pay, and
-    // what triggered it. Paired with purchase_started/purchase_completed in billing.ts, this
-    // is the missing link every performance/ growth memo calls out before resuming ad spend.
-    trackAnalyticsEvent({ name: "paywall_shown", category: "growth", feature: "billing", screen: source, meta: { context: context || "", initialInterval } });
+    // Track the request separately from Paywall's canonical `paywall_view`, so
+    // a single opening cannot inflate the funnel with two view events.
+    trackAnalyticsEvent({ name: "paywall_open_requested", category: "growth", feature: "billing", screen: source, meta: { context: context || "", initialInterval } });
   }, []);
 
   useEffect(() => {
     if (!onboarded) return;
     let alive = true;
+    const timer = window.setTimeout(() => {
     // Always revalidate the rollout at launch. A device that cached the feature
     // while it was staged off must not keep the People hub hidden for a day.
     fetchSharingConfig(true)
       .then(() => { if (!alive) return; })
       .catch(() => {});
-    return () => { alive = false; };
+    }, 350);
+    return () => { alive = false; window.clearTimeout(timer); };
   }, [onboarded, webCloudUser?.uid]);
 
   useEffect(() => {
@@ -299,7 +388,7 @@ export default function App() {
   // Tour dialogs are portaled outside #root. Making the app root inert keeps
   // keyboard and assistive-tech focus inside the modal without hiding the tour.
   useEffect(() => {
-    if (!activeTourFlowId || typeof document === "undefined") return;
+    if (!activeTourFlowId || activePriorityPanelKind !== "tour" || typeof document === "undefined") return;
     const appRoot = document.getElementById("root");
     if (!appRoot) return;
     preTourFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -316,10 +405,10 @@ export default function App() {
       preTourFocusRef.current = null;
       if (previousFocus && document.contains(previousFocus)) previousFocus.focus({ preventScroll: true });
     };
-  }, [activeTourFlowId]);
+  }, [activeTourFlowId, activePriorityPanelKind]);
 
   useEffect(() => {
-    if (!activeTourFlowId || typeof document === "undefined") return;
+    if (!activeTourFlowId || activePriorityPanelKind !== "tour" || typeof document === "undefined") return;
     let secondFrame = 0;
     const firstFrame = window.requestAnimationFrame(() => {
       secondFrame = window.requestAnimationFrame(() => {
@@ -330,15 +419,60 @@ export default function App() {
       window.cancelAnimationFrame(firstFrame);
       window.cancelAnimationFrame(secondFrame);
     };
-  }, [activeTourFlowId, activeTourStepIndex]);
+  }, [activeTourFlowId, activeTourStepIndex, activePriorityPanelKind]);
   useThemeController();
   useLocaleController();
   const t = useT();
   const language = useStore((s) => s.language);
 
+  // Every destination is a separate surface. Reusing the same stage scroller must
+  // not carry a long page's scroll position into the next tab and hide its header.
+  useEffect(() => {
+    // Defer the reset until after the tab state commits. A synchronous layout
+    // effect here made every navigation wait for the outgoing screen's layout,
+    // which was especially visible on Home and Calendar.
+    const frame = window.requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>(".app-main-scroll")?.scrollTo({ top: 0, behavior: "auto" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [tab]);
+
+  // Capture the persisted timestamp before the Home screen's launch bookkeeping
+  // advances it for the current session.
+  useLayoutEffect(() => {
+    if (!storeHydrated || !onboarded || previousAppOpenedAtRef.current !== undefined) return;
+    previousAppOpenedAtRef.current = Number.isFinite(lastOpenedAt) ? lastOpenedAt : null;
+    touchRetentionDay();
+  }, [storeHydrated, onboarded, lastOpenedAt, touchRetentionDay]);
+
+  // Weather is an optional refinement only. It reads an already-granted or cached
+  // location and never prompts from the What's New surface; the date/season pick
+  // is available immediately when weather is unavailable or the network is slow.
+  useEffect(() => {
+    if (!storeHydrated || !onboarded) return;
+    let disposed = false;
+    setFeaturedThemeWeather(null);
+    const timer = window.setTimeout(() => {
+      void getWeatherDay(whatsNewDay, { allowCurrentLocation: true }).then((day) => {
+        if (!disposed && day?.date === whatsNewDay) setFeaturedThemeWeather(day);
+      });
+    }, 750);
+    return () => { disposed = true; window.clearTimeout(timer); };
+  }, [storeHydrated, onboarded, whatsNewDay]);
+
   useEffect(() => {
     if (!storeHydrated) return;
     initAnalyticsTracking({ initialScreen: onboarded ? tab : "onboarding" });
+  }, [onboarded, storeHydrated, tab]);
+
+  useEffect(() => {
+    if (!storeHydrated) return;
+    initRuntimeTelemetry();
+  }, [storeHydrated]);
+
+  useEffect(() => {
+    if (!storeHydrated || !onboarded) return;
+    recordRuntimeSurface(tab);
   }, [onboarded, storeHydrated, tab]);
 
   useEffect(() => {
@@ -364,34 +498,19 @@ export default function App() {
   useEffect(() => {
     if (!WEB_CLOUD_SYNC_AVAILABLE || !webAuthReady) return;
     if (!webCloudUser) {
-      if (webAccessUserId) clearVerifiedWebAccess();
-      setWebAccessUserId(null);
+      clearVerifiedWebAccess();
       return;
     }
-    if (webAccessUserId && webAccessUserId !== webCloudUser.uid) {
-      clearVerifiedWebAccess();
-      setWebAccessUserId(null);
-    }
-  }, [webAuthReady, webCloudUser, webAccessUserId]);
+  }, [webAuthReady, webCloudUser]);
 
   useEffect(() => {
-    if (!WEB_CLOUD_SYNC_AVAILABLE || !webAuthReady || !webAccessUserId) return;
-    if (!webCloudUser || webCloudUser.uid !== webAccessUserId) {
-      clearVerifiedWebAccess();
-      setWebAccessUserId(null);
-      return;
-    }
+    if (!WEB_CLOUD_SYNC_AVAILABLE || !webAuthReady || !webCloudUser) return;
     let disposed = false;
     const verify = async () => {
       try {
         const status = await fetchWebBillingStatus(webCloudUser, { forceRefresh: true });
         if (disposed) return;
-        if (webStatusAllowsSync(status)) {
-          applyVerifiedWebAccess(status);
-        } else if (status.authenticated) {
-          clearVerifiedWebAccess();
-          setWebAccessUserId(null);
-        }
+        if (status.authenticated) applyVerifiedWebAccess(status);
       } catch {
         /* network hiccups should not kick out an already verified cloud-sync session */
       }
@@ -404,7 +523,7 @@ export default function App() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [webAuthReady, webCloudUser, webAccessUserId]);
+  }, [webAuthReady, webCloudUser]);
 
   useEffect(() => {
     if (useStore.persist.hasHydrated()) {
@@ -417,18 +536,49 @@ export default function App() {
   useEffect(() => {
     if (!onboarded) {
       setLaunchOpen(false);
+      launchOpenedAt.current = null;
       return;
     }
     // Skip the splash when the user just finished onboarding in this session.
     if (!onboardedOnMount.current) {
+      // Onboarding intentionally suppresses unsolicited surfaces while it is
+      // active. Once it completes, release that guard so the first-time user
+      // receives the promised tour prompt on the Home screen.
+      suppressInitialPromptsRef.current = false;
+      unsolicitedPromptShownRef.current = false;
       setTab("home");
       setLaunchOpen(false);
+      launchOpenedAt.current = null;
       onboardedOnMount.current = true;
       return;
     }
-    const timer = window.setTimeout(() => setLaunchOpen(false), 1400);
-    return () => window.clearTimeout(timer);
-  }, [onboarded]);
+    if (launchOpenedAt.current === null) launchOpenedAt.current = Date.now();
+
+    // Keep the greeting over local hydration only. Native account restoration is
+    // intentionally not part of this critical path; reconciliation continues in
+    // the background while the persisted schedule is already usable.
+    const openedAt = launchOpenedAt.current;
+    const maximumGreetingMs = 4500;
+    // A failed auth or receipt restore must never strand someone on the
+    // greeting screen. We keep the polished launch cover for a bounded window,
+    // then allow the app to continue with its last known local state.
+    const hardExitTimer = window.setTimeout(() => {
+      if (Capacitor.isNativePlatform()) setAccountHydrationReady(true);
+      setLaunchOpen(false);
+    }, Math.max(0, maximumGreetingMs - (Date.now() - openedAt)));
+
+    if (!storeHydrated) {
+      return () => window.clearTimeout(hardExitTimer);
+    }
+
+    const minimumGreetingMs = 900;
+    const remaining = Math.max(0, minimumGreetingMs - (Date.now() - launchOpenedAt.current));
+    const timer = window.setTimeout(() => setLaunchOpen(false), remaining);
+    return () => {
+      window.clearTimeout(hardExitTimer);
+      window.clearTimeout(timer);
+    };
+  }, [onboarded, storeHydrated]);
 
   useEffect(() => {
     if (!onboarded || !retentionLaunchActionId) return;
@@ -438,10 +588,98 @@ export default function App() {
 
   // Wait for persisted state before prompting so native startup cannot race hydration.
   useEffect(() => {
-    if (!storeHydrated || !onboarded || launchOpen || tourSeen) return;
-    const timer = window.setTimeout(() => setTourPromptOpen(true), 450);
+    if (!storeHydrated || !onboarded || launchOpen || tourSeen || suppressInitialPromptsRef.current || unsolicitedPromptShownRef.current) return;
+    const timer = window.setTimeout(() => {
+      unsolicitedPromptShownRef.current = true;
+      setTourPromptOpen(true);
+    }, 450);
     return () => window.clearTimeout(timer);
   }, [storeHydrated, onboarded, launchOpen, tourSeen]);
+
+  // A small discovery surface keeps new themes, features, and offers visible
+  // without interrupting every session. The date is persisted per account, so
+  // closing the card cannot make it reappear repeatedly on the same day.
+  useEffect(() => {
+    if (!storeHydrated || !onboarded || launchOpen || tourPromptOpen || activeTourFlowId || !tourSeen || !whatsNewEnabled || whatsNewOpen || suppressInitialPromptsRef.current || unsolicitedPromptShownRef.current) return;
+    const today = whatsNewDayKey();
+    if (whatsNewDismissedDayRef.current === today) return;
+    const cofounderNewsIsNew =
+      !!cloudUser?.uid &&
+      cloudUser.uid === cofounderThemeAccountUid &&
+      cloudUser.uid === cofounderThemeVerifiedUid &&
+      typeof cofounderThemeGrantedAt === "number" &&
+      (cofounderThemeAnnouncedAt ?? 0) < cofounderThemeGrantedAt;
+    if (!shouldShowWhatsNewToday({
+      preview: LOCAL_WHATS_NEW_PREVIEW,
+      shownThisSession: whatsNewShownThisSessionRef.current,
+      lastShownDate: whatsNewLastShownDate,
+      today,
+    })) return;
+    const releaseItems = (LOCAL_WHATS_NEW_PREVIEW
+      ? WHATS_NEW_ITEMS
+      : whatsNewItemsSince(WHATS_NEW_ITEMS, previousAppOpenedAtRef.current))
+      .filter((item) => item.kind !== "theme");
+    const newItems = [
+      dailyThemeWhatsNewItem({ date: new Date(), region: userProfile?.region, weather: featuredThemeWeather, exclude: ownedThemes }),
+      ...(cofounderNewsIsNew ? [cofounderThemeWhatsNewItem(cofounderThemeGrantedAt)] : []),
+      ...releaseItems,
+    ];
+    if (LOCAL_WHATS_NEW_PREVIEW) whatsNewShownThisSessionRef.current = true;
+    setWhatsNewItems(newItems);
+    markWhatsNewShown(today);
+    if (cofounderNewsIsNew) markCofounderThemeAnnounced(cofounderThemeGrantedAt);
+    unsolicitedPromptShownRef.current = true;
+    setWhatsNewOpen(true);
+    trackAnalyticsEvent({ name: "whats_new_shown", category: "growth", feature: "whats_new" });
+  }, [storeHydrated, onboarded, launchOpen, tourPromptOpen, activeTourFlowId, tourSeen, whatsNewEnabled, whatsNewOpen, whatsNewLastShownDate, markWhatsNewShown, cloudUser?.uid, cofounderThemeAccountUid, cofounderThemeVerifiedUid, cofounderThemeGrantedAt, cofounderThemeAnnouncedAt, markCofounderThemeAnnounced, userProfile?.region, featuredThemeWeather, ownedThemes]);
+
+  useEffect(() => {
+    if (whatsNewEnabled) return;
+    setWhatsNewOpen(false);
+  }, [whatsNewEnabled]);
+
+  // If the sheet appeared before the optional weather lookup finished, refresh
+  // only the daily theme row. Release ordering and the user's current scroll stay intact.
+  useEffect(() => {
+    if (!whatsNewOpen || !featuredThemeWeather) return;
+    const next = dailyThemeWhatsNewItem({ date: new Date(), region: userProfile?.region, weather: featuredThemeWeather, exclude: ownedThemes });
+    setWhatsNewItems((current) => current.map((item) => item.isDailyTheme ? next : item));
+  }, [whatsNewOpen, featuredThemeWeather, userProfile?.region, ownedThemes]);
+
+  const navigateToDestination = useCallback((destination: WhatsNewDestination) => {
+    if (destination.tab === "settings" && destination.settingsSection) {
+      setSettingsNavigation({ id: destination.settingsSection, focus: destination.settingsFocus, theme: destination.settingsTheme });
+    } else {
+      setSettingsNavigation(null);
+    }
+    setTab(destination.tab);
+  }, []);
+
+  const navigateFromWhatsNew = useCallback((item: WhatsNewItem) => {
+    whatsNewDismissedDayRef.current = whatsNewDayKey();
+    setWhatsNewOpen(false);
+    setActionMenuOpen(false);
+    navigateToDestination(item.destination);
+  }, [navigateToDestination]);
+
+  const openFeedbackFromWhatsNew = useCallback(() => {
+    trackAnalyticsEvent({ name: "whats_new_feedback_action", category: "growth", feature: "whats_new", target: "feedback" });
+    haptics.impact("light");
+    whatsNewDismissedDayRef.current = whatsNewDayKey();
+    setWhatsNewOpen(false);
+    setActionMenuOpen(false);
+    navigateToDestination({ tab: "settings", settingsSection: "feedback" });
+  }, [navigateToDestination]);
+
+  // A persisted sheet can outlive a sign-out while React is still rendering.
+  // Keep account-earned announcements out of that short window as well.
+  const visibleWhatsNewItems = whatsNewItems.filter((item) => {
+    if (!item.id.startsWith("cofounder-theme-")) return true;
+    return !!cloudUser?.uid
+      && cloudUser.uid === cofounderThemeAccountUid
+      && cloudUser.uid === cofounderThemeVerifiedUid
+      && typeof cofounderThemeGrantedAt === "number";
+  });
 
   // simulate recurring billing roll-over + request notification permission on launch
   useEffect(() => {
@@ -450,8 +688,13 @@ export default function App() {
       if (!detail?.expiryId || !claimReferralExpiryPaywall(detail.expiryId)) return;
       openAppPaywall("referral_expired", "monthly");
     };
+    const onActiveEventLimit = () => openAppPaywall("active_event_limit");
     window.addEventListener(REFERRAL_PROMO_EXPIRED_EVENT, onReferralExpired);
-    return () => window.removeEventListener(REFERRAL_PROMO_EXPIRED_EVENT, onReferralExpired);
+    window.addEventListener("fasti-active-event-limit", onActiveEventLimit);
+    return () => {
+      window.removeEventListener(REFERRAL_PROMO_EXPIRED_EVENT, onReferralExpired);
+      window.removeEventListener("fasti-active-event-limit", onActiveEventLimit);
+    };
   }, [openAppPaywall]);
 
   useEffect(() => {
@@ -461,6 +704,7 @@ export default function App() {
     let disposed = false;
     let reviewTimer: ReturnType<typeof setTimeout> | null = null;
     reconcileBilling();
+    if (Capacitor.isNativePlatform()) setAccountHydrationReady(false);
     failStaleImports();
     if (onboarded && notifEnabled) notifPermission().catch(() => {});
     // general "rate the app" trigger (day-1, then weekly) — gated & spaced so it
@@ -471,7 +715,7 @@ export default function App() {
         import("./lib/referralPrompt").then((m) => m.noteReferralPromptSession()).catch(() => {});
       }, 4000);
     }
-    // sync the real store entitlement (RevenueCat) → app tier; no-op in dev/web
+    // Sync RevenueCat → app tier on every supported platform.
     (async () => {
       try {
         const [{ listenForCustomerInfoUpdates }, { auth }] = await Promise.all([
@@ -488,13 +732,38 @@ export default function App() {
           // keeping iOS, Android, and web on one authoritative entitlement decision.
           return ent;
         };
-        if (auth?.currentUser?.uid) void hydrateSignedInAccount(auth.currentUser);
         if (auth?.currentUser?.uid) import("./lib/beta").then((m) => m.syncAndroidBetaReward()).catch(() => {});
-        if (!auth?.currentUser?.uid) await refreshStoreEntitlement(true);
-        stopBillingListener = await listenForCustomerInfoUpdates((next) => {
-          useStore.getState().applyStoreEntitlement(next);
+        stopBillingListener = await listenForCustomerInfoUpdates((entitlement) => {
+          const currentUser = auth?.currentUser;
+          if (!currentUser?.uid) {
+            // Guest purchases are valid and intentionally use RevenueCat's
+            // anonymous customer. Apply the callback immediately so a completed
+            // Apple/Google checkout unlocks the current install without requiring
+            // an unrelated Firebase sign-in, then let the normal sync confirm it.
+            useStore.getState().applyStoreEntitlement(entitlement);
+            useStore.getState().reconcileBilling();
+            return;
+          }
+          // CustomerInfo callbacks can be delivered after a login/logout
+          // has started. Re-run the same account-bound reconciliation instead of
+          // applying that raw callback to whichever Fasti account is now active.
+          void syncAccountBillingIdentity(currentUser).catch(() => {});
         });
+        const finishAccountHydration = (user: User | null) => {
+          if (disposed || !Capacitor.isNativePlatform()) return;
+          setAccountHydrationReady(false);
+          if (!user?.uid) {
+            void refreshStoreEntitlement(true).finally(() => {
+              if (!disposed) setAccountHydrationReady(true);
+            });
+            return;
+          }
+          void hydrateSignedInAccount(user).finally(() => {
+            if (!disposed && auth?.currentUser?.uid === user.uid) setAccountHydrationReady(true);
+          });
+        };
         stopAuthListener = auth?.onAuthStateChanged((user) => {
+          finishAccountHydration(user);
           if (user?.uid) {
             // Every authenticated session follows the exact same restore path as
             // every explicit sign-in button. It coalesces with direct/redirect
@@ -511,6 +780,10 @@ export default function App() {
             import("./lib/pushNotify").then((m) => m.unregisterPushNotifications()).catch(() => {});
           }
         }) || null;
+        // Firebase normally invokes the listener immediately. If the auth
+        // adapter is unavailable, do not leave a native install behind the
+        // loading barrier forever.
+        if (!stopAuthListener) finishAccountHydration(auth?.currentUser || null);
         try {
           const { App: CapApp } = await import("@capacitor/app");
           const sub = await CapApp.addListener("appStateChange", ({ isActive }) => {
@@ -561,20 +834,60 @@ export default function App() {
         const { Capacitor } = await import("@capacitor/core");
         if (!Capacitor.isNativePlatform()) return;
         const { Keyboard } = await import("@capacitor/keyboard");
+        const isTextEntry = (target: EventTarget | null): target is HTMLElement => {
+          if (!(target instanceof HTMLElement)) return false;
+          return target.matches("input:not([type='hidden']), textarea, [contenteditable='true']");
+        };
+        const keepFocusedEntryVisible = (target: EventTarget | null) => {
+          if (!isTextEntry(target)) return;
+          // ChatScreen owns its fixed composer and explicitly re-anchors the
+          // message list to the newest message after keyboard resize. Calling
+          // scrollIntoView on the fixed textarea itself scrolls the page/list
+          // toward the focused control and can expose older conversation rows.
+          if (target.dataset.chatComposer === "true") return;
+          // Focus can arrive a frame before the native keyboard resize. Use nearest
+          // instead of a smooth center scroll: it avoids the visible jump/lag and
+          // preserves the user's position on long calendar, import, and settings pages.
+          const scroll = () => {
+            if (document.activeElement === target) target.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
+          };
+          window.requestAnimationFrame(scroll);
+          window.requestAnimationFrame(() => window.requestAnimationFrame(scroll));
+        };
+        const onFocusIn = (event: FocusEvent) => {
+          if (!isTextEntry(event.target)) return;
+          // Hide the dock immediately on focus, before keyboardWillShow arrives.
+          // This closes the race that left composer bars underneath the dock.
+          setKeyboardOpen(true);
+          setActionMenuOpen(false);
+          keepFocusedEntryVisible(event.target);
+        };
+        const onFocusOut = () => {
+          window.setTimeout(() => {
+            if (isTextEntry(document.activeElement)) return;
+            const viewport = window.visualViewport;
+            // A composer action can temporarily move focus to its send/attach
+            // button while the keyboard is still visible. Keep the dock hidden
+            // until the native keyboard lifecycle reports that it is gone.
+            if (viewport && viewport.height < window.innerHeight - 120) return;
+            setKeyboardOpen(false);
+          }, 80);
+        };
+        document.addEventListener("focusin", onFocusIn, true);
+        document.addEventListener("focusout", onFocusOut, true);
         const show = await Keyboard.addListener("keyboardWillShow", () => {
           setKeyboardOpen(true);
           setActionMenuOpen(false);
-          // Keep the focused field visible above the keyboard (the webview has just
-          // resized) — fixes mid-page inputs like the daily note bar being hidden.
-          window.setTimeout(() => {
-            const el = document.activeElement as HTMLElement | null;
-            if (el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT")) {
-              el.scrollIntoView({ block: "center", behavior: "smooth" });
-            }
-          }, 250);
+          // The webview has just resized; do one final nearest-only correction.
+          keepFocusedEntryVisible(document.activeElement);
         });
         const hide = await Keyboard.addListener("keyboardWillHide", () => setKeyboardOpen(false));
-        cleanup = () => { show.remove(); hide.remove(); };
+        cleanup = () => {
+          show.remove();
+          hide.remove();
+          document.removeEventListener("focusin", onFocusIn, true);
+          document.removeEventListener("focusout", onFocusOut, true);
+        };
       } catch { /* keyboard plugin unavailable */ }
     })();
     return () => cleanup?.();
@@ -605,7 +918,50 @@ export default function App() {
     return () => { disposed = true; remove?.(); };
   }, []);
 
-  useEffect(() => watchCloudUser(setCloudUser), []);
+  useEffect(() => watchCloudUser((user) => {
+    setCloudUser(user);
+    setCloudIdentityReady(true);
+  }), []);
+
+  // Theme rewards are never inferred from an entered email or a client flag.
+  // The server resolves them from the current Firebase bearer token, then this
+  // shared web/native layer applies the verified entitlement locally.
+  useEffect(() => {
+    // Do not revoke an account-earned theme while Firebase is still restoring
+    // the persisted native session after an offload, reinstall, or cold start.
+    if (!cloudIdentityReady) return;
+    if (!cloudUser?.uid) {
+      setCofounderThemeVerifiedUid(null);
+      // Do not retain an account-earned theme after the account leaves this
+      // device. A later signed-in account must pass the verified server lookup.
+      useStore.getState().setCofounderThemeReward(null);
+      return;
+    }
+    setCofounderThemeVerifiedUid(null);
+    if (useStore.getState().cofounderThemeAccountUid !== cloudUser.uid) {
+      useStore.getState().setCofounderThemeReward(null);
+    }
+    let cancelled = false;
+    void fetchFeedbackRewards().then((rewards) => {
+      if (cancelled) return;
+      const cofounderReward = rewards
+        .filter((reward) => reward.userUid === cloudUser.uid && reward.themeId === "cofounder_theme")
+        .map((reward) => Date.parse(reward.grantedAt))
+        .filter(Number.isFinite)
+        .sort((first, second) => second - first)[0];
+      const state = useStore.getState();
+      if (cofounderReward) {
+        state.setCofounderThemeReward(cofounderReward, cloudUser.uid);
+        setCofounderThemeVerifiedUid(cloudUser.uid);
+        return;
+      }
+      state.setCofounderThemeReward(null);
+      setCofounderThemeVerifiedUid(null);
+    }).catch(() => {
+      // A temporary offline launch must not revoke an already-verified reward.
+    });
+    return () => { cancelled = true; };
+  }, [cloudIdentityReady, cloudUser?.uid]);
 
   // Deep links — e.g. the home-screen widget opens fasti://planner to jump into the planner chat.
   useEffect(() => {
@@ -622,6 +978,10 @@ export default function App() {
       if (peopleInvite) {
         setPendingPeopleInvite(socialProfileInviteQuery(peopleInvite));
         setTab("people");
+        return;
+      }
+      if (isWidgetPomodoroUrl(url)) {
+        openPomodoroFromWidget();
         return;
       }
       const u = url.toLowerCase();
@@ -644,7 +1004,22 @@ export default function App() {
       } catch { /* web, or @capacitor/app not installed */ }
     })();
     return () => { disposed = true; remove?.(); };
-  }, []);
+  }, [openPomodoroFromWidget]);
+
+  useEffect(() => {
+    const onOpenPomodoro = () => {
+      takePendingWidgetPomodoroOpen();
+      openPomodoroFromWidget();
+    };
+    window.addEventListener(WIDGET_POMODORO_OPEN_EVENT, onOpenPomodoro);
+    const pending = window.setTimeout(() => {
+      if (takePendingWidgetPomodoroOpen()) openPomodoroFromWidget();
+    }, 0);
+    return () => {
+      window.clearTimeout(pending);
+      window.removeEventListener(WIDGET_POMODORO_OPEN_EVENT, onOpenPomodoro);
+    };
+  }, [openPomodoroFromWidget]);
 
   // A tapped night-before reminder asks to open a specific day on Home.
   useEffect(() => {
@@ -663,9 +1038,13 @@ export default function App() {
       setTab("home");
       setCheckInJump((n) => n + 1);
     };
-    const onOpenPeople = () => {
+    const onOpenPeople = (event: Event) => {
       setActionMenuOpen(false);
       setTab("people");
+      const chatId = (event as CustomEvent<{ chatId?: string }>).detail?.chatId;
+      // PeopleScreen is lazy-mounted when the tab changes. Queue the exact chat
+      // route until that screen has had a chance to attach its listener.
+      if (chatId) window.setTimeout(() => window.dispatchEvent(new CustomEvent("fasti-open-chat", { detail: { chatId } })), 120);
     };
     // The product tour drives navigation through these events (the tour engine lives
     // outside React, so it can't call setTab directly).
@@ -771,8 +1150,8 @@ export default function App() {
           throwIfCancelled();
           if (input.source === "server") return getExtractJob(input.serverJobId);
           const started = input.source === "file"
-            ? await startExtractJobFromFile(input.file, todayISO(), { mode: input.kind, clientJobKey: id })
-            : await startExtractJobFromText(input.text, todayISO(), { mode: input.kind, clientJobKey: id });
+            ? await startExtractJobFromFile(input.file, todayISO(), { mode: input.kind, clientJobKey: input.clientJobKey || id })
+            : await startExtractJobFromText(input.text, todayISO(), { mode: input.kind, clientJobKey: input.clientJobKey || id });
           throwIfCancelled();
           updateImportJob(id, { serverJobId: started.id, resumable: true });
           return started;
@@ -849,6 +1228,7 @@ export default function App() {
         }
         throwIfCancelled();
         bumpUploads(scheduleCount); // only successful schedules with usable results count
+        notifyUploadAllowanceChanged();
         terminal = true;
         updateImportJob(id, {
           status: "ready",
@@ -877,7 +1257,7 @@ export default function App() {
             updateImportJob(id, { status: "uploading", messageKey: undefined });
             return;
           }
-          if (freshTier === "free") openAppPaywall("upload_limit");
+          if (freshTier === "free") openAppPaywall("upload_limit", "yearly", "uploadLimit");
         }
         updateImportJob(id, {
           status: "error",
@@ -896,11 +1276,46 @@ export default function App() {
         if (retryAfterEntitlementRefresh && !isCancelled()) {
           window.setTimeout(() => runBackgroundImport(id, input), 350);
         } else if (terminal || isCancelled()) {
-          void deleteImportPayload(id).catch(() => {});
+          // Keep the original source for a failed job so the user can retry it
+          // manually. Successful/cancelled jobs still clean up their local payload.
+          const latest = jobSnapshot();
+          if (!latest || latest.status !== "error") void deleteImportPayload(id).catch(() => {});
         }
       }
     })();
   }, [bumpUploads, openAppPaywall, updateImportJob]);
+
+  const retryImportJob = useCallback(async (job: import("./lib/importJob").ImportJob) => {
+    if (job.status !== "error" || runningImportIds.current.has(job.id)) return;
+    const payload = await loadImportPayload(job.id).catch(() => null);
+    if (!payload) return;
+    updateImportJob(job.id, {
+      status: "uploading",
+      source: payload.source,
+      resumable: true,
+      dismissed: false,
+      messageKey: undefined,
+      serverJobId: undefined,
+    });
+    const base = {
+      label: job.label,
+      category: job.category,
+      recurrence: job.recurrence,
+      startDate: job.startDate,
+      endDate: job.endDate,
+      indefinite: job.indefinite,
+      kind: job.kind,
+      variation: job.variation,
+      reminderLeadMinutes: job.reminderLeadMinutes,
+      parentImportId: job.parentImportId,
+      rotationCount: job.rotationCount,
+      rotationWeeks: job.rotationWeeks,
+      clientJobKey: crypto.randomUUID(),
+    };
+    runBackgroundImport(job.id, payload.source === "file"
+      ? { ...base, source: "file", file: payload.file }
+      : { ...base, source: "text", text: payload.text });
+  }, [runBackgroundImport, updateImportJob]);
 
   const resumeUploadingImports = useCallback(async () => {
     const jobs = useStore.getState().importJobs.filter((j) => j.status === "uploading");
@@ -993,6 +1408,23 @@ export default function App() {
       haptics.warning();
       throw new Error("syllabus_ai_upgrade_required");
     }
+    const sourceFingerprint = await importFingerprint(input);
+    const duplicate = sourceFingerprint
+      ? useStore.getState().importJobs.find((job) => job.status === "ready" && !job.accepted && job.sourceFingerprint === sourceFingerprint && job.results?.length)
+      : null;
+    if (duplicate) {
+      // Reuse an unreviewed identical result rather than paying for the same
+      // extraction twice. The fingerprint includes every transformation option,
+      // so this cannot mix dates/categories from a different import setup.
+      updateImportJob(duplicate.id, { dismissed: false });
+      trackAnalyticsEvent({
+        name: "import_deduped",
+        category: "feature",
+        feature: "import",
+        meta: { source: input.source, kind: input.kind, category: input.category },
+      });
+      return duplicate.id;
+    }
     const id = addImportJob({
       label: input.label,
       category: input.category,
@@ -1007,6 +1439,7 @@ export default function App() {
       parentImportId: input.parentImportId,
       rotationCount: input.rotationCount,
       rotationWeeks: input.rotationWeeks,
+      sourceFingerprint: sourceFingerprint || undefined,
     });
     trackAnalyticsEvent({
       name: "import_started",
@@ -1037,7 +1470,6 @@ export default function App() {
     } finally {
       clearVerifiedWebAccess();
       setWebCloudUser(null);
-      setWebAccessUserId(null);
       setActionMenuOpen(false);
       setTab("home");
     }
@@ -1080,10 +1512,15 @@ export default function App() {
         }
       `}</style>
       <div className="aurora" />
+      <ThemeBackdrop theme={accent} />
+      {!isAndroidNative && <div className="theme-motion-layer" aria-hidden="true" />}
       <div className="app-texture" aria-hidden="true" />
       <main className="relative z-10 h-full" style={{ minHeight: "100dvh" }}>
+        {/* Local persistence is the critical startup dependency. Native auth, billing and
+            cloud reconciliation continue behind the UI so a slow network cannot turn a
+            usable cached schedule into a blank launch screen. */}
         {!storeHydrated ? (
-          <AppLoading />
+          onboarded && launchOpen ? <div aria-hidden="true" style={{ minHeight: "100dvh" }} /> : <AppLoading />
         ) : !onboarded ? (
           <ErrorBoundary label="onboarding">
             <Suspense fallback={<AppLoading />}>
@@ -1115,11 +1552,12 @@ export default function App() {
                 setActionMenuOpen(false);
                 setTab("settings");
               }}
-              onSignIn={WEB_CLOUD_SYNC_AVAILABLE && !webAccessUserId ? () => {
+              onSignIn={WEB_CLOUD_SYNC_AVAILABLE && !webCloudUser ? () => {
                 setActionMenuOpen(false);
                 setTab("settings");
               } : undefined}
-              onSignOut={WEB_CLOUD_SYNC_AVAILABLE && webAccessUserId ? signOutWebApp : undefined}
+              onSignOut={WEB_CLOUD_SYNC_AVAILABLE && !!webCloudUser ? signOutWebApp : undefined}
+              hubActivityCount={hubActivityCount}
             />
             <div className="app-web-stage relative h-full min-w-0">
               <div
@@ -1136,30 +1574,59 @@ export default function App() {
                 <ErrorBoundary label="main">
                   <Suspense fallback={<AppLoading />}>
                     <AnimatePresence initial={false} mode="wait">
-                      {tab === "money" ? (
+                      {tab !== "assistant" && (
                         <motion.div
-                          key="money"
-                          initial={{ opacity: 0, x: 14, scale: 0.985 }}
-                          animate={{ opacity: 1, x: 0, scale: 1 }}
-                          exit={{ opacity: 0, x: 14, scale: 0.985 }}
+                          key={tab}
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
                           transition={pageTransition}
+                          style={{ willChange: "opacity" }}
                         >
-                          <MoneyScreen onBack={() => setTab("courses")} />
-                        </motion.div>
-                      ) : (
-                        <div key={tab}>
-                          {tab === "home" && <HomeScreen onNavigate={setTab} openDay={dayJump} openWeeklyReview={weeklyReviewJump} openCheckin={checkInJump} />}
+                          {tab === "money" && <MoneyScreen onBack={() => setTab("courses")} />}
+                          {tab === "home" && <HomeScreen onNavigate={setTab} openDay={dayJump} openWeeklyReview={weeklyReviewJump} openCheckin={checkInJump} openPomodoro={pomodoroJump} openWidgets={todayWidgetsJump} onPomodoroOpenHandled={handlePomodoroOpenHandled} />}
                           {tab === "calendar" && <CalendarScreen onSelectedDateChange={setCalendarDate} />}
-                          {tab === "courses" && <CourseHubScreen onNavigate={setTab} />}
-                          {tab === "people" && sharingEnabled && <PeopleScreen />}
+                          {tab === "hub" && (
+                            <HubScreen
+                              onNavigate={setTab}
+                              onAddEvent={() => setEditorOpen(true)}
+                              onAddGoal={() => setGoalOpen(true)}
+                              onOpenPomodoro={openPomodoroFromWidget}
+                              onOpenTodayWidgets={() => {
+                                setTab("home");
+                                setTodayWidgetsJump((value) => value + 1);
+                              }}
+                              onOpenDay={(date) => {
+                                setTab("home");
+                                setDayJump((prev) => ({ date, n: (prev?.n ?? 0) + 1 }));
+                              }}
+                              onOpenSettings={(id, focus) => {
+                                setSettingsNavigation(id ? { id, focus } : null);
+                                setTab("settings");
+                              }}
+                              onUpgrade={(context) => openAppPaywall("hub", "yearly", context)}
+                              sharingEnabled={sharingEnabled}
+                              hubActivityCount={hubActivityCount}
+                            />
+                          )}
+                          {tab === "courses" && <CourseHubScreen onNavigate={setTab} initialView={workspaceViewJump || undefined} onInitialViewHandled={() => setWorkspaceViewJump(null)} />}
+                          {tab === "people" && sharingEnabled && <PeopleScreen keyboardOpen={keyboardOpen} />}
                           {tab === "import" && (
                             <ImportScreen
                               onStartImport={startBackgroundImport}
+                              onRetryImport={retryImportJob}
                               onDone={() => setTab("calendar")}
                             />
                           )}
-                          {tab === "settings" && <SettingsScreen />}
-                        </div>
+                          {tab === "settings" && (
+                            <SettingsScreen
+                              initialSection={settingsNavigation?.id}
+                              initialFocus={settingsNavigation?.focus}
+                              initialTheme={settingsNavigation?.theme}
+                              onInitialNavigationHandled={() => setSettingsNavigation(null)}
+                            />
+                          )}
+                        </motion.div>
                       )}
                     </AnimatePresence>
                   </Suspense>
@@ -1167,19 +1634,34 @@ export default function App() {
               </div>
               {/* Chat lives OUTSIDE the page scroller: a viewport-fixed surface with a
                   pinned composer, so messages stay contained and the input rides the keyboard. */}
-              {tab === "assistant" && (
-                <ErrorBoundary label="assistant">
-                  <Suspense fallback={<AppLoading />}>
-                    <AssistantScreen keyboardOpen={keyboardOpen} onStartImport={startBackgroundImport} />
-                  </Suspense>
-                </ErrorBoundary>
-              )}
-              <EventEditor open={editorOpen} onClose={() => setEditorOpen(false)} initial={quickAddInitial} onSave={onQuickSave} />
-              <GoalEditor open={goalOpen} onClose={() => setGoalOpen(false)} />
-              <Paywall key={`${paywallSource}:${paywallInitialInterval}:${paywallContext || "general"}`} open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" source={paywallSource} context={paywallContext} initialInterval={paywallInitialInterval} />
+              <AnimatePresence initial={false} mode="wait">
+                {tab === "assistant" && (
+                  <motion.div
+                    key="assistant"
+                    className="absolute inset-0 z-10"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={pageTransition}
+                    style={{ willChange: "opacity" }}
+                  >
+                    <ErrorBoundary label="assistant">
+                      <Suspense fallback={<AppLoading />}>
+                        <AssistantScreen keyboardOpen={keyboardOpen} onStartImport={startBackgroundImport} />
+                      </Suspense>
+                    </ErrorBoundary>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+              <Suspense fallback={null}>
+                <EventEditor open={editorOpen} onClose={() => setEditorOpen(false)} initial={quickAddInitial} onSave={onQuickSave} />
+                <GoalEditor open={goalOpen} onClose={() => setGoalOpen(false)} />
+                <Paywall key={`${paywallSource}:${paywallInitialInterval}:${paywallContext || "general"}`} open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" source={paywallSource} context={paywallContext} initialInterval={paywallInitialInterval} />
+              </Suspense>
+              <WhatsNewCard open={whatsNewOpen && visibleWhatsNewItems.length > 0} items={visibleWhatsNewItems} onClose={() => { whatsNewDismissedDayRef.current = whatsNewDayKey(); setWhatsNewOpen(false); }} onNavigate={navigateFromWhatsNew} onOpenFeedback={openFeedbackFromWhatsNew} />
               <TourOverlay />
               <TourImportWatcher />
-              <Sheet open={tourPromptOpen} onClose={() => { setTourPromptOpen(false); setTourSeen(true); }} title={t("tour.prompt.title")}>
+              <Sheet open={presentedTourPromptOpen} onClose={() => { setTourPromptOpen(false); setTourSeen(true); }} title={t("tour.prompt.title")}>
                 <div className="space-y-4 pb-1">
                   <p className="text-[13.5px] leading-relaxed" style={{ color: "var(--text-dim)" }}>
                     {t("tour.prompt.body")}
@@ -1208,9 +1690,9 @@ export default function App() {
                   setActionMenuOpen(false);
                   setGoalOpen(true);
                 }}
+                onOpenPomodoro={openPomodoroFromWidget}
+                hubActivityCount={hubActivityCount}
                 hidden={keyboardOpen}
-                bottomTabs={bottomTabs}
-                sharingEnabled={sharingEnabled}
               />
               {!keyboardOpen && <BackgroundImportIndicator onOpen={() => setTab("import")} />}
               <LinkDetector />
@@ -1219,7 +1701,8 @@ export default function App() {
               <CalendarAccessPrompt />
               <CalendarSyncController />
               <CalendarSyncNudge />
-              <WidgetController />
+              <WidgetController ready={accountHydrationReady} />
+              <PomodoroController ready={accountHydrationReady} />
               <CourseSyncController />
               <AccountSyncController onOpenCalendar={() => setTab("calendar")} />
               {sharingEnabled && <ShareSyncController sharingEnabled={sharingEnabled} />}
@@ -1228,7 +1711,7 @@ export default function App() {
                 <ShareLinkClaimScreen
                   token={pendingShareLinkToken}
                   onClose={() => setPendingShareLinkToken(null)}
-                  onClaimed={() => { setPendingShareLinkToken(null); setTab("people"); }}
+                  onClaimed={() => { setPendingShareLinkToken(null); setTab("calendar"); }}
                 />
               )}
               {pendingGroupInviteToken && (
@@ -1246,37 +1729,36 @@ export default function App() {
                   onAdded={() => { setPendingPeopleInvite(null); setTab("people"); }}
                 />
               )}
-              <AnimatePresence>
-                {launchOpen && (
-                  <motion.div
-                    key="launch"
-                    className="fixed inset-0 z-[90] flex flex-col items-center justify-center text-center px-8"
-                    initial={{ opacity: 1 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0, scale: 1.02 }}
-                    transition={{ duration: 0.32 }}
-                    style={{
-                      background: "radial-gradient(circle at 50% 36%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 34%), linear-gradient(180deg, var(--bg-soft), var(--bg))",
-                    }}
-                  >
-                    <motion.img
-                      src="/favicon.svg"
-                      alt=""
-                      className="w-24 h-24 mb-7"
-                      initial={{ y: 8, opacity: 0, scale: 0.9 }}
-                      animate={{ y: 0, opacity: 1, scale: 1 }}
-                      transition={spring}
-                    />
-                    <motion.div initial={{ y: 8, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ ...spring, delay: 0.06 }}>
-                      <div className="text-[28px] font-bold leading-tight">{launchGreeting(userProfile, undefined, language)}</div>
-                      <div className="text-[14px] mt-2" style={{ color: "var(--text-dim)" }}>{launchSubtext(userProfile, undefined, language)}</div>
-                    </motion.div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
             </div>
           </div>
         )}
+        <AnimatePresence>
+          {onboarded && launchOpen && (
+            <motion.div
+              key="launch"
+              className="theme-launch-screen fixed inset-0 z-[90] flex flex-col items-center justify-center text-center px-8"
+              data-launch-theme={accent}
+              initial={{ opacity: 1 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0, scale: 1.02 }}
+              transition={{ duration: 0.32 }}
+            >
+              <ThemeBackdrop theme={accent} launch />
+              <motion.div
+                className="theme-launch-content mb-7"
+                initial={{ y: 8, opacity: 1, scale: 0.94 }}
+                animate={{ y: 0, opacity: 1, scale: 1 }}
+                transition={spring}
+              >
+                <ThemeBrandMark theme={accent} size="lg" />
+              </motion.div>
+              <motion.div className="theme-launch-content" initial={{ y: 8, opacity: 1 }} animate={{ y: 0, opacity: 1 }} transition={{ ...spring, delay: 0.06 }}>
+                <div className="text-[28px] font-bold leading-tight">{launchGreeting(userProfile, undefined, language)}</div>
+                <div className="text-[14px] mt-2" style={{ color: "var(--text-dim)" }}>{launchSubtext(userProfile, undefined, language)}</div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
         <GlobalMapsSheet />
         <CalendarMatchPrompt />
         <ReferralPrompt />
@@ -1379,6 +1861,7 @@ function DesktopSidebar({
   onSettings,
   onSignIn,
   onSignOut,
+  hubActivityCount,
 }: {
   tab: Tab;
   setTab: (t: Tab) => void;
@@ -1389,9 +1872,14 @@ function DesktopSidebar({
   onSettings: () => void;
   onSignIn?: () => void;
   onSignOut?: () => void;
+  hubActivityCount: number;
 }) {
   const t = useT();
-  const navItems = TABS.filter((item) => item.key !== "money" && (item.key !== "people" || sharingEnabled));
+  const accent = useStore((s) => s.accent);
+  const navItems = TABS.filter((item) => ["home", "calendar", "assistant", "hub"].includes(item.key));
+  const toolItems = TABS.filter((item) =>
+    ["courses", "money"].includes(item.key) || (item.key === "people" && sharingEnabled)
+  );
   const actions = [
     { key: "add", label: t("add.event"), icon: CalendarPlus, onClick: onAdd, primary: true },
     { key: "import", label: t("nav.import"), icon: Upload, onClick: onImport },
@@ -1404,19 +1892,49 @@ function DesktopSidebar({
   ];
 
   return (
-    <aside className="app-web-sidebar glass-chrome" aria-label="Fasti web navigation">
-      <a className="app-web-brand" href="/" aria-label="Fasti website">
-        <img src="/favicon.svg" alt="" />
+    <aside className="app-web-sidebar glass-chrome" aria-label={t("app.webNavigation")}>
+      <a className="app-web-brand" href="/" aria-label={t("app.website")}>
+        <ThemeBrandMark theme={accent} size="md" />
         <span>
           <strong>Fasti</strong>
-          <small>Web app</small>
+          <small>{t("app.webApp")}</small>
         </span>
       </a>
 
-      <nav className="app-web-nav" aria-label="Primary">
+      <nav className="app-web-nav" aria-label={t("app.primaryNavigation")}>
         {navItems.map((item) => {
           const active = tab === item.key;
           const label = tabDisplayLabel(item, t);
+          const Icon = item.icon;
+          return (
+            <Tap
+              key={item.key}
+              haptic="selection"
+              onClick={() => setTab(item.key)}
+              aria-current={active ? "page" : undefined}
+              className={`app-web-nav-item ${active ? "is-active" : ""}`}
+            >
+              <span className="relative">
+                <Icon size={18} />
+                {item.key === "hub" && hubActivityCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2 min-w-3.5 h-3.5 px-0.5 rounded-full flex items-center justify-center text-[8px] font-black text-white" style={{ background: "#ff5c5c", border: "1.5px solid var(--card)" }}>
+                    {hubActivityCount > 99 ? "99+" : hubActivityCount}
+                  </span>
+                )}
+              </span>
+              <span>{label}</span>
+            </Tap>
+          );
+        })}
+      </nav>
+
+      <div className="px-3 pt-4 pb-1 text-[10px] font-bold uppercase tracking-[0.12em]" style={{ color: "var(--text-dim)" }}>
+        {t("app.tools")}
+      </div>
+      <nav className="app-web-nav" aria-label={t("hub.toolsAria")}>
+        {toolItems.map((item) => {
+          const active = tab === item.key;
+          const label = item.key === "courses" ? "Study" : tabDisplayLabel(item, t);
           const Icon = item.icon;
           return (
             <Tap
@@ -1457,9 +1975,9 @@ function BottomDock({
   setMenuOpen,
   onAdd,
   onAddGoal,
+  onOpenPomodoro,
+  hubActivityCount,
   hidden,
-  bottomTabs,
-  sharingEnabled,
 }: {
   tab: Tab;
   setTab: (t: Tab) => void;
@@ -1467,34 +1985,23 @@ function BottomDock({
   setMenuOpen: (open: boolean) => void;
   onAdd: () => void;
   onAddGoal: () => void;
+  onOpenPomodoro: () => void;
+  hubActivityCount: number;
   hidden?: boolean;
-  bottomTabs: BottomDockTab[];
-  sharingEnabled: boolean;
 }) {
   const t = useT();
   const actionMenuId = "app-action-menu";
   const menuButtonRef = useRef<HTMLButtonElement>(null);
-  const peopleActivityCount = useStore((s) => s.peopleActivityCount);
-  const hasImportActivity = useStore((s) => s.importJobs.some((j) => !j.accepted && !j.dismissed));
-  const visibleTabs = visibleBottomTabsForSharing(bottomTabs, sharingEnabled)
+  const hasImportActivity = useStore((s) => hubUnseenSourceCount(s, ["import:"]) > 0);
+  const visibleTabs = (["home", "calendar", "assistant", "hub"] as const)
     .map((id) => TABS.find((item) => item.key === id))
     .filter((item): item is (typeof TABS)[number] => Boolean(item));
-  const hiddenPrimary = TABS.filter((item) =>
-    (item.key === "courses" || item.key === "money" || (item.key === "people" && sharingEnabled)) &&
-    !bottomTabs.includes(item.key as BottomDockTab)
-  );
-  const dotFor = (key: string): boolean =>
-    (key === "people" && peopleActivityCount > 0) || (key === "import" && hasImportActivity);
+  const dotFor = (key: string): boolean => key === "import" ? hasImportActivity : key === "hub" && hubActivityCount > 0;
   const actions = [
     { key: "add", label: t("add.event"), icon: CalendarPlus, onClick: onAdd },
-    { key: "goal", label: t("add.goal"), icon: Target, onClick: onAddGoal },
     { key: "import", label: t("nav.import"), icon: Upload, onClick: () => setTab("import") },
-    ...hiddenPrimary.map((item) => ({
-      key: item.key,
-      label: tabDisplayLabel(item, t),
-      icon: item.icon,
-      onClick: () => setTab(item.key),
-    })),
+    { key: "goal", label: t("add.goal"), icon: Target, onClick: onAddGoal },
+    { key: "pomodoro", label: t("app.pomodoro"), icon: TimerReset, onClick: onOpenPomodoro },
     { key: "settings", label: t("nav.settings"), icon: SlidersHorizontal, onClick: () => setTab("settings") },
   ];
   const hasMenuActivity = actions.some((a) => dotFor(a.key));
@@ -1547,8 +2054,7 @@ function BottomDock({
         transform: hidden ? "translateY(140%)" : "none",
         opacity: hidden ? 0 : 1,
         pointerEvents: hidden ? "none" : "auto",
-        transition: "transform 0.22s ease, opacity 0.22s ease",
-      }}
+                      }}
       aria-hidden={hidden}
     >
       <AnimatePresence>
@@ -1568,7 +2074,7 @@ function BottomDock({
             <motion.div
               id={actionMenuId}
               role="menu"
-              aria-label="Actions"
+              aria-label={t("app.actions")}
               initial={{ opacity: 0, y: 10, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 8, scale: 0.96 }}
@@ -1616,7 +2122,7 @@ function BottomDock({
         )}
       </AnimatePresence>
 
-      <div className="flex items-end gap-2" role="navigation" aria-label="Primary" data-tour="tour-global-bottom-dock">
+      <div className="flex items-end gap-2" role="navigation" aria-label={t("app.primaryNavigation")} data-tour="tour-global-bottom-dock">
         <div
           className="glass-chrome rounded-[24px] flex flex-1 min-w-0 items-center gap-1 p-1.5"
           style={{
@@ -1668,7 +2174,15 @@ function BottomDock({
                     aria-hidden="true"
                     color={active ? "var(--accent-soft)" : "var(--text-dim)"}
                   />
-                  {dotFor(key) && (
+                  {key === "hub" && hubActivityCount > 0 ? (
+                    <span
+                      className="absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full flex items-center justify-center text-[8px] font-black text-white"
+                      style={{ background: "#ff5c5c", border: "1.5px solid var(--card)" }}
+                      aria-label={t("hub.attentionCount", { count: hubActivityCount })}
+                    >
+                      {hubActivityCount > 99 ? "99+" : hubActivityCount}
+                    </span>
+                  ) : dotFor(key) && (
                     <span
                       className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full"
                       style={{ background: "#ff5c5c", border: "1.5px solid var(--card)" }}

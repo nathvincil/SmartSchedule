@@ -9,8 +9,21 @@ export interface RegionDetectionResult {
   source: RegionDetectionSource;
 }
 
+// The country set used by localized storefront copy and the first country-theme
+// collection. Unknown ISO regions still get a correctly rendered flag, so a
+// new launch market never falls back to a broken or blank mark.
+export const COUNTRY_THEME_REGIONS = [
+  "CA", "US", "GB", "FR", "DE", "ES", "IT", "PT", "BR", "MX", "AU", "NZ", "IN", "JP", "KR", "IE",
+] as const;
+
 export function normalizeRegion(value?: string | null): string {
   return (value || "").trim().toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4);
+}
+
+export function flagEmojiForRegion(value?: string | null): string {
+  const code = normalizeRegion(value).slice(0, 2);
+  if (!/^[A-Z]{2}$/.test(code)) return "";
+  return String.fromCodePoint(...[...code].map((letter) => 0x1f1e6 + letter.charCodeAt(0) - 65));
 }
 
 export function regionLabel(region?: string | null, lang: Lang = "en"): string {

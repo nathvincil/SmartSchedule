@@ -143,6 +143,7 @@ export function detachedRecurringOccurrenceDraft(
     deviceLocalRevision: _deviceLocalRevision,
     deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
     deviceSyncBaseline: _deviceSyncBaseline,
+    deviceObservedContent: _deviceObservedContent,
     origin: _origin,
     ...rest
   } = merged;

@@ -384,14 +384,60 @@ export function wantsPlannerAppMutation(message: string): boolean {
   const positiveIntent = withoutNegatedMutationVerbs(message);
   if (READ_ONLY_APP_RE.test(message) && !EXPLICIT_APP_MUTATION_RE.test(positiveIntent)) return false;
 
-  const action = /\b(add|create|make|set|change|update|edit|delete|remove|track|log|record|remember|mark|switch|turn on|turn off|drop|dropped|spent|put|bump|raise|lower|paid|owe|save|saved|budget|rename|cancel)\b/i;
-  const domain = /\b(expense|expenses|income|spend|spent|cost|rent|bill|bills|debt|loan|credit card|money goal|saving|savings|paycheck|pay ?day|pay schedule|pay profile|payment|payments|recurring|due|job|job profile|salary|wage|course|class|workspace|syllabus|deadline|assignment|homework|exam|midterm|final|quiz|lecture|lab|reading|grade|theme|accent|dark mode|light mode|color mode|settings|widget|today card|dock|tab|language|maps|notifications?|sound effects?|subscription|subscriptions|membership|netflix|spotify|disney|amazon|gym|coffee|groceries)\b/i;
+  const action = /\b(add|create|make|set|change|update|edit|delete|remove|track|log|record|remember|mark|switch|turn on|turn off|drop|dropped|spent|put|bump|raise|lower|paid|owe|save|saved|budget|rename|cancel|start|begin|run|pause|resume|skip|reset)\b/i;
+  const domain = /\b(expense|expenses|income|spend|spent|cost|rent|bill|bills|debt|loan|credit card|money goal|saving|savings|paycheck|pay ?day|pay schedule|pay profile|payment|payments|recurring|due|job|job profile|salary|wage|course|class|workspace|syllabus|deadline|assignment|homework|exam|midterm|final|quiz|lecture|lab|reading|grade|theme|accent|dark mode|light mode|color mode|settings|widget|today card|dock|tab|language|maps|notifications?|sound effects?|subscription|subscriptions|membership|netflix|spotify|disney|amazon|gym|coffee|groceries|pomodoro|focus timer|focus session|break timer)\b/i;
   return (action.test(positiveIntent) && domain.test(positiveIntent)) || (MONEY_DECLARATIVE_RE.test(positiveIntent) && CURRENCY_RE.test(positiveIntent));
 }
 
+function extractPomodoroAppChange(message: string): PlannerAppChange | null {
+  const text = String(message || "");
+  if (!/\b(pomodoro|focus timer|focus session|focus block|break timer)\b/i.test(text)) return null;
+  const lower = text.toLowerCase();
+  const settings: Record<string, unknown> = {};
+  const duration = (pattern: RegExp) => {
+    const match = lower.match(pattern);
+    return match ? Math.max(0, Math.min(180, Math.round(Number(match[1])))) : undefined;
+  };
+  const compoundDuration = (pattern: RegExp, maxMinutes: number) => {
+    const match = lower.match(pattern);
+    if (!match) return undefined;
+    return Math.max(0, Math.min(maxMinutes * 60, Math.round(Number(match[1]) * 60 + Number(match[2]))));
+  };
+  const work = duration(/(?:focus|work|pomodoro)\s*(?:for|of|=|:|to)?\s*(\d{1,3})\s*(?:m|min|mins|minute|minutes)\b/)
+    ?? duration(/(\d{1,3})\s*(?:m|min|mins|minute|minutes)\s*(?:pomodoro|focus)/);
+  const short = duration(/(?:short\s*break|small\s*break)\s*(?:for|of|=|:|to)?\s*(\d{1,3})\s*(?:m|min|mins|minute|minutes)\b/)
+    ?? duration(/(\d{1,3})\s*(?:m|min|mins|minute|minutes)\s*(?:short|small)\s*break/);
+  const long = duration(/(?:long\s*break)\s*(?:for|of|=|:|to)?\s*(\d{1,3})\s*(?:m|min|mins|minute|minutes)\b/)
+    ?? duration(/(\d{1,3})\s*(?:m|min|mins|minute|minutes)\s*long\s*break/);
+  const workSeconds = compoundDuration(/(?:focus|work|pomodoro)\s*(?:for|of|=|:|to)?\s*(\d{1,3})\s*(?:m|min|mins|minute|minutes)\s*(\d{1,2})\s*(?:s|sec|secs|second|seconds)\b/, 180)
+    ?? compoundDuration(/(\d{1,3})\s*(?:m|min|mins|minute|minutes)\s*(\d{1,2})\s*(?:s|sec|secs|second|seconds)\s*(?:focus|work|pomodoro)\b/, 180);
+  const shortSeconds = compoundDuration(/(?:short\s*break|small\s*break)\s*(?:for|of|=|:|to)?\s*(\d{1,3})\s*(?:m|min|mins|minute|minutes)\s*(\d{1,2})\s*(?:s|sec|secs|second|seconds)\b/, 60)
+    ?? compoundDuration(/(\d{1,3})\s*(?:m|min|mins|minute|minutes)\s*(\d{1,2})\s*(?:s|sec|secs|second|seconds)\s*(?:short|small)\s*break\b/, 60);
+  const longSeconds = compoundDuration(/(?:long\s*break)\s*(?:for|of|=|:|to)?\s*(\d{1,3})\s*(?:m|min|mins|minute|minutes)\s*(\d{1,2})\s*(?:s|sec|secs|second|seconds)\b/, 120)
+    ?? compoundDuration(/(\d{1,3})\s*(?:m|min|mins|minute|minutes)\s*(\d{1,2})\s*(?:s|sec|secs|second|seconds)\s*long\s*break\b/, 120);
+  const cyclesMatch = lower.match(/(\d{1,2})\s*(?:cycles?|rounds?)\b/);
+  if (workSeconds != null) settings.workSeconds = workSeconds;
+  else if (work != null) settings.workMinutes = work;
+  if (shortSeconds != null) settings.shortBreakSeconds = shortSeconds;
+  else if (short != null) settings.shortBreakMinutes = Math.min(60, short);
+  if (longSeconds != null) settings.longBreakSeconds = longSeconds;
+  else if (long != null) settings.longBreakMinutes = Math.min(120, long);
+  if (cyclesMatch) settings.cyclesBeforeLongBreak = Math.max(0, Math.min(12, Math.round(Number(cyclesMatch[1]))));
+  if (/\b(no|without|skip|zero)\s+(?:a\s+)?(?:short\s+|small\s+)break/.test(lower)) settings.shortBreakMinutes = 0;
+  if (/\b(no|without|skip|zero)\s+(?:a\s+)?long\s+break/.test(lower)) settings.longBreakMinutes = 0;
+  const action = /\b(start|begin|run|launch)\b/.test(lower) ? "start"
+    : /\bresume\b/.test(lower) ? "resume"
+      : /\bpause\b/.test(lower) ? "pause"
+        : /\bskip\b/.test(lower) ? "skip"
+          : /\breset\b/.test(lower) ? "reset" : "";
+  if (!Object.keys(settings).length && !action) return null;
+  return { domain: "pomodoro", op: "edit", data: { ...(Object.keys(settings).length ? { settings } : {}), ...(action ? { action } : {}) } };
+}
+
 export function mergePlannerAppChangesFromText(message: string, appChanges: PlannerAppChange[], today = dayjs().format("YYYY-MM-DD")): PlannerAppChange[] {
+  const pomodoro = extractPomodoroAppChange(message);
   const parsed = extractMoneyAppChangesFromText(message, today);
-  if (!parsed.length) return appChanges;
+  if (!parsed.length && !pomodoro) return appChanges;
   const parsedTitles = new Set(parsed.map((change) => titleKey(change.data?.title ?? change.data?.name)));
   const kept = appChanges.filter((change) => {
     if (change.domain !== "expense" || change.op !== "add") return true;
@@ -399,5 +445,6 @@ export function mergePlannerAppChangesFromText(message: string, appChanges: Plan
     const key = titleKey(payload.title ?? payload.name);
     return !key || !parsedTitles.has(key);
   });
-  return [...kept, ...parsed];
+  const withoutPomodoro = pomodoro ? kept.filter((change) => change.domain !== "pomodoro") : kept;
+  return [...withoutPomodoro, ...parsed, ...(pomodoro ? [pomodoro] : [])];
 }

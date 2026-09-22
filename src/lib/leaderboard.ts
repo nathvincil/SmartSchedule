@@ -1,6 +1,6 @@
 import { peopleHubApi } from "./peopleHub";
 import { computeCourseGPA } from "./academicPlan";
-import { courseCategoryKey } from "./courseCategory";
+import { leaderboardCategoryKeyForCourse } from "./courseCategory";
 import { auth } from "./firebase";
 import { leaderboardCohortKey, normalizeSemesterKey, semesterKeyForCourse } from "./leaderboardCohort";
 import type { Badge, Course, CourseItem } from "./types";
@@ -20,6 +20,7 @@ export interface LeaderboardEntry {
   displayName: string;
   handle: string;
   totalXp: number;
+  synthetic?: boolean;
   detail?: LeaderboardAcademicDetail;
 }
 
@@ -86,9 +87,9 @@ export async function saveLeaderboardProfile(input: Partial<Pick<LeaderboardProf
 let lastAcademicSync = "";
 
 export async function syncLeaderboardAcademicProfile(courses: readonly Course[], items: readonly CourseItem[], badges: readonly Badge[]): Promise<void> {
-  const categoryKeys = [...new Set(courses.map((course) => courseCategoryKey(course.category)).filter((key): key is string => !!key))].sort();
+  const categoryKeys = [...new Set(courses.map((course) => leaderboardCategoryKeyForCourse(course)).filter((key): key is string => !!key))].sort();
   const cohortKeys = [...new Set(courses.flatMap((course) => {
-    const categoryKey = courseCategoryKey(course.category);
+    const categoryKey = leaderboardCategoryKeyForCourse(course);
     const semesterKey = semesterKeyForCourse(course);
     if (!categoryKey || !semesterKey) return [];
     return [leaderboardCohortKey(categoryKey, semesterKey)];

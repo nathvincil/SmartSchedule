@@ -425,7 +425,7 @@ Free features:
 - Manual export to Apple/Google Calendar.
 - Simple event notes.
 - 1 schedule upload per month.
-- Up to 30 active events per month.
+- Up to 60 active events per month.
 - Very limited AI assistant usage, such as 5 asks per month.
 
 Free limitations:
@@ -448,7 +448,7 @@ Goal: Main paid plan for students and part-time workers.
 Plus features:
 - Unlimited calendar events.
 - Advanced categories and colors.
-- Up to 20 schedule uploads per month.
+- Up to 60 schedule uploads per month.
 - School workload estimates.
 - Outside-study hour calculation.
 - Work-hour tracking.

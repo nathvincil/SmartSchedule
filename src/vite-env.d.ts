@@ -13,6 +13,7 @@ interface ImportMetaEnv {
   readonly VITE_FIRESTORE_DB_ID?: string;
   readonly VITE_REVENUECAT_IOS_KEY?: string;
   readonly VITE_REVENUECAT_ANDROID_KEY?: string;
+  readonly VITE_REVENUECAT_WEB_KEY?: string;
   readonly VITE_REVENUECAT_ALLOW_TEST_STORE?: string;
   readonly VITE_RC_ENTITLEMENT_PLUS?: string;
   readonly VITE_RC_ENTITLEMENT_PRO?: string;

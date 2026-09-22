@@ -121,6 +121,11 @@ function safeColor(value: unknown, fallback: string): string {
   return normalizeHexColor(value) || normalizeHexColor(fallback) || "#7c5cff";
 }
 
+/** One color decision for every event renderer, including legacy `auto` values. */
+export function resolveEventColor(event: Pick<SchedEvent, "color">, fallbackAccent: string): string {
+  return normalizeHexColor(event.color) || normalizeHexColor(fallbackAccent) || fallbackAccent || "#7c5cff";
+}
+
 function tintColor(value: unknown): string {
   return `color-mix(in srgb, ${safeColor(value, "#ffffff")} 38%, transparent)`;
 }

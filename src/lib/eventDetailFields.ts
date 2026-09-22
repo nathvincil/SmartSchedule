@@ -5,16 +5,16 @@ import type { SchedEvent } from "./types";
 const RENDERED_OR_INTERNAL_EVENT_KEYS = new Set([
   "id", "title", "category", "date", "start", "end", "location", "notes", "color",
   "allDay", "reminder", "origin", "done", "doneDates", "undoneDates", "tasks", "image",
-  "cancelled", "exDates",
+  "cancelled", "exDates", "createdAt", "completedAt",
   "importJobId", "importLabel", "importCategory", "courseId", "courseItemId", "sourceId",
   "courseAutoLinkSuppressed", "courseComponent", "courseSection", "seriesKey", "recurrence",
   "recurrenceEnd", "recurrenceStepDays", "confidence", "payRate", "commission",
   "actualPayReceived", "workProfileId", "reminderLeadMinutes", "priority", "tags",
   "commuteMethod", "extId", "deviceSyncIds", "deviceDirty", "deviceLocalEditAt",
-  "deviceLocalRevision", "deviceDeletePending", "deviceRemoteModifiedAt", "deviceSyncBaseline",
+  "deviceLocalRevision", "deviceDeletePending", "deviceRemoteModifiedAt", "deviceSyncBaseline", "deviceObservedContent",
   "shareId", "shareOwnerUid", "shareOwnerName", "shareOwnerHandle", "shareRev",
   "sharePermissions", "shareSourceUid", "shareSourceEventId", "shareCapabilities",
-  "sharedPlanId", "sourceProposalId",
+  "sharedPlanId", "sourceProposalId", "calendarKeepSeparate", "importBaseline", "importLatestJobId", "importRevisionHistory", "combinationSource", "combinationNativeSource", "combinationMemberships", "combinedSources", "combinedGroupIds",
 ]);
 
 /** Human-readable scalar fields introduced by the server that do not have dedicated UI yet. */

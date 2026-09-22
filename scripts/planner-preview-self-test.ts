@@ -223,11 +223,19 @@ assert.ok(richPair, "rich ChangeSet produces a focused preview pair");
 const previewLabels = new Set(richPair.changes.map((change) => change.label));
 for (const label of [
   "Name", "Date", "Start & end", "Type", "Category", "Color", "Location", "Notes", "Tasks",
-  "Event status", "Cancellation", "Priority", "Tags", "Event reminder", "Photo", "Repeats",
+  "Event status", "Priority", "Tags", "Event reminder", "Photo", "Repeats",
   "Repeat ends", "Repeat interval", "Skipped occurrences", "Completed occurrences", "Reopened occurrences",
   "Course", "Course item", "Course source", "Import source", "Import category", "Travel",
   "Hourly rate", "Commission", "Pay received", "Job profile",
 ]) assert.ok(previewLabels.has(label), `rich preview exposes ${label}`);
+const cancellationPreview = buildPlannerPreviewChangeSet({
+  events: [richBefore],
+  actions: [{ kind: "edit", eventId: richId, event: { ...richBefore, cancelled: true, done: false } }],
+  label: "Cancel event",
+  idSeed: "cancellation",
+});
+const cancellationPair = cancellationPreview && eventPreviewPairs(cancellationPreview)[0];
+assert.ok(cancellationPair?.changes.some((change) => change.label === "Cancellation"), "cancellation-only preview exposes Cancellation");
 const taskDelta = taskPreviewDelta(richBefore.tasks, richPair.after?.tasks);
 assert.equal(taskDelta.added[0]?.text, "Practice problems", "task preview names added tasks");
 assert.equal(taskDelta.completed[0]?.text, "Draft outline", "task preview names completed tasks");

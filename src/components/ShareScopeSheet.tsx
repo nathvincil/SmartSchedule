@@ -184,7 +184,7 @@ export default function ShareScopeSheet({
                   haptic="selection"
                   onClick={() => choosePreset(preset)}
                   className="h-10 rounded-[12px] text-[12px] font-semibold"
-                  style={{ background: active ? "var(--accent)" : "var(--fill)", color: active ? "#fff" : "var(--text-dim)", border: active ? "1px solid var(--accent)" : "1px solid var(--card-border)" }}
+                  style={{ background: active ? "var(--accent-control)" : "var(--fill)", color: active ? "#fff" : "var(--text-dim)", border: active ? "1px solid var(--accent-control)" : "1px solid var(--card-border)" }}
                 >
                   {t(`people.preset.${preset}`)}
                 </Tap>
@@ -202,7 +202,7 @@ export default function ShareScopeSheet({
                     haptic="selection"
                     onClick={() => toggleCategory(category)}
                     className="px-3 py-2 rounded-[12px] text-[12px] font-semibold"
-                    style={{ background: active ? "var(--accent)" : "var(--fill-2)", color: active ? "#fff" : "var(--text-dim)" }}
+                    style={{ background: active ? "var(--accent-control)" : "var(--fill-2)", color: active ? "#fff" : "var(--text-dim)" }}
                   >
                     {t(`area.${category}`)} {categoryCounts[category] ? `(${categoryCounts[category]})` : ""}
                   </Tap>
@@ -222,7 +222,7 @@ export default function ShareScopeSheet({
                       haptic="selection"
                       onClick={() => toggleImport(job.id)}
                       className="max-w-full px-3 py-2 rounded-[12px] text-[12px] font-semibold"
-                      style={{ background: active ? "var(--accent)" : "var(--fill-2)", color: active ? "#fff" : "var(--text-dim)" }}
+                      style={{ background: active ? "var(--accent-control)" : "var(--fill-2)", color: active ? "#fff" : "var(--text-dim)" }}
                     >
                       <span className="block truncate">{job.label || t("people.share.importFallback")}</span>
                     </Tap>
@@ -309,7 +309,7 @@ function ToggleRow({ label, on, onClick, icon }: { label: string; on: boolean; o
   return (
     <Tap onClick={onClick} className="w-full min-h-11 rounded-[12px] flex items-center justify-between gap-3 px-3 py-2 text-left">
       <span className="min-w-0 text-[13px] font-medium inline-flex items-center gap-1.5">{icon}{label}</span>
-      <span className="w-11 h-7 rounded-full p-1 flex shrink-0" style={{ background: on ? "var(--accent)" : "var(--fill-2)", justifyContent: on ? "flex-end" : "flex-start" }}>
+      <span className="w-11 h-7 rounded-full p-1 flex shrink-0" style={{ background: on ? "var(--accent-control)" : "var(--fill-2)", justifyContent: on ? "flex-end" : "flex-start" }}>
         <span className="w-5 h-5 rounded-full bg-white" />
       </span>
     </Tap>
@@ -319,7 +319,7 @@ function ToggleRow({ label, on, onClick, icon }: { label: string; on: boolean; o
 function PermissionRow({ active, title, sub, onClick }: { active: boolean; title: string; sub: string; onClick: () => void }) {
   return (
     <Tap onClick={onClick} haptic="selection" className="w-full rounded-[12px] p-3 flex items-center gap-3 text-left" style={{ background: active ? "color-mix(in srgb, var(--accent) 12%, transparent)" : "transparent", border: active ? "1px solid color-mix(in srgb, var(--accent) 38%, transparent)" : "1px solid var(--card-border)" }}>
-      <span className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={{ background: active ? "var(--accent)" : "var(--fill)" }}>
+      <span className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={{ background: active ? "var(--accent-control)" : "var(--fill)" }}>
         {active ? <Check size={14} color="#fff" strokeWidth={3} /> : <Radio size={14} color="var(--text-dim)" />}
       </span>
       <span className="min-w-0">

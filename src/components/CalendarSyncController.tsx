@@ -20,6 +20,7 @@ export default function CalendarSyncController() {
   const enabled = useStore((s) => s.calendarSync.enabled);
   const auto = useStore((s) => s.calendarSync.auto);
   const entitled = useStore((s) => TIERS[s.tier].limits.calendarSync);
+  const reviewingChoice = useStore((s) => !!s.calendarMatchUndo);
   // CRITICAL: trigger auto-sync from the user's app-owned events, not the raw event array.
   // A sync mutates `events` (pulls in device-origin events, sets extId / deviceSyncIds /
   // deviceDirty, dedupes). This signature ignores normal device-origin mirrors but keeps the
@@ -32,7 +33,7 @@ export default function CalendarSyncController() {
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
   const foregroundDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sigSeen = useRef<string | null>(null);
-  const active = enabled && auto && entitled; // downgrading (entitled=false) stops sync
+  const active = enabled && auto && entitled && !reviewingChoice;
 
   // foreground / mount sync
   useEffect(() => {

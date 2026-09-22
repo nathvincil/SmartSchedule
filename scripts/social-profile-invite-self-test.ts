@@ -85,6 +85,14 @@ upsertSocialProfileInMemory(state, "sender_1", { discoverableByHandle: false });
 assert.equal(previewSocialProfileInviteInMemory(state, "handle", "sender_1"), null, "private handle preview is null");
 assert.equal(previewSocialProfileInviteInMemory(state, "uid", "sender_1")?.uid, "sender_1", "uid invite still previews when handle hidden");
 
+// A restored/legacy profile may retain its handle while the denormalized
+// in-memory lookup index is missing. The resolver should still find the
+// authoritative profile, matching the Firestore fallback used in production.
+state.handles.delete("sender_1");
+upsertSocialProfileInMemory(state, "sender_1", { discoverableByHandle: true });
+state.handles.delete("sender_1");
+assert.equal(previewSocialProfileInviteInMemory(state, "handle", "sender_1")?.uid, "sender_1", "profile preview survives a missing handle index");
+
 upsertSocialProfileInMemory(state, "viewer", { displayName: "Viewer", handle: "viewer" });
 assert.equal(
   lookupSocialProfileInMemory(state, "viewer", "sender_1", "viewer@test.com")?.uid,

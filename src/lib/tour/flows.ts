@@ -43,7 +43,6 @@ export type TourFlow = {
   steps: TourStep[];
 };
 
-const hasTab = (tab: "courses" | "people") => () => useStore.getState().bottomTabs.includes(tab);
 const sharingEnabled = () => useStore.getState().sharingConfig?.sharing.enabled === true;
 const proposalsEnabled = () => sharingEnabled() && useStore.getState().sharingConfig?.sharing.proposals === true;
 const plannerChatEnabled = () => sharingEnabled() && useStore.getState().sharingConfig?.sharing.plannerChat === true;
@@ -54,7 +53,6 @@ const isPlusTier = () => useStore.getState().tier === "plus";
 export const SETTINGS_SECTION_BY_TOUR_ANCHOR: Readonly<Record<string, string>> = {
   "tour-settings-subscription-card": "subscription",
   "tour-settings-guide": "guide",
-  "tour-settings-bottom-bar-toggle": "bottomBar",
   "tour-leaderboard-privacy": "socialProfile",
   "tour-pomodoro-session-length": "focusTimer",
 };
@@ -79,9 +77,11 @@ export const FLOWS: TourFlow[] = [
       { tab: "home", anchor: "tour-home-widget-launch-row", homeView: "widgets", body: "Launch Week is a widget too. Move it with the arrows or hide it with the remove button, just like every other card." },
       { tab: "home", anchor: "tour-global-add-button", homeView: "today", body: "Add anything — an event, a goal, or a whole schedule — from the + button." },
       { tab: "calendar", anchor: "tour-calendar-view-toggle", body: "Your calendar is the full workspace. Switch between day, week, and month views." },
+      { tab: "calendar", anchor: "tour-calendar-view-toggle", body: "In Week view, press and hold a day to preview its complete Today timeline before opening it." },
       { tab: "calendar", anchor: "tour-calendar-money-view", body: "Flip on the money overlay to see paydays and expenses on your calendar." },
       { tab: "money", anchor: "tour-money-metrics", body: "Money tracks income, expenses, and net cash right alongside your schedule." },
-      { tab: "courses", anchor: "none", precondition: hasTab("courses"), body: "tour.wp21.welcome.workspace" },
+      { tab: "hub", anchor: "tour-hub-feature-map", body: "Hub keeps your four core tools — Study, Money, People, and Pomodoro — one tap away. Tap a pill to show that full workspace directly below." },
+      { tab: "courses", anchor: "none", body: "tour.wp21.welcome.workspace" },
       { tab: "assistant", anchor: "tour-assistant-composer", body: "Ask Planner to reshape your schedule or update Workspace, goals, and money in plain language." },
       { tab: "assistant", anchor: "none", body: "Planner shows a Before and After preview before applying changes. Review it, then choose Apply or Cancel." },
       { tab: "calendar", anchor: "none", body: "When you edit a recurring event, Fasti asks whether to change only that occurrence, the series, or its meeting group." },
@@ -117,7 +117,8 @@ export const FLOWS: TourFlow[] = [
       { tab: "home", anchor: "tour-home-time-ring", homeView: "today", body: "Your time ring shows how much of the day, week, or month is already committed. Tap it to switch the range." },
       { tab: "home", anchor: "tour-home-view-tabs", homeView: "today", body: "Flip between Today and Week here. The sliders beside them open the cards that shape your Today view." },
       { tab: "home", anchor: "tour-home-widgets-panel", homeView: "widgets", body: "Move the cards into your preferred order, hide any of them, or add a hidden card back. The preview is your real layout." },
-      { tab: "home", anchor: "tour-home-upnext-carousel", homeView: "today", body: "Up Next is your live queue. Swipe through what's coming and tap a card to open it." },
+      { tab: "home", anchor: "tour-home-upnext-carousel", homeView: "today", body: "Up Next follows the current event first, then the queue. Swipe the lifted card to move through it; the time ruler shows where you are right now." },
+      { tab: "calendar", anchor: "tour-calendar-view-toggle", body: "Calendar's Today view uses the same time ruler. In Week view, press and hold a day to preview the whole day before opening it." },
       { tab: "home", anchor: "tour-home-weekhealth-card", body: "Week Health scores how balanced your schedule is, so you can spot an over-packed week early." },
       { tab: "home", anchor: "tour-global-add-button", body: "Add anything from the + button. Let's open it." },
       { tab: "home", anchor: "tour-global-action-add", openActionMenu: true, body: "Add an event for a one-off, a goal for something you're building toward, or import a whole schedule." },
@@ -170,9 +171,9 @@ export const FLOWS: TourFlow[] = [
       { tab: "home", anchor: "tour-global-bottom-tab-home", body: "Today is home base — your rings, what's next, and your week's health." },
       { tab: "calendar", anchor: "tour-global-bottom-tab-calendar", body: "Calendar is the full workspace for everything you've scheduled." },
       { tab: "assistant", anchor: "tour-assistant-composer", body: "The Planner is your AI assistant — ask it to add events, import a schedule, or reshuffle your week in plain language." },
+      { tab: "hub", anchor: "tour-hub-feature-map", body: "Hub keeps Study, Money, People, and Pomodoro close at hand, while search still finds every other feature and setting." },
       { tab: "people", anchor: "none", precondition: sharingEnabled, body: "People is where shared schedules, chats, and confirm-before-applying calendar proposals live." },
       { tab: "settings", anchor: "tour-settings-subscription-card", body: "Your plan lives here — see what's unlocked and manage your subscription." },
-      { tab: "settings", anchor: "tour-settings-bottom-bar-toggle", body: "Show or hide Workspace and People in your bottom bar right here." },
       { tab: "settings", anchor: "tour-settings-guide", body: "And any time you want a refresher, replay these from the Guide section. That's the tour!" },
     ],
   },
@@ -182,7 +183,7 @@ export const FLOWS: TourFlow[] = [
     blurb: "Classes, syllabi, deadlines, study time, and conflicts.",
     mandatory: true,
     steps: [
-      { tab: "courses", anchor: "none", precondition: hasTab("courses"), title: "Your student workspace", body: "Workspace keeps courses, syllabi, readings, assignments, and class-linked events together." },
+      { tab: "courses", anchor: "none", title: "Your study space", body: "Study keeps courses, syllabi, readings, assignments, and class-linked events together." },
       { tab: "import", anchor: "none", body: "Import a screenshot, PDF, syllabus, or pasted schedule to turn school information into editable calendar items." },
       { tab: "home", anchor: "tour-home-weekhealth-card", body: "Week Health highlights overloaded days and conflict risk before the week gets away from you." },
       { tab: "assistant", anchor: "tour-assistant-composer", body: "Ask the Planner for study blocks, exam prep, deadline cleanup, or a safer version of a packed week." },
@@ -238,7 +239,7 @@ export const FLOWS: TourFlow[] = [
     mandatory: true,
     covers: ["workspace-goals-money", "planner-previews"],
     steps: [
-      { tab: "courses", anchor: "none", precondition: hasTab("courses"), title: "One connected plan", body: "Workspace holds courses, source material, assignments, and linked calendar events so deadlines stay tied to their context." },
+      { tab: "courses", anchor: "none", title: "One connected plan", body: "Study holds courses, source material, assignments, and linked calendar events so deadlines stay tied to their context." },
       { tab: "home", anchor: "tour-global-action-goal", openActionMenu: true, body: "Create a goal from +, then track its milestones and progress from Today." },
       { tab: "money", anchor: "tour-money-metrics", body: "Money combines work, income, expenses, debts, and goals with the dates already on your calendar." },
       { tab: "assistant", anchor: "tour-assistant-composer", body: "Ask Planner to update Workspace, goals, work profiles, expenses, debts, or other money details in plain language." },
@@ -338,7 +339,7 @@ export const FLOWS: TourFlow[] = [
     mandatory: true,
     steps: [
       { tab: "settings", anchor: "tour-settings-subscription-card", title: "Fasti on the web", body: "The web app is included with Pro and uses your signed-in cloud sync account to verify access." },
-      { tab: "settings", anchor: "tour-settings-subscription-card", body: "Use the same Apple or Google account as the mobile app, then open getfasti.com/app from a browser." },
+      { tab: "settings", anchor: "tour-settings-subscription-card", body: "Choose or manage your plan directly here. The same Fasti account keeps access aligned across web, iOS, and Android." },
       { tab: "settings", anchor: "tour-settings-guide", body: "You can replay this guide any time from Settings if you want the web app link again." },
     ],
   },

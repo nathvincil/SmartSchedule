@@ -6,18 +6,26 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const version = process.env.IOS_VERSION_STRING || "1.7.4";
-const build = process.env.IOS_BUILD_NUMBER || "58";
+const version = process.env.IOS_VERSION_STRING || "1.7.15";
+const build = process.env.IOS_BUILD_NUMBER || "75";
 const workspace = process.env.IOS_XCODE_WORKSPACE || path.join(root, "ios", "App", "App.xcworkspace");
 const scheme = process.env.IOS_XCODE_SCHEME || "App";
 const exportOptions = process.env.IOS_EXPORT_OPTIONS || path.join(root, "ios", "ExportOptions-AppStore.plist");
 const archivePath = process.env.IOS_ARCHIVE_PATH || path.join(root, "ios", "build", `Fasti-${version}-build${build}.xcarchive`);
 const exportPath = process.env.IOS_EXPORT_PATH || path.join(root, "ios", "build", `export-${version}-build${build}`);
 const ipaPath = path.join(exportPath, "App.ipa");
+const widgetProfileName = process.env.FASTI_IOS_APPSTORE_WIDGET_PROFILE || "Fasti Widgets App Store Profile";
 
 function run(command, args) {
   console.log(`[ios:archive] ${command} ${args.join(" ")}`);
   const result = spawnSync(command, args, { cwd: root, stdio: "inherit", env: process.env });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${command} exited with status ${result.status}`);
+}
+
+function runWithEnv(command, args, env) {
+  console.log(`[ios:archive] ${command} ${args.join(" ")}`);
+  const result = spawnSync(command, args, { cwd: root, stdio: "inherit", env });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} exited with status ${result.status}`);
 }
@@ -33,6 +41,12 @@ function readPlistValue(plistPath, key) {
 if (process.platform !== "darwin") throw new Error("iOS archive/export requires macOS with Xcode installed.");
 if (!existsSync(workspace)) throw new Error(`Xcode workspace not found: ${workspace}`);
 if (!existsSync(exportOptions)) throw new Error(`Export options not found: ${exportOptions}`);
+
+run("node", [path.join(root, "scripts", "provision-ios-appstore.mjs")]);
+runWithEnv("ruby", [path.join(root, "scripts", "configure-ios-widgets.rb")], {
+  ...process.env,
+  FASTI_IOS_APPSTORE_WIDGET_PROFILE: widgetProfileName,
+});
 
 mkdirSync(path.dirname(archivePath), { recursive: true });
 mkdirSync(exportPath, { recursive: true });

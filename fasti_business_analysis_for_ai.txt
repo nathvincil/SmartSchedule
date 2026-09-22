@@ -52,7 +52,7 @@ Main product surfaces found in the repo:
   - Capacitor mobile shell for iOS and Android.
   - Firebase/Auth/cloud sync pieces.
   - RevenueCat mobile subscription billing.
-  - Square web subscription checkout fallback.
+  - RevenueCat Billing web subscription and theme checkout.
   - App Store and Google Play launch documentation.
   - Legal/privacy/terms/account deletion pages.
   - Marketing assets and app-store screenshots.
@@ -111,6 +111,10 @@ Pricing from src/lib/tiers.ts and billing docs:
 
   Free:
     CA$0
+    Includes:
+      - 2 starter schedule imports, then optional non-expiring 2-upload refill for CA$4.99
+      - 5 planner asks/month
+    AI syllabus import requires Plus or Pro
 
   Plus:
     CA$6.99/month
@@ -118,7 +122,7 @@ Pricing from src/lib/tiers.ts and billing docs:
     Unlocks:
       - Calendar edits from chat
       - Check-in fixes
-      - 10 smart imports/month
+      - 60 smart imports/month
       - 100 planner asks/month
       - Money intelligence
       - Syllabus AI
@@ -132,7 +136,7 @@ Pricing from src/lib/tiers.ts and billing docs:
     Unlocks:
       - Everything in Plus
       - Study game plans
-      - 30 smart imports/month
+      - 200 smart imports/month
       - 300 planner asks/month
       - Live traffic / advanced planning
       - All themes
@@ -141,7 +145,7 @@ Pricing from src/lib/tiers.ts and billing docs:
 Billing infrastructure:
 
   - Mobile: RevenueCat to StoreKit / Google Play Billing.
-  - Web: Square hosted checkout through /api/billing/checkout.
+  - Web: RevenueCat Billing checkout through the browser SDK.
   - Dev/unconfigured: simulated mode for preview.
 
 RevenueCat product IDs:
@@ -397,15 +401,16 @@ Gross margin caveats:
 
   Free:
     5 planner asks/month
-    limited imports/events
+    2 starter schedule imports, optional non-expiring 2-upload refill for CA$4.99, and limited events
+    no AI syllabus imports
 
   Plus:
     100 planner asks/month
-    10 imports/month
+    60 imports/month
 
   Pro:
     300 planner asks/month
-    30 imports/month
+    200 imports/month
 
 Cost risk:
 
@@ -782,4 +787,3 @@ Reason:
 Main condition:
 
   The import experience must be reliable. If import is weak, the product becomes another crowded planner. If import is excellent, Fasti has a real shot at a small but meaningful subscription business.
-

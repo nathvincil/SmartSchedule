@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence, useReducedMotion } from "motion/react";
 import { ChevronLeft, X } from "lucide-react";
@@ -6,6 +6,7 @@ import { Tap, PrimaryButton, spring } from "../ui";
 import { useTour } from "../../lib/tour/controller";
 import { useBackHandler } from "../../lib/backButton";
 import { useT } from "../../lib/useT";
+import { usePriorityPanel } from "../../lib/panelPriority";
 
 type Rect = { top: number; left: number; width: number; height: number };
 
@@ -24,8 +25,12 @@ export default function TourOverlay() {
   const reduce = useReducedMotion();
   const [rect, setRect] = useState<Rect | null>(null);
   const [ready, setReady] = useState(false);
+  const [cardHeight, setCardHeight] = useState(0);
+  const cardRef = useRef<HTMLDivElement | null>(null);
 
-  const active = !!flowId && steps.length > 0;
+  const requested = !!flowId && steps.length > 0;
+  const presented = usePriorityPanel(requested, "tour");
+  const active = requested && presented;
   const step = active ? steps[stepIndex] : undefined;
 
   useBackHandler(active, () => {
@@ -51,8 +56,23 @@ export default function TourOverlay() {
     }
 
     const measure = () => {
-      if (!el || cancelled) return;
+      if (cancelled) return;
+      if (!el || !el.isConnected) {
+        // Navigation can remove an old screen after the first matching anchor was
+        // found. Do not keep its stale rectangle: wait for the new screen's anchor.
+        el = null;
+        setRect(null);
+        setReady(false);
+        raf = requestAnimationFrame(find);
+        return;
+      }
       const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) {
+        setRect(null);
+        setReady(false);
+        raf = requestAnimationFrame(find);
+        return;
+      }
       setRect({ top: r.top, left: r.left, width: r.width, height: r.height });
     };
     const onScrollResize = () => measure();
@@ -66,6 +86,11 @@ export default function TourOverlay() {
       }
       window.setTimeout(() => {
         if (cancelled) return;
+        if (!found.isConnected) {
+          el = null;
+          raf = requestAnimationFrame(find);
+          return;
+        }
         measure();
         setReady(true);
         window.addEventListener("scroll", onScrollResize, true);
@@ -82,9 +107,18 @@ export default function TourOverlay() {
     const find = () => {
       if (cancelled) return;
       const found = document.querySelector(`[data-tour="${step.anchor}"]`) as HTMLElement | null;
-      if (found) {
-        attach(found);
-        return;
+      if (found && found.isConnected) {
+        // Require the anchor to survive a frame before attaching. This avoids
+        // spotlighting an exiting card during a tab/surface transition.
+        const firstRect = found.getBoundingClientRect();
+        if (firstRect.width > 0 && firstRect.height > 0) {
+          raf = requestAnimationFrame(() => {
+            if (cancelled) return;
+            if (found.isConnected) attach(found);
+            else raf = requestAnimationFrame(find);
+          });
+          return;
+        }
       }
       if (performance.now() - startT > 1600) {
         setReady(true); // give up → centered card fallback
@@ -103,6 +137,24 @@ export default function TourOverlay() {
     };
   }, [flowId, stepIndex, step?.anchor, reduce]);
 
+  // Keep the card's actual height available for placement. A fixed 220px
+  // estimate is too small for localized or narrow-screen copy and can put the
+  // Continue/Done control below the viewport.
+  useEffect(() => {
+    const card = cardRef.current;
+    if (!card) return;
+    const measure = () => setCardHeight(card.getBoundingClientRect().height);
+    measure();
+    try {
+      const ro = new ResizeObserver(measure);
+      ro.observe(card);
+      return () => ro.disconnect();
+    } catch {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+  }, [flowId, stepIndex, ready]);
+
   if (!active || !step || typeof document === "undefined") return null;
 
   const isLast = stepIndex >= steps.length - 1;
@@ -118,17 +170,18 @@ export default function TourOverlay() {
   if (hasSpot && rect) {
     const left = clamp(rect.left + rect.width / 2 - CARD_W / 2, 16, Math.max(16, vw - CARD_W - 16));
     const targetExtendsBeyondViewport = rect.top < 0 || rect.top + rect.height > vh;
+    const safeHeight = cardHeight || 220;
+    const maxTop = Math.max(16, vh - safeHeight - 16);
     if (compactHeight || targetExtendsBeyondViewport) {
       // Landscape phones have too little vertical room to safely infer the
       // card height from a fixed constant. Oversized targets can likewise make
       // above/below placement land off-screen. Pinning the card keeps every
       // line and control reachable while the spotlight remains visible.
-      cardPos = { left, bottom: 16 };
+      cardPos = { left, top: maxTop };
     } else {
       const placeBelow = step.placement === "bottom" ? true : step.placement === "top" ? false : rect.top + rect.height < vh * 0.5;
-      cardPos = placeBelow
-        ? { left, top: Math.min(rect.top + rect.height + 14, vh - 220) }
-        : { left, bottom: Math.max(16, vh - rect.top + 14) };
+      const preferredTop = placeBelow ? rect.top + rect.height + 14 : rect.top - safeHeight - 14;
+      cardPos = { left, top: clamp(preferredTop, 16, maxTop) };
     }
   }
 
@@ -137,6 +190,7 @@ export default function TourOverlay() {
       role="dialog"
       aria-modal="true"
       key={`${flowId}-${stepIndex}`}
+      ref={cardRef}
       initial={reduce ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.98 }}
       animate={reduce ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
       transition={spring}
@@ -174,7 +228,7 @@ export default function TourOverlay() {
       {step.title && <h3 className="text-[16px] font-bold leading-tight mb-1">{t(step.title)}</h3>}
       <p className="text-[13.5px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t(step.body)}</p>
 
-      <div className="flex items-center gap-2 mt-4">
+      <div className="flex items-center gap-2 mt-4" style={{ position: "sticky", bottom: 0, paddingTop: 8, background: "var(--card)" }}>
         {stepIndex > 0 ? (
           <Tap haptic="light" onClick={() => prev()} className="h-10 px-3 rounded-xl flex items-center justify-center gap-1 text-[13px] font-semibold" style={{ background: "var(--fill)", color: "var(--text)" }}>
             <ChevronLeft size={15} /> Back

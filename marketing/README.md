@@ -8,6 +8,7 @@ screens inside platform-specific device containers.
 ## Generate every image
 ```bash
 ./marketing/capture.sh        # needs Google Chrome (headless) + ImageMagick
+npm run store:locales:capture # fr-FR, es-ES, de-DE, and pt-PT
 ```
 Output lands in `marketing/out/`:
 
@@ -34,6 +35,27 @@ Upload-ready Apple copies are also written with stable names:
 | `marketing/ipad-appstore-upload/` | 2064x2752 | iPad 13" App Store screenshots |
 | `marketing/playstore-upload/` | 1080x1920 phone images + 1024x500 feature graphic + 512x512 icon | Ready-to-upload Play Store set |
 
+Localized upload sets use the same structure under `marketing/localized/<locale>/`.
+Each run launches the real app with the matching app language and country region, and
+uses translated captions and a translated Play feature graphic. Supported storefront
+locales are `en-US`, `fr-FR` (France), `es-ES` (Spain), `de-DE` (Germany), and `pt-PT`
+(Portugal). Locale configuration lives in `store-locales.mjs`; store metadata lives in
+the matching `playstore-listing.<locale>.json` and `appstore-listing.<locale>.json` files.
+
+Validate and publish metadata/artwork with:
+
+```bash
+npm run store:locales:check
+npm run store:locales:publish:android
+npm run ios:listing:publish -- 1.7.7
+npm run ios:screenshots:upload -- 1.7.7
+```
+
+Both uploaders accept `--locale=<locale>` for a focused retry. The iOS tools preserve
+the existing English page by default; pass `--include-english` only when intentionally
+refreshing it. The screenshot uploader refuses to substitute English artwork when a
+locale-specific set is missing.
+
 The 8 scenes are (student-features/moat-led as of the current lineup):
 
 1. Import review
@@ -47,6 +69,7 @@ The 8 scenes are (student-features/moat-led as of the current lineup):
 
 ## Edit
 - App screenshot scenes, demo data, captions, and device containers: `capture.mjs`.
+- Store locale captions, capture language/region, and demo-copy translations: `store-locales.mjs`.
 - Brand lockup for feature graphic / social images: `promo.html`. The Play feature graphic is intentionally bright white to match the Apple screenshot family.
 - Legacy static frame prototype: `frame.html`.
 Then re-run `capture.sh`.

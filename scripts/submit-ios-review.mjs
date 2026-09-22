@@ -30,11 +30,12 @@ const keyId = process.env.APP_STORE_CONNECT_API_KEY || "L6DVJ52H7T";
 const issuerId = process.env.APP_STORE_CONNECT_ISSUER_ID || "";
 const p8Path = process.env.APP_STORE_CONNECT_P8_PATH || path.join(root, ".secrets", "app-store-connect", `AuthKey_${keyId}.p8`);
 const bundleId = args.get("bundle-id") || process.env.IOS_BUNDLE_ID || "com.getfasti.app";
-const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.7.4";
-const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "58";
+const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.7.15";
+const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "75";
+const withdrawOnly = args.get("withdraw") === "true";
 const whatsNew = args.get("whats-new")
   || process.env.IOS_WHATS_NEW
-  || "Updated Free, Plus, and Pro plan limits for consistency across the app and website, plus reliability improvements to usage tracking.";
+  || "Adds five customizable home-screen widgets, reliable Pomodoro controls, themed launches and icons, smoother task progress, and cross-platform stability improvements.";
 const pollMinutes = Number(args.get("poll-minutes") || 35);
 const pollMs = 30_000;
 
@@ -120,6 +121,17 @@ async function findVersion(appId) {
   return result.data?.[0] || null;
 }
 
+async function iosVersions(appId) {
+  const result = await asc(`/v1/apps/${appId}/appStoreVersions?limit=50`);
+  return (result.data || []).filter((version) => version.attributes?.platform === "IOS");
+}
+
+function summarizeVersionStates(versions) {
+  return versions
+    .map((version) => `${version.attributes?.versionString || version.id}:${version.attributes?.appStoreState || "unknown"}`)
+    .join(", ");
+}
+
 function compareVersionStrings(left, right) {
   const a = String(left || "").split(".").map((part) => Number(part) || 0);
   const b = String(right || "").split(".").map((part) => Number(part) || 0);
@@ -131,9 +143,10 @@ function compareVersionStrings(left, right) {
 
 async function adoptOnlyRejectedBlockingVersion(appId) {
   const result = await asc(`/v1/apps/${appId}/appStoreVersions?limit=50`);
+  const adoptableStates = new Set(["REJECTED", "DEVELOPER_REJECTED"]);
   const rejected = (result.data || []).filter((version) =>
     version.attributes?.platform === "IOS"
-    && version.attributes?.appStoreState === "REJECTED",
+    && adoptableStates.has(version.attributes?.appStoreState),
   );
   if (!rejected.length) return false;
   if (rejected.length !== 1 || compareVersionStrings(rejected[0].attributes?.versionString, versionString) >= 0) {
@@ -176,20 +189,36 @@ async function createVersion(appId) {
 async function ensureVersion(appId) {
   const existing = await findVersion(appId);
   if (existing) return existing;
-  console.log(`[submit:ios] creating iOS App Store version ${versionString}`);
-  try {
-    const created = await createVersion(appId);
-    if (!created.data?.id) throw new Error(`Created iOS App Store version ${versionString} without an id.`);
-    return created.data;
-  } catch (error) {
-    const retry = await findVersion(appId);
-    if (retry) return retry;
-    if (error.status === 409) {
+  const deadline = Date.now() + 5 * 60_000;
+  let lastError = null;
+  while (Date.now() < deadline) {
+    console.log(`[submit:ios] creating iOS App Store version ${versionString}`);
+    try {
+      const created = await createVersion(appId);
+      if (!created.data?.id) throw new Error(`Created iOS App Store version ${versionString} without an id.`);
+      return created.data;
+    } catch (error) {
+      lastError = error;
+      const retry = await findVersion(appId);
+      if (retry) return retry;
+      if (error.status !== 409) throw error;
+
+      const versions = await iosVersions(appId);
+      console.log(`[submit:ios] version creation is temporarily blocked; current iOS versions: ${summarizeVersionStates(versions) || "none"}`);
       const adopted = await adoptOnlyRejectedBlockingVersion(appId);
       if (adopted?.id) return adopted;
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
     }
-    throw error;
   }
+  throw lastError || new Error(`Timed out creating iOS App Store version ${versionString}.`);
+}
+
+async function waitingVersions(appId) {
+  const result = await asc(`/v1/apps/${appId}/appStoreVersions?limit=50`);
+  return (result.data || []).filter((version) =>
+    version.attributes?.platform === "IOS"
+    && version.attributes?.appStoreState === "WAITING_FOR_REVIEW",
+  );
 }
 
 async function findBuild(appId) {
@@ -281,23 +310,23 @@ async function currentSubmission(versionId) {
 }
 
 async function onlyUnresolvedReviewSubmission(appId) {
-  const result = await asc(`/v1/apps/${appId}/reviewSubmissions?filter[state]=UNRESOLVED_ISSUES&include=items&limit=50`);
+  const result = await asc(`/v1/apps/${appId}/reviewSubmissions?filter[state]=UNRESOLVED_ISSUES&limit=50`);
   if (!result.data?.length) return null;
   if (result.data.length !== 1) {
     throw new Error("More than one unresolved App Review submission exists. Resolve them in App Store Connect before retrying.");
   }
-  const included = new Map((result.included || [])
-    .filter((item) => item.type === "reviewSubmissionItems")
-    .map((item) => [item.id, item]));
   const submission = result.data[0];
-  const items = (submission.relationships?.items?.data || [])
-    .map((reference) => included.get(reference.id))
-    .filter(Boolean);
+  // The collection endpoint can truncate the included relationship data. Read
+  // the submission's item collection directly so an old rejection containing
+  // the app version plus many IAP review items is handled completely.
+  const itemsResult = await asc(`/v1/reviewSubmissions/${submission.id}/items?include=appStoreVersion,inAppPurchaseVersion&limit=100`);
+  const items = itemsResult.data || [];
   const rejected = items.filter((item) => item.attributes?.state === "REJECTED");
-  if (rejected.length !== 1 || items.length !== 1) {
-    throw new Error("The unresolved App Review submission contains unexpected items. Resolve it in App Store Connect before retrying.");
+  const hasAppVersion = items.some((item) => item.relationships?.appStoreVersion?.data?.id);
+  if (!items.length || rejected.length !== items.length || !hasAppVersion) {
+    throw new Error("The unresolved App Review submission contains non-rejected or unexpected items. Resolve it in App Store Connect before retrying.");
   }
-  return { submission, item: rejected[0] };
+  return { submission, items: rejected };
 }
 
 async function resolveRejectedReviewItem(itemId) {
@@ -346,6 +375,23 @@ async function cancelSubmissionAndWait(submissionId, versionId) {
   await waitForSubmissionClear(versionId);
 }
 
+async function withdrawSupersededWaitingVersion(appId) {
+  const superseded = (await waitingVersions(appId)).filter((version) =>
+    version.attributes?.versionString !== versionString,
+  );
+  if (!superseded.length) return;
+  if (superseded.length !== 1) {
+    throw new Error("More than one superseded iOS version is waiting for review. Resolve the unexpected App Store state before retrying.");
+  }
+  const version = superseded[0];
+  const submission = await currentSubmission(version.id);
+  if (!submission?.id) {
+    throw new Error(`Superseded version ${version.attributes?.versionString || version.id} is waiting for review but has no removable submission.`);
+  }
+  console.log(`[submit:ios] withdrawing superseded version ${version.attributes?.versionString} submission ${submission.id}`);
+  await cancelSubmissionAndWait(submission.id, version.id);
+}
+
 async function createReviewSubmission(appId) {
   return asc("/v1/reviewSubmissions", {
     method: "POST",
@@ -376,6 +422,53 @@ async function addVersionToReviewSubmission(submissionId, versionId) {
   });
 }
 
+async function addInAppPurchaseVersionToReviewSubmission(submissionId, versionId) {
+  return asc("/v1/reviewSubmissionItems", {
+    method: "POST",
+    body: JSON.stringify({
+      data: {
+        type: "reviewSubmissionItems",
+        relationships: {
+          reviewSubmission: { data: { type: "reviewSubmissions", id: submissionId } },
+          inAppPurchaseVersion: { data: { type: "inAppPurchaseVersions", id: versionId } },
+        },
+      },
+    }),
+  });
+}
+
+function reviewItemResourceId(reviewItemId) {
+  const decoded = Buffer.from(String(reviewItemId), "base64").toString("utf8");
+  const parts = decoded.split("|");
+  return parts.length >= 3 ? parts.at(-1) : "";
+}
+
+async function readyReviewSubmission(appId) {
+  const result = await asc(`/v1/apps/${appId}/reviewSubmissions?filter[state]=READY_FOR_REVIEW&limit=50`);
+  const candidates = [];
+  for (const submission of result.data || []) {
+    const items = await asc(`/v1/reviewSubmissions/${submission.id}/items?limit=100`);
+    if (items.data?.length) candidates.push({ submission, items: items.data });
+  }
+  if (candidates.length > 1) {
+    throw new Error("More than one non-empty READY_FOR_REVIEW submission exists. Resolve the existing App Store state before retrying.");
+  }
+  return candidates[0] || null;
+}
+
+async function inAppPurchaseReviewVersions(appId) {
+  const products = await asc(`/v1/apps/${appId}/inAppPurchasesV2?limit=200&fields[inAppPurchases]=productId,inAppPurchaseType,state`);
+  const reviewableProductIds = (products.data || [])
+    .filter((product) => ["CONSUMABLE", "NON_CONSUMABLE"].includes(product.attributes?.inAppPurchaseType))
+    .map((product) => product.id);
+  const versions = [];
+  for (const productId of reviewableProductIds) {
+    const response = await asc(`/v2/inAppPurchases/${productId}/versions?limit=50`);
+    versions.push(...(response.data || []).filter((version) => version.attributes?.state === "PREPARE_FOR_SUBMISSION"));
+  }
+  return versions;
+}
+
 async function submitReviewSubmission(submissionId) {
   return asc(`/v1/reviewSubmissions/${submissionId}`, {
     method: "PATCH",
@@ -389,21 +482,43 @@ async function submitReviewSubmission(submissionId) {
   });
 }
 
-async function submitVersion(appId, versionId) {
-  const created = await createReviewSubmission(appId);
-  const submissionId = created.data?.id;
-  if (!submissionId) throw new Error("Review submission was created without an id.");
-  await addVersionToReviewSubmission(submissionId, versionId);
+async function submitVersion(appId, versionId, iapVersions) {
+  const existing = await readyReviewSubmission(appId);
+  let submissionId = existing?.submission?.id;
+  const existingItemIds = new Set((existing?.items || []).map((item) => reviewItemResourceId(item.id)));
+  if (submissionId) {
+    console.log(`[submit:ios] resuming existing review submission ${submissionId} with ${existing.items.length} items`);
+  } else {
+    const created = await createReviewSubmission(appId);
+    if (!created.data?.id) throw new Error("Review submission was created without an id.");
+    submissionId = created.data.id;
+    await addVersionToReviewSubmission(submissionId, versionId);
+  }
+  for (const iapVersion of iapVersions) {
+    if (existingItemIds.has(iapVersion.id)) continue;
+    await addInAppPurchaseVersionToReviewSubmission(submissionId, iapVersion.id);
+  }
   return submitReviewSubmission(submissionId);
 }
 
 async function main() {
   console.log(`[submit:ios] looking for ${bundleId} version ${versionString} build ${buildNumber}`);
   const app = await findApp();
-  const version = await ensureVersion(app.id);
-  console.log(`[submit:ios] appStoreState=${version.attributes?.appStoreState || "unknown"}`);
+  if (withdrawOnly) {
+    const version = await findVersion(app.id);
+    if (!version) throw new Error(`iOS version ${versionString} not found.`);
+    const submission = await currentSubmission(version.id);
+    if (!submission?.id) throw new Error(`Version ${versionString} has no removable review submission.`);
+    console.log(`[submit:ios] withdrawing review submission ${submission.id} for version ${versionString}`);
+    await cancelSubmissionAndWait(submission.id, version.id);
+    console.log(`[submit:ios] withdrawn version ${versionString} review submission`);
+    return;
+  }
   // Never withdraw a review submission until the replacement build is valid.
   const build = await waitForValidBuild(app.id);
+  await withdrawSupersededWaitingVersion(app.id);
+  const version = await ensureVersion(app.id);
+  console.log(`[submit:ios] appStoreState=${version.attributes?.appStoreState || "unknown"}`);
   const alreadySubmittedStates = new Set([
     "WAITING_FOR_REVIEW",
     "IN_REVIEW",
@@ -451,15 +566,19 @@ async function main() {
 
   const unresolved = await onlyUnresolvedReviewSubmission(app.id);
   if (unresolved) {
-    console.log(`[submit:ios] resolving rejected review item in submission ${unresolved.submission.id}`);
-    await resolveRejectedReviewItem(unresolved.item.id);
+    console.log(`[submit:ios] resolving ${unresolved.items.length} rejected review items in submission ${unresolved.submission.id}`);
+    for (const item of unresolved.items) {
+      await resolveRejectedReviewItem(item.id);
+    }
     const resubmitted = await submitReviewSubmission(unresolved.submission.id);
     console.log(`[submit:ios] resubmitted: ${resubmitted.data?.id || "ok"} state=${resubmitted.data?.attributes?.state || "unknown"}`);
     return;
   }
 
   console.log(`[submit:ios] submitting version ${versionString} for App Review`);
-  const created = await submitVersion(app.id, version.id);
+  const iapVersions = await inAppPurchaseReviewVersions(app.id);
+  console.log(`[submit:ios] including ${iapVersions.length} consumable/non-consumable IAP review versions`);
+  const created = await submitVersion(app.id, version.id, iapVersions);
   console.log(`[submit:ios] submitted: ${created.data?.id || "ok"} state=${created.data?.attributes?.state || "unknown"}`);
 }
 

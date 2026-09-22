@@ -3,6 +3,8 @@ import { fromMin, todayISO, toMin } from "./date";
 import { isDuplicateLikeEvent, mergeDuplicateEventPair } from "./eventIdentity";
 import type { EventTask, SchedEvent, TaskType } from "./types";
 import { normalizeEventAppearance } from "./eventAppearance";
+import { normalizeHexColor } from "./calendarColors";
+import { taskProgress } from "./taskProgress";
 
 const TIME_RE = /^(\d{1,2}):(\d{2})$/;
 
@@ -72,18 +74,32 @@ function sanitizeTaskLevel(tasks: EventTask[], allowSubtasks: boolean): EventTas
     while (seen.has(id)) id = `${baseId}-${suffix++}`;
     seen.add(id);
     const type = typeof task.type === "string" && TASK_TYPES.has(task.type as TaskType) ? task.type as TaskType : undefined;
-    const progress = typeof task.progress === "number" && Number.isFinite(task.progress)
+    const trackProgress = task.trackProgress === true;
+    const progress = trackProgress && typeof task.progress === "number" && Number.isFinite(task.progress)
       ? Math.max(0, Math.min(100, Math.round(task.progress)))
+      : undefined;
+    const weight = typeof task.weight === "number" && Number.isFinite(task.weight)
+      ? Math.max(1, Math.min(100, Math.round(task.weight)))
       : undefined;
     const subtasks = allowSubtasks && Array.isArray(task.subtasks)
       ? sanitizeTaskLevel(task.subtasks, false)
       : undefined;
+    // A parent with subtasks is derived from its children. Keeping a second,
+    // conflicting parent progress value makes cloud merges and older clients
+    // disagree about completion, so persist only the canonical child state.
+    const done = subtasks?.length
+      ? subtasks.every((subtask) => taskProgress(subtask) >= 100)
+      : trackProgress && progress !== undefined
+        ? progress >= 100
+        : !!task.done;
     out.push({
       id,
       text,
-      done: !!task.done,
+      done,
       ...(type ? { type } : {}),
-      ...(progress !== undefined ? { progress } : {}),
+      ...(trackProgress ? { trackProgress: true } : {}),
+      ...(progress !== undefined && !subtasks?.length ? { progress } : {}),
+      ...(weight !== undefined && weight !== 1 ? { weight } : {}),
       ...(subtasks?.length ? { subtasks } : {}),
     });
   }
@@ -91,6 +107,7 @@ function sanitizeTaskLevel(tasks: EventTask[], allowSubtasks: boolean): EventTas
 }
 
 export function sanitizeEventDraft<T extends Partial<SchedEvent>>(e: T): Omit<SchedEvent, "id"> {
+  const { combinationMemberships: _memberships, combinedSources: _sources, combinedGroupIds: _groups, ...storedFields } = e;
   const date = normalizeDateValue(e.date);
   const reminder = !!e.reminder;
   const allDay = !reminder && (!!e.allDay || looksLikeAllDayRange(e.start, e.end));
@@ -102,8 +119,9 @@ export function sanitizeEventDraft<T extends Partial<SchedEvent>>(e: T): Omit<Sc
   const title = (e.title || "").trim() || "Untitled";
   const tasks = sanitizeEventTasks(e.tasks);
   const endDate = sanitizeEventEndDate(e.endDate, date, allDay);
+  const color = normalizeHexColor(e.color);
   return {
-    ...e,
+    ...storedFields,
     title,
     date,
     start,
@@ -111,6 +129,7 @@ export function sanitizeEventDraft<T extends Partial<SchedEvent>>(e: T): Omit<Sc
     allDay,
     reminder,
     category: e.category || "other",
+    color: color || undefined,
     appearance: normalizeEventAppearance(e.appearance),
     tasks,
     endDate,
@@ -191,6 +210,10 @@ export function repairEventCollection(events: SchedEvent[]): EventRepairResult {
           if (entries[j].removed || entries[j].event.date !== date) continue;
           const first = entries[i].event;
           const second = entries[j].event;
+          // Content alone cannot prove a native mirror is stale. Only live calendar
+          // reconciliation / an explicit review choice may adopt it; hydration must
+          // not silently undo "keep both" or discard an unsynced native edit.
+          if ((first.origin === "device") !== (second.origin === "device")) continue;
           if (!isDuplicateLikeEvent(first, second)) continue;
           const merged = mergeDuplicateEventPair(first, second);
           const keepIdx = entries[i].event.id === merged.keptId ? i : j;
@@ -266,6 +289,7 @@ function mergeSameIdEventPair(primary: SchedEvent, secondary: SchedEvent): Sched
     deviceLocalRevision: Math.max(primary.deviceLocalRevision || 0, secondary.deviceLocalRevision || 0) || undefined,
     deviceRemoteModifiedAt: Math.max(primary.deviceRemoteModifiedAt || 0, secondary.deviceRemoteModifiedAt || 0) || undefined,
     deviceSyncBaseline: primary.deviceSyncBaseline || secondary.deviceSyncBaseline,
+    deviceObservedContent: { ...secondary.deviceObservedContent, ...primary.deviceObservedContent },
     doneDates: uniqueStrings(primary.doneDates, secondary.doneDates),
     undoneDates: uniqueStrings(primary.undoneDates, secondary.undoneDates),
     exDates: uniqueStrings(primary.exDates, secondary.exDates),
