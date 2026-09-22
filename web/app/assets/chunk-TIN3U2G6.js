@@ -1,0 +1,1 @@
+import{e as t}from"/app/assets/chunk-7TYZYHQ7.js";import{e}from"/app/assets/chunk-JLWUIXKO.js";e();var m=class extends t{async requestReview(){throw this.unimplemented("Not implemented on web.")}};export{m as InAppReviewWeb};
