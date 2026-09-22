@@ -24,7 +24,8 @@ function empty(target, title, subtitle) { const e = el('div', undefined, 'empty'
 function renderOverview() {
   const pending = state.posts.filter(p => p.state === 'planned').sort((a,b) => a.scheduled_at.localeCompare(b.scheduled_at));
   const published = state.posts.filter(p => p.state === 'published');
-  $('asset-count').textContent = state.assets.filter(a => a.available).length;
+  $('asset-count').textContent = state.assets.filter(a => a.available && state.config.platforms.some(platform => !state.posts.some(p => p.asset_id === a.id && p.platform === platform && p.state !== 'planned'))).length;
+  $('reply-rhythm').textContent = state.config.autoReplyFaq ? 'Answer clear FAQs. Bring personal questions into the inbox.' : 'Automatic replies are off. Review comments in the inbox.';
   $('queue-count').textContent = pending.length;
   $('published-count').textContent = published.length;
   const tracked = published.filter(p => p.views !== null);
@@ -120,6 +121,7 @@ $('scan').onclick = () => action($('scan'), () => api('/api/scan'));
 $('replan').onclick = () => action($('replan'), () => api('/api/plan'));
 $('sync').onclick = () => action($('sync'), () => api('/api/tick'));
 $('connection-form').onsubmit = event => { event.preventDefault(); const form = event.target; const data = new FormData(form); const b = form.querySelector('button'); action(b, async () => { await api('/api/connect', Object.fromEntries(data)); form.elements.apiKey.value = ''; }); };
+$('direct-connection-form').onsubmit = event => { event.preventDefault(); const form = event.target; const data = new FormData(form); const b = form.querySelector('button'); action(b, async () => { await api('/api/connect-direct', Object.fromEntries(data)); form.querySelectorAll('input[type="password"]').forEach(input => { input.value = ''; }); }); };
 showTab(titles[location.hash.slice(1)] ? location.hash.slice(1) : 'overview');
 refresh().catch(e => notice(e.message));
 // Poll only while overview is visible; never destroy a caption or reply being edited.

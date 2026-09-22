@@ -51,7 +51,7 @@ const SHOW_BILLING_DIAGNOSTICS = DEBUG_TIERS || META_ENV.VITE_DEBUG_BILLING === 
 const APPLE_SIGN_IN_AVAILABLE = Capacitor.getPlatform() === "ios" && META_ENV.VITE_ENABLE_APPLE_SIGN_IN !== "false";
 const VISIBLE_ACCENT_COUNT = 6;
 type SettingsNavigation = { id?: string; focus?: "themes" | "widgets"; theme?: Accent };
-type SettingsScreenProps = { initialSection?: string; initialFocus?: "themes" | "widgets"; initialTheme?: Accent; onInitialNavigationHandled?: () => void };
+type SettingsScreenProps = { initialSection?: string; initialFocus?: "themes" | "widgets"; initialTheme?: Accent; onInitialNavigationHandled?: () => void; onOpenWebApp: () => void };
 type SettingsCategory = "account" | "schedule" | "personalize" | "help";
 function categoryForSettingsSection(id: string): SettingsCategory {
   if (["notifications", "calendarSync", "classSchedules", "focusTimer", "presets"].includes(id)) return "schedule";
@@ -76,7 +76,7 @@ const SETTINGS_DESTINATIONS: { id: string; title: string; detail: string; keywor
   { id: "about", title: "About & privacy", detail: "Support, legal, version, and account deletion", keywords: "terms privacy support delete version", icon: Info },
 ];
 
-export default function SettingsScreen({ initialSection, initialFocus, initialTheme, onInitialNavigationHandled }: SettingsScreenProps) {
+export default function SettingsScreen({ initialSection, initialFocus, initialTheme, onInitialNavigationHandled, onOpenWebApp }: SettingsScreenProps) {
   const t = useT();
   const {
     tier, language, themeMode, accent, ownedThemes, events, mapsProvider, subscription,
@@ -494,6 +494,17 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
               {tier === "free" ? t("settings.upgrade") : t("settings.manage")} <ChevronRight size={15} />
             </div>
           </div>
+        </Tap>
+
+        <Tap haptic="medium" onClick={onOpenWebApp} className="mt-3 flex w-full items-center gap-3 rounded-3xl p-4 text-left" style={{ background: "linear-gradient(135deg, color-mix(in srgb, #38bdf8 14%, var(--card)), color-mix(in srgb, var(--accent) 10%, var(--card)))", border: "1px solid color-mix(in srgb, #38bdf8 35%, var(--card-border))" }}>
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl" style={{ background: "color-mix(in srgb, #38bdf8 18%, transparent)" }}>
+            <Globe2 size={19} color="#38bdf8" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-[13.5px] font-bold">{t("settings.webAccess")}</span>
+            <span className="mt-0.5 block text-[12px] leading-snug" style={{ color: "var(--text-dim)" }}>{t("settings.webAccessSub")}</span>
+          </span>
+          <ChevronRight size={17} color="#38bdf8" />
         </Tap>
 
         {tier === "free" && (

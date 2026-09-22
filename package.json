@@ -31,6 +31,7 @@
     "marketing:plan": "node marketing/automation/server.mjs plan",
     "marketing:status": "node marketing/automation/server.mjs status",
     "marketing:create": "node marketing/automation/server.mjs create-variant",
+    "marketing:tiktok-auth": "node marketing/automation/tiktok-oauth.mjs",
     "marketing:test": "node --test marketing/automation/tests/*.test.mjs",
     "marketing:install": "node marketing/automation/service.mjs install",
     "marketing:uninstall": "node marketing/automation/service.mjs uninstall",

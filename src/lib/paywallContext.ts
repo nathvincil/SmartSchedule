@@ -26,6 +26,7 @@ export type PaywallContext =
   | "performanceInsights"
   | "appEdits"
   | "gamePlan"
+  | "webAccess"
   | "examMode";
 
 export const PAYWALL_CONTEXT_TIER: Record<PaywallContext, Tier> = {
@@ -50,6 +51,7 @@ export const PAYWALL_CONTEXT_TIER: Record<PaywallContext, Tier> = {
   performanceInsights: "pro",
   appEdits: "pro",
   gamePlan: "pro",
+  webAccess: "pro",
   examMode: "pro",
 };
 

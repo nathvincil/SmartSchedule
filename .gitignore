@@ -28,6 +28,21 @@ find_setState_loop*.cjs
 android/app/src/main/res/xml/config 2.xml
 ios/App/App/config 2.xml
 
+# Local Codex/build/test artifacts. These are not application source or release
+# inputs and must never be included in a production commit.
+.chart-data-*/
+.codex-*/
+.tmp-*
+.tmp_*/
+tmp/
+manual-test-*.png
+Fasti_District3_Pitch/
+Fasti_District3_Pitch.pptx*
+web/app/**/*\ 3.*
+web/*\ 3.*
+web/app/**/*\ 2.*
+web/*\ 2.*
+
 # Generated marketing images (reproduce with marketing/capture.sh)
 marketing/out/
 marketing/localized/*/out/

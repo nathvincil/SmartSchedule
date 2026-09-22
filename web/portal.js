@@ -88,6 +88,7 @@ async function mockApi(path) {
   if (path === "/api/portal/admin/partners") return { partners: [], summary: { total: 0, active: 0, admins: 0, pending: 0, confirmed: 0 } };
   if (path.endsWith("/feedback/implement")) return { ok: true, updated: 0, rewarded: 0, alreadyRewarded: 0, themeUnlocks: 0 };
   if (path.startsWith("/api/portal/admin/feedback")) return { entries: [], count: 0 };
+  if (path.startsWith("/api/portal/admin/whats-new")) return { items: [], themes: [] };
   throw new Error("Not available in mock preview");
 }
 
@@ -213,7 +214,7 @@ onAuthStateChanged(auth, async (user) => {
 // ── dashboard shell + tabs ─────────────────────────────────────────────────────
 function renderDashboard() {
   const tabs = [{ id: "overview", label: "Overview" }];
-  if (session.isAdmin && requestedRole === "admin") tabs.push({ id: "partners", label: "Partners" }, { id: "analytics", label: "Analytics" }, { id: "finance", label: "Finance" }, { id: "feedback", label: "Feedback" });
+  if (session.isAdmin && requestedRole === "admin") tabs.push({ id: "partners", label: "Partners" }, { id: "analytics", label: "Analytics" }, { id: "finance", label: "Finance" }, { id: "feedback", label: "Feedback" }, { id: "whats-new", label: "What's New" });
   $("tabs").innerHTML = tabs.map((t, i) => `<div class="tab${i === 0 ? " active" : ""}" data-tab="${t.id}">${t.label}</div>`).join("");
   $("tabs").querySelectorAll(".tab").forEach((el) => el.addEventListener("click", () => switchTab(el.dataset.tab)));
   showView("view-dash");
@@ -222,12 +223,13 @@ function renderDashboard() {
 
 function switchTab(id) {
   $("tabs").querySelectorAll(".tab").forEach((el) => el.classList.toggle("active", el.dataset.tab === id));
-  ["overview", "partners", "analytics", "finance", "feedback"].forEach((t) => $(`tab-${t}`).classList.toggle("hidden", t !== id));
+  ["overview", "partners", "analytics", "finance", "feedback", "whats-new"].forEach((t) => $(`tab-${t}`).classList.toggle("hidden", t !== id));
   if (id === "overview") loadOverview();
   if (id === "partners") loadPartners();
   if (id === "analytics") loadAnalytics();
   if (id === "finance") loadFinance();
   if (id === "feedback") loadFeedback();
+  if (id === "whats-new") loadWhatsNew();
 }
 
 // ── overview (partner dashboard) ───────────────────────────────────────────────
@@ -1374,4 +1376,111 @@ async function runFeedbackAI(kind) {
   } catch (e) {
     out.innerHTML = `<div class="err">${esc(e?.message || "AI request failed.")}</div>`;
   }
+}
+
+// ── admin: server-driven What's New ─────────────────────────────────────────
+const whatsNewThemes = [
+  "default", "ocean", "sunset", "mint", "forest", "lavender", "rose", "amber", "midnight", "lagoon", "candy",
+  "halloween", "backToSchool", "canadaDay", "cofounder",
+];
+
+function localDateTimeValue(ms) {
+  const date = new Date(Number(ms) || Date.now());
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16);
+}
+
+function isoFromLocalInput(value) {
+  if (!value) return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function whatsNewForm(item = null, themes = []) {
+  const options = (themes.length ? themes : whatsNewThemes.map((id) => ({ id, label: id })))
+    .map((theme) => `<option value="${esc(theme.id)}"${item?.visualTheme === theme.id ? " selected" : ""}>${esc(theme.label || theme.id)}</option>`).join("");
+  return `<div class="card" style="margin-bottom:14px">
+    <div class="toolbar"><div><h2 style="margin:0">Publish to every app user</h2><div class="muted" style="font-size:12px">Schedule an announcement, promotion, or theme spotlight. Changes are live without an app build.</div></div><span class="nbadge good">server-driven</span></div>
+    <div class="grid" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:10px">
+      <label><span class="muted" style="display:block;font-size:12px;margin-bottom:5px">Stable ID</span><input id="wn-id" maxlength="120" placeholder="semester-planning-2026" value="${esc(item?.id || "")}" /></label>
+      <label><span class="muted" style="display:block;font-size:12px;margin-bottom:5px">Type</span><select id="wn-kind"><option value="new"${item?.kind === "new" || !item ? " selected" : ""}>Announcement</option><option value="theme"${item?.kind === "theme" ? " selected" : ""}>Theme promotion</option><option value="deal"${item?.kind === "deal" ? " selected" : ""}>Offer / deal</option></select></label>
+      <label><span class="muted" style="display:block;font-size:12px;margin-bottom:5px">Destination tab</span><select id="wn-tab"><option value="home"${item?.destination?.tab === "home" || !item ? " selected" : ""}>Today</option><option value="calendar"${item?.destination?.tab === "calendar" ? " selected" : ""}>Calendar</option><option value="assistant"${item?.destination?.tab === "assistant" ? " selected" : ""}>Planner</option><option value="courses"${item?.destination?.tab === "courses" ? " selected" : ""}>Courses</option><option value="money"${item?.destination?.tab === "money" ? " selected" : ""}>Money</option><option value="people"${item?.destination?.tab === "people" ? " selected" : ""}>People</option><option value="settings"${item?.destination?.tab === "settings" ? " selected" : ""}>Settings</option></select></label>
+    </div>
+    <div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px">
+      <label><span class="muted" style="display:block;font-size:12px;margin-bottom:5px">Title</span><input id="wn-title" maxlength="120" style="width:100%" placeholder="Make your week feel lighter" value="${esc(item?.title || "")}" /></label>
+      <label><span class="muted" style="display:block;font-size:12px;margin-bottom:5px">Button label</span><input id="wn-action" maxlength="80" style="width:100%" placeholder="Explore" value="${esc(item?.action || "Explore")}" /></label>
+    </div>
+    <label style="display:block;margin-top:10px"><span class="muted" style="display:block;font-size:12px;margin-bottom:5px">Message</span><textarea id="wn-body" maxlength="320" style="width:100%;min-height:86px" placeholder="Explain the value in one short, useful message.">${esc(item?.body || "")}</textarea></label>
+    <div class="grid" style="grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:10px">
+      <label><span class="muted" style="display:block;font-size:12px;margin-bottom:5px">Publish at</span><input id="wn-publish" type="datetime-local" style="width:100%" value="${localDateTimeValue(item?.publishedAt || Date.now())}" /></label>
+      <label><span class="muted" style="display:block;font-size:12px;margin-bottom:5px">Expires at (optional)</span><input id="wn-expires" type="datetime-local" style="width:100%" value="${item?.expiresAt ? localDateTimeValue(item.expiresAt) : ""}" /></label>
+      <label><span class="muted" style="display:block;font-size:12px;margin-bottom:5px">Theme (for promotion)</span><select id="wn-theme"><option value="">No theme</option>${options}</select></label>
+      <label><span class="muted" style="display:block;font-size:12px;margin-bottom:5px">Settings section (optional)</span><input id="wn-settings-section" maxlength="80" style="width:100%" placeholder="appearance" value="${esc(item?.destination?.settingsSection || "")}" /></label>
+    </div>
+    <div class="row" style="margin-top:12px;justify-content:space-between">
+      <label class="row muted" style="font-size:12px;gap:7px"><input id="wn-daily" type="checkbox" ${item?.isDailyTheme ? "checked" : ""} /> Use as the scheduled daily theme</label>
+      <label class="row muted" style="font-size:12px;gap:7px"><input id="wn-enabled" type="checkbox" ${item?.enabled !== false ? "checked" : ""} /> Published</label>
+      <div class="row"><button id="wn-clear" class="btn ghost sm">Clear</button><button id="wn-save" class="btn sm">Publish</button></div>
+    </div>
+    <div id="wn-form-msg" style="margin-top:10px"></div>
+  </div>`;
+}
+
+async function loadWhatsNew() {
+  const host = $("tab-whats-new");
+  host.innerHTML = `<div class="card"><div class="spinner"></div></div>`;
+  try {
+    const { items = [], themes = [] } = await api("/api/portal/admin/whats-new");
+    host.innerHTML = `${whatsNewForm(null, themes)}<div class="card"><div class="toolbar"><h2 style="margin:0">Published and scheduled messages · ${num(items.length)}</h2><button id="wn-refresh" class="btn ghost sm">Refresh</button></div><div class="event-list">${items.map((item) => `<div class="event-row" style="grid-template-columns:minmax(180px,1fr) auto;align-items:center"><div class="event-main"><strong>${esc(item.title)} <span class="nbadge ${item.enabled ? "good" : "amber"}">${item.enabled ? "live" : "archived"}</span></strong><span class="muted">${esc(item.kind)} · ${item.isDailyTheme ? "daily theme · " : ""}${new Date(item.publishedAt).toLocaleString()}${item.expiresAt ? ` → ${new Date(item.expiresAt).toLocaleString()}` : ""}</span><span class="muted">${esc(item.body || "")}</span></div><div class="row"><button class="btn ghost sm wn-edit" data-id="${esc(item.id)}">Edit</button>${item.enabled ? `<button class="btn ghost sm wn-archive" data-id="${esc(item.id)}">Archive</button>` : ""}</div></div>`).join("") || `<div class="empty">No remote messages yet. The app will keep its bundled fallback until you publish one.</div>`}</div></div>`;
+    const setForm = (item) => { host.querySelector(".card")?.remove(); host.insertAdjacentHTML("afterbegin", whatsNewForm(item, themes)); bindWhatsNewForm(themes); };
+    bindWhatsNewForm(themes);
+    host.querySelectorAll(".wn-edit").forEach((button) => button.addEventListener("click", () => {
+      const item = items.find((candidate) => candidate.id === button.dataset.id);
+      if (item) setForm(item);
+    }));
+    host.querySelectorAll(".wn-archive").forEach((button) => button.addEventListener("click", async () => {
+      if (!confirm("Archive this message for future users?")) return;
+      button.disabled = true;
+      try { await api(`/api/portal/admin/whats-new/${encodeURIComponent(button.dataset.id)}`, { method: "DELETE" }); await loadWhatsNew(); }
+      catch (e) { alert(e?.message || "Could not archive message."); button.disabled = false; }
+    }));
+    $("wn-refresh").addEventListener("click", loadWhatsNew);
+  } catch (e) {
+    host.innerHTML = `<div class="card err">${esc(e?.message || "Could not load What's New.")}</div>`;
+  }
+}
+
+function bindWhatsNewForm(themes) {
+  const kind = $("wn-kind");
+  const theme = $("wn-theme");
+  const daily = $("wn-daily");
+  const syncThemeState = () => {
+    const isTheme = kind.value === "theme";
+    theme.disabled = !isTheme;
+    daily.disabled = !isTheme;
+    if (!isTheme) { theme.value = ""; daily.checked = false; }
+  };
+  kind.addEventListener("change", syncThemeState);
+  syncThemeState();
+  $("wn-clear").addEventListener("click", () => loadWhatsNew());
+  $("wn-save").addEventListener("click", async () => {
+    const button = $("wn-save");
+    const msg = $("wn-form-msg");
+    button.disabled = true; msg.innerHTML = `<div class="spinner"></div>`;
+    try {
+      const publishAt = isoFromLocalInput($("wn-publish").value);
+      const expiresAt = isoFromLocalInput($("wn-expires").value);
+      const payload = {
+        id: $("wn-id").value.trim(), kind: kind.value, title: $("wn-title").value.trim(), body: $("wn-body").value.trim(), action: $("wn-action").value.trim(),
+        publishedAt: publishAt, expiresAt, visualTheme: theme.value || undefined, isDailyTheme: daily.checked, enabled: $("wn-enabled").checked,
+        destination: { tab: $("wn-tab").value, settingsSection: $("wn-settings-section").value.trim() || undefined, settingsTheme: theme.value || undefined },
+      };
+      const result = await api("/api/portal/admin/whats-new", { method: "POST", body: JSON.stringify(payload) });
+      msg.innerHTML = `<span class="nbadge good">Published ${esc(result.item?.id || "message")}. It will appear after the scheduled time.</span>`;
+      window.setTimeout(loadWhatsNew, 500);
+    } catch (e) {
+      msg.innerHTML = `<span class="err">${esc(e?.message || "Could not publish message.")}</span>`;
+      button.disabled = false;
+    }
+  });
 }

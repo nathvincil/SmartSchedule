@@ -15,6 +15,8 @@ export type WhatsNewItem = {
   kind: "new" | "theme" | "deal";
   /** UTC timestamp for release items; daily theme picks are shown independently. */
   publishedAt: number;
+  /** Optional server-side expiry for scheduled announcements. */
+  expiresAt?: number;
   title: string;
   body: string;
   action: string;

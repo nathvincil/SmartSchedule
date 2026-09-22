@@ -1,0 +1,178 @@
+import { openAsBlob } from 'node:fs';
+import path from 'node:path';
+
+import { ProviderError } from './provider.mjs';
+
+/**
+ * Free first-party publishing adapter.
+ *
+ * This adapter intentionally does not implement browser automation. It uses
+ * the official TikTok Content Posting API and Instagram Graph API, with
+ * credentials supplied locally through .env. Instagram uses Meta's resumable
+ * upload endpoint, so the worker can send local video bytes directly.
+ */
+export class DirectSocialProvider {
+  constructor({
+    instagramAccessToken,
+    instagramUserId,
+    tiktokAccessToken,
+    tiktokOpenId,
+    publicBaseUrl,
+    instagramApiMode = 'facebook',
+    instagramGraphVersion = 'v25.0',
+    fetchImpl = fetch,
+  }) {
+    this.instagramAccessToken = instagramAccessToken;
+    this.instagramUserId = instagramUserId;
+    this.tiktokAccessToken = tiktokAccessToken;
+    this.tiktokOpenId = tiktokOpenId;
+    this.publicBaseUrl = String(publicBaseUrl || '').replace(/\/$/, '');
+    this.instagramApiMode = instagramApiMode === 'instagram' ? 'instagram' : 'facebook';
+    this.instagramGraphVersion = instagramGraphVersion;
+    this.fetch = fetchImpl;
+  }
+
+  async json(url, { method = 'GET', headers = {}, body } = {}) {
+    let response;
+    try {
+      response = await this.fetch(url, { method, headers, body, signal: AbortSignal.timeout(120_000), redirect: 'error' });
+    } catch {
+      throw new ProviderError('Direct platform request interrupted. Check status before retrying.');
+    }
+    let result;
+    try { result = await response.json(); } catch { throw new ProviderError('Direct platform returned an unreadable response.', response.status); }
+    if (!response.ok || result.error?.code && result.error.code !== 'ok') {
+      const raw = result.error?.message || result.message || 'Request failed';
+      throw new ProviderError(`Direct platform ${response.status}: ${String(raw).slice(0, 300)}`, response.status);
+    }
+    return result;
+  }
+
+  async accounts(handles) {
+    const out = {};
+    if (this.instagramAccessToken && this.instagramUserId) {
+      const url = this.instagramApiMode === 'facebook'
+        ? new URL(`https://graph.facebook.com/${this.instagramGraphVersion}/${this.instagramUserId}`)
+        : new URL(`https://graph.instagram.com/${this.instagramGraphVersion}/me`);
+      url.search = new URLSearchParams({ fields: 'id,username', access_token: this.instagramAccessToken });
+      const me = await this.json(url);
+      const handle = String(me.username || '').replace(/^@/, '').toLowerCase();
+      out.instagram = {
+        verified: handle === String(handles.instagram).toLowerCase() && String(me.id) === String(this.instagramUserId),
+        handle,
+        accountId: me.id ? String(me.id) : null,
+        capabilities: [],
+        reason: handle === String(handles.instagram).toLowerCase() ? 'Connected through Instagram Graph API.' : `Expected @${handles.instagram}, found @${handle}.`,
+      };
+    } else {
+      out.instagram = { verified: false, handle: '', accountId: null, capabilities: [], reason: 'Set FASTI_INSTAGRAM_ACCESS_TOKEN and FASTI_INSTAGRAM_USER_ID.' };
+    }
+
+    if (this.tiktokAccessToken) {
+      const info = await this.json('https://open.tiktokapis.com/v2/post/publish/creator_info/query/', {
+        method: 'POST', headers: { Authorization: `Bearer ${this.tiktokAccessToken}`, 'Content-Type': 'application/json' }, body: '{}',
+      });
+      const handle = String(info.data?.creator_username || '').replace(/^@/, '').toLowerCase();
+      out.tiktok = {
+        verified: handle === String(handles.tiktok).toLowerCase() && (!this.tiktokOpenId || String(info.data?.creator_open_id || this.tiktokOpenId) === String(this.tiktokOpenId)),
+        handle,
+        accountId: info.data?.creator_open_id || this.tiktokOpenId || null,
+        capabilities: [],
+        reason: handle === String(handles.tiktok).toLowerCase() ? 'Connected through TikTok Content Posting API.' : `Expected @${handles.tiktok}, found @${handle}.`,
+      };
+    } else {
+      out.tiktok = { verified: false, handle: '', accountId: null, capabilities: [], reason: 'Set FASTI_TIKTOK_ACCESS_TOKEN.' };
+    }
+    return out;
+  }
+
+  async publish(post, asset) {
+    if (post.platform === 'tiktok') return this.publishTikTok(post, asset);
+    if (post.platform === 'instagram') return this.publishInstagram(post, asset);
+    throw new ProviderError(`Unsupported direct platform: ${post.platform}`);
+  }
+
+  async publishTikTok(post, asset) {
+    const size = (await openAsBlob(asset.file, { type: 'video/mp4' })).size;
+    const totalChunkCount = Math.ceil(size / 10_000_000);
+    const init = await this.json('https://open.tiktokapis.com/v2/post/publish/video/init/', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.tiktokAccessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        post_info: { title: post.caption, privacy_level: 'PUBLIC_TO_EVERYONE', brand_organic_toggle: true, disable_duet: false, disable_comment: false, disable_stitch: false },
+        source_info: { source: 'FILE_UPLOAD', video_size: size, chunk_size: 10_000_000, total_chunk_count: totalChunkCount },
+      }),
+    });
+    const publishId = init.data?.publish_id;
+    const uploadUrl = init.data?.upload_url;
+    if (!publishId || !uploadUrl) throw new ProviderError('TikTok did not return an upload session.');
+    const blob = await openAsBlob(asset.file, { type: 'video/mp4' });
+    const upload = await this.fetch(uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(size), 'Content-Range': `bytes 0-${size - 1}/${size}` },
+      body: blob,
+      signal: AbortSignal.timeout(120_000), redirect: 'error',
+    });
+    if (!upload.ok) throw new ProviderError(`TikTok upload failed (${upload.status}).`, upload.status);
+    return { request_id: String(publishId), status: 'submitted' };
+  }
+
+  async publishInstagram(post, asset) {
+    const graphHost = this.instagramApiMode === 'facebook' ? 'https://graph.facebook.com' : 'https://graph.instagram.com';
+    const url = new URL(`${graphHost}/${this.instagramGraphVersion}/${this.instagramUserId}/media`);
+    const params = { media_type: 'REELS', caption: post.caption, share_to_feed: 'true', access_token: this.instagramAccessToken };
+    if (this.instagramApiMode === 'facebook') params.upload_type = 'resumable';
+    else {
+      if (!this.publicBaseUrl) throw new ProviderError('Instagram Login mode needs FASTI_PUBLIC_MEDIA_BASE_URL.');
+      params.video_url = `${this.publicBaseUrl}/api/video/${encodeURIComponent(asset.id)}`;
+    }
+    url.search = new URLSearchParams(params);
+    const result = await this.json(url, { method: 'POST' });
+    if (!result.id) throw new ProviderError('Instagram did not return a media container.');
+    if (this.instagramApiMode === 'facebook') {
+      const blob = await openAsBlob(asset.file, { type: 'video/mp4' });
+      const uploadUrl = `https://rupload.facebook.com/ig-api-upload/${this.instagramGraphVersion}/${result.id}`;
+      let upload;
+      try {
+        upload = await this.fetch(uploadUrl, {
+          method: 'POST',
+          headers: { Authorization: `OAuth ${this.instagramAccessToken}`, offset: '0', file_size: String(blob.size), 'Content-Type': 'video/mp4' },
+          body: blob,
+          signal: AbortSignal.timeout(120_000), redirect: 'error',
+        });
+      } catch {
+        throw new ProviderError('Instagram resumable upload interrupted. Check status before retrying.');
+      }
+      let uploadResult;
+      try { uploadResult = await upload.json(); } catch { throw new ProviderError('Instagram upload returned an unreadable response.', upload.status); }
+      if (!upload.ok || uploadResult.success !== true) throw new ProviderError(`Instagram upload failed (${upload.status}).`, upload.status);
+    }
+    return { request_id: String(result.id), status: 'submitted' };
+  }
+
+  async status(requestId) {
+    if (String(requestId).startsWith('v_pub_')) {
+      const result = await this.json('https://open.tiktokapis.com/v2/post/publish/status/fetch/', {
+        method: 'POST', headers: { Authorization: `Bearer ${this.tiktokAccessToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ publish_id: requestId }),
+      });
+      const status = result.data?.status;
+      if (status === 'PUBLISH_COMPLETE') return { status: 'completed', results: [{ platform: 'tiktok', success: true, post_id: requestId }] };
+      if (['FAILED', 'PUBLISH_FAILED'].includes(status)) return { status: 'failed', results: [{ platform: 'tiktok', success: false }] };
+      return { status: 'processing' };
+    }
+    const graphHost = this.instagramApiMode === 'facebook' ? 'https://graph.facebook.com' : 'https://graph.instagram.com';
+    const url = new URL(`${graphHost}/${this.instagramGraphVersion}/${requestId}`);
+    url.search = new URLSearchParams({ fields: 'status_code,status', access_token: this.instagramAccessToken });
+    const state = await this.json(url);
+    if (state.status_code === 'ERROR') return { status: 'failed' };
+    if (state.status_code !== 'FINISHED') return { status: 'processing' };
+    const publishUrl = new URL(`${graphHost}/${this.instagramGraphVersion}/${this.instagramUserId}/media_publish`);
+    publishUrl.search = new URLSearchParams({ creation_id: requestId, access_token: this.instagramAccessToken });
+    const published = await this.json(publishUrl, { method: 'POST' });
+    return { status: 'completed', results: [{ platform: 'instagram', success: true, post_id: published.id }] };
+  }
+
+  async metrics() { throw new ProviderError('Direct metrics are not configured yet.'); }
+  async comments() { return { comments: [], pagination: { has_next: false } }; }
+  async reply() { throw new ProviderError('Direct comment replies are not configured yet.'); }
+}

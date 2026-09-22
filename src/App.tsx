@@ -73,6 +73,7 @@ import type { PaywallContext } from "./lib/paywallContext";
 import { fetchFeedbackRewards } from "./lib/feedback";
 import { notifyUploadAllowanceChanged } from "./lib/uploadCredits";
 import { WHATS_NEW_ITEMS, cofounderThemeWhatsNewItem, dailyThemeWhatsNewItem, shouldShowWhatsNewToday, whatsNewDayKey, whatsNewItemsSince, whatsNewPreviewEnabled, type WhatsNewDestination, type WhatsNewItem } from "./lib/whatsNew";
+import { fetchRemoteWhatsNew } from "./lib/whatsNewRemote";
 import { getWeatherDay, type WeatherDay } from "./lib/weather";
 import { applyThemeIcon } from "./lib/themeIcon";
 import { applyNativeThemeIcon } from "./lib/nativeThemeIcon";
@@ -96,6 +97,7 @@ const WEB_CLOUD_SYNC_AVAILABLE =
 // interval just burned radio/CPU on a long-open session.
 const WEB_ACCESS_RECHECK_MS = 600_000;
 const APP_DOWNLOAD_URL = "https://getfasti.com";
+const WEB_APP_URL = "https://getfasti.com/app";
 const LOCAL_WHATS_NEW_PREVIEW = whatsNewPreviewEnabled(
   (import.meta as unknown as { env?: { DEV?: boolean; PROD?: boolean } }).env || {},
 );
@@ -267,6 +269,11 @@ export default function App() {
   const activePriorityPanelKind = useActivePriorityPanelKind();
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const [whatsNewItems, setWhatsNewItems] = useState<WhatsNewItem[]>([]);
+  // The catalog is remote so announcements and scheduled theme promotions can
+  // change for everyone without an app release. A failed request deliberately
+  // falls back to the bundled catalog below.
+  const [remoteWhatsNewItems, setRemoteWhatsNewItems] = useState<WhatsNewItem[] | null>(null);
+  const [remoteWhatsNewResolved, setRemoteWhatsNewResolved] = useState(false);
   const [featuredThemeWeather, setFeaturedThemeWeather] = useState<WeatherDay | null>(null);
   const [launchOpen, setLaunchOpen] = useState(onboarded);
   const onboardedOnMount = useRef(onboarded);
@@ -368,6 +375,19 @@ export default function App() {
     trackAnalyticsEvent({ name: "paywall_open_requested", category: "growth", feature: "billing", screen: source, meta: { context: context || "", initialInterval } });
   }, []);
 
+  const openWebApp = useCallback(() => {
+    if (tier !== "pro") {
+      openAppPaywall("web_app", "yearly", "webAccess");
+      return;
+    }
+    try {
+      const opened = window.open(WEB_APP_URL, "_blank");
+      if (!opened) window.location.href = WEB_APP_URL;
+    } catch {
+      window.location.href = WEB_APP_URL;
+    }
+  }, [openAppPaywall, tier]);
+
   useEffect(() => {
     if (!onboarded) return;
     let alive = true;
@@ -458,6 +478,25 @@ export default function App() {
       });
     }, 750);
     return () => { disposed = true; window.clearTimeout(timer); };
+  }, [storeHydrated, onboarded, whatsNewDay]);
+
+  useEffect(() => {
+    if (!storeHydrated || !onboarded) return;
+    let disposed = false;
+    setRemoteWhatsNewResolved(false);
+    void fetchRemoteWhatsNew()
+      .then((items) => {
+        if (!disposed) setRemoteWhatsNewItems(items);
+      })
+      .catch(() => {
+        // Keep the existing local experience during a server outage or while an
+        // older backend is being rolled forward.
+        if (!disposed) setRemoteWhatsNewItems(null);
+      })
+      .finally(() => {
+        if (!disposed) setRemoteWhatsNewResolved(true);
+      });
+    return () => { disposed = true; };
   }, [storeHydrated, onboarded, whatsNewDay]);
 
   useEffect(() => {
@@ -600,7 +639,7 @@ export default function App() {
   // without interrupting every session. The date is persisted per account, so
   // closing the card cannot make it reappear repeatedly on the same day.
   useEffect(() => {
-    if (!storeHydrated || !onboarded || launchOpen || tourPromptOpen || activeTourFlowId || !tourSeen || !whatsNewEnabled || whatsNewOpen || suppressInitialPromptsRef.current || unsolicitedPromptShownRef.current) return;
+    if (!storeHydrated || !onboarded || !remoteWhatsNewResolved || launchOpen || tourPromptOpen || activeTourFlowId || !tourSeen || !whatsNewEnabled || whatsNewOpen || suppressInitialPromptsRef.current || unsolicitedPromptShownRef.current) return;
     const today = whatsNewDayKey();
     if (whatsNewDismissedDayRef.current === today) return;
     const cofounderNewsIsNew =
@@ -609,18 +648,29 @@ export default function App() {
       cloudUser.uid === cofounderThemeVerifiedUid &&
       typeof cofounderThemeGrantedAt === "number" &&
       (cofounderThemeAnnouncedAt ?? 0) < cofounderThemeGrantedAt;
-    if (!shouldShowWhatsNewToday({
+    const dailyDiscoverySlotAvailable = shouldShowWhatsNewToday({
       preview: LOCAL_WHATS_NEW_PREVIEW,
       shownThisSession: whatsNewShownThisSessionRef.current,
       lastShownDate: whatsNewLastShownDate,
       today,
-    })) return;
-    const releaseItems = (LOCAL_WHATS_NEW_PREVIEW
-      ? WHATS_NEW_ITEMS
-      : whatsNewItemsSince(WHATS_NEW_ITEMS, previousAppOpenedAtRef.current))
-      .filter((item) => item.kind !== "theme");
+    });
+    // A newly published remote message should still reach someone who already
+    // opened the app earlier today. Once that launch has caught up, the normal
+    // once-per-day behavior resumes.
+    const remoteMessagePublishedSinceLastOpen = !LOCAL_WHATS_NEW_PREVIEW
+      && !!remoteWhatsNewItems?.some((item) => item.publishedAt > Number(previousAppOpenedAtRef.current || 0));
+    if (!dailyDiscoverySlotAvailable && !remoteMessagePublishedSinceLastOpen) return;
+    const releaseCatalog = remoteWhatsNewItems ?? WHATS_NEW_ITEMS;
+    const catalogItems = LOCAL_WHATS_NEW_PREVIEW
+      ? releaseCatalog
+      : whatsNewItemsSince(releaseCatalog, previousAppOpenedAtRef.current);
+    // A remote theme item marked as a daily promotion replaces the locally
+    // selected weather/season theme for its scheduled window. Other theme
+    // releases remain normal release rows.
+    const promotedTheme = releaseCatalog.find((item) => item.kind === "theme" && item.isDailyTheme);
+    const releaseItems = catalogItems.filter((item) => item.kind !== "theme" || !item.isDailyTheme);
     const newItems = [
-      dailyThemeWhatsNewItem({ date: new Date(), region: userProfile?.region, weather: featuredThemeWeather, exclude: ownedThemes }),
+      promotedTheme || dailyThemeWhatsNewItem({ date: new Date(), region: userProfile?.region, weather: featuredThemeWeather, exclude: ownedThemes }),
       ...(cofounderNewsIsNew ? [cofounderThemeWhatsNewItem(cofounderThemeGrantedAt)] : []),
       ...releaseItems,
     ];
@@ -631,7 +681,7 @@ export default function App() {
     unsolicitedPromptShownRef.current = true;
     setWhatsNewOpen(true);
     trackAnalyticsEvent({ name: "whats_new_shown", category: "growth", feature: "whats_new" });
-  }, [storeHydrated, onboarded, launchOpen, tourPromptOpen, activeTourFlowId, tourSeen, whatsNewEnabled, whatsNewOpen, whatsNewLastShownDate, markWhatsNewShown, cloudUser?.uid, cofounderThemeAccountUid, cofounderThemeVerifiedUid, cofounderThemeGrantedAt, cofounderThemeAnnouncedAt, markCofounderThemeAnnounced, userProfile?.region, featuredThemeWeather, ownedThemes]);
+  }, [storeHydrated, onboarded, remoteWhatsNewResolved, remoteWhatsNewItems, launchOpen, tourPromptOpen, activeTourFlowId, tourSeen, whatsNewEnabled, whatsNewOpen, whatsNewLastShownDate, markWhatsNewShown, cloudUser?.uid, cofounderThemeAccountUid, cofounderThemeVerifiedUid, cofounderThemeGrantedAt, cofounderThemeAnnouncedAt, markCofounderThemeAnnounced, userProfile?.region, featuredThemeWeather, ownedThemes]);
 
   useEffect(() => {
     if (whatsNewEnabled) return;
@@ -642,9 +692,10 @@ export default function App() {
   // only the daily theme row. Release ordering and the user's current scroll stay intact.
   useEffect(() => {
     if (!whatsNewOpen || !featuredThemeWeather) return;
-    const next = dailyThemeWhatsNewItem({ date: new Date(), region: userProfile?.region, weather: featuredThemeWeather, exclude: ownedThemes });
+    const promotedTheme = remoteWhatsNewItems?.find((item) => item.kind === "theme" && item.isDailyTheme);
+    const next = promotedTheme || dailyThemeWhatsNewItem({ date: new Date(), region: userProfile?.region, weather: featuredThemeWeather, exclude: ownedThemes });
     setWhatsNewItems((current) => current.map((item) => item.isDailyTheme ? next : item));
-  }, [whatsNewOpen, featuredThemeWeather, userProfile?.region, ownedThemes]);
+  }, [whatsNewOpen, featuredThemeWeather, remoteWhatsNewItems, userProfile?.region, ownedThemes]);
 
   const navigateToDestination = useCallback((destination: WhatsNewDestination) => {
     if (destination.tab === "settings" && destination.settingsSection) {
@@ -1605,6 +1656,7 @@ export default function App() {
                                 setTab("settings");
                               }}
                               onUpgrade={(context) => openAppPaywall("hub", "yearly", context)}
+                              onOpenWebApp={openWebApp}
                               sharingEnabled={sharingEnabled}
                               hubActivityCount={hubActivityCount}
                             />
@@ -1624,6 +1676,7 @@ export default function App() {
                               initialFocus={settingsNavigation?.focus}
                               initialTheme={settingsNavigation?.theme}
                               onInitialNavigationHandled={() => setSettingsNavigation(null)}
+                              onOpenWebApp={openWebApp}
                             />
                           )}
                         </motion.div>

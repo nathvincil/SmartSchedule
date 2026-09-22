@@ -9,6 +9,7 @@ import {
   ClipboardList,
   CloudUpload,
   GraduationCap,
+  Globe2,
   LayoutGrid,
   Palette,
   Search,
@@ -47,6 +48,7 @@ type HubProps = {
   onOpenTodayWidgets: () => void;
   onOpenDay: (date: string) => void;
   onOpenSettings: (section?: string, focus?: "themes" | "widgets") => void;
+  onOpenWebApp: () => void;
   onUpgrade: (context?: "aiAsks" | "studyTools" | "moneyForecast" | "gamePlan" | "cloudSync") => void;
   sharingEnabled: boolean;
   hubActivityCount: number;
@@ -114,6 +116,7 @@ export default function HubScreen({
   onOpenTodayWidgets,
   onOpenDay,
   onOpenSettings,
+  onOpenWebApp,
   onUpgrade,
   sharingEnabled,
   hubActivityCount,
@@ -161,7 +164,8 @@ export default function HubScreen({
     { id: "notifications", title: t("hub.feature.notifications"), description: t("hub.feature.notificationsDesc"), keywords: "alerts reminders notification morning", icon: BellRing, accent: "#fb923c", onOpen: () => onOpenSettings("notifications") },
     { id: "appearance", title: t("hub.feature.appearance"), description: t("hub.feature.appearanceDesc"), keywords: "theme color dark light language appearance", icon: Palette, accent: "#ec4899", onOpen: () => onOpenSettings("appearance", "themes") },
     { id: "settings", title: t("hub.feature.settings"), description: t("hub.feature.settingsDesc"), keywords: "account preferences help guide sync settings", icon: Settings, accent: "#94a3b8", onOpen: () => onNavigate("settings") },
-  ], [importActivity, onAddEvent, onAddGoal, onNavigate, onOpenPomodoro, onOpenSettings, onOpenTodayWidgets, pendingCalendarMatches, peopleActivity, sharingEnabled, studyActivity, t]);
+    { id: "webapp", title: t("app.webApp"), description: t("nudge.body.webapp"), keywords: "web browser desktop online app", icon: Globe2, accent: "#38bdf8", onOpen: onOpenWebApp },
+  ], [importActivity, onAddEvent, onAddGoal, onNavigate, onOpenPomodoro, onOpenSettings, onOpenTodayWidgets, onOpenWebApp, pendingCalendarMatches, peopleActivity, sharingEnabled, studyActivity, t]);
 
   // Stable navigation beats an automatically moving target. Usage is still
   // recorded for analytics and can later power an explicit pin/reorder control,
@@ -310,6 +314,16 @@ export default function HubScreen({
                   attentionCount={feature.attentionCount}
                 />
               ))}
+              <Tap
+                haptic="selection"
+                onClick={onOpenWebApp}
+                ariaLabel={t("app.webApp")}
+                title={t("app.webApp")}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full glass"
+                style={{ border: "1px solid color-mix(in srgb, #38bdf8 70%, var(--card-border))", background: "color-mix(in srgb, #38bdf8 13%, var(--card))" }}
+              >
+                <Globe2 size={17} color="#38bdf8" />
+              </Tap>
             </div>
             {selectedFeature && <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="mt-3">{selectedWorkspaceWithFallback}</motion.div>}
           </section>

@@ -8,6 +8,7 @@ import { Store } from './store.mjs';
 import { scanLibrary } from './library.mjs';
 import { plan } from './strategy.mjs';
 import { UploadPost } from './provider.mjs';
+import { DirectSocialProvider } from './direct-provider.mjs';
 import { Engine } from './engine.mjs';
 import { createVariant } from './creative.mjs';
 
@@ -66,10 +67,34 @@ export function createApp({ store, engine, config, dataDir, rootDir = root, port
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const file = path.join(dataDir, 'credentials.json');
     writeFileSync(`${file}.tmp`, JSON.stringify({ apiKey, user }), { mode: 0o600 }); renameSync(`${file}.tmp`, file);
-    store.set('accounts', accounts); store.set('accountsCheckedAt', new Date().toISOString());
+    store.set('providerMode', 'upload'); store.set('accounts', accounts); store.set('accountsCheckedAt', new Date().toISOString());
     store.set('accountBindings', Object.fromEntries(Object.entries(accounts).filter(([,a]) => a.verified).map(([p,a]) => [p,a.accountId])));
     store.set('connectionError', null); store.set('mode', 'preview');
     store.event('connection', 'Publishing profile saved and account handles checked.');
+    res.json({ accounts });
+  }));
+  app.post('/api/connect-direct', wrap(async (req, res) => {
+    const direct = {
+      instagramAccessToken: String(req.body.instagramAccessToken || '').trim(),
+      instagramUserId: String(req.body.instagramUserId || '').trim(),
+      tiktokAccessToken: String(req.body.tiktokAccessToken || '').trim(),
+      tiktokOpenId: String(req.body.tiktokOpenId || '').trim(),
+      publicBaseUrl: String(req.body.publicBaseUrl || '').trim().replace(/\/$/, ''),
+      instagramApiMode: String(req.body.instagramApiMode || 'facebook').trim() === 'instagram' ? 'instagram' : 'facebook',
+      instagramGraphVersion: String(req.body.instagramGraphVersion || 'v25.0').trim(),
+    };
+    if (!direct.instagramAccessToken || !direct.instagramUserId || !direct.tiktokAccessToken || (direct.instagramApiMode === 'instagram' && !/^https:\/\//.test(direct.publicBaseUrl))) {
+      return res.status(400).json({ error: direct.instagramApiMode === 'instagram' ? 'Instagram Login mode needs both tokens, the account ID, and an HTTPS public media URL.' : 'Enter both platform tokens and the Instagram account ID.' });
+    }
+    const provider = new DirectSocialProvider(direct);
+    const accounts = await provider.accounts(config.handles);
+    const file = path.join(dataDir, 'direct-credentials.json');
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    writeFileSync(`${file}.tmp`, JSON.stringify(direct), { mode: 0o600 }); renameSync(`${file}.tmp`, file);
+    store.set('providerMode', 'direct'); store.set('accounts', accounts); store.set('accountsCheckedAt', new Date().toISOString());
+    store.set('accountBindings', Object.fromEntries(Object.entries(accounts).filter(([, a]) => a.verified).map(([p, a]) => [p, a.accountId])));
+    store.set('connectionError', null); store.set('mode', 'preview');
+    store.event('connection', 'Direct platform credentials saved and account handles checked.');
     res.json({ accounts });
   }));
   app.post('/api/mode', wrap(async (req, res) => {
@@ -127,6 +152,21 @@ export async function main(args = process.argv.slice(2)) {
   const dataDir = path.resolve(process.env.MARKETING_DATA_DIR || path.join(here, 'data'));
   const config = loadConfig(); const store = new Store(path.join(dataDir, 'marketing.sqlite'));
   const providerFactory = () => {
+    const directFile = path.join(dataDir, 'direct-credentials.json');
+    const useDirect = store.setting('providerMode', process.env.FASTI_DIRECT_SOCIAL === '1' ? 'direct' : 'upload') === 'direct';
+    if (useDirect) {
+      const direct = existsSync(directFile) ? JSON.parse(readFileSync(directFile, 'utf8')) : {
+        instagramAccessToken: process.env.FASTI_INSTAGRAM_ACCESS_TOKEN,
+        instagramUserId: process.env.FASTI_INSTAGRAM_USER_ID,
+        tiktokAccessToken: process.env.FASTI_TIKTOK_ACCESS_TOKEN,
+        tiktokOpenId: process.env.FASTI_TIKTOK_OPEN_ID,
+        publicBaseUrl: process.env.FASTI_PUBLIC_MEDIA_BASE_URL,
+        instagramApiMode: process.env.FASTI_INSTAGRAM_API_MODE || 'facebook',
+        instagramGraphVersion: process.env.FASTI_INSTAGRAM_GRAPH_VERSION || 'v25.0',
+      };
+      if (!direct.instagramAccessToken && !direct.tiktokAccessToken) return null;
+      return new DirectSocialProvider(direct);
+    }
     const file = path.join(dataDir, 'credentials.json');
     const credentials = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { apiKey: process.env.UPLOAD_POST_API_KEY, user: process.env.UPLOAD_POST_USER };
     return credentials.apiKey && credentials.user ? new UploadPost(credentials) : null;

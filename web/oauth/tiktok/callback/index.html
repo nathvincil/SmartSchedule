@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Fasti TikTok authorization</title>
+  <style>body{font-family:system-ui,-apple-system,sans-serif;max-width:680px;margin:12vh auto;padding:24px;color:#214f3b;background:#f4f6ee}main{background:#fff;border:1px solid #dfe6d7;border-radius:18px;padding:32px;box-shadow:0 10px 30px #214f3b12}h1{margin-top:0}code{display:block;word-break:break-all;background:#f4f6ee;padding:14px;border-radius:10px;margin:12px 0}small{color:#667466}</style>
+</head>
+<body><main>
+  <h1>TikTok authorization received</h1>
+  <p>Return to the local Fasti Growth Studio dashboard and exchange this authorization code using the TikTok client credentials.</p>
+  <p id="status"><small>Reading the callback…</small></p>
+  <code id="code">—</code>
+  <small>Keep this code private. It expires quickly and is not stored by this page.</small>
+</main>
+<script>
+  const q = new URLSearchParams(location.search);
+  const code = q.get('code');
+  const error = q.get('error_description') || q.get('error');
+  document.querySelector('#status').textContent = error ? `TikTok returned an error: ${error}` : code ? 'Copy this code into the local exchange command.' : 'No authorization code was returned.';
+  document.querySelector('#code').textContent = code || '—';
+</script>
+</body>
+</html>

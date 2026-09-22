@@ -44,7 +44,7 @@ import { XP_DAILY_CAP, XP_DAILY_CHECKIN, XP_FLASHCARD_SESSION_MAX, XP_MANUAL_MUL
 import { publicTrustStatsResponse, type PublicTrustStats } from "./src/lib/publicStats";
 import { auditFlashcardDeck, buildFlashcardGenerationPrompt, flashcardGenerationMaterial, normalizeFlashcard, type FlashcardFocus, type FlashcardGenerationInput } from "./src/lib/flashcards";
 import { normalizePerformanceInsightsPayload, type PerformanceInsightsPayload } from "./src/lib/performanceAnalytics";
-import { TIERS } from "./src/lib/tiers";
+import { THEME_CATALOG, TIERS } from "./src/lib/tiers";
 import { LMS_PROVIDERS, isLmsProvider, lmsProviderDefinition, normalizeLmsBaseUrl, normalizeLmsConnection } from "./src/lib/lms";
 import { validatePlannerChanges } from "./src/lib/scheduleSafety";
 import { areCheckInSuggestedChangesAllowed } from "./src/lib/checkInPlan";
@@ -551,6 +551,27 @@ type PortalAuth = {
   isAdmin: boolean;
   hasAccess: boolean;
   profile: PortalUserRecord | null;
+};
+type RemoteWhatsNewItem = {
+  id: string;
+  kind: "new" | "theme" | "deal";
+  publishedAt: number;
+  expiresAt?: number;
+  title: string;
+  body: string;
+  action: string;
+  destination: {
+    tab: "home" | "calendar" | "assistant" | "settings" | "courses" | "money" | "people";
+    settingsSection?: string;
+    settingsFocus?: "themes" | "widgets";
+    settingsTheme?: string;
+  };
+  accent: string;
+  visualTheme?: string;
+  isDailyTheme?: boolean;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
 };
 type PartnerReferralEventRecord = {
   id: string;
@@ -1186,6 +1207,7 @@ const accountFeedbackRewardMemory = new Map<string, FeedbackReward>();
 const clientErrorMemory = new Map<string, ClientErrorEntry>();
 const clientErrorDedupe = new Map<string, number>(); // fingerprint -> last-seen ms
 const portalMemory = new Map<string, PortalUserRecord>();
+const whatsNewMemory = new Map<string, RemoteWhatsNewItem>();
 const adminFinanceMemory = new Map<string, AdminFinanceRecord>();
 const oauthClient = new OAuth2Client();
 const CEO_EMAILS = new Set(
@@ -2336,6 +2358,177 @@ async function trustedRequestContext(req: Request): Promise<TrustedRequestContex
 
 function cleanPortalText(value: unknown, max = 240): string {
   return String(value ?? "").trim().slice(0, max);
+}
+
+const REMOTE_WHATS_NEW_TABS = new Set<RemoteWhatsNewItem["destination"]["tab"]>([
+  "home", "calendar", "assistant", "settings", "courses", "money", "people",
+]);
+const REMOTE_WHATS_NEW_FOCUSES = new Set<NonNullable<RemoteWhatsNewItem["destination"]["settingsFocus"]>>(["themes", "widgets"]);
+
+const DEFAULT_REMOTE_WHATS_NEW: RemoteWhatsNewItem[] = [
+  {
+    id: "shared-calendar-updates-2026-08",
+    kind: "new",
+    publishedAt: Date.parse("2026-08-20T12:00:00.000Z"),
+    title: "Shared events stay in step",
+    body: "Review shared updates, proposals, and permissions from People without losing track of who changed what.",
+    action: "Open People",
+    destination: { tab: "people" },
+    accent: "#18e0c8",
+    enabled: true,
+    createdAt: "2026-08-20T12:00:00.000Z",
+    updatedAt: "2026-08-20T12:00:00.000Z",
+  },
+  {
+    id: "semester-planning-deal-2026-08",
+    kind: "deal",
+    publishedAt: Date.parse("2026-08-21T12:00:00.000Z"),
+    title: "Plan the semester for less",
+    body: "Annual Plus and Pro are the best-value way to keep your calendar, courses, and planning tools together all term.",
+    action: "See plans",
+    destination: { tab: "settings", settingsSection: "subscription" },
+    accent: "#ffb454",
+    enabled: true,
+    createdAt: "2026-08-21T12:00:00.000Z",
+    updatedAt: "2026-08-21T12:00:00.000Z",
+  },
+];
+
+function whatsNewCollection() {
+  const fs = portalStore();
+  return fs ? fs.collection("whats_new_items") : null;
+}
+
+function parseWhatsNewTime(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  const text = cleanPortalText(value, 80);
+  if (!text) return null;
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function isKnownTheme(value: unknown): boolean {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(THEME_CATALOG, value);
+}
+
+function whatsNewAccent(value: unknown, visualTheme?: string): string {
+  const raw = cleanPortalText(value, 32);
+  if (/^#[0-9a-f]{6}$/i.test(raw)) return raw;
+  if (visualTheme && isKnownTheme(visualTheme)) return THEME_CATALOG[visualTheme as keyof typeof THEME_CATALOG].colors[0];
+  return "#8b5cf6";
+}
+
+function whatsNewDestination(raw: unknown, kind: RemoteWhatsNewItem["kind"], visualTheme?: string): RemoteWhatsNewItem["destination"] {
+  const source = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+  const tab = REMOTE_WHATS_NEW_TABS.has(source.tab as RemoteWhatsNewItem["destination"]["tab"])
+    ? source.tab as RemoteWhatsNewItem["destination"]["tab"]
+    : kind === "theme" ? "settings" : "home";
+  const result: RemoteWhatsNewItem["destination"] = { tab };
+  if (tab !== "settings") return result;
+  const section = cleanPortalText(source.settingsSection, 80);
+  const focus = REMOTE_WHATS_NEW_FOCUSES.has(source.settingsFocus as NonNullable<RemoteWhatsNewItem["destination"]["settingsFocus"]>)
+    ? source.settingsFocus as NonNullable<RemoteWhatsNewItem["destination"]["settingsFocus"]>
+    : undefined;
+  const theme = isKnownTheme(source.settingsTheme) ? String(source.settingsTheme) : visualTheme;
+  if (section) result.settingsSection = section;
+  if (focus) result.settingsFocus = focus;
+  if (theme) result.settingsTheme = theme;
+  return result;
+}
+
+function remoteWhatsNewFromDoc(id: string, raw: any): RemoteWhatsNewItem | null {
+  const kind = raw?.kind === "theme" || raw?.kind === "deal" || raw?.kind === "new" ? raw.kind : null;
+  const publishedAt = parseWhatsNewTime(raw?.publishedAt);
+  if (!kind || !publishedAt) return null;
+  const visualTheme = isKnownTheme(raw?.visualTheme) ? String(raw.visualTheme) : undefined;
+  const expiresAt = parseWhatsNewTime(raw?.expiresAt);
+  return {
+    id: cleanPortalText(raw?.id || id, 120) || id,
+    kind,
+    publishedAt,
+    ...(expiresAt && expiresAt > publishedAt ? { expiresAt } : {}),
+    title: cleanPortalText(raw?.title, 120) || "What's new",
+    body: cleanPortalText(raw?.body, 320),
+    action: cleanPortalText(raw?.action, 80) || "Explore",
+    destination: whatsNewDestination(raw?.destination, kind, visualTheme),
+    accent: whatsNewAccent(raw?.accent, visualTheme),
+    ...(visualTheme ? { visualTheme } : {}),
+    ...(raw?.isDailyTheme === true ? { isDailyTheme: true } : {}),
+    enabled: raw?.enabled !== false,
+    createdAt: timestampToIso(raw?.createdAt),
+    updatedAt: timestampToIso(raw?.updatedAt),
+  };
+}
+
+async function listRemoteWhatsNew(includeDisabled = false): Promise<RemoteWhatsNewItem[]> {
+  const col = whatsNewCollection();
+  let records: RemoteWhatsNewItem[];
+  if (!col) {
+    const merged = new Map(DEFAULT_REMOTE_WHATS_NEW.map((item) => [item.id, item]));
+    for (const item of whatsNewMemory.values()) merged.set(item.id, item);
+    records = [...merged.values()];
+  } else {
+    const snap = await col.get();
+    const merged = new Map(DEFAULT_REMOTE_WHATS_NEW.map((item) => [item.id, item]));
+    for (const item of snap.docs.map((doc) => remoteWhatsNewFromDoc(doc.id, doc.data())).filter((entry): entry is RemoteWhatsNewItem => entry !== null)) merged.set(item.id, item);
+    records = [...merged.values()];
+  }
+  return records
+    .filter((item) => includeDisabled || item.enabled)
+    .sort((a, b) => b.publishedAt - a.publishedAt);
+}
+
+async function getRemoteWhatsNew(id: string): Promise<RemoteWhatsNewItem | null> {
+  const key = cleanPortalText(id, 120);
+  const col = whatsNewCollection();
+  if (!col) return whatsNewMemory.get(key) || DEFAULT_REMOTE_WHATS_NEW.find((item) => item.id === key) || null;
+  const doc = await col.doc(key).get();
+  return doc.exists ? remoteWhatsNewFromDoc(key, doc.data()) : DEFAULT_REMOTE_WHATS_NEW.find((item) => item.id === key) || null;
+}
+
+async function saveRemoteWhatsNew(item: RemoteWhatsNewItem): Promise<RemoteWhatsNewItem> {
+  const col = whatsNewCollection();
+  if (!col) {
+    whatsNewMemory.set(item.id, item);
+    return item;
+  }
+  const existing = await col.doc(item.id).get();
+  await col.doc(item.id).set({
+    ...item,
+    createdAt: existing.exists ? (existing.data()?.createdAt || item.createdAt) : FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
+  }, { merge: true });
+  return (await getRemoteWhatsNew(item.id)) || item;
+}
+
+function normalizeRemoteWhatsNewInput(raw: unknown, existing: RemoteWhatsNewItem | null = null): RemoteWhatsNewItem | { error: string } {
+  const value = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+  const id = cleanPortalText(value.id, 120) || existing?.id || `announcement_${Date.now().toString(36)}`;
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/.test(id)) return { error: "invalid_whats_new_id" };
+  const kind = value.kind === "theme" || value.kind === "deal" || value.kind === "new" ? value.kind : existing?.kind || "new";
+  const publishedAt = parseWhatsNewTime(value.publishedAt ?? value.publishAt) ?? existing?.publishedAt ?? Date.now();
+  const expiresAtRaw = value.expiresAt === "" || value.expiresAt == null ? null : parseWhatsNewTime(value.expiresAt);
+  if (value.expiresAt != null && value.expiresAt !== "" && !expiresAtRaw) return { error: "invalid_whats_new_expiry" };
+  if (expiresAtRaw != null && expiresAtRaw <= publishedAt) return { error: "whats_new_expiry_before_publish" };
+  const visualTheme = isKnownTheme(value.visualTheme) ? String(value.visualTheme) : existing?.visualTheme;
+  if (kind === "theme" && !visualTheme) return { error: "theme_promotion_requires_theme" };
+  const now = isoNow();
+  return {
+    id,
+    kind,
+    publishedAt,
+    ...(expiresAtRaw != null ? { expiresAt: expiresAtRaw } : {}),
+    title: cleanPortalText(value.title ?? existing?.title, 120) || "What's new",
+    body: cleanPortalText(value.body ?? existing?.body, 320),
+    action: cleanPortalText(value.action ?? existing?.action, 80) || "Explore",
+    destination: whatsNewDestination(value.destination ?? existing?.destination, kind, visualTheme),
+    accent: whatsNewAccent(value.accent ?? existing?.accent, visualTheme),
+    ...(visualTheme ? { visualTheme } : {}),
+    ...(kind === "theme" && value.isDailyTheme !== false ? { isDailyTheme: true } : value.isDailyTheme === true ? { isDailyTheme: true } : {}),
+    enabled: value.enabled !== false,
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+  };
 }
 
 function looksLikeOpaqueUserFacingId(value: string): boolean {
@@ -18840,6 +19033,60 @@ app.get("/api/portal/session", requirePortalUser, async (_req, res) => {
       profile: auth.profile,
     },
   });
+});
+
+// ── server-driven What's New ────────────────────────────────────────────────
+// The app reads this small, cacheable catalog on launch. Only the portal admin
+// routes can mutate it; the app-key gate protects the public read from random
+// internet traffic without treating the embedded app key as a secret.
+app.get("/api/whats-new", async (_req, res) => {
+  try {
+    const now = Date.now();
+    const items = (await listRemoteWhatsNew())
+      .filter((item) => item.publishedAt <= now && (item.expiresAt == null || item.expiresAt > now))
+      .map(({ enabled: _enabled, createdAt: _createdAt, updatedAt: _updatedAt, ...item }) => item);
+    res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+    return res.json({ ok: true, serverTime: now, items });
+  } catch (e: any) {
+    console.error("[whats-new] public catalog failed:", e?.message || e);
+    return res.status(500).json({ error: "whats_new_catalog_unavailable" });
+  }
+});
+
+app.get("/api/portal/admin/whats-new", requirePortalAdmin, async (_req, res) => {
+  try {
+    const themes = Object.entries(THEME_CATALOG).map(([id, meta]) => ({ id, label: meta.label }));
+    return res.json({ ok: true, items: await listRemoteWhatsNew(true), themes });
+  } catch (e: any) {
+    console.error("[portal] What's New list failed:", e?.message || e);
+    return res.status(500).json({ error: "portal_whats_new_list_failed" });
+  }
+});
+
+app.post("/api/portal/admin/whats-new", requirePortalAdmin, async (req, res) => {
+  try {
+    const id = cleanPortalText(req.body?.id, 120);
+    const existing = id ? await getRemoteWhatsNew(id) : null;
+    const normalized = normalizeRemoteWhatsNewInput(req.body, existing);
+    if ("error" in normalized) return res.status(400).json({ error: normalized.error });
+    const saved = await saveRemoteWhatsNew(normalized);
+    return res.json({ ok: true, item: saved });
+  } catch (e: any) {
+    console.error("[portal] What's New save failed:", e?.message || e);
+    return res.status(500).json({ error: "portal_whats_new_save_failed" });
+  }
+});
+
+app.delete("/api/portal/admin/whats-new/:id", requirePortalAdmin, async (req, res) => {
+  try {
+    const existing = await getRemoteWhatsNew(req.params.id);
+    if (!existing) return res.status(404).json({ error: "whats_new_not_found" });
+    const saved = await saveRemoteWhatsNew({ ...existing, enabled: false, updatedAt: isoNow() });
+    return res.json({ ok: true, item: saved });
+  } catch (e: any) {
+    console.error("[portal] What's New archive failed:", e?.message || e);
+    return res.status(500).json({ error: "portal_whats_new_archive_failed" });
+  }
 });
 
 app.get("/api/portal/dashboard", requirePortalAccess, async (_req, res) => {
