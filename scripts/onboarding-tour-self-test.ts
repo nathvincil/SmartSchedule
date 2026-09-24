@@ -329,7 +329,7 @@ assert.doesNotMatch(permissionsStepSource, /askAll|setBusy\("all"\)/, "onboardin
 
 const tourOverlaySource = await readFile(new URL("../src/components/tour/TourOverlay.tsx", import.meta.url), "utf8");
 assert.match(tourOverlaySource, /vh < 480/, "short landscape viewports need compact tour placement");
-assert.match(tourOverlaySource, /maxHeight: "calc\(100dvh - 32px\)"/, "tour cards must stay inside the dynamic viewport");
+assert.match(tourOverlaySource, /maxHeight: "calc\(100dvh - var\(--safe-top\) - var\(--safe-bottom\) - 32px\)"/, "tour cards must stay inside the safe dynamic viewport");
 assert.match(tourOverlaySource, /overflowY: "auto"/, "oversized tour cards must remain fully reachable");
 
 console.log(`onboarding tour self-test passed (${FLOWS.length} flows, ${MAJOR_TOUR_FEATURES.length} major feature contracts)`);

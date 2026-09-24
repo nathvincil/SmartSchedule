@@ -160,6 +160,11 @@ export default function TourOverlay() {
   const isLast = stepIndex >= steps.length - 1;
   const vw = window.innerWidth;
   const vh = window.innerHeight;
+  const safe = getComputedStyle(document.documentElement);
+  const safeTop = Number.parseFloat(safe.getPropertyValue("--safe-top")) || 0;
+  const safeRight = Number.parseFloat(safe.getPropertyValue("--safe-right")) || 0;
+  const safeBottom = Number.parseFloat(safe.getPropertyValue("--safe-bottom")) || 0;
+  const safeLeft = Number.parseFloat(safe.getPropertyValue("--safe-left")) || 0;
   const hasSpot = ready && !!rect && rect.width > 0;
   const compactHeight = vh < 480;
 
@@ -168,10 +173,13 @@ export default function TourOverlay() {
   // When unanchored, the card is centered by a flex wrapper in the tree below.
   let cardPos: CSSProperties = {};
   if (hasSpot && rect) {
-    const left = clamp(rect.left + rect.width / 2 - CARD_W / 2, 16, Math.max(16, vw - CARD_W - 16));
+    const minLeft = safeLeft + 16;
+    const maxLeft = Math.max(minLeft, vw - safeRight - CARD_W - 16);
+    const left = clamp(rect.left + rect.width / 2 - CARD_W / 2, minLeft, maxLeft);
     const targetExtendsBeyondViewport = rect.top < 0 || rect.top + rect.height > vh;
     const safeHeight = cardHeight || 220;
-    const maxTop = Math.max(16, vh - safeHeight - 16);
+    const minTop = safeTop + 16;
+    const maxTop = Math.max(minTop, vh - safeBottom - safeHeight - 16);
     if (compactHeight || targetExtendsBeyondViewport) {
       // Landscape phones have too little vertical room to safely infer the
       // card height from a fixed constant. Oversized targets can likewise make
@@ -181,7 +189,7 @@ export default function TourOverlay() {
     } else {
       const placeBelow = step.placement === "bottom" ? true : step.placement === "top" ? false : rect.top + rect.height < vh * 0.5;
       const preferredTop = placeBelow ? rect.top + rect.height + 14 : rect.top - safeHeight - 14;
-      cardPos = { left, top: clamp(preferredTop, 16, maxTop) };
+      cardPos = { left, top: clamp(preferredTop, minTop, maxTop) };
     }
   }
 
@@ -200,7 +208,7 @@ export default function TourOverlay() {
         background: "var(--card)",
         border: "1px solid var(--card-border)",
         boxShadow: "0 24px 64px -16px rgba(0,0,0,0.75)",
-        maxHeight: "calc(100dvh - 32px)",
+        maxHeight: "calc(100dvh - var(--safe-top) - var(--safe-bottom) - 32px)",
         overflowY: "auto",
         overscrollBehavior: "contain",
         ...cardPos,
@@ -291,7 +299,15 @@ export default function TourOverlay() {
       {hasSpot ? (
         card
       ) : (
-        <div className="absolute inset-0 flex items-center justify-center p-4 pointer-events-none">{card}</div>
+        <div
+          className="absolute inset-0 flex items-center justify-center pointer-events-none"
+          style={{
+            paddingTop: "calc(var(--safe-top) + 16px)",
+            paddingRight: "calc(var(--safe-right) + 16px)",
+            paddingBottom: "calc(var(--safe-bottom) + 16px)",
+            paddingLeft: "calc(var(--safe-left) + 16px)",
+          }}
+        >{card}</div>
       )}
     </div>
   );

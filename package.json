@@ -100,6 +100,7 @@
     "themes:revenuecat:check": "node --import tsx scripts/provision-revenuecat-theme-products.ts --check",
     "themes:revenuecat:provision": "node --import tsx scripts/provision-revenuecat-theme-products.ts --apply",
     "account-hydration:test": "node --import tsx scripts/account-hydration-self-test.ts",
+    "app-dock-layout:test": "node --import tsx scripts/app-dock-layout-self-test.ts",
     "app-review-ui:test": "node scripts/app-review-ui-self-test.mjs",
     "planner:test": "node --import tsx scripts/planner-app-change-self-test.ts",
     "planner-v3:test": "node --import tsx scripts/planner-v3-self-test.ts",
