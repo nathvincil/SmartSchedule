@@ -52,7 +52,7 @@ const aabPath = path.resolve(args.get("aab") || process.env.ANDROID_AAB_PATH || 
 const keyFile = path.resolve(args.get("key-file") || process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_PATH || path.join(root, ".secrets", "google-play", "play-service-account.json"));
 const releaseNotes = args.get("release-notes")
   || process.env.GOOGLE_PLAY_RELEASE_NOTES
-  || "Adds five customizable home-screen widgets, reliable Pomodoro controls, themed launches and icons, smoother task progress, and cross-platform stability improvements.";
+  || "Stay on top of every course with guided study reviews and flashcards from your syllabus, notes, and exercise book. Explore Fasti through interactive previews, browse course materials by semester, and get clearer prompts to prepare for class. This release also improves calendar sync reliability, Pomodoro controls, home-screen widgets, and account sync.";
 
 if (!fs.existsSync(keyFile)) throw new Error(`Google Play service account not found: ${keyFile}`);
 if (!skipUpload && !fs.existsSync(aabPath)) throw new Error(`Android App Bundle not found: ${aabPath}`);

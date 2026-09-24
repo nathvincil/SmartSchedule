@@ -194,6 +194,57 @@ export function isDuplicateLikeEvent(a: SchedEvent, b: SchedEvent): boolean {
 }
 
 /**
+ * View-only duplicate confidence used when rendering the combined Fasti + shared
+ * calendar. This is deliberately more willing to hide a second card than
+ * `isDuplicateLikeEvent`, which is also used by destructive storage repair.
+ *
+ * The records are never deleted or rewritten here. A pair is hidden only when the
+ * date, event kind, title and clock overlap make it highly likely to be one item;
+ * two distinct native calendar links and explicit "keep separate" choices always
+ * remain visible.
+ */
+export function isHighConfidenceDuplicate(a: SchedEvent, b: SchedEvent): boolean {
+  if (!a || !b || a.id === b.id) return false;
+  // A user-authored combine is an explicit display choice; do not silently
+  // collapse either source through the automatic duplicate view filter.
+  if ((a.combinationMemberships || []).some((left) =>
+    (b.combinationMemberships || []).some((right) =>
+      left.groupId === right.groupId && (!left.date || !right.date || left.date === right.date)))) return false;
+  if (a.combinationSource || b.combinationSource || a.combinedSources?.length || b.combinedSources?.length) return false;
+  if (a.calendarKeepSeparate || b.calendarKeepSeparate) return false;
+  if (a.date !== b.date || !!a.reminder !== !!b.reminder) return false;
+  if (hasDifferentCourseIdentity(a, b)) return false;
+  if (a.courseId && b.courseId && a.courseId !== b.courseId) return false;
+  if (a.courseItemId && b.courseItemId && a.courseItemId !== b.courseItemId) return false;
+  if (a.seriesKey && b.seriesKey && a.seriesKey !== b.seriesKey) return false;
+  if (a.courseSection && b.courseSection && a.courseSection !== b.courseSection) return false;
+  if (sameDeviceIdentity(a, b)) return !(a.deviceDirty || b.deviceDirty);
+  // Two different native links are two real calendar records. Hiding one would
+  // make the next calendar pull bring it back, which is the merge/split oscillation
+  // the storage-level matcher intentionally avoids.
+  if (hasOwnDeviceIdentity(a) && hasOwnDeviceIdentity(b)) return false;
+
+  const titleScore = eventTitleSimilarity(a.title, b.title);
+  if (titleScore < 0.84) return false;
+  const startDiff = Math.abs(minOf(a.start) - minOf(b.start));
+
+  if (a.reminder) return startDiff <= 15;
+  const aAllDay = isFullDayShape(a);
+  const bAllDay = isFullDayShape(b);
+  if (aAllDay || bAllDay) return aAllDay && bAllDay;
+
+  const aDur = durationMin(a);
+  const bDur = durationMin(b);
+  if (aDur <= 0 || bDur <= 0) return false;
+  const endDiff = Math.abs(minOf(a.end) - minOf(b.end));
+  const overlapRatio = overlapMin(a, b) / Math.max(1, Math.min(aDur, bDur));
+  // Exact/near-exact titles can tolerate a larger calendar rounding drift. More
+  // general matches need the tighter 15–30 minute and 75% overlap guard.
+  if (titleScore >= 0.96) return startDiff <= 30 && endDiff <= 30 && overlapRatio >= 0.65;
+  return startDiff <= 20 && endDiff <= 30 && overlapRatio >= 0.75;
+}
+
+/**
  * Match a native calendar mirror to the canonical Fasti event it represents, even when
  * both records still carry links from different devices.  `isDuplicateLikeEvent` deliberately
  * refuses that case: two linked records may be two real native entries.
@@ -255,6 +306,7 @@ function eventQuality(e: SchedEvent, originalIndex: number): number {
 }
 
 function choosePrimary(a: SchedEvent, b: SchedEvent): SchedEvent {
+  if ((a.calendarEditedAt || 0) !== (b.calendarEditedAt || 0)) return (a.calendarEditedAt || 0) > (b.calendarEditedAt || 0) ? a : b;
   const qa = eventQuality(a, 0);
   const qb = eventQuality(b, 1);
   if (Math.abs(qa - qb) > 0.01) return qa >= qb ? a : b;
@@ -320,8 +372,9 @@ function pickTimeOwner(primary: SchedEvent, secondary: SchedEvent): SchedEvent {
 export function mergeDuplicateEventPair(a: SchedEvent, b: SchedEvent): { event: SchedEvent; keptId: string; removedId: string } {
   const primary = choosePrimary(a, b);
   const secondary = primary.id === a.id ? b : a;
-  const timeOwner = pickTimeOwner(primary, secondary);
-  const allDay = isFullDayShape(primary) || isFullDayShape(secondary);
+  const hasNewerRevision = (primary.calendarEditedAt || 0) > (secondary.calendarEditedAt || 0);
+  const timeOwner = hasNewerRevision ? primary : pickTimeOwner(primary, secondary);
+  const allDay = hasNewerRevision ? isFullDayShape(primary) : isFullDayShape(primary) || isFullDayShape(secondary);
   const mergedSyncIds = { ...(secondary.deviceSyncIds || {}), ...(primary.deviceSyncIds || {}) };
   if (primary.recurrence && primary.recurrence !== "none" && secondary.extId && secondary.date) mergedSyncIds[secondary.date] = mergedSyncIds[secondary.date] || secondary.extId;
   if (secondary.recurrence && secondary.recurrence !== "none" && primary.extId && primary.date) mergedSyncIds[primary.date] = mergedSyncIds[primary.date] || primary.extId;
@@ -330,13 +383,15 @@ export function mergeDuplicateEventPair(a: SchedEvent, b: SchedEvent): { event: 
   const event: SchedEvent = {
     ...secondary,
     ...primary,
-    title: betterTitle(primary, secondary),
+    title: hasNewerRevision ? primary.title : betterTitle(primary, secondary),
+    calendarEditedAt: primary.calendarEditedAt,
+    calendarIdentityHistory: [...new Map([...(secondary.calendarIdentityHistory || []), ...(primary.calendarIdentityHistory || [])].map((version) => [JSON.stringify(version), version])).values()].slice(-32),
     category: primary.category || secondary.category || "other",
     date: primary.date || secondary.date,
     start: allDay ? "00:00" : timeOwner.start,
     end: allDay ? "23:59" : timeOwner.end,
     allDay,
-    reminder: allDay ? false : !!(primary.reminder || secondary.reminder),
+    reminder: allDay ? false : hasNewerRevision ? !!primary.reminder : !!(primary.reminder || secondary.reminder),
     origin: primary.origin === "device" && secondary.origin === "device" ? "device" : undefined,
     extId: primary.recurrence && primary.recurrence !== "none" ? undefined : primary.extId || secondary.extId,
     deviceSyncIds: hasSyncIds ? mergedSyncIds : undefined,
@@ -353,8 +408,8 @@ export function mergeDuplicateEventPair(a: SchedEvent, b: SchedEvent): { event: 
     undoneDates: uniqueStrings(primary.undoneDates, secondary.undoneDates),
     exDates: uniqueStrings(primary.exDates, secondary.exDates),
     tasks: mergeTasks(primary.tasks, secondary.tasks),
-    location: primary.location?.trim() || secondary.location?.trim() || undefined,
-    notes: mergeText(primary.notes, secondary.notes),
+    location: hasNewerRevision ? primary.location : primary.location?.trim() || secondary.location?.trim() || undefined,
+    notes: hasNewerRevision ? primary.notes : mergeText(primary.notes, secondary.notes),
     importLabel: pickImportLabel(primary, secondary),
     importJobId: primary.importJobId || secondary.importJobId,
     importCategory: primary.importCategory || secondary.importCategory,

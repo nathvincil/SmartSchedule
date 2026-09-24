@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
 import { CalendarSync, Check, Lock, RefreshCw, Repeat, Users } from "lucide-react";
 import { useStore } from "../lib/store";
-import { runCalendarSync } from "../lib/calendarSync";
-import { calendarPlatformSupported, hasCalendarAccess, listDeviceCalendars, requestCalendarAccess, type DeviceCalendar } from "../lib/deviceCalendar";
+import { requestCalendarSyncAccess, runCalendarSync } from "../lib/calendarSync";
+import { calendarPlatformSupported, hasCalendarAccess, listDeviceCalendars, type DeviceCalendar } from "../lib/deviceCalendar";
 import { friendlyApiError } from "../lib/apiErrors";
 import { TIERS } from "../lib/tiers";
 import Paywall from "./Paywall";
@@ -11,6 +11,7 @@ import { Tap, spring } from "./ui";
 import { useT } from "../lib/useT";
 import { haptics } from "../lib/haptics";
 import { startUpgradeIntent, unlockUpgradeIntent } from "../lib/upgradeOutcome";
+import { trackCalendarSyncEvent } from "../lib/calendarSyncAnalytics";
 
 export default function CalendarSyncSettings() {
   const t = useT();
@@ -96,13 +97,18 @@ export default function CalendarSyncSettings() {
   };
 
   const toggleMaster = async () => {
-    if (locked) { setUpgradeIntentId(startUpgradeIntent("calendarSync")); setPaywall(true); haptics.warning(); return; }
+    if (locked) {
+      trackCalendarSyncEvent("calendar_sync_intent", "settings", { scope: "full", tier });
+      trackCalendarSyncEvent("calendar_sync_paywall_shown", "settings", { scope: "full", gateReason: "tier_locked", tier });
+      setUpgradeIntentId(startUpgradeIntent("calendarSync")); setPaywall(true); haptics.warning(); return;
+    }
     const next = !prefs.enabled;
     setError("");
     haptics.impact("light");
     if (next) {
+      trackCalendarSyncEvent("calendar_sync_intent", "settings", { scope: "full", tier });
       if (supported) {
-        const ok = await requestCalendarAccess();
+        const ok = await requestCalendarSyncAccess("settings", "full");
         setDenied(!ok);
         if (!ok) {
           setCalendarSync({ enabled: false });
@@ -114,8 +120,10 @@ export default function CalendarSyncSettings() {
         setDenied(false);
       }
       setCalendarSync({ enabled: true });
+      trackCalendarSyncEvent("calendar_sync_enabled", "settings", { tier, auto: prefs.auto, scope: "full" });
     } else {
       setCalendarSync({ enabled: false });
+      trackCalendarSyncEvent("calendar_sync_disabled", "settings", { tier, scope: "full" });
       setDenied(false);
       setResult(null);
     }
@@ -177,7 +185,11 @@ export default function CalendarSyncSettings() {
       <div className="glass rounded-3xl p-4 space-y-1">
         <Row icon={CalendarSync} label={t("calsync.enable")} sub={locked ? t("tier.plusFeature") : prefs.enabled ? (lastSync ? t("calsync.lastSync", { when: lastSync }) : t("calsync.on")) : t("calsync.desc")}>
           {locked ? (
-            <Tap haptic="medium" onClick={() => { setUpgradeIntentId(startUpgradeIntent("calendarSync")); setPaywall(true); haptics.warning(); }} className="shrink-0 flex items-center gap-1 px-3 py-1.5 rounded-full text-[12px] font-bold text-white" style={{ background: "var(--grad)" }}>
+            <Tap haptic="medium" onClick={() => {
+              trackCalendarSyncEvent("calendar_sync_intent", "settings", { scope: "full", tier });
+              trackCalendarSyncEvent("calendar_sync_paywall_shown", "settings", { scope: "full", gateReason: "tier_locked", tier });
+              setUpgradeIntentId(startUpgradeIntent("calendarSync")); setPaywall(true); haptics.warning();
+            }} className="shrink-0 flex items-center gap-1 px-3 py-1.5 rounded-full text-[12px] font-bold text-white" style={{ background: "var(--grad)" }}>
               <Lock size={12} /> {TIERS.plus.name}
             </Tap>
           ) : (
@@ -299,6 +311,7 @@ export default function CalendarSyncSettings() {
       {resumeNotice && <p className="growth-secondary mt-3" role="status">{t("growth.resumeCalendar")}</p>}
       <Paywall open={paywall} onClose={() => setPaywall(false)} intentId={upgradeIntentId} onSuccess={() => {
         if (!TIERS[useStore.getState().tier].limits.calendarSync) return;
+        trackCalendarSyncEvent("calendar_sync_access_unlocked", "settings", { tier: useStore.getState().tier });
         unlockUpgradeIntent(upgradeIntentId); setResumeNotice(true);
       }} highlight="plus" source="calendar_sync_settings" context="calendarSync" />
     </div>

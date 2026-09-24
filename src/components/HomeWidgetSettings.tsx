@@ -5,6 +5,7 @@ import {
   CalendarDays,
   CalendarClock,
   Check,
+  LockKeyhole,
   Moon,
   Smartphone,
   Sun,
@@ -25,7 +26,8 @@ import {
   type HomeWidgetSettings as HomeWidgetSettingsValue,
   type HomeWidgetTheme,
 } from "../lib/homeWidgets";
-import { syncWidgetSnapshot } from "../lib/widgetBridge";
+import { setLockScreenWidgetsEnabled, syncWidgetSnapshot } from "../lib/widgetBridge";
+import { useStore } from "../lib/store";
 import { ALL_ACCENTS, ACCENT_META, accentUnlocked, type Accent, type OwnedTheme, type Tier } from "../lib/tiers";
 import { haptics } from "../lib/haptics";
 import { useT } from "../lib/useT";
@@ -56,6 +58,8 @@ function previewCopy(kind: HomeWidgetKind, t: (key: string, vars?: Record<string
 export default function HomeWidgetSettings({ appAccent, tier, ownedThemes }: Props) {
   const t = useT();
   const [settings, setSettings] = useState<HomeWidgetSettingsValue>(() => loadHomeWidgetSettings());
+  const lockScreenWidgetsEnabled = useStore((state) => state.lockScreenWidgetsEnabled);
+  const setLockScreenWidgets = useStore((state) => state.setLockScreenWidgetsEnabled);
   const unlockedAccents = useMemo(
     () => ALL_ACCENTS.filter((candidate) => accentUnlocked(candidate, tier, ownedThemes)),
     [tier, ownedThemes],
@@ -127,6 +131,30 @@ export default function HomeWidgetSettings({ appAccent, tier, ownedThemes }: Pro
       </div>
 
       <div className="px-4 py-4 border-t" style={{ borderColor: "var(--border)" }}>
+        <div className="flex items-center gap-3 pb-4 mb-4 border-b" style={{ borderColor: "var(--border)" }}>
+          <LockKeyhole size={18} color="var(--accent-soft)" className="shrink-0" />
+          <div className="flex-1 min-w-0">
+            <div className="text-[13px] font-semibold">Lock Screen widgets & Live Activities</div>
+            <div className="text-[11.5px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>
+              {lockScreenWidgetsEnabled ? "Fasti may show native widgets and timers." : "Native widgets and timers are hidden."}
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label={lockScreenWidgetsEnabled ? "Turn off Lock Screen widgets" : "Turn on Lock Screen widgets"}
+            aria-pressed={lockScreenWidgetsEnabled}
+            onClick={() => {
+              const next = !lockScreenWidgetsEnabled;
+              setLockScreenWidgets(next);
+              void setLockScreenWidgetsEnabled(next);
+              haptics.selection();
+            }}
+            className="shrink-0 rounded-full p-0.5"
+            style={{ width: 46, height: 28, background: lockScreenWidgetsEnabled ? "var(--grad)" : "var(--fill-2)" }}
+          >
+            <motion.div className="rounded-full bg-white" style={{ width: 24, height: 24 }} animate={{ x: lockScreenWidgetsEnabled ? 18 : 0 }} transition={spring} />
+          </button>
+        </div>
         <div className="text-[13px] font-semibold mb-2.5">{t("ui.widgetAppearance")}</div>
         <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl" style={{ background: "var(--fill)" }}>
           {(["system", "light", "dark"] as HomeWidgetMode[]).map((mode) => {

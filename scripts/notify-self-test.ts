@@ -11,6 +11,9 @@ const storage = new Map<string, string>();
 };
 
 const {
+  buildFlashcardReadyNotification,
+  buildCourseMaterialsNudgeNotification,
+  buildCourseMaterialsNudgePlan,
   buildChatActivityNotification,
   buildPlan,
   buildPredayPlan,
@@ -22,6 +25,20 @@ const {
   notificationPersonLabel,
   syncNotifications,
 } = await import("../src/lib/notify");
+
+const cardCopyA = buildFlashcardReadyNotification("ENGR213", 5, "en", "job-one");
+const cardCopyB = buildFlashcardReadyNotification("ENGR213", 5, "en", "job-two");
+assert.notEqual(`${cardCopyA.title}|${cardCopyA.body}`, `${cardCopyB.title}|${cardCopyB.body}`, "flashcard-ready messages vary across generation jobs");
+assert.equal(buildFlashcardReadyNotification("ENGR213", 5, "en", "job-one").body, cardCopyA.body, "a retried notification for one job keeps stable copy");
+assert.match(cardCopyA.title + cardCopyA.body, /ENGR213|5/, "flashcard-ready copy names the course or card count");
+assert.ok(buildFlashcardReadyNotification("MATH", 3, "fr", "job-fr").body.length > 0, "flashcard-ready copy is localized");
+assert.match(buildCourseMaterialsNudgeNotification("COEN311", "en", "course-day").body, /syllabus|notes|exercises/i, "course-material copy names useful source types");
+assert.notEqual(
+  `${buildCourseMaterialsNudgeNotification("COEN311", "en", "course-day-a").title}|${buildCourseMaterialsNudgeNotification("COEN311", "en", "course-day-a").body}`,
+  `${buildCourseMaterialsNudgeNotification("COEN311", "en", "course-day-b").title}|${buildCourseMaterialsNudgeNotification("COEN311", "en", "course-day-b").body}`,
+  "course-material notification copy varies across course-days",
+);
+assert.ok(buildCourseMaterialsNudgeNotification("COEN311", "fr", "course-day").body.length > 0, "course-material copy is localized");
 
 const goals: Goals = {
   sleepTarget: 8,
@@ -140,6 +157,46 @@ function testDailyAndMorningSchedules() {
   assert.ok(plan.some((n) => n.title === "How did today go?"), "daily check-in should be included when enabled");
 }
 
+function testCourseMaterialsNudgePlan() {
+  const now = dayjs().startOf("week").add(1, "day").hour(12).minute(0).second(0).millisecond(0);
+  const date = now.add(1, "day").format("YYYY-MM-DD");
+  const courses = [{ id: "course-a", code: "MATH 204", name: "Mechanics", term: "Fall 2026", color: "#fff", priority: "normal" as const, weeklyStudyHours: 3, createdAt: 1, updatedAt: 1 }];
+  const classEvent = event("class-without-materials", { date, title: "MATH 204 Lecture", courseId: "course-a", category: "school", start: "14:00", end: "16:00" });
+  const plan = buildCourseMaterialsNudgePlan([classEvent], courses, [], [], prefs, "en", {}, now.toDate());
+  assert.equal(plan.length, 1, "a course meeting with no study material gets one upload prompt");
+  assert.equal(dayjs(plan[0].at).format("YYYY-MM-DD HH:mm"), `${date} 19:00`, "the prompt lands in the evening after class");
+  assert.deepEqual(plan[0].extra, { kind: "course-materials", courseId: "course-a", date }, "the notification carries its exact course route");
+  assert.match(plan[0].body, /syllabus|notes|exercises/i, "the prompt tells the student what to upload");
+
+  const laterClass = { ...classEvent, id: "late-class", end: "20:30" };
+  const latePlan = buildCourseMaterialsNudgePlan([classEvent, laterClass], courses, [], [], prefs, "en", {}, now.toDate());
+  assert.equal(latePlan.length, 1, "multiple meetings in one course on a day are deduplicated");
+  assert.equal(dayjs(latePlan[0].at).format("YYYY-MM-DD HH:mm"), `${date} 20:45`, "the prompt waits until 15 minutes after the last class");
+
+  const manyCourses = Array.from({ length: 10 }, (_, index) => ({ ...courses[0], id: `course-${index}`, code: `MATH ${200 + index}` }));
+  const manyClasses = manyCourses.map((course, index) => event(`class-${index}`, { date, title: `${course.code} Lecture`, courseId: course.id, category: "school", start: "14:00", end: "16:00" }));
+  const cappedPlan = buildCourseMaterialsNudgePlan(manyClasses, manyCourses, [], [], prefs, "en", {}, now.toDate());
+  assert.equal(cappedPlan.length, 1, "ten missing-material courses still produce at most one upload nudge that week");
+  const anotherDayThisWeek = dayjs(date).add(2, "day").format("YYYY-MM-DD");
+  const weeklyPlan = buildCourseMaterialsNudgePlan([
+    ...manyClasses,
+    ...manyCourses.map((course, index) => event(`class-next-${index}`, { date: anotherDayThisWeek, title: `${course.code} Lecture`, courseId: course.id, category: "school", start: "14:00", end: "16:00" })),
+  ], manyCourses, [], [], prefs, "en", {}, now.toDate());
+  assert.equal(weeklyPlan.length, 1, "another class day in the same week does not add another upload nudge");
+  const afterReminderTime = dayjs(date).hour(21).minute(0).second(0).millisecond(0);
+  assert.equal(buildCourseMaterialsNudgePlan([classEvent], courses, [], [], prefs, "en", {}, afterReminderTime.toDate()).length, 0, "a missed evening nudge is not re-created on every app resume");
+
+  const usableNotes = { id: "notes", courseId: "course-a", type: "manual" as const, title: "Lecture notes", rawText: "x".repeat(120), createdAt: 1, updatedAt: 1 };
+  assert.equal(buildCourseMaterialsNudgePlan([classEvent], courses, [usableNotes], [], prefs, "en", {}, now.toDate()).length, 0, "existing usable course text suppresses the upload prompt");
+  const timetableOnly = { ...usableNotes, id: "timetable", type: "schedule" as const };
+  assert.equal(buildCourseMaterialsNudgePlan([classEvent], courses, [timetableOnly], [], prefs, "en", {}, now.toDate()).length, 1, "a timetable alone does not count as study material");
+  assert.equal(buildCourseMaterialsNudgePlan([classEvent], courses, [], [{ courseId: "course-a", status: "reading" }], prefs, "en", {}, now.toDate()).length, 0, "an active syllabus import suppresses a premature prompt");
+  assert.equal(buildCourseMaterialsNudgePlan([classEvent], courses, [], [], { ...prefs, enabled: false }, "en", {}, now.toDate()).length, 0, "disabled notifications suppress the upload prompt");
+  assert.equal(buildCourseMaterialsNudgePlan([{ ...classEvent, courseId: undefined }], courses, [], [], prefs, "en", {}, now.toDate()).length, 1, "a school event with a unique matching course code still gets the right route");
+  assert.equal(buildCourseMaterialsNudgePlan([{ ...classEvent, courseId: undefined, courseAutoLinkSuppressed: true }], courses, [], [], prefs, "en", {}, now.toDate()).length, 0, "an explicitly unlinked event never gets auto-routed");
+  assert.equal(buildCourseMaterialsNudgePlan([{ ...classEvent, courseId: undefined, title: "General class" }], courses, [], [], prefs, "en", {}, now.toDate()).length, 0, "an ambiguous unlinked school event never guesses its course");
+}
+
 function testPredayPlan() {
   const examDate = dayjs().add(2, "day").format("YYYY-MM-DD");
   const preday = buildPredayPlan(
@@ -170,6 +227,17 @@ async function testWebSyncReturnsPlanWithoutNativePlugin() {
     "en",
   );
   assert.equal(plan.some((n) => n.title === "Web-only reminder"), true, "web sync should still return the computed notification plan");
+
+  const course = { id: "notify-course", code: "ENGR 213", name: "Differential Equations", term: "Fall 2026", color: "#fff", priority: "normal" as const, weeklyStudyHours: 3, createdAt: 1, updatedAt: 1 };
+  const materialsPlan = await syncNotifications(
+    [event("class-no-sources", { date: tomorrow, title: "ENGR 213 lecture", category: "school", courseId: course.id, start: "14:00", end: "16:00" })],
+    goals,
+    prefs,
+    "en",
+    { courses: [course], courseSources: [], courseImports: [] },
+  );
+  const materialsReminder = materialsPlan.find((notification) => notification.extra?.kind === "course-materials");
+  assert.equal(materialsReminder?.extra?.courseId, course.id, "notification sync includes a course-specific upload reminder");
 
   const disabled = await syncNotifications([], goals, { ...prefs, enabled: false }, "en");
   assert.deepEqual(disabled, [], "disabled notification prefs should produce no sync plan");
@@ -303,6 +371,7 @@ function testChatIdentityAndNotificationPrivacy() {
 testEventReminderOverrides();
 testAllDayAndMultiDayReminderCopy();
 testDailyAndMorningSchedules();
+testCourseMaterialsNudgePlan();
 testPredayPlan();
 testStreakPlan();
 testTrialPlan();

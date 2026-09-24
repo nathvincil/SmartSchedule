@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Cloud, CloudFog, CloudLightning, CloudRain, CloudSnow, MapPin, Sun } from "lucide-react";
 import { motion } from "motion/react";
 import dayjs from "dayjs";
-import { getWeatherDay, tempC, weatherAdvice, weatherHour, type WeatherDay } from "../lib/weather";
+import { getWeatherDay, tempC as formatTemperature, weatherAdvice, weatherHour, type WeatherDay } from "../lib/weather";
+import { useStore } from "../lib/store";
 import { Sheet, Tap, Spinner, spring } from "./ui";
 import { haptics } from "../lib/haptics";
 import { useT } from "../lib/useT";
@@ -26,6 +27,8 @@ export default function WeatherChip({
   className?: string;
   interactive?: boolean;
 }) {
+  const temperatureUnit = useStore((s) => s.temperatureUnit);
+  const tempC = (value: number) => formatTemperature(value, temperatureUnit);
   const eventScoped = !!location?.trim();
   const exactEventWeather = eventScoped;
   const allowCurrentLocationWeather = !exactEventWeather && variant !== "mini";
@@ -146,6 +149,8 @@ function WeatherSheet({
   exact: boolean;
 }) {
   const t = useT();
+  const temperatureUnit = useStore((s) => s.temperatureUnit);
+  const tempC = (value: number) => formatTemperature(value, temperatureUnit);
   const Icon = iconFor(day?.icon);
   return (
     <Sheet open={open} onClose={onClose} title="Weather">

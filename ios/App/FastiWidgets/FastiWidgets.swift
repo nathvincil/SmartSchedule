@@ -5,6 +5,7 @@ import ActivityKit
 
 private let appGroup = "group.com.getfasti.app"
 private let snapshotKey = "fasti.widgetSnapshot.v1"
+private let nativeSurfacesEnabledKey = "fasti.nativeSurfacesEnabled.v1"
 private let selectedUpNextIDKey = "fasti.widget.upNextSelectedId"
 private let pendingFocusKey = "fasti.widget.pendingFocusAt"
 private let pendingFocusActionsKey = "fasti.widget.pendingFocusActions.v1"
@@ -218,7 +219,12 @@ private struct WidgetSnapshot: Codable {
 private enum WidgetSnapshotStore {
     static var defaults: UserDefaults? { UserDefaults(suiteName: appGroup) }
 
+    static var nativeSurfacesEnabled: Bool {
+        defaults?.object(forKey: nativeSurfacesEnabledKey) as? Bool ?? true
+    }
+
     static func load() -> WidgetSnapshot {
+        guard nativeSurfacesEnabled else { return .empty }
         guard let json = defaults?.string(forKey: snapshotKey),
               let data = json.data(using: .utf8),
               let snapshot = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) else {

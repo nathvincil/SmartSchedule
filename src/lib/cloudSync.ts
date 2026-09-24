@@ -18,6 +18,8 @@ import type { Course } from "./types";
 import type { ImportJob } from "./importJob";
 import { ALL_ACCENTS, type Accent } from "./tiers";
 import { normalizeContactNickname } from "./userFacingText";
+import { mergeCalendarHistory } from "./calendarReconciliation";
+import { conflictDismissalKeysForKey } from "./retention";
 
 const STORAGE_KEY = "smartschedule-v1";
 const META_KEY = "smartschedule-sync-meta-v1";
@@ -66,6 +68,9 @@ interface AccountPreferences {
   persona: Persona;
   userProfile: UserProfile;
   languageAuto: boolean;
+  temperatureUnit: "celsius" | "fahrenheit";
+  conflictNeverAsk: string[];
+  conflictReminders: Record<string, number>;
   language?: string;
   themeMode: "light" | "dark" | "system";
   accent: Accent;
@@ -1145,6 +1150,9 @@ function safeNotifPrefs(value: unknown, fallback: NotifPrefs): NotifPrefs {
 }
 
 function accountPreferencesFromSource(source: Record<string, unknown>): AccountPreferences {
+  const retention = plainRecord(source.retention) || {};
+  const rawNeverAsk = retention.conflictNeverAsk ?? source.conflictNeverAsk;
+  const rawReminders = plainRecord(retention.conflictReminders ?? source.conflictReminders) || {};
   const rawProfile = source.userProfile && typeof source.userProfile === "object" ? source.userProfile as Record<string, unknown> : {};
   const rawPrefs = source.notifPrefs && typeof source.notifPrefs === "object" ? source.notifPrefs as NotifPrefs : {} as NotifPrefs;
   const persona = typeof source.persona === "string" && SAFE_PERSONAS.has(source.persona as Persona)
@@ -1201,6 +1209,10 @@ function accountPreferencesFromSource(source: Record<string, unknown>): AccountP
       ...(safeText(rawProfile.region, 16) ? { region: safeText(rawProfile.region, 16) } : {}),
     },
     languageAuto,
+    temperatureUnit: source.temperatureUnit === "fahrenheit" ? "fahrenheit" : "celsius",
+    conflictNeverAsk: Array.isArray(rawNeverAsk) ? [...new Set(rawNeverAsk.filter((key): key is string => typeof key === "string"))] : [],
+    conflictReminders: Object.fromEntries(Object.entries(rawReminders)
+      .filter(([, until]) => typeof until === "number" && Number.isFinite(until))) as Record<string, number>,
     ...(!languageAuto && safeText(source.language, 8) ? { language: safeText(source.language, 8) } : {}),
     themeMode,
     accent,
@@ -1254,6 +1266,7 @@ function parseAccountPreferences(value: unknown): AccountPreferences | undefined
 }
 
 function accountPreferencesPatch(preferences: AccountPreferences, current: Record<string, unknown>): Record<string, unknown> {
+  const currentRetention = current.retention as ReturnType<typeof useStore.getState>["retention"] | undefined;
   const currentNotifPrefs = current.notifPrefs as NotifPrefs | undefined;
   const currentCalendarSync = current.calendarSync && typeof current.calendarSync === "object"
     ? current.calendarSync as Record<string, unknown>
@@ -1271,6 +1284,12 @@ function accountPreferencesPatch(preferences: AccountPreferences, current: Recor
     persona: preferences.persona,
     userProfile: preferences.userProfile,
     languageAuto: preferences.languageAuto,
+    temperatureUnit: preferences.temperatureUnit,
+    retention: {
+      ...currentRetention,
+      conflictNeverAsk: [...new Set([...(currentRetention?.conflictNeverAsk || []), ...preferences.conflictNeverAsk])],
+      conflictReminders: mergeConflictReminders(currentRetention?.conflictReminders, preferences.conflictReminders),
+    },
     ...(!preferences.languageAuto && preferences.language ? { language: preferences.language } : {}),
     themeMode: preferences.themeMode,
     accent: preferences.accent,
@@ -1308,6 +1327,10 @@ function accountPreferencesPatch(preferences: AccountPreferences, current: Recor
   };
 }
 
+function mergeConflictReminders(a: Record<string, number> = {}, b: Record<string, number> = {}): Record<string, number> {
+  return Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map((key) => [key, Math.max(a[key] || 0, b[key] || 0)]));
+}
+
 function mergeAccountPreferences(remoteValue: unknown, localValue: unknown): AccountPreferences | undefined {
   const remote = parseAccountPreferences(remoteValue);
   const local = parseAccountPreferences(localValue);
@@ -1315,7 +1338,10 @@ function mergeAccountPreferences(remoteValue: unknown, localValue: unknown): Acc
   if (!local) return remote;
   // Equal revisions occur when a newly installed device has only defaults. Keep
   // the remote copy in that tie so defaults never erase an existing account setup.
-  return local.updatedAt > remote.updatedAt ? local : remote;
+  return { ...(local.updatedAt > remote.updatedAt ? local : remote),
+    conflictNeverAsk: [...new Set([...remote.conflictNeverAsk, ...local.conflictNeverAsk])],
+    conflictReminders: mergeConflictReminders(remote.conflictReminders, local.conflictReminders),
+  };
 }
 
 function currentSyncPayload() {
@@ -1324,7 +1350,7 @@ function currentSyncPayload() {
   for (const key of SYNC_KEYS) state[key] = source[key];
   // A zero revision means this is a clean device with no explicit account
   // preference migration yet. Do not write its defaults over an older account.
-  if (typeof source.accountPrefsUpdatedAt === "number" && source.accountPrefsUpdatedAt > 0) {
+  if ((typeof source.accountPrefsUpdatedAt === "number" && source.accountPrefsUpdatedAt > 0) || useStore.getState().retention.conflictNeverAsk?.length) {
     state.accountPrefs = accountPreferencesFromSource(source);
   }
   if (Array.isArray(state.events)) {
@@ -1404,10 +1430,14 @@ function applyPayloadUnsafe(payload: string, revision?: string, hash?: string) {
       if (Array.isArray(parsed.state.links)) parsed.state.links = rewireEventLinks(parsed.state.links as EventLink[], repaired);
       syncLog("cloud.apply", { incoming: incoming.length, localDevice: localDevice.length, localTombstones: localTombstones.length, remoteDeletedLinked: remoteDeletedLinked.length });
     }
+    // Migrate legacy decisions before replacing events and losing their old IDs.
+    const localRetention = useStore.getState().retention;
+    const migratedNeverAsk = (localRetention.conflictNeverAsk || []).flatMap((key) => conflictDismissalKeysForKey(key, [...useStore.getState().events, ...Object.values(useStore.getState().sharedEvents)]));
     const accountPrefsPatch = remoteAccountPrefs
       ? accountPreferencesPatch(remoteAccountPrefs, useStore.getState() as unknown as Record<string, unknown>)
       : {};
-    const stateToApply = { ...parsed.state, ...accountPrefsPatch };
+    const nextRetention = (accountPrefsPatch.retention || localRetention) as typeof localRetention;
+    const stateToApply = { ...parsed.state, ...accountPrefsPatch, retention: { ...nextRetention, conflictNeverAsk: [...new Set([...(nextRetention.conflictNeverAsk || []), ...migratedNeverAsk])] } };
     try {
       useStore.setState(stateToApply as never, false);
     } catch (err) {
@@ -1596,12 +1626,24 @@ function mergeSyncedEventRecord(remoteValue: unknown, localValue: unknown): unkn
   const remote = isSchedEventLike(remoteValue) ? remoteValue : null;
   const local = isSchedEventLike(localValue) ? localValue : null;
   if (!remote || !local) return localValue ?? remoteValue;
+  if (remote.calendarEditedAt || local.calendarEditedAt) {
+    const remoteAt = remote.calendarEditedAt || 0;
+    const localAt = local.calendarEditedAt || 0;
+    const winner = remoteAt === localAt
+      ? (stableRecordString(stripDeviceLinkage(remote)) > stableRecordString(stripDeviceLinkage(local)) ? remote : local)
+      : remoteAt > localAt ? remote : local;
+    return sanitizeStoredEvent({ ...winner,
+      calendarIdentityHistory: mergeCalendarHistory(remote.calendarIdentityHistory, local.calendarIdentityHistory),
+      ...mergeEventCompletion(remote, local),
+    });
+  }
   const localFields = definedFields(local as unknown as Record<string, unknown>);
   const deviceSyncIds = { ...(remote.deviceSyncIds || {}), ...(local.deviceSyncIds || {}) };
   const completion = mergeEventCompletion(remote, local);
   return sanitizeStoredEvent({
     ...remote,
     ...localFields,
+    calendarIdentityHistory: mergeCalendarHistory(remote.calendarIdentityHistory, local.calendarIdentityHistory),
     extId: local.extId || remote.extId,
     deviceSyncIds: Object.keys(deviceSyncIds).length ? deviceSyncIds : undefined,
     deviceDirty: !!(local.deviceDirty || remote.deviceDirty) || undefined,

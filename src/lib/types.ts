@@ -227,6 +227,8 @@ export interface SchedEvent {
   deviceRemoteModifiedAt?: number; // latest OS-calendar modification timestamp observed/confirmed
   deviceSyncBaseline?: string; // normalized content last confirmed equal on both sides
   deviceObservedContent?: Record<string, string>; // device-local native occurrence observations; independent of acknowledgements for other dates
+  calendarEditedAt?: number; // durable content revision; follows edits across devices
+  calendarIdentityHistory?: import("./calendarReconciliation").CalendarIdentityVersion[];
   calendarKeepSeparate?: boolean; // explicit duplicate-review choice; do not fuzzy-merge this intentional copy
   combinationSource?: boolean; // original retained by a user-created combination; never destructively dedupe
   combinationNativeSource?: boolean; // retained native mirror receives native edits, not the richer imported source
@@ -533,6 +535,9 @@ export interface Flashcard {
     materialLabels?: string[];
     assessedSkills?: string[];
     assessmentLabels?: string[];
+    lessonKey?: string;
+    lessonDate?: string;
+    studyTopics?: string[];
     generatedAt: number;
   };
   /** Lightweight spaced-repetition state. Missing fields are migrated as New. */

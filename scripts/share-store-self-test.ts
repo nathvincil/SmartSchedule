@@ -64,6 +64,43 @@ assert.deepEqual(selectVisibleEvents(useStore.getState()).map((e) => e.id), ["ow
 useStore.getState().toggleShareHidden("event", key, false);
 assert.deepEqual(selectVisibleEvents(useStore.getState()).map((e) => e.id).sort(), ["own", "shared"], "unhiding event restores it");
 
+// High-confidence fuzzy duplicates are collapsed for display without deleting
+// either source. This covers the screenshot shape: one owned course row and one
+// shared projection with an exact title and a 15-minute calendar drift.
+reset();
+const ownedTwin = ownEvent({ id: "owned-twin", title: "COEN 352 TUT", start: "10:30", end: "11:45" });
+const sharedTwin = sharedEvent({ id: "shared-twin", title: "COEN 352 TUT", start: "10:15", end: "11:30" });
+useStore.setState({ events: [ownedTwin] });
+useStore.getState().setSharedEvents([sharedTwin]);
+assert.deepEqual(selectVisibleEvents(useStore.getState()).map((event) => event.id), ["owned-twin"], "owned/shared near-twins render once");
+assert.equal(useStore.getState().events.length, 1, "fuzzy display dedupe never deletes the owned source");
+assert.equal(Object.keys(useStore.getState().sharedEvents).length, 1, "fuzzy display dedupe never deletes the shared source");
+
+// Same-name reminders created independently are also collapsed at render time;
+// two distinct native calendar records remain visible because their native ids
+// are explicit evidence that they are separate appointments.
+reset();
+useStore.setState({ events: [
+  ownEvent({ id: "reminder-a", title: "Fête de danaé langlois", reminder: true, start: "08:00", end: "08:00" }),
+  ownEvent({ id: "reminder-b", title: "Fête de danaé langlois", reminder: true, start: "08:00", end: "08:00" }),
+] });
+assert.equal(selectVisibleEvents(useStore.getState()).length, 1, "same-name reminders render once");
+useStore.setState({ events: [
+  ownEvent({ id: "native-a", title: "COEN 352 TUT", extId: "native-a", start: "10:15", end: "11:30" }),
+  ownEvent({ id: "native-b", title: "COEN 352 TUT", extId: "native-b", start: "10:30", end: "11:45" }),
+] });
+assert.equal(selectVisibleEvents(useStore.getState()).length, 2, "distinct native records remain separate");
+useStore.setState({ events: [
+  ownEvent({ id: "fuzzy-a", title: "ENGR 233 TUT", start: "08:15", end: "10:00" }),
+  ownEvent({ id: "fuzzy-b", title: "ENGR 233 Tutorial", start: "08:25", end: "10:05" }),
+] });
+assert.equal(selectVisibleEvents(useStore.getState()).length, 1, "85%+ title matches with strong overlap render once");
+
+// Restore the baseline pair for the share-filter assertions below.
+reset();
+useStore.setState({ events: [ownEvent()] });
+useStore.getState().setSharedEvents([shared]);
+
 // Calendar filter drawer: per-owner hide never touches own events, and category
 // restriction only ever narrows shared events (a user's own calendar is theirs
 // regardless of which categories they're filtering friends down to).

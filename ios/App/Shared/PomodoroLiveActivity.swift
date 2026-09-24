@@ -94,6 +94,7 @@ struct FastiEventAttributes: ActivityAttributes {
 enum FastiEventLiveActivityManager {
     private static let appGroup = "group.com.getfasti.app"
     private static let snapshotKey = "fasti.widgetSnapshot.v1"
+    private static let nativeSurfacesEnabledKey = "fasti.nativeSurfacesEnabled.v1"
     private static var remoteURL: URL?
     private static var remoteHeaders: [String: String] = [:]
     private static var fcmToken: String?
@@ -187,11 +188,24 @@ enum FastiEventLiveActivityManager {
 
     @discardableResult
     static func syncStoredNow() async -> Bool {
-        await sync(snapshotJSON: UserDefaults(suiteName: appGroup)?.string(forKey: snapshotKey))
+        guard nativeSurfacesEnabled else {
+            await stopNow()
+            return false
+        }
+        return await sync(snapshotJSON: UserDefaults(suiteName: appGroup)?.string(forKey: snapshotKey))
+    }
+
+    @available(iOS 16.1, *)
+    static func stopAll() async {
+        await stopNow()
     }
 
     @discardableResult
     private static func sync(snapshotJSON: String?) async -> Bool {
+        guard nativeSurfacesEnabled else {
+            await stopNow()
+            return false
+        }
         guard let snapshotJSON,
               let data = snapshotJSON.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -298,6 +312,10 @@ enum FastiEventLiveActivityManager {
         return boundary.map { Date(timeIntervalSince1970: $0 / 1_000) }
     }
 
+    private static var nativeSurfacesEnabled: Bool {
+        UserDefaults(suiteName: appGroup)?.object(forKey: nativeSurfacesEnabledKey) as? Bool ?? true
+    }
+
     private static func update(_ state: FastiEventAttributes.ContentState) async -> Bool {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return false }
         if let activity = Activity<FastiEventAttributes>.activities.first {
@@ -345,6 +363,7 @@ enum FastiPomodoroLiveActivityManager {
     private static let appGroup = "group.com.getfasti.app"
     private static let snapshotKey = "fasti.widgetSnapshot.v1"
     private static let completionNotificationId = "fasti.pomodoro.native.completion"
+    private static let nativeSurfacesEnabledKey = "fasti.nativeSurfacesEnabled.v1"
 
     static func syncStored() {
         sync(snapshotJSON: UserDefaults(suiteName: appGroup)?.string(forKey: snapshotKey))
@@ -363,12 +382,25 @@ enum FastiPomodoroLiveActivityManager {
     @available(iOS 16.1, *)
     @discardableResult
     static func syncStoredNow() async -> Bool {
-        await syncNow(snapshotJSON: UserDefaults(suiteName: appGroup)?.string(forKey: snapshotKey))
+        guard nativeSurfacesEnabled else {
+            await stopNow()
+            return false
+        }
+        return await syncNow(snapshotJSON: UserDefaults(suiteName: appGroup)?.string(forKey: snapshotKey))
+    }
+
+    @available(iOS 16.1, *)
+    static func stopAll() async {
+        await stopNow()
     }
 
     @available(iOS 16.1, *)
     @discardableResult
     private static func syncNow(snapshotJSON: String?) async -> Bool {
+        guard nativeSurfacesEnabled else {
+            await stopNow()
+            return false
+        }
         guard let snapshotJSON,
               let data = snapshotJSON.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -469,5 +501,9 @@ enum FastiPomodoroLiveActivityManager {
         if let value = value as? NSNumber { return value.doubleValue }
         if let value = value as? String { return Double(value) }
         return nil
+    }
+
+    private static var nativeSurfacesEnabled: Bool {
+        UserDefaults(suiteName: appGroup)?.object(forKey: nativeSurfacesEnabledKey) as? Bool ?? true
     }
 }

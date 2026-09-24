@@ -747,6 +747,57 @@ async function testSharingMuteSuppression(): Promise<void> {
   }
 }
 
+async function testCalendarBridgeDescriptions(): Promise<void> {
+  for (const platform of ["ios", "android"]) {
+    const load = await compileModule("src/lib/deviceCalendar.ts", {
+      "@capacitor/core": `${harnessAccessor} export const Capacitor = { isNativePlatform: () => true, isPluginAvailable: () => true, getPlatform: () => harness().platform };`,
+      "@ebarooni/capacitor-calendar": `${harnessAccessor} export const CapacitorCalendar = harness().calendarPlugin;`,
+    });
+    const env = installEnvironment();
+    try {
+      const modifications: Record<string, unknown>[] = [];
+      const creations: Record<string, unknown>[] = [];
+      const start = FIXED_NOW;
+      harnessGlobals()[HARNESS_KEY] = { platform, calendarPlugin: {
+        listEventsInRange: async () => ({ result: [
+          { id: "empty", title: "Cleared fields", startDate: start, endDate: start + 3600000, location: "", description: "" },
+          { id: "absent", title: "Unavailable fields", startDate: start, endDate: start + 3600000 },
+          { id: "null", title: "Native cleared fields", startDate: start, endDate: start + 3600000, location: null, description: null },
+          { id: "inclusive", title: "Two-day native range", startDate: new Date(2026, 6, 13).valueOf(), endDate: new Date(2026, 6, 14, 23, 59, 59).valueOf(), isAllDay: true },
+          { id: "exclusive", title: "Two-day exclusive range", startDate: new Date(2026, 6, 13).valueOf(), endDate: new Date(2026, 6, 15).valueOf(), isAllDay: true },
+        ] }),
+        createEvent: async (input: Record<string, unknown>) => { creations.push(input); return { id: "created" }; },
+        modifyEvent: async (input: Record<string, unknown>) => { modifications.push(input); },
+        commit: async () => {},
+      } };
+      const calendar = await load();
+      const events = await calendar.listDeviceEvents(start - 1, start + 7200000);
+      assert.equal(events[0].notes, "", `${platform}: preserve an explicit clear`);
+      assert.equal(events[0].location, "");
+      assert.equal(events[1].notes, undefined, `${platform}: missing is not cleared`);
+      assert.equal(events[1].location, undefined);
+      assert.equal(events[2].notes, "", `${platform}: native null is an authoritative empty field`);
+      assert.equal(events[2].location, "");
+      for (const nativeId of ["inclusive", "exclusive"]) {
+        const spans = events.filter((e: { nativeId: string }) => e.nativeId === nativeId);
+        assert.equal(spans.length, 1, "one native range must not become competing per-day mirrors");
+        assert.equal(spans[0].date, "2026-07-13");
+        assert.equal(spans[0].endDate, "2026-07-14");
+      }
+      assert.equal(await calendar.modifyDeviceEvent("empty", { title: "Cleared", startMs: start, endMs: start + 3600000, location: "", notes: "", calendarId: "existing-calendar" }), true);
+      assert.equal(modifications[0].location, "", `${platform}: clearing a location must reach the native bridge`);
+      assert.equal(modifications[0].description, "", `${platform}: clearing notes must reach the native bridge`);
+      const allDayInput = { title: "All day", startMs: start, endMs: start + 86400000, allDay: true, calendarId: "existing-calendar" };
+      await calendar.createDeviceEvent(allDayInput);
+      await calendar.modifyDeviceEvent("all-day", allDayInput);
+      const expectedEnd = allDayInput.endMs - (platform === "ios" ? 1000 : 0);
+      assert.equal(creations[0].endDate, expectedEnd, `${platform}: native all-day create boundary`);
+      assert.equal(modifications[1].endDate, expectedEnd, `${platform}: native all-day update boundary`);
+      assert.equal(env.clock.pendingCount(), 0, `${platform}: successful calls must release their timeout timers`);
+    } finally { env.restore(); }
+  }
+}
+
 async function testPushTokenContracts(): Promise<void> {
   const load = await compileModule("src/lib/pushNotify.ts", {
     "@capacitor/core": `${harnessAccessor}
@@ -844,7 +895,8 @@ async function testSignOutRemovesTokenBeforeAuth(): Promise<void> {
     `,
     "./date": "export const expandEvents = () => [];",
     "./eventSanitize": "export const repairEventCollection = (events) => ({ events }); export const sanitizeStoredEvent = (event) => event;",
-    "./eventIdentity": "export const isDuplicateLikeEvent = () => false;",
+    "./eventIdentity": "export const isDuplicateLikeEvent = () => false; export const normalizeEventTitleForMatch = (title) => title.trim().toLowerCase();",
+    "./retention": "export const conflictDismissalKeysForKey = (key) => [key];",
     "./sharedEventIdentity": "export const isReceivedSharedProjection = () => false;",
     "./syncDebug": inert.replace("noop", "syncLog"),
     "./syncCoordinator": "export const runSyncTransaction = async (_name, run) => run();",
@@ -992,6 +1044,7 @@ const cases: Array<[string, () => Promise<void>]> = [
   ["calendar controller lifecycle", testCalendarControllerLifecycle],
   ["late calendar listener cleanup", testLateCalendarListenerCleanup],
   ["calendar permission denial", testCalendarPermissionDenied],
+  ["calendar bridge descriptions and timeout cleanup", testCalendarBridgeDescriptions],
   ["sharing mute suppression", testSharingMuteSuppression],
   ["push token contracts", testPushTokenContracts],
   ["sign-out token removal ordering", testSignOutRemovesTokenBeforeAuth],

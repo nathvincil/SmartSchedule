@@ -12,7 +12,9 @@ let sharedCalendarInflight: Promise<string | null> | null = null;
 
 /** Resolve to `fallback` if a native call hasn't settled in `ms` — never hang the UI. */
 function withTimeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
-  return Promise.race([p, new Promise<T>((res) => setTimeout(() => res(fallback), ms))]);
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([p, new Promise<T>((res) => { timer = setTimeout(() => res(fallback), ms); })])
+    .finally(() => clearTimeout(timer));
 }
 
 let _plugin: any = null;
@@ -271,6 +273,7 @@ export interface DeviceEvent {
   date: string; // YYYY-MM-DD
   start: string; // HH:mm
   end: string; // HH:mm
+  endDate?: string; // Last covered date of a multi-day all-day occurrence (inclusive).
   location?: string;
   notes?: string;
   allDay?: boolean;
@@ -313,25 +316,28 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
       const color = nativeColorSupported ? normalizeHexColor(e.color) : undefined;
       const calendarId = typeof e.calendarId === "string" ? e.calendarId : undefined;
       if (allDay) {
-        // A multi-day all-day span becomes one per-day occurrence so each day mirrors cleanly.
-        const dayCount = Math.max(1, en.startOf("day").diff(s.startOf("day"), "day"));
-        for (let i = 0; i < dayCount; i++) {
-          out.push({
+        // Keep a span as ONE native occurrence. Splitting it into per-day rows
+        // reuses the native ID and can move the canonical anchor on every pull.
+        // EventKit can return the last covered day's 23:59:59, while Android
+        // returns exclusive next-day midnight. Include the last partial day.
+        const endDay = en.startOf("day");
+        const dayCount = Math.max(1, endDay.diff(s.startOf("day"), "day") + (en.valueOf() > endDay.valueOf() ? 1 : 0));
+        out.push({
             nativeId: id,
             title: e.title || "Event",
-            date: s.add(i, "day").format("YYYY-MM-DD"),
+            date: s.format("YYYY-MM-DD"),
+            ...(dayCount > 1 ? { endDate: s.startOf("day").add(dayCount - 1, "day").format("YYYY-MM-DD") } : {}),
             start: "00:00",
             end: "23:59",
-            location: e.location || undefined,
-            notes: e.description || undefined,
+            location: e.location === null ? "" : typeof e.location === "string" ? e.location : undefined,
+            notes: e.description === null ? "" : typeof e.description === "string" ? e.description : undefined,
             allDay: true,
             isDetached: !!e.isDetached,
             modifiedAt: normalizedModifiedAt,
             color,
             nativeColorSupported,
             calendarId,
-          });
-        }
+        });
       } else {
         out.push({
           nativeId: id,
@@ -339,8 +345,8 @@ export async function listDeviceEvents(fromMs: number, toMs: number): Promise<De
           date: s.format("YYYY-MM-DD"),
           start: s.format("HH:mm"),
           end: en.format("HH:mm"),
-          location: e.location || undefined,
-          notes: e.description || undefined,
+          location: e.location === null ? "" : typeof e.location === "string" ? e.location : undefined,
+          notes: e.description === null ? "" : typeof e.description === "string" ? e.description : undefined,
           allDay: false,
           isDetached: !!e.isDetached,
           modifiedAt: normalizedModifiedAt,
@@ -371,7 +377,9 @@ export async function createDeviceEvent(e: { title: string; startMs: number; end
     title: e.title,
     calendarId: calendarId || undefined,
     startDate: e.startMs,
-    endDate: e.endMs,
+    // Core uses an exclusive end. This EventKit plugin normalizes the supplied
+    // end's calendar day inclusively; midnight would add an unintended day.
+    endDate: e.allDay && Capacitor.getPlatform() === "ios" ? e.endMs - 1000 : e.endMs,
     isAllDay: e.allDay,
     location: e.location || undefined,
     description: e.notes || undefined,
@@ -408,10 +416,12 @@ export async function modifyDeviceEvent(
     title: e.title,
     calendarId: calendarId || undefined,
     startDate: e.startMs,
-    endDate: e.endMs,
+    endDate: e.allDay && Capacitor.getPlatform() === "ios" ? e.endMs - 1000 : e.endMs,
     isAllDay: e.allDay,
-    location: e.location || undefined,
-    description: e.notes || undefined,
+    // Undefined means "leave unchanged" to EventKit. An explicit empty string
+    // must reach the bridge so clearing a field actually clears Calendar too.
+    location: e.location,
+    description: e.notes,
     color,
     clearColor: !color,
   });

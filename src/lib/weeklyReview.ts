@@ -5,6 +5,8 @@ import { durationH, expandEvents, isTimedEvent, overlapMinutes, toMin } from "./
 import { compareEventTimes } from "./eventSanitize";
 import { overlapInvolvesShared } from "./shareSync";
 import { isReceivedSharedProjection } from "./sharedEventIdentity";
+import { isConflictAlertSuppressed, type RetentionProgress } from "./retention";
+import { isDuplicateLikeEvent } from "./eventIdentity";
 
 type ReviewTone = "open" | "light" | "balanced" | "focused" | "heavy";
 
@@ -46,6 +48,7 @@ export function buildWeeklyReviewDiagnosis(args: {
   metrics: WeekMetrics;
   anchor?: dayjs.Dayjs;
   now?: dayjs.Dayjs;
+  retention?: RetentionProgress;
 }): Diagnosis {
   const now = args.now || dayjs();
   const anchor = args.anchor || now;
@@ -85,6 +88,8 @@ export function buildWeeklyReviewDiagnosis(args: {
     now,
   });
   const insights = buildInsights({
+    retention: args.retention,
+    nowMs: now.valueOf(),
     metrics: args.metrics,
     goals: args.goals,
     timed,
@@ -145,6 +150,8 @@ function makeSummary(args: {
 }
 
 function buildInsights(args: {
+  retention?: RetentionProgress;
+  nowMs: number;
   metrics: WeekMetrics;
   goals: Goals;
   timed: SchedEvent[];
@@ -154,7 +161,7 @@ function buildInsights(args: {
   todayIndex: number;
 }): DiagnosisInsight[] {
   const insights: DiagnosisInsight[] = [];
-  const conflicts = countConflicts(args.timed);
+  const conflicts = countConflicts(args.timed, args.retention, args.nowMs);
   const busiest = args.metrics.busiestDay;
   const lastToday = args.todayEvents.slice().sort((a, b) => compareEventTimes(a.end, b.end)).at(-1);
   const categoryHours = hoursByCategory(args.timed);
@@ -206,7 +213,7 @@ function buildInsights(args: {
   return insights.slice(0, 4);
 }
 
-function countConflicts(events: SchedEvent[]): number {
+function countConflicts(events: SchedEvent[], retention?: RetentionProgress, nowMs = Date.now()): number {
   let count = 0;
   const byDay = new Map<string, SchedEvent[]>();
   for (const event of events) {
@@ -222,6 +229,7 @@ function countConflicts(events: SchedEvent[]): number {
         // themselves — only two of the user's own events colliding is a real
         // scheduling problem worth escalating in the weekly review.
         if (overlapInvolvesShared(sorted[i], sorted[j])) continue;
+        if (isDuplicateLikeEvent(sorted[i], sorted[j]) || (retention && isConflictAlertSuppressed(retention, sorted[i], sorted[j], nowMs))) continue;
         if (overlapMinutes(sorted[i].start, sorted[i].end, sorted[j].start, sorted[j].end) > 0) count++;
       }
     }

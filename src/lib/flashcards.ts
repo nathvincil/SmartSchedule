@@ -14,6 +14,11 @@ export interface FlashcardFocus {
   label: string;
   topics?: string[];
   assessment?: "midterm" | "final";
+  /** Stable key for a single class meeting; used to avoid charging twice for its set. */
+  lessonKey?: string;
+  lessonDate?: string;
+  preview?: boolean;
+  detailLevel?: "standard" | "deep";
 }
 
 const FLASHCARD_TYPES = new Set<FlashcardType>(["flashcard", "multipleChoice", "shortAnswer"]);
@@ -83,6 +88,9 @@ export function normalizeFlashcard(
   const materialLabels = cleanList(rawContext?.materialLabels, 20, 180);
   const assessedSkills = cleanList(rawContext?.assessedSkills, 40, 180);
   const assessmentLabels = cleanList(rawContext?.assessmentLabels, 20, 180);
+  const lessonKey = cleanText(rawContext?.lessonKey, 180);
+  const lessonDate = cleanText(rawContext?.lessonDate, 10);
+  const studyTopics = cleanList(rawContext?.studyTopics, 10, 120);
   const generationContext = Number.isFinite(contextTimestamp) && contextTimestamp >= 0 ? {
     ...(taxonomy ? { taxonomy } : {}),
     ...(sourceIds.length ? { sourceIds } : {}),
@@ -90,6 +98,9 @@ export function normalizeFlashcard(
     ...(materialLabels.length ? { materialLabels } : {}),
     ...(assessedSkills.length ? { assessedSkills } : {}),
     ...(assessmentLabels.length ? { assessmentLabels } : {}),
+    ...(lessonKey ? { lessonKey } : {}),
+    ...(lessonDate ? { lessonDate } : {}),
+    ...(studyTopics.length ? { studyTopics } : {}),
     generatedAt: Math.floor(contextTimestamp),
   } : undefined;
 
@@ -423,6 +434,7 @@ ${input.focus?.kind === "assessment" ? `- This deck is for ${cleanText(input.foc
 - Teach like a strong textbook: use complete questions, preserve units, define notation before relying on it, and state mathematical answers clearly.
 - For math or science notation, use textbook-ready inline notation: \`5^{5}\`, \`x_{n}\`, \`\\frac{a}{b}\`, \`\\sqrt{x}\`, and \`\\leq\`. Never use programming-style powers such as \`5^5\`, \`sqrt(x)\`, \`*\` for multiplication, or slash fractions when the textbook notation is clearer.
 ${disciplinePolicy(discipline, material.count)}
+${input.focus?.detailLevel === "deep" ? "- Deep practice mode: use multi-step prompts where the source supports them. Answers should show the reasoning path, assumptions, and one useful implication or common mistake; retain enough explanation for a student to learn from a missed answer." : ""}
 - topic may be a concise source-backed label; omit it rather than guessing.
 Return ONLY JSON matching the response schema.
 

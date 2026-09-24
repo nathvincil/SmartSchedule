@@ -178,6 +178,7 @@ export function weatherAdvice(day: WeatherDay, eventTitle?: string, hhmm?: strin
   return `${day.label}${when}${forEvent}. Nothing dramatic in the forecast.`;
 }
 
-export function tempC(value: number): string {
-  return `${Math.round(value)}°`;
+export function tempC(value: number, unit: "celsius" | "fahrenheit" = "celsius"): string {
+  if (!Number.isFinite(value)) return "—";
+  return `${Math.round(unit === "fahrenheit" ? value * 9 / 5 + 32 : value)}°${unit === "fahrenheit" ? "F" : "C"}`;
 }

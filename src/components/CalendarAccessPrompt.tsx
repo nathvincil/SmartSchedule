@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useStore } from "../lib/store";
 import { TIERS } from "../lib/tiers";
-import { calendarPlatformSupported, hasCalendarAccess, requestCalendarAccess } from "../lib/deviceCalendar";
-import { runCalendarSync } from "../lib/calendarSync";
+import { calendarPlatformSupported, hasCalendarAccess } from "../lib/deviceCalendar";
+import { requestCalendarSyncAccess, runCalendarSync } from "../lib/calendarSync";
 
 /**
  * Proactively requests OS calendar permission when two-way sync is enabled
@@ -21,7 +21,7 @@ export default function CalendarAccessPrompt() {
     (async () => {
       const ok = await hasCalendarAccess();
       if (cancelled || ok) return;
-      const granted = await requestCalendarAccess();
+      const granted = await requestCalendarSyncAccess("permission_prompt", "full");
       if (!cancelled && granted) runCalendarSync({ force: true, reason: "permission" }).catch(() => {});
     })();
     return () => { cancelled = true; };

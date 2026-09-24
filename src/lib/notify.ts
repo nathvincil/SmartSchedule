@@ -1,6 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 import dayjs from "dayjs";
-import type { SchedEvent, Goals, NotifPrefs, CommuteMethod, UserProfile, SocialChatMessage, SocialChatThread, SocialProfile, RotationCycle, Break } from "./types";
+import type { SchedEvent, Goals, NotifPrefs, CommuteMethod, UserProfile, SocialChatMessage, SocialChatThread, SocialProfile, RotationCycle, Break, Course, CourseSource } from "./types";
+import type { CourseImportJob } from "./importJob";
 import { expandEvents, fmtTime, fmtMins } from "./date";
 import { COMMUTE_METHODS, METHOD_ORDER, estimateCommute, type CommuteEstimate } from "./commute";
 import type { FirstWeekAction } from "./retention";
@@ -13,6 +14,7 @@ import { storeSettingsLabel } from "./platformStore";
 import { requestNotifications } from "./permissions";
 import { isDeviceCalendarReminderGroup } from "./reminderGroups";
 import { isExplicitMultiDaySpan } from "./multiDay";
+import { parseCourseTitle } from "./courseSync";
 import { normalizeContactNickname, safePersonNameForDisplay, sanitizePlannerChatDisplayText, socialProfileHandleForDisplay } from "./userFacingText";
 
 const native = Capacitor?.isNativePlatform?.() ?? false;
@@ -52,11 +54,179 @@ export interface NotificationSyncOptions {
   weeklyRitual?: boolean;               // Sunday "plan your week" push
   rotationCycles?: RotationCycle[];
   breaks?: Break[];
+  courses?: Course[];
+  courseSources?: CourseSource[];
+  courseImports?: CourseImportJob[];
 }
 
 type NotificationT = (key: string, vars?: Record<string, string | number>) => string;
 type ChatIdentityProfile = Pick<SocialProfile, "uid"> & Partial<Pick<SocialProfile, "displayName" | "handle">>;
 type ChatNotificationMessage = Pick<SocialChatMessage, "senderUid" | "type" | "text" | "deletedAt">;
+
+const flashcardReadyCopy: Record<Lang, Array<(course: string, count: number) => { title: string; body: string }>> = {
+  en: [
+    (course, count) => ({ title: `${course}: quick skill check`, body: `${count} new cards are ready. See what you remember, then check your answers.` }),
+    (course, count) => ({ title: `Can you recall this, ${course}?`, body: `Your ${count}-card review is ready. Take a quick check and see what’s sticking.` }),
+    (course, count) => ({ title: `${course} is ready for review`, body: `${count} fresh cards are waiting. Test yourself while the material is still familiar.` }),
+    (course, count) => ({ title: `Put your ${course} knowledge to the test`, body: `A short ${count}-card challenge is ready. Find out what you know and what to revisit.` }),
+    (course, count) => ({ title: `Your ${course} study set is ready`, body: `We made ${count} cards for you. Try them now and spot the topics worth another look.` }),
+  ],
+  es: [
+    (course, count) => ({ title: `${course}: comprueba lo que sabes`, body: `Ya tienes ${count} tarjetas nuevas. Pon a prueba tu memoria y revisa tus respuestas.` }),
+    (course, count) => ({ title: `¿Te acuerdas de esto, ${course}?`, body: `Tu repaso de ${count} tarjetas está listo. Comprueba qué se te quedó.` }),
+    (course, count) => ({ title: `${course} está listo para repasar`, body: `Te esperan ${count} tarjetas nuevas. Ponte a prueba mientras el tema sigue fresco.` }),
+    (course, count) => ({ title: `Pon a prueba tus conocimientos de ${course}`, body: `Ya tienes un reto breve de ${count} tarjetas. Descubre qué conviene repasar.` }),
+    (course, count) => ({ title: `Tu sesión de ${course} está lista`, body: `Preparamos ${count} tarjetas para ti. Pruébalas y detecta qué temas necesitan otra vuelta.` }),
+  ],
+  fr: [
+    (course, count) => ({ title: `${course} : petit test de mémoire`, body: `${count} nouvelles cartes sont prêtes. Vérifie ce dont tu te souviens, puis regarde les réponses.` }),
+    (course, count) => ({ title: `Tu te souviens de ça, ${course} ?`, body: `Ta révision de ${count} cartes est prête. Fais le test pour voir ce qui reste.` }),
+    (course, count) => ({ title: `${course} est prêt à réviser`, body: `${count} nouvelles cartes t’attendent. Teste-toi pendant que le cours est encore frais.` }),
+    (course, count) => ({ title: `Teste tes connaissances en ${course}`, body: `Un défi rapide de ${count} cartes t’attend. Repère ce qu’il faut revoir.` }),
+    (course, count) => ({ title: `Ta série de ${course} est prête`, body: `${count} cartes ont été préparées pour toi. Essaie-les et vois quels sujets reprendre.` }),
+  ],
+  de: [
+    (course, count) => ({ title: `${course}: kurzer Wissenscheck`, body: `${count} neue Karten sind bereit. Teste dein Wissen und prüfe danach die Antworten.` }),
+    (course, count) => ({ title: `Weißt du das noch, ${course}?`, body: `Deine Wiederholung mit ${count} Karten ist bereit. Finde heraus, was schon sitzt.` }),
+    (course, count) => ({ title: `${course} ist bereit zum Wiederholen`, body: `${count} neue Karten warten auf dich. Teste dich, solange der Stoff noch frisch ist.` }),
+    (course, count) => ({ title: `Teste dein Wissen in ${course}`, body: `Eine kurze Herausforderung mit ${count} Karten ist bereit. Entdecke, was du noch üben solltest.` }),
+    (course, count) => ({ title: `Dein Lernset für ${course} ist fertig`, body: `Wir haben ${count} Karten für dich erstellt. Probiere sie aus und finde Themen zum Wiederholen.` }),
+  ],
+  pt: [
+    (course, count) => ({ title: `${course}: teste rápido`, body: `Já tens ${count} cartões novos. Vê do que te lembras e depois confirma as respostas.` }),
+    (course, count) => ({ title: `Ainda te lembras disto, ${course}?`, body: `A tua revisão com ${count} cartões está pronta. Testa-te e vê o que ficou.` }),
+    (course, count) => ({ title: `${course} está pronto para rever`, body: `${count} cartões novos estão à tua espera. Testa-te enquanto a matéria ainda está fresca.` }),
+    (course, count) => ({ title: `Põe os teus conhecimentos de ${course} à prova`, body: `Um desafio rápido de ${count} cartões está pronto. Descobre o que vale a pena rever.` }),
+    (course, count) => ({ title: `O teu conjunto de ${course} está pronto`, body: `Criámos ${count} cartões para ti. Experimenta e encontra os temas a rever novamente.` }),
+  ],
+};
+
+/** Stable variety prevents identical copy while making retries of one job consistent. */
+export function buildFlashcardReadyNotification(courseName: string, count: number, lang: Lang, seed: string): { title: string; body: string } {
+  const templates = flashcardReadyCopy[lang] || flashcardReadyCopy.en;
+  const key = String(seed || "");
+  const hash = Array.from(key).reduce((value, char) => (value * 31 + char.charCodeAt(0)) >>> 0, 7);
+  const course = String(courseName || "your course").replace(/\s+/g, " ").trim().slice(0, 64) || "your course";
+  return templates[hash % templates.length](course, Math.max(1, Math.floor(Number(count) || 1)));
+}
+
+const courseMaterialsNudgeCopy: Record<Lang, Array<(course: string) => { title: string; body: string }>> = {
+  en: [
+    (course) => ({ title: `${course}: add your study material`, body: "Upload the syllabus, lecture notes, or exercises so Fasti can make a quick review after your next class." }),
+    (course) => ({ title: `Give ${course} a head start`, body: "Add your syllabus, class notes, or problem sets to its workspace. Fasti can use them to prepare reviews after class." }),
+    (course) => ({ title: `Make your next ${course} review count`, body: "Drop in the syllabus, notes, or exercises and Fasti can turn what you cover in class into practice." }),
+    (course) => ({ title: `Bring ${course} into your study hub`, body: "Add a syllabus, lecture notes, or exercises now so there’s useful material to review after your next class." }),
+  ],
+  es: [
+    (course) => ({ title: `Añade material de ${course}`, body: "Sube el programa, tus apuntes o ejercicios para que Fasti prepare un repaso después de tu próxima clase." }),
+    (course) => ({ title: `Prepara tu próximo repaso de ${course}`, body: "Añade el programa, apuntes o problemas al espacio de la asignatura. Fasti los usará para crear repasos." }),
+    (course) => ({ title: `Dale impulso a ${course}`, body: "Añade apuntes o ejercicios y Fasti podrá convertir lo visto en clase en preguntas para practicar." }),
+    (course) => ({ title: `Incluye ${course} en tu espacio de estudio`, body: "Sube el programa, apuntes o ejercicios para tener material útil que repasar después de clase." }),
+  ],
+  fr: [
+    (course) => ({ title: `Ajoute tes supports pour ${course}`, body: "Importe le plan de cours, tes notes ou des exercices pour que Fasti prépare une révision après ton prochain cours." }),
+    (course) => ({ title: `Prépare ta prochaine révision de ${course}`, body: "Ajoute le plan, tes notes ou des exercices à l’espace du cours. Fasti pourra s’en servir pour créer des révisions." }),
+    (course) => ({ title: `Donne de l’avance à ${course}`, body: "Ajoute tes notes ou exercices et Fasti pourra transformer le cours en questions d’entraînement." }),
+    (course) => ({ title: `Ajoute ${course} à ton espace d’étude`, body: "Importe le plan de cours, des notes ou des exercices pour avoir du contenu à réviser après le cours." }),
+  ],
+  de: [
+    (course) => ({ title: `Lernmaterial für ${course} hinzufügen`, body: "Lade den Lehrplan, Vorlesungsnotizen oder Übungen hoch, damit Fasti nach deiner nächsten Veranstaltung eine Wiederholung erstellen kann." }),
+    (course) => ({ title: `Bereite deine nächste ${course}-Wiederholung vor`, body: "Füge den Lehrplan, Notizen oder Aufgaben zum Kursbereich hinzu. Fasti kann daraus Lernfragen erstellen." }),
+    (course) => ({ title: `${course} gezielt nachbereiten`, body: "Füge Notizen oder Übungen hinzu, damit Fasti den Stoff aus dem Kurs in Übungsfragen verwandeln kann." }),
+    (course) => ({ title: `${course} in deinen Lernbereich holen`, body: "Lade Lehrplan, Notizen oder Übungen hoch, damit du nach dem Kurs passende Inhalte wiederholen kannst." }),
+  ],
+  pt: [
+    (course) => ({ title: `Adiciona material de ${course}`, body: "Carrega o programa, apontamentos ou exercícios para o Fasti preparar uma revisão depois da tua próxima aula." }),
+    (course) => ({ title: `Prepara a próxima revisão de ${course}`, body: "Adiciona o programa, apontamentos ou problemas ao espaço da cadeira. O Fasti pode usá-los para criar revisões." }),
+    (course) => ({ title: `Dá vantagem a ${course}`, body: "Adiciona apontamentos ou exercícios para o Fasti transformar a matéria da aula em perguntas de prática." }),
+    (course) => ({ title: `Traz ${course} para o teu espaço de estudo`, body: "Carrega o programa, apontamentos ou exercícios para teres conteúdo útil para rever depois da aula." }),
+  ],
+};
+
+/** A single evening nudge, routed to the matching course's source uploader. */
+export function buildCourseMaterialsNudgeNotification(courseName: string, lang: Lang, seed: string): { title: string; body: string } {
+  const templates = courseMaterialsNudgeCopy[lang] || courseMaterialsNudgeCopy.en;
+  const hash = Array.from(String(seed || "")).reduce((value, char) => (value * 31 + char.charCodeAt(0)) >>> 0, 7);
+  const course = String(courseName || "your course").replace(/\s+/g, " ").trim().slice(0, 64) || "your course";
+  return templates[hash % templates.length](course);
+}
+
+/** Missing course materials get at most one upload prompt per calendar week across
+ * all courses. Schedule-only records do not count as study material; uploads being
+ * processed do. */
+export function buildCourseMaterialsNudgePlan(
+  events: SchedEvent[],
+  courses: readonly Course[],
+  courseSources: readonly CourseSource[],
+  courseImports: readonly Pick<CourseImportJob, "courseId" | "status">[],
+  prefs: NotifPrefs,
+  lang: Lang = "en",
+  options: Pick<NotificationSyncOptions, "rotationCycles" | "breaks"> = {},
+  nowDate = new Date(),
+): PlannedNotification[] {
+  if (!prefs.enabled || !prefs.eventReminders) return [];
+  const now = dayjs(nowDate);
+  const to = now.startOf("week").add(14, "day");
+  const liveCourses = new Map(courses.map((course) => [course.id, course]));
+  const courseForEvent = (event: SchedEvent): Course | undefined => {
+    if (event.courseId) return liveCourses.get(event.courseId);
+    if (event.category !== "school" || event.courseAutoLinkSuppressed) return undefined;
+    const parsed = parseCourseTitle(event.title, !!event.recurrence && event.recurrence !== "none");
+    const normalize = (value: string) => value.toLocaleLowerCase().replace(/[^a-z0-9]/g, "");
+    const matches = courses.filter((course) => parsed.code
+      ? normalize(course.code) === normalize(parsed.code)
+      : parsed.name.length >= 3 && normalize(course.name) === normalize(parsed.name));
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  const hasStudyText = (courseId: string) => courseSources.some((source) => source.courseId === courseId
+    && source.type !== "schedule"
+    && (source.rawText?.trim().length || 0) >= 100);
+  const processingCourses = new Set(courseImports.filter((job) => job.status === "reading").map((job) => job.courseId));
+  const courseEvents = expandEvents(events, now.startOf("week"), to, options)
+    .map((event) => ({ event, course: courseForEvent(event) }))
+    .filter((row): row is { event: SchedEvent; course: Course } => !!row.course
+      && !row.event.cancelled
+      && !row.event.deviceDeletePending
+      && !row.event.courseAutoLinkSuppressed
+      && !row.event.allDay
+      && !row.event.reminder
+      && row.event.courseComponent !== "exam");
+  const byCourseDay = new Map<string, { course: Course; date: string; end: string }>();
+  for (const { event, course } of courseEvents) {
+    if (hasStudyText(course.id) || processingCourses.has(course.id) || !event.end) continue;
+    const key = `${course.id}:${event.date}`;
+    const current = byCourseDay.get(key);
+    if (!current || event.end > current.end) byCourseDay.set(key, { course, date: event.date, end: event.end });
+  }
+
+  const candidates = [...byCourseDay.values()].flatMap(({ course, date, end }) => {
+    const at = dayjs(`${date}T19:00`).isAfter(dayjs(`${date}T${end}`).add(15, "minute"))
+      ? dayjs(`${date}T19:00`)
+      : dayjs(`${date}T${end}`).add(15, "minute");
+    const seed = `${course.id}:${date}`;
+    const copy = buildCourseMaterialsNudgeNotification(course.code || course.name, lang, seed);
+    return [{
+      id: hashId(`course-materials:${course.id}:${date}`),
+      title: copy.title,
+      body: copy.body,
+      at: at.toDate(),
+      extra: { kind: "course-materials", courseId: course.id, date },
+    }];
+  });
+  const candidatesByWeek = new Map<string, PlannedNotification[]>();
+  for (const candidate of candidates.sort((left, right) => left.at.getTime() - right.at.getTime())) {
+    const week = dayjs(candidate.at).startOf("week").format("YYYY-MM-DD");
+    const list = candidatesByWeek.get(week) || [];
+    list.push(candidate);
+    candidatesByWeek.set(week, list);
+  }
+  return [...candidatesByWeek.values()].flatMap((weekCandidates) => {
+    const first = weekCandidates[0];
+    // If this week's one planned reminder is already past, suppress it for the
+    // entire week rather than picking a later class and scheduling a second ping.
+    return first && first.at.getTime() > now.valueOf() ? [first] : [];
+  });
+}
 
 /** Human-facing social identity. Deliberately never falls back to profile.uid. */
 export function notificationPersonLabel(
@@ -421,6 +591,7 @@ export async function syncNotifications(
     ...(await buildCommutePlan(events, goals, prefs, lang, options)),
     ...(await buildWeatherPlan(events, prefs, lang, options)),
     ...(prefs.enabled ? options.extraPlan || [] : []),
+    ...buildCourseMaterialsNudgePlan(events, options.courses || [], options.courseSources || [], options.courseImports || [], prefs, lang as Lang, options),
   ]
     .sort((a, b) => a.at.getTime() - b.at.getTime())
     .slice(0, 60); // platform cap safety
@@ -662,12 +833,22 @@ export async function cancelPomodoroCheckpointNotification(): Promise<void> {
  *  share). Same delivery path as import-done: a native local notification when the
  *  app is running/resuming, or the web Notification API in the browser. This is NOT
  *  remote push — it fires when the app detects the activity, not while it's killed. */
-export async function sendSharingNotification(kind: string, title: string, body: string, dedupeKey: string, chatId?: string): Promise<boolean> {
+export async function sendSharingNotification(kind: string, title: string, body: string, dedupeKey: string, chatId?: string, extraData?: Record<string, string>): Promise<boolean> {
+  const extra = { kind: `sharing:${kind}`, ...(chatId ? { chatId } : {}), ...(extraData || {}) };
   const m = await mod();
   if (!m) {
     try {
       if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-        new Notification(title, { body });
+        const notification = new Notification(title, { body, data: extra });
+        notification.onclick = () => {
+          window.focus();
+          if (kind === "flashcards" && extraData?.courseId) {
+            window.dispatchEvent(new CustomEvent("fasti-open-course-flashcards", { detail: { courseId: extraData.courseId } }));
+          } else if (kind !== "flashcards") {
+            window.dispatchEvent(new CustomEvent("fasti-open-people", { detail: chatId ? { chatId } : undefined }));
+          }
+          notification.close();
+        };
         return true;
       }
     } catch {
@@ -682,7 +863,7 @@ export async function sendSharingNotification(kind: string, title: string, body:
         title,
         body,
         schedule: { at: new Date(Date.now() + 500) },
-        extra: { kind: `sharing:${kind}`, ...(chatId ? { chatId } : {}) },
+        extra,
       }],
     });
     return true;

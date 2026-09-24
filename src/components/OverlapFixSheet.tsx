@@ -10,6 +10,7 @@ import { haptics } from "../lib/haptics";
 import { CATEGORY_META } from "../lib/theme";
 import { useT } from "../lib/useT";
 import { isSharedEvent } from "../lib/shareSync";
+import { conflictDismissalKeys } from "../lib/retention";
 
 /**
  * Resolve a time overlap between two consecutive events. Pre-fills a recommended
@@ -32,6 +33,8 @@ export default function OverlapFixSheet({
   const t = useT();
   const updateEvent = useStore((s) => s.updateEvent);
   const combineEvents = useStore((s) => s.combineEvents);
+  const snoozeConflictAlert = useStore((s) => s.snoozeConflictAlert);
+  const neverAskConflictAgain = useStore((s) => s.neverAskConflictAgain);
   const tier = useStore((s) => s.tier);
   const limits = TIERS[tier].limits;
   const [endA, setEndA] = useState("");
@@ -88,6 +91,13 @@ export default function OverlapFixSheet({
           <div className="flex items-start gap-2.5 rounded-2xl px-3.5 py-3" style={{ background: "rgba(255,180,84,0.12)", border: "1px solid rgba(255,180,84,0.3)" }}>
             <AlertTriangle size={16} color="#ffb454" className="shrink-0 mt-0.5" />
             <p className="text-[13px] leading-snug" style={{ color: "var(--text-dim)" }}>{t("overlap.sub")}</p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <Tap haptic="light" onClick={() => { conflictDismissalKeys(first, second).forEach((key) => snoozeConflictAlert(key)); onClose(); }}
+              className="glass py-3 px-2 rounded-2xl text-[12px] font-semibold text-center">{t("conflict.remindLater")}</Tap>
+            <Tap haptic="light" onClick={() => { conflictDismissalKeys(first, second).forEach((key) => neverAskConflictAgain(key)); onClose(); }}
+              className="glass py-3 px-2 rounded-2xl text-[12px] font-semibold text-center">{t("conflict.neverAsk")}</Tap>
           </div>
 
           {!needsSourceEditor && <>

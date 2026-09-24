@@ -2,20 +2,21 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSPr
 import { AnimatePresence, motion, useDragControls, useMotionValue, animate as animateValue } from "motion/react";
 import dayjs from "dayjs";
 import {
-  Activity, AlertTriangle, Moon, BookOpen, DollarSign, Car, CloudRain, CheckCircle2, ClipboardCheck, RefreshCw, Plus, Lock,
+  Activity, AlertTriangle, Moon, BookOpen, DollarSign, Car, CloudRain, CheckCircle2, ClipboardCheck, RefreshCw, Plus, Lock, Sparkles,
   MapPinned, Send, Trash2, MessageCircle, Scale, Target, Backpack,
   TrendingUp, CalendarDays, Wallet, ChevronLeft, ChevronRight,
   X, BellRing, ArrowLeftRight, Sun, Bell, Check, Pencil, SlidersHorizontal, Flame, Snowflake, Coffee, TimerReset,
 } from "lucide-react";
 import { useStore, selectVisibleEvents } from "../lib/store";
 import PostImportOffer from "../components/PostImportOffer";
+import FlashcardReview from "../components/FlashcardReview";
 import { remainingTime } from "../lib/pomodoro";
 import { usePomodoroNow } from "../lib/pomodoroClock";
 import { isAndroidNative } from "../lib/platform";
 import { computeWeek } from "../lib/diagnostics";
 import { diagnoseWeek, askAssistant, compactPlannerEventContext, isQuotaError, plannerSyncContext } from "../lib/ai";
 import { suggestStops, type StopSuggestion } from "../lib/stops";
-import type { Diagnosis, DiagnosisInsight, SchedEvent, Expense, ExpenseCategory, Goal } from "../lib/types";
+import type { Diagnosis, DiagnosisInsight, SchedEvent, Expense, ExpenseCategory, Goal, Flashcard } from "../lib/types";
 import { CATEGORY_META, categoryMeta } from "../lib/theme";
 import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, overlapMinutes, overlapRatio, isTimedEvent, type EventExpansionOptions } from "../lib/date";
 import { compareEventTimes } from "../lib/eventSanitize";
@@ -52,7 +53,7 @@ import { projectWealth, summarizeMoney } from "../lib/finance";
 import { periodMoney, type PeriodMoney } from "../lib/money";
 import { upcomingPaydays, debtSummary, affordability, moneyHealth } from "../lib/pay";
 import { MoneyHealthCard, PaydaysCard, DebtsCard } from "../components/MoneyExtras";
-import { buildFirstWeekLoop, computeWeekHealth, conflictAlertKey, enumerateConflicts, type ConflictPair, type FirstWeekAction, type FirstWeekLoop } from "../lib/retention";
+import { buildFirstWeekLoop, computeWeekHealth, conflictAlertKey, actionableConflicts, enumerateConflicts, isConflictAlertSuppressed, type ConflictPair, type FirstWeekAction, type FirstWeekLoop } from "../lib/retention";
 import { reportXpEvent } from "../lib/leaderboard";
 import { XP_STREAK_DAY } from "../lib/xp";
 import { notifPermission } from "../lib/notify";
@@ -63,6 +64,8 @@ import { buildMultiDaySpanIndex, type MultiDaySpan } from "../lib/multiDay";
 import { eventAppearanceStyle, resolveEventColor } from "../lib/eventAppearance";
 import { setSubtaskProgress, setTaskProgress, taskProgress, taskTracksProgress, toggleSubtaskProgress, toggleTaskProgress } from "../lib/taskProgress";
 import { cycleLabelForDate, rotationCycleWithBreaks } from "../lib/rotation";
+import { completedLessonPrompts, dailyStudySamplerCards, freeDailyLessonPrompts, type CompletedLessonPrompt } from "../lib/studyCompanion";
+import type { FlashcardFocus } from "../lib/flashcards";
 import {
   UP_NEXT_ME_SOURCE,
   filterUpNextEvents,
@@ -192,6 +195,134 @@ const TODAY_CARD_TOUR_ANCHOR: Record<string, string> = {
   pomodoro: "tour-home-pomodoro-card",
 };
 
+interface StudyLessonOpenRequest {
+  lesson: CompletedLessonPrompt;
+  topics: string[];
+  generate: boolean;
+  preview: boolean;
+  count: number;
+}
+
+function StudyCompanionCard({
+  lessons,
+  dueCards,
+  tier,
+  onOpen,
+  onOpenDailyMix,
+}: {
+  lessons: CompletedLessonPrompt[];
+  dueCards: Flashcard[];
+  tier: "free" | "plus" | "pro";
+  onOpen: (request: StudyLessonOpenRequest) => void;
+  onOpenDailyMix: () => void;
+}) {
+  const t = useT();
+  const [topicDrafts, setTopicDrafts] = useState<Record<string, string>>({});
+  const [askingForTopic, setAskingForTopic] = useState<Record<string, boolean>>({});
+  const paid = tier === "plus" || tier === "pro";
+  const count = tier === "pro" ? 5 : 3;
+  const dueByCourse = new Map<string, Flashcard[]>();
+  for (const card of dueCards) {
+    const group = dueByCourse.get(card.courseId) || [];
+    group.push(card);
+    dueByCourse.set(card.courseId, group);
+  }
+  const openLesson = (lesson: CompletedLessonPrompt, topics: string[], generate: boolean) => onOpen({
+    lesson,
+    topics,
+    generate,
+    preview: !paid && generate,
+    count: generate ? count : Math.min(count, lesson.savedCards.length || 3),
+  });
+
+  if (!lessons.length && !dueByCourse.size) return null;
+  return (
+    <div className="glass rounded-3xl p-4 space-y-3" data-testid="study-companion-card">
+      <div className="flex items-start gap-3">
+        <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)", color: "var(--accent-soft)" }}>
+          <Sparkles size={18} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="font-bold text-[15px]">{t("studyCompanion.title")}</div>
+          <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("studyCompanion.subtitle")}</div>
+        </div>
+      </div>
+
+      {lessons.map((lesson) => {
+        const draft = topicDrafts[lesson.lessonKey] || "";
+        const topics = lesson.topics.length ? lesson.topics : draft.split(/[,;\n]/).map((topic) => topic.trim()).filter((topic) => topic.length >= 3).slice(0, 6);
+        const missingTopic = !lesson.topics.length;
+        const collecting = !!askingForTopic[lesson.lessonKey];
+        const groupDueCount = dueByCourse.get(lesson.course.id)?.length || 0;
+        return (
+          <div key={lesson.lessonKey} className="rounded-2xl px-3.5 py-3 space-y-2.5" style={{ background: "var(--fill)" }}>
+            <div className="flex items-center gap-2">
+              <BookOpen size={15} color="var(--accent-soft)" />
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-bold truncate">{lesson.course.code} · {lesson.course.name}</div>
+                <div className="text-[11px] truncate" style={{ color: "var(--text-dim)" }}>{lesson.lessonKey.startsWith("free-sample:") ? t("studyCompanion.dailyMix") : `${lesson.event.title} · ${lesson.event.start}–${lesson.event.end}`}</div>
+              </div>
+              {groupDueCount > 0 && <span className="text-[10px] font-bold px-2 py-1 rounded-full" style={{ background: "var(--fill-2)", color: "var(--accent-soft)" }}>{t("studyCompanion.due", { count: groupDueCount })}</span>}
+            </div>
+            {lesson.savedCards.length > 0 ? (
+              <div className="flex items-center gap-2">
+                <div className="text-[11px] flex-1" style={{ color: "var(--text-dim)" }}>{t("studyCompanion.saved", { count: lesson.savedCards.length })}</div>
+                <Tap haptic="light" onClick={() => openLesson(lesson, lesson.topics, false)} className="shrink-0 px-3 py-2 rounded-xl text-[11.5px] font-bold text-white" style={{ background: "var(--grad)" } }>
+                  {t("studyCompanion.review")}
+                </Tap>
+              </div>
+            ) : lesson.existingCards.length > 0 ? (
+              <div className="text-[11px] font-medium" style={{ color: "var(--text-dim)" }}>{t("studyCompanion.nextReview")}</div>
+            ) : collecting || !missingTopic ? (
+              <>
+                {missingTopic && <label className="block text-[11px] font-medium" style={{ color: "var(--text-dim)" }}>{t("studyCompanion.topicPrompt")}</label>}
+                {missingTopic && (
+                  <input
+                    value={draft}
+                    onChange={(event) => setTopicDrafts((current) => ({ ...current, [lesson.lessonKey]: event.target.value }))}
+                    placeholder={t("studyCompanion.topicPlaceholder")}
+                    className="course-input w-full text-[12px]"
+                    maxLength={240}
+                  />
+                )}
+                <Tap
+                  haptic="light"
+                  disabled={missingTopic && topics.length === 0}
+                  onClick={() => openLesson(lesson, topics, true)}
+                  className="w-full px-3 py-2.5 rounded-xl text-[12px] font-bold text-white disabled:opacity-40"
+                  style={{ background: "var(--grad)" }}
+                >
+                  {t(paid ? "studyCompanion.makeLessonCards" : "studyCompanion.trySample", { count })}
+                </Tap>
+              </>
+            ) : (
+              <div className="flex items-center gap-2">
+                <div className="text-[11px] flex-1" style={{ color: "var(--text-dim)" }}>{t("studyCompanion.topicMissing")}</div>
+                <Tap haptic="selection" onClick={() => setAskingForTopic((current) => ({ ...current, [lesson.lessonKey]: true }))} className="shrink-0 px-3 py-2 rounded-xl text-[11.5px] font-bold" style={{ background: "var(--fill-2)", color: "var(--accent-soft)" }}>
+                  {t("studyCompanion.addTopic")}
+                </Tap>
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {dueByCourse.size > 0 && (
+        <div className="space-y-2">
+          <div className="text-[11px] uppercase tracking-wide font-bold" style={{ color: "var(--text-dim)" }}>{t("studyCompanion.dueToday")}</div>
+          <Tap haptic="light" onClick={onOpenDailyMix} className="w-full flex items-center gap-3 rounded-2xl px-3.5 py-3 text-left" style={{ background: "var(--fill)" }}>
+            <div className="min-w-0 flex-1">
+              <div className="text-[12.5px] font-bold">{t("studyCompanion.dailyMix")}</div>
+              <div className="text-[11px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("studyCompanion.mixCount", { count: dueCards.length, courses: dueByCourse.size })}</div>
+            </div>
+            <ChevronRight size={16} color="var(--accent-soft)" />
+          </Tap>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, openCheckin, openPomodoro, openWidgets, onPomodoroOpenHandled }: { onNavigate?: (t: any) => void; insights?: boolean; openDay?: { date: string; n: number } | null; openWeeklyReview?: number; openCheckin?: number; openPomodoro?: number; openWidgets?: number; onPomodoroOpenHandled?: (token: number) => void }) {
   const t = useT();
   const events = useStore(selectVisibleEvents);
@@ -219,6 +350,11 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const setRetentionLaunchAction = useStore((s) => s.setRetentionLaunchAction);
   const investmentProfile = useStore((s) => s.investmentProfile);
   const tier = useStore((s) => s.tier);
+  const courses = useStore((s) => s.courses);
+  const courseItems = useStore((s) => s.courseItems);
+  const flashcards = useStore((s) => s.flashcards);
+  const freshUsage = useStore((s) => s.freshUsage);
+  const reviewFlashcard = useStore((s) => s.reviewFlashcard);
   const language = useStore((s) => s.language);
   const todayCards = useStore((s) => s.todayCards);
   const setTodayCards = useStore((s) => s.setTodayCards);
@@ -241,6 +377,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const [detailEvent, setDetailEvent] = useState<SchedEvent | null>(null);
   const [streakXpGain, setStreakXpGain] = useState<{ amount: number; nonce: number } | null>(null);
   const [pomodoroOpen, setPomodoroOpen] = useState(false);
+  const [studyMixOpen, setStudyMixOpen] = useState(false);
   const [view, setView] = useState<"today" | "week" | "money" | "widgets">("today");
   // swipe navigation: offset in days (today view) or weeks (week view) from now
   const [periodOffset, setPeriodOffset] = useState(0);
@@ -379,16 +516,20 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const launchConflicts = useMemo(() => {
     const launchEvents = expandEvents(viewEvents, now.startOf("day"), now.add(7, "day").endOf("day"), { rotationCycles, breaks })
       .filter((event) => !event.cancelled);
-    return enumerateConflicts(launchEvents);
-  }, [breaks, now, rotationCycles, viewEvents]);
+    return actionableConflicts(launchEvents, retention, now.valueOf());
+  }, [breaks, now, rotationCycles, viewEvents, retention]);
 
   const [diag, setDiag] = useState<Diagnosis | null>(null);
   const [loading, setLoading] = useState(false);
   const liveDiag = useMemo(
-    () => buildWeeklyReviewDiagnosis({ events: viewEvents, goals, metrics, anchor: weekAnchor, now }),
-    [goals, metrics, now, viewEvents, weekAnchor]
+    () => buildWeeklyReviewDiagnosis({ events: viewEvents, goals, metrics, anchor: weekAnchor, now, retention }),
+    [goals, metrics, now, viewEvents, weekAnchor, retention]
   );
-  const reviewDiag = diag || liveDiag;
+  const reviewHasIgnoredOverlap = useMemo(() => enumerateConflicts(expandEvents(viewEvents, weekAnchor.startOf("week"), weekAnchor.endOf("week")))
+    .some((pair) => isConflictAlertSuppressed(retention, pair.first, pair.second, now.valueOf())), [viewEvents, weekAnchor, retention, now]);
+  // A cached/generated prose review cannot reliably retract a specific warning.
+  // Use the current, suppression-aware review for weeks with accepted overlaps.
+  const reviewDiag = reviewHasIgnoredOverlap ? liveDiag : diag || liveDiag;
   const diagCacheKey = useMemo(
     () => aiCacheKey(
       "diagnosis",
@@ -408,6 +549,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
 
   const runDiagnosis = async (force = false) => {
     if (viewEvents.length === 0) return;
+    if (reviewHasIgnoredOverlap) { setDiag(null); haptics.success(); return; }
     if (!force) {
       const cached = readAiCache<Diagnosis>(diagCacheKey);
       if (cached) {
@@ -561,6 +703,24 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       .filter((e) => e.date === focusISO)
       .sort((a, b) => compareEventTimes(a.start, b.start));
   }, [breaks, dayEvents, focusDay, focusISO, rotationCycles]);
+  const classStudyPrompts = useMemo(() => completedLessonPrompts({
+    events: focusDayEvents,
+    courses,
+    courseItems,
+    flashcards,
+    date: now.format("YYYY-MM-DD"),
+    time: now.format("HH:mm"),
+    nowMs,
+  }), [courseItems, courses, flashcards, focusDayEvents, now, nowMs]);
+  const hasUpcomingClass = focusDayEvents.some((event) => event.date === now.format("YYYY-MM-DD")
+    && !!event.courseId && !event.cancelled && !event.allDay && !event.reminder
+    && event.courseComponent !== "exam" && !event.done && !!event.end && event.end > now.format("HH:mm"));
+  const studyPrompts = useMemo(() => {
+    if (tier !== "free") return classStudyPrompts;
+    if (hasUpcomingClass) return [];
+    return freeDailyLessonPrompts(classStudyPrompts, flashcards, now.format("YYYY-MM-DD"), nowMs);
+  }, [classStudyPrompts, flashcards, hasUpcomingClass, now, nowMs, tier]);
+  const dailySampler = useMemo(() => dailyStudySamplerCards(flashcards, now.format("YYYY-MM-DD"), 3, nowMs), [flashcards, now, nowMs]);
   const focusCycleLabels = useMemo(
     () => rotationCycles.map((cycle) => cycleLabelForDate(rotationCycleWithBreaks(cycle, breaks), focusISO)).filter((label): label is string => !!label),
     [breaks, focusISO, rotationCycles],
@@ -638,6 +798,43 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       haptics.success();
     }
   }, [breaks, events, markRetentionAction, onNavigate, rotationCycles, tryAdd]);
+
+  const openStudyLesson = useCallback((request: StudyLessonOpenRequest) => {
+    const { lesson, topics, generate, preview, count } = request;
+    const focus: FlashcardFocus = topics.length
+      ? { kind: "topics", label: topics.slice(0, 3).join(", "), topics, ...(lesson.lessonKey ? { lessonKey: lesson.lessonKey, lessonDate: lesson.event.date } : {}), ...(preview ? { preview: true } : {}), ...(tier === "pro" ? { detailLevel: "deep" as const } : {}) }
+      : { kind: "all", label: t("flashcards.focusAll") };
+    onNavigate?.("courses");
+    // Course Hub is lazy-loaded. Retry the handoff until its listener confirms
+    // receipt, so a slow first load doesn't drop the class-specific action.
+    const requestId = `study-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    let attempts = 0;
+    let opened = false;
+    let interval: number | null = null;
+    const cleanup = () => {
+      if (interval !== null) window.clearInterval(interval);
+      window.removeEventListener("fasti-study-session-opened", onOpened);
+    };
+    const onOpened = (event: Event) => {
+      if ((event as CustomEvent<{ requestId?: string }>).detail?.requestId === requestId) {
+        opened = true;
+        cleanup();
+      }
+    };
+    const dispatch = () => {
+      if (opened) return;
+      attempts += 1;
+      window.dispatchEvent(new CustomEvent("fasti-open-study-session", {
+        detail: { requestId, courseId: lesson.course.id, focus, generate, preview, count },
+      }));
+      if (attempts >= 12) cleanup();
+    };
+    window.addEventListener("fasti-study-session-opened", onOpened);
+    window.setTimeout(() => {
+      dispatch();
+      if (!opened && attempts < 12) interval = window.setInterval(dispatch, 180);
+    }, 150);
+  }, [onNavigate, t, tier]);
 
   // Tapping a conflict card's message (not its Fix button) jumps to where the clash is, so the
   // user can see the two events in context. The Fix button still opens the resolver via onAction.
@@ -887,6 +1084,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
               isToday ? (
                 <MotionStack className="space-y-4">
                   <DailyHeader events={todayEvents} />
+                  <StudyCompanionCard lessons={studyPrompts} dueCards={dailySampler} tier={tier} onOpen={openStudyLesson} onOpenDailyMix={() => setStudyMixOpen(true)} />
                   {!notifPrefs.enabled && !reminderPromptDismissed && todayEvents.length > 0 ? (
                     <SmartReminderPrompt
                       onEnable={async () => {
@@ -983,6 +1181,16 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
         }}
       />
       <EventDetailSheet event={detailEvent} onClose={() => setDetailEvent(null)} onEdit={(e) => { setDetailEvent(null); setEditingEvent(e); }} />
+      <FlashcardReview
+        open={studyMixOpen}
+        courseName={t("studyCompanion.dailyMix")}
+        cards={dailySampler}
+        canGenerate={false}
+        onClose={() => setStudyMixOpen(false)}
+        onGenerate={() => undefined}
+        onReview={(cardId, correct, reviewedAt) => reviewFlashcard(cardId, correct, reviewedAt)}
+        sessionLimit={dailySampler.length}
+      />
       <PomodoroTimer open={pomodoroOpen} onClose={() => setPomodoroOpen(false)} />
       <UpNextFilterSheet
         open={upNextFilterOpen}
@@ -2983,11 +3191,6 @@ function EventMetaLine({ event, dayEvents }: { event: SchedEvent; dayEvents: Sch
       ))}
     </div>
   );
-}
-
-function isConflictAlertSuppressed(retention: { conflictReminders?: Record<string, number>; conflictNeverAsk?: string[] }, first: SchedEvent, second: SchedEvent): boolean {
-  const key = conflictAlertKey(first, second);
-  return retention.conflictNeverAsk?.includes(key) === true || Number(retention.conflictReminders?.[key] || 0) > Date.now();
 }
 
 function TodayList({ events, onEdit, onInsert, onFix, isConflictSuppressed }: { events: SchedEvent[]; onEdit?: (e: SchedEvent) => void; onInsert?: (prev?: SchedEvent, next?: SchedEvent) => void; onFix?: (first: SchedEvent, second: SchedEvent) => void; isConflictSuppressed?: (first: SchedEvent, second: SchedEvent) => boolean }) {

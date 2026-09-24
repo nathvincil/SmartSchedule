@@ -123,6 +123,7 @@ export default function Paywall({
         highlight: highlight || "",
         source,
         paywallSource: source,
+        paywallContext: context || "",
         picked,
         interval,
         billingMode: mode,

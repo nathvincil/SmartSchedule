@@ -1097,6 +1097,60 @@ export default function App() {
       // route until that screen has had a chance to attach its listener.
       if (chatId) window.setTimeout(() => window.dispatchEvent(new CustomEvent("fasti-open-chat", { detail: { chatId } })), 120);
     };
+    const onOpenCourseFlashcards = (event: Event) => {
+      const courseId = (event as CustomEvent<{ courseId?: string }>).detail?.courseId;
+      if (!courseId) return;
+      setActionMenuOpen(false);
+      setTab("courses");
+      const requestId = `flashcards-notification-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      let attempts = 0;
+      let interval: number | null = null;
+      const cleanup = () => {
+        if (interval !== null) window.clearInterval(interval);
+        window.removeEventListener("fasti-study-session-opened", onOpened);
+      };
+      const onOpened = (openedEvent: Event) => {
+        if ((openedEvent as CustomEvent<{ requestId?: string }>).detail?.requestId === requestId) cleanup();
+      };
+      const dispatch = () => {
+        attempts += 1;
+        window.dispatchEvent(new CustomEvent("fasti-open-study-session", {
+          detail: { requestId, courseId, generate: false, count: 5 },
+        }));
+        if (attempts >= 12) cleanup();
+      };
+      window.addEventListener("fasti-study-session-opened", onOpened);
+      window.setTimeout(() => {
+        dispatch();
+        if (attempts < 12) interval = window.setInterval(dispatch, 180);
+      }, 150);
+    };
+    const onOpenCourseMaterials = (event: Event) => {
+      const courseId = (event as CustomEvent<{ courseId?: string }>).detail?.courseId;
+      if (!courseId) return;
+      setActionMenuOpen(false);
+      setTab("courses");
+      const requestId = `course-materials-notification-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      let attempts = 0;
+      let interval: number | null = null;
+      const cleanup = () => {
+        if (interval !== null) window.clearInterval(interval);
+        window.removeEventListener("fasti-course-materials-opened", onOpened);
+      };
+      const onOpened = (openedEvent: Event) => {
+        if ((openedEvent as CustomEvent<{ requestId?: string }>).detail?.requestId === requestId) cleanup();
+      };
+      const dispatch = () => {
+        attempts += 1;
+        window.dispatchEvent(new CustomEvent("fasti-open-course-materials", { detail: { requestId, courseId } }));
+        if (attempts >= 12) cleanup();
+      };
+      window.addEventListener("fasti-course-materials-opened", onOpened);
+      window.setTimeout(() => {
+        dispatch();
+        if (attempts < 12) interval = window.setInterval(dispatch, 180);
+      }, 150);
+    };
     // The product tour drives navigation through these events (the tour engine lives
     // outside React, so it can't call setTab directly).
     const onTourNav = (event: Event) => {
@@ -1112,6 +1166,8 @@ export default function App() {
     window.addEventListener("fasti-open-weekly-review", onOpenWeeklyReview);
     window.addEventListener("fasti-open-checkin", onOpenCheckin);
     window.addEventListener("fasti-open-people", onOpenPeople);
+    window.addEventListener("fasti-open-course-flashcards", onOpenCourseFlashcards);
+    window.addEventListener("fasti-course-materials-notification-opened", onOpenCourseMaterials);
     window.addEventListener("fasti-tour-nav", onTourNav);
     window.addEventListener("fasti-tour-action-menu", onTourActionMenu);
     return () => {
@@ -1119,6 +1175,8 @@ export default function App() {
       window.removeEventListener("fasti-open-weekly-review", onOpenWeeklyReview);
       window.removeEventListener("fasti-open-checkin", onOpenCheckin);
       window.removeEventListener("fasti-open-people", onOpenPeople);
+      window.removeEventListener("fasti-open-course-flashcards", onOpenCourseFlashcards);
+      window.removeEventListener("fasti-course-materials-notification-opened", onOpenCourseMaterials);
       window.removeEventListener("fasti-tour-nav", onTourNav);
       window.removeEventListener("fasti-tour-action-menu", onTourActionMenu);
     };

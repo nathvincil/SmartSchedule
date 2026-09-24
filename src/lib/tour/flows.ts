@@ -183,8 +183,10 @@ export const FLOWS: TourFlow[] = [
     blurb: "Classes, syllabi, deadlines, study time, and conflicts.",
     mandatory: true,
     steps: [
-      { tab: "courses", anchor: "none", title: "Your study space", body: "Study keeps courses, syllabi, readings, assignments, and class-linked events together." },
-      { tab: "import", anchor: "none", body: "Import a screenshot, PDF, syllabus, or pasted schedule to turn school information into editable calendar items." },
+      { tab: "hub", anchor: "tour-hub-feature-map", title: "Find your Study workspace", body: "The Hub is your shortcut to Fasti’s tools. Choose Study to open your course workspace, where each class keeps its own materials and plan." },
+      { tab: "courses", anchor: "none", title: "Give each course its source material", body: "Open a course and choose Add source. Upload its syllabus, lecture notes, and exercise book so Fasti can organize course dates and ground focused study questions in what you actually use." },
+      { tab: "courses", anchor: "none", title: "Turn materials into a steady study loop", body: "Fasti turns these materials into focused flashcards, midterm and final prep, and study sessions planned around your classes and free time." },
+      { tab: "import", anchor: "none", body: "Use Import for your class schedule; course files such as syllabi, notes, and exercise books belong inside the matching course under Add source." },
       { tab: "home", anchor: "tour-home-weekhealth-card", body: "Week Health highlights overloaded days and conflict risk before the week gets away from you." },
       { tab: "assistant", anchor: "tour-assistant-composer", body: "Ask the Planner for study blocks, exam prep, deadline cleanup, or a safer version of a packed week." },
     ],

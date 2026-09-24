@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Capacitor } from "@capacitor/core";
 import dayjs from "dayjs";
 import type { User } from "firebase/auth";
-import { Activity, AlertCircle, Bell, BellRing, Briefcase, CalendarDays, CalendarPlus, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Clock, Cloud, CloudSun, EyeOff, ExternalLink, FileCheck2, FileText, GraduationCap, GripVertical, ListChecks, MapPinned, Navigation, Plus, Route, ScanLine, ShieldCheck, SlidersHorizontal, Upload, WalletCards } from "lucide-react";
+import { Activity, AlertCircle, Bell, BellRing, BookOpen, Briefcase, CalendarDays, CalendarPlus, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Clock, Cloud, CloudSun, EyeOff, ExternalLink, FileCheck2, FileText, GraduationCap, GripVertical, Layers, ListChecks, MapPinned, Navigation, Plus, Route, ScanLine, ShieldCheck, SlidersHorizontal, Sparkles, Upload, Users2, WalletCards } from "lucide-react";
 import { useStore } from "../lib/store";
 import { LIFE_AREAS } from "../lib/theme";
 import type { Category, ExtractedEvent, Persona, Recurrence, UserProfile } from "../lib/types";
@@ -50,7 +50,7 @@ const STEP = {
   profile: 106,
   permission: 107,
 } as const;
-const STEPS = 4;
+const STEPS = 7;
 const VISIBLE_STEP_INDEX: Record<number, number> = {
   [STEP.welcome]: 0,
   [STEP.import]: 1,
@@ -270,6 +270,7 @@ export default function Onboarding({
   const previewTrackedRef = useRef(false);
   const completionTrackedRef = useRef(false);
   const [step, setStep] = useState(savedDraft?.step ?? 0);
+  const [discoveryPage, setDiscoveryPage] = useState(savedDraft?.discoveryPage ?? 0);
   const [role, setRole] = useState<Persona>(savedRole);
   const [areas, setAreas] = useState<Category[]>(savedDraftAreas.length ? savedDraftAreas : ["personal", "work"]);
   const [challenge, setChallenge] = useState<Challenge>(savedChallenge);
@@ -349,8 +350,9 @@ export default function Onboarding({
       challenge,
       importChoice,
       importJobId: firstImportId,
+      discoveryPage,
     });
-  }, [draftOwner, step, role, areas, challenge, importChoice, firstImportId]);
+  }, [draftOwner, step, role, areas, challenge, importChoice, firstImportId, discoveryPage]);
 
   useEffect(() => {
     let cancelled = false;
@@ -482,7 +484,7 @@ export default function Onboarding({
     selectedCount,
     hasJob: !!firstImportJob,
     showExample,
-    step: step === STEP.ready ? "ready" : "questions",
+    step: step === STEP.ready && discoveryPage >= 3 ? "ready" : "questions",
   });
 
   const trackOnboarding = (
@@ -512,6 +514,10 @@ export default function Onboarding({
       },
     });
   };
+
+  const progressIndex = step === STEP.ready
+    ? discoveryPage < 3 ? 3 + discoveryPage : 6
+    : VISIBLE_STEP_INDEX[step] ?? 0;
 
   useEffect(() => {
     if (onboardingStartedTrackedRef.current) return;
@@ -751,7 +757,7 @@ export default function Onboarding({
       setCalendarError(t("calsync.failed"));
       return;
     }
-    const ok = await enableFullCalendarSync();
+    const ok = await enableFullCalendarSync("onboarding");
     setCalendarBusy(false);
     if (ok) haptics.success();
     else {
@@ -860,15 +866,15 @@ export default function Onboarding({
         role="progressbar"
         aria-label={t("onboard.progressAria")}
         aria-valuemin={1}
-        aria-valuemax={STEPS}
-        aria-valuenow={(VISIBLE_STEP_INDEX[step] ?? 0) + 1}
+        aria-valuemax={7}
+        aria-valuenow={progressIndex + 1}
       >
-        {Array.from({ length: STEPS }).map((_, i) => (
+        {Array.from({ length: 7 }).map((_, i) => (
           <motion.div
             key={i}
             aria-hidden="true"
             className="h-1.5 rounded-full flex-1"
-            animate={{ background: i <= (VISIBLE_STEP_INDEX[step] ?? 0) ? "var(--grad)" : "var(--fill-2)" }}
+            animate={{ background: i <= progressIndex ? "var(--grad)" : "var(--fill-2)" }}
             transition={spring}
           />
         ))}
@@ -1191,7 +1197,9 @@ export default function Onboarding({
         )}
 
         {step === STEP.ready && (
-          showExample && !firstImportJob ? <Step key="example"><ExampleWeekPreview /></Step> :
+          discoveryPage < 3
+            ? <Step key={`discovery-${discoveryPage}`}><OnboardingDiscoveryPage page={discoveryPage} /></Step>
+            : showExample && !firstImportJob ? <Step key="example"><ExampleWeekPreview /></Step> :
           <Step key="ready">
             <Headline
               title={
@@ -1349,8 +1357,13 @@ export default function Onboarding({
           <>
             {/* Only a visible, non-empty real preview can open the onboarding offer. */}
             <PrimaryButton
-              disabled={onboardingState === "processing"}
+              disabled={discoveryPage >= 3 && onboardingState === "processing"}
               onClick={() => {
+                if (discoveryPage < 3) {
+                  trackAnalyticsEvent({ name: "onboarding_feature_page_completed", feature: "onboarding", target: ["hub", "study_workspace", "people"][discoveryPage] });
+                  setDiscoveryPage((page) => Math.min(3, page + 1));
+                  return;
+                }
                 if (onboardingState === "preview") {
                   startTrialOffer();
                 } else if (onboardingState === "skipped" && showExample) {
@@ -1366,12 +1379,18 @@ export default function Onboarding({
               }}
               loading={startingImport}
             >
-              {onboardingState === "preview" ? t("onboard.cta.unlockWeek")
+              {discoveryPage < 3 ? t("common.continue")
+                : onboardingState === "preview" ? t("onboard.cta.unlockWeek")
                 : onboardingState === "processing" ? t("onboard.cta.waiting")
                   : onboardingState === "unselected" ? t("onboard.cta.selectEvents")
                     : onboardingState === "error" || onboardingState === "empty" ? t("onboard.cta.tryAnother")
                       : showExample ? t("growth.tryMySchedule") : t("onboard.cta.plus")}
             </PrimaryButton>
+            {discoveryPage < 3 && (
+              <Tap haptic="light" onClick={() => { trackAnalyticsEvent({ name: "onboarding_feature_pages_skipped", feature: "onboarding", target: ["hub", "study_workspace", "people"][discoveryPage] }); setDiscoveryPage(3); }} className="w-full text-center py-2.5 text-[12px] mt-1" style={{ color: "var(--text-dim)" }}>
+                {t("onboard.cta.skip")}
+              </Tap>
+            )}
           </>
         ) : step === STEP.permission ? (
           // The permission screen owns its own native-prompt flow.
@@ -1397,7 +1416,12 @@ export default function Onboarding({
           </Tap>
         )}
         {step > STEP.welcome && step !== STEP.import && step !== STEP.permission && (
-          <Tap haptic="light" onClick={() => { if (showExample && !firstImportJob) { setShowExample(false); setStep(STEP.welcome); } else setStep((s) => s - 1); }} className="w-full text-center py-3 text-sm mt-1" style={{ color: "var(--text-dim)" }}>
+          <Tap haptic="light" onClick={() => {
+            if (showExample && !firstImportJob) { setShowExample(false); setStep(STEP.welcome); }
+            else if (step === STEP.ready && discoveryPage > 0 && discoveryPage < 3) setDiscoveryPage((page) => page - 1);
+            else if (step === STEP.ready && discoveryPage === 3) setDiscoveryPage(2);
+            else setStep((s) => s - 1);
+          }} className="w-full text-center py-3 text-sm mt-1" style={{ color: "var(--text-dim)" }}>
             {t("common.back")}
           </Tap>
         )}
@@ -2273,7 +2297,7 @@ function StoryPage({ eyebrow, title, body, children }: { eyebrow: string; title:
       <motion.div initial={{ opacity: 0, scale: 0.97, y: 10 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={{ ...spring, delay: 0.04 }} className="w-full">
         {children}
       </motion.div>
-      <div className="text-[11px] font-bold uppercase tracking-[0.18em] mt-9 mb-3" style={{ color: "var(--accent-soft)" }}>{eyebrow}</div>
+      <div className="text-[11px] font-bold uppercase tracking-[0.18em] mt-6 mb-3" style={{ color: "var(--accent-soft)" }}>{eyebrow}</div>
       <h1 className="text-[27px] font-bold leading-[1.1] tracking-tight max-w-[18.5rem] text-balance break-words">{title}</h1>
       <p className="mt-3.5 text-[15px] leading-relaxed max-w-[20rem]" style={{ color: "var(--text-dim)" }}>{body}</p>
     </div>
@@ -2392,6 +2416,205 @@ function StoryAheadVisual() {
         </div>
       </motion.div>
     </div>
+  );
+}
+
+type PreviewHubTab = "study" | "money" | "focus";
+
+function HubScreenPreview() {
+  const t = useT();
+  const reduceMotion = useReducedMotion();
+  const [activeTab, setActiveTab] = useState<PreviewHubTab>("study");
+  const [manualTab, setManualTab] = useState(false);
+  const tabs: { id: PreviewHubTab; key: string; icon: typeof GraduationCap; color: string }[] = [
+    { id: "study", key: "onboard.discover.hubStudy", icon: GraduationCap, color: "#8b7cff" },
+    { id: "money", key: "onboard.discover.hubMoney", icon: WalletCards, color: "#34d399" },
+    { id: "focus", key: "onboard.discover.hubFocus", icon: Clock, color: "#22c55e" },
+  ];
+  useEffect(() => {
+    if (reduceMotion || manualTab) return;
+    const timer = window.setInterval(() => setActiveTab((tab) => tab === "study" ? "money" : tab === "money" ? "focus" : "study"), 2800);
+    return () => window.clearInterval(timer);
+  }, [reduceMotion, manualTab]);
+  return (
+    <div className="w-full max-w-[24rem] mx-auto rounded-[30px] p-3 shadow-xl" style={{ background: "color-mix(in srgb, var(--card) 90%, #000)", border: "1px solid var(--card-border)", boxShadow: "0 24px 64px -36px color-mix(in srgb, var(--accent) 70%, transparent)" }}>
+      <div className="rounded-[23px] p-4 min-h-[390px] overflow-hidden" style={{ background: "var(--bg)" }}>
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-2"><span className="w-6 h-6 rounded-lg flex items-center justify-center" style={{ background: "var(--grad)" }}><span className="text-[10px] font-black text-white">F</span></span><span className="text-[13px] font-bold">Fasti <span className="font-normal" style={{ color: "var(--text-dim)" }}>· Hub</span></span></div>
+          <div className="flex gap-1"><i className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--text-dim)" }} /><i className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--text-dim)" }} /><i className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--accent-soft)" }} /></div>
+        </div>
+        <div className="flex gap-2 mb-4">
+          {tabs.map(({ id, key, icon: Icon, color }) => (
+            <button key={id} type="button" aria-pressed={activeTab === id} onClick={() => { setManualTab(true); setActiveTab(id); }} className="relative z-0 flex-1 min-w-0 rounded-full px-2.5 py-2 flex items-center justify-center gap-1.5 text-[11px] font-bold overflow-hidden transition-transform active:scale-[0.97]" style={{ background: activeTab === id ? `color-mix(in srgb, ${color} 20%, var(--card))` : "var(--card)", border: `1px solid ${activeTab === id ? color : "var(--card-border)"}`, color: activeTab === id ? color : "var(--text-dim)" }}>
+              <Icon size={14} /> <span className="truncate">{t(key)}</span>
+            </button>
+          ))}
+          <span className="shrink-0 rounded-full px-2.5 py-2 flex items-center gap-1.5 text-[10px] font-semibold" style={{ background: "var(--card)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}><Users2 size={13} />{t("onboard.discover.hubPeople")}</span>
+        </div>
+        <div className="min-h-[275px] flex items-center">
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div key={activeTab} className="w-full" initial={reduceMotion ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={reduceMotion ? undefined : { opacity: 0, y: -5 }} transition={{ duration: 0.28, ease: "easeInOut" }}>
+              {activeTab === "study" ? <HubStudyPreview /> : activeTab === "money" ? <HubMoneyPreview /> : <HubFocusPreview />}
+            </motion.div>
+          </AnimatePresence>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function HubStudyPreview() {
+  const t = useT();
+  return (
+    <div className="rounded-2xl p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+      <div className="flex items-center justify-between"><span className="text-[13px] font-bold">{t("workspace.studyTitle")}</span><span className="text-[10px] rounded-full px-2.5 py-1.5" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>{t("onboard.discover.preview.fallTerm")}</span></div>
+      {[["ENGR 213", "onboard.discover.preview.courseFluid", "onboard.discover.preview.nextClass"], ["MATH 221", "onboard.discover.preview.courseLinear", "onboard.discover.preview.examSoon"]].map(([code, nameKey, detailKey], index) => <div key={code} className="flex items-center gap-3 rounded-xl p-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}><span className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: `color-mix(in srgb, ${index ? "#38bdf8" : "#8b7cff"} 20%, var(--fill))` }}><BookOpen size={18} color={index ? "#38bdf8" : "#9e91ff"} /></span><span className="min-w-0 flex-1"><span className="block text-[12px] font-bold truncate">{code} · {t(nameKey)}</span><span className="block text-[10px] mt-1 truncate" style={{ color: "var(--text-dim)" }}>{t(detailKey)}</span></span><ChevronRight size={16} color="var(--text-dim)" /></div>)}
+      <div className="flex items-center gap-2 rounded-xl p-3 text-[11px] font-semibold" style={{ background: "color-mix(in srgb, var(--accent) 12%, var(--fill))", color: "var(--accent-soft)" }}><Sparkles size={15} />{t("onboard.discover.preview.focusSession")}</div>
+    </div>
+  );
+}
+
+function HubMoneyPreview() {
+  const t = useT();
+  return (
+    <div className="rounded-2xl p-4" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+      <div className="flex items-center justify-between mb-3"><span className="text-[13px] font-bold">{t("money.title")}</span><span className="text-[10px]" style={{ color: "var(--text-dim)" }}>{t("home.thisWeek")}</span></div>
+      <div className="grid grid-cols-3 gap-2">
+        {[["money.income", "$1,240", "#4ade80"], ["money.expenses", "$348", "#ff7d88"], ["money.net", "+$892", "var(--accent-soft)"]].map(([key, value, color]) => <div key={key} className="rounded-xl px-2.5 py-2.5" style={{ background: "var(--fill)" }}><div className="text-[9px] truncate" style={{ color: "var(--text-dim)" }}>{t(key)}</div><div className="text-[13px] font-bold mt-1 tabular-nums" style={{ color }}>{value}</div></div>)}
+      </div>
+      <div className="flex items-end gap-1 h-14 mt-4 px-1">{[34, 55, 42, 74, 49, 83, 65, 94, 72, 100, 82, 92].map((height, index) => <motion.span key={index} initial={{ height: 2 }} animate={{ height: `${height}%` }} transition={{ duration: 0.55, delay: index * 0.035 }} className="flex-1 rounded-t-sm" style={{ background: "linear-gradient(180deg, #6ee7b7, color-mix(in srgb, #34d399 30%, transparent))" }} />)}</div>
+    </div>
+  );
+}
+
+function HubFocusPreview() {
+  const t = useT();
+  const reduceMotion = useReducedMotion();
+  return (
+    <div className="rounded-2xl p-3 flex items-center gap-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+      <div className="relative w-[104px] h-[104px] shrink-0">
+        <svg viewBox="0 0 76 76" className="w-full h-full -rotate-90"><circle cx="38" cy="38" r="32" fill="none" stroke="var(--fill-2)" strokeWidth="5" /><motion.circle cx="38" cy="38" r="32" fill="none" stroke="#6ed9a4" strokeWidth="5" strokeLinecap="round" strokeDasharray={201} initial={{ strokeDashoffset: 201 }} animate={{ strokeDashoffset: 56 }} transition={reduceMotion ? { duration: 0 } : { duration: 2, ease: "easeInOut" }} /></svg>
+        <div className="absolute inset-0 flex items-center justify-center text-[17px] font-black tabular-nums">18:42</div>
+      </div>
+      <div className="min-w-0"><div className="text-[11px] font-bold" style={{ color: "#6ed9a4" }}>{t("pomodoro.work")}</div><div className="text-[12px] font-semibold mt-1">{t("onboard.discover.preview.focusSession")}</div><div className="text-[9px] mt-1" style={{ color: "var(--text-dim)" }}>{t("pomodoro.cyclesDone", { n: 2 })}</div><div className="inline-flex rounded-full px-2.5 py-1 mt-2 text-[9px] font-bold" style={{ background: "color-mix(in srgb, #34d399 18%, var(--fill))", color: "#6ed9a4" }}>{t("pomodoro.pause")}</div></div>
+    </div>
+  );
+}
+
+function StudyWorkspacePreview() {
+  const t = useT();
+  const reduceMotion = useReducedMotion();
+  const [semester, setSemester] = useState(0);
+  const [selectedCourse, setSelectedCourse] = useState<string | null>(null);
+  const [manualBrowse, setManualBrowse] = useState(false);
+  const [courseSection, setCourseSection] = useState<"syllabus" | "lectures" | "exercises" | "notes">("syllabus");
+  const sectionTabs = [
+    { id: "syllabus" as const, key: "workspace.studyIntro.syllabus", icon: FileText, copy: "onboard.discover.preview.section.syllabus" },
+    { id: "lectures" as const, key: "workspace.type.lecture", icon: CalendarDays, copy: "onboard.discover.preview.section.lectures" },
+    { id: "exercises" as const, key: "workspace.studyIntro.exercises", icon: ListChecks, copy: "onboard.discover.preview.section.exercises" },
+    { id: "notes" as const, key: "workspace.studyIntro.notes", icon: BookOpen, copy: "onboard.discover.preview.section.notes" },
+  ];
+  const terms = [t("onboard.discover.preview.fallTerm"), t("onboard.discover.preview.winterTerm")];
+  const courseRows = semester === 0
+    ? [["ENGR 213", "onboard.discover.preview.courseFluid", "onboard.discover.preview.nextClass"], ["MATH 221", "onboard.discover.preview.courseLinear", "onboard.discover.preview.examSoon"]]
+    : [["PHYS 240", "onboard.discover.preview.coursePhysics", "onboard.discover.preview.nextClass"], ["COMP 251", "onboard.discover.preview.courseAlgorithms", "onboard.discover.preview.examSoon"]];
+  useEffect(() => {
+    if (reduceMotion || manualBrowse) return;
+    const timer = window.setInterval(() => setSemester((term) => 1 - term), 3400);
+    return () => window.clearInterval(timer);
+  }, [reduceMotion, manualBrowse]);
+  return (
+    <div className="w-full max-w-[24rem] mx-auto rounded-[30px] p-3 shadow-xl" style={{ background: "color-mix(in srgb, var(--card) 90%, #000)", border: "1px solid var(--card-border)", boxShadow: "0 24px 64px -36px color-mix(in srgb, #8b7cff 75%, transparent)" }}>
+      <div className="rounded-[23px] p-4 min-h-[385px] overflow-hidden" style={{ background: "var(--bg)" }}>
+        <div className="flex items-center justify-between mb-4"><div className="flex items-center gap-2.5"><span className="w-9 h-9 rounded-xl flex items-center justify-center" style={{ background: "color-mix(in srgb, #8b7cff 20%, var(--fill))" }}><GraduationCap size={18} color="#9e91ff" /></span><span className="text-[15px] font-bold">{t("workspace.studyTitle")}</span></div><span className="text-[10px] font-semibold px-2.5 py-1.5 rounded-full" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>{t("workspace.term.label")}</span></div>
+        <div className="flex gap-2 mb-4">
+          {terms.map((term, index) => <button type="button" key={term} onClick={() => { setManualBrowse(true); setSelectedCourse(null); setSemester(index); }} aria-pressed={semester === index} className="flex-1 rounded-xl px-2.5 py-2.5 text-[11px] font-bold transition-colors active:scale-[0.98]" style={{ background: semester === index ? "color-mix(in srgb, #8b7cff 21%, var(--card))" : "var(--card)", color: semester === index ? "#b4aaff" : "var(--text-dim)", border: `1px solid ${semester === index ? "#8b7cff" : "var(--card-border)"}` }}>{term}</button>)}
+        </div>
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div key={semester} initial={reduceMotion ? false : { opacity: 0, x: semester ? 14 : -14 }} animate={{ opacity: 1, x: 0 }} exit={reduceMotion ? undefined : { opacity: 0, x: semester ? -8 : 8 }} transition={{ duration: 0.28, ease: "easeInOut" }}>
+            <div className="text-[10px] font-bold uppercase tracking-wide mb-2" style={{ color: "var(--text-dim)" }}>{t("workspace.yourWorkspaces")}</div>
+            {courseRows.map(([code, nameKey, detailKey], index) => <motion.button type="button" key={code} initial={reduceMotion ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: index * 0.09 }} onClick={() => { setManualBrowse(true); setCourseSection("syllabus"); setSelectedCourse((current) => current === code ? null : code); }} aria-expanded={selectedCourse === code} className="w-full text-left flex items-center gap-3 rounded-xl px-3 py-3 mb-2 transition-transform active:scale-[0.99]" style={{ background: selectedCourse === code ? "color-mix(in srgb, #8b7cff 12%, var(--card))" : "var(--card)", border: `1px solid ${selectedCourse === code ? "#8b7cff" : "var(--card-border)"}` }}><span className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style={{ background: `color-mix(in srgb, ${index ? "#38bdf8" : "#8b7cff"} 20%, var(--fill))` }}><BookOpen size={16} color={index ? "#38bdf8" : "#a89cff"} /></span><span className="min-w-0 flex-1"><span className="block text-[12px] font-bold truncate">{code} · {t(nameKey)}</span><span className="block text-[10px] mt-0.5 truncate" style={{ color: "var(--text-dim)" }}>{t(detailKey)}</span></span><ChevronRight size={14} color="var(--text-dim)" /></motion.button>)}
+            <AnimatePresence initial={false}>
+              {selectedCourse && <motion.div key={selectedCourse} initial={reduceMotion ? false : { opacity: 0, height: 0, y: 6 }} animate={{ opacity: 1, height: "auto", y: 0 }} exit={reduceMotion ? undefined : { opacity: 0, height: 0, y: -4 }} transition={{ duration: 0.3 }} className="overflow-hidden rounded-xl p-3 mt-2" style={{ background: "color-mix(in srgb, #c084fc 10%, var(--card))", border: "1px solid color-mix(in srgb, #c084fc 28%, var(--card-border))" }}>
+                <div className="grid grid-cols-4 gap-1 mb-3" role="tablist" aria-label={t("workspace.section.sources")}>
+                  {sectionTabs.map(({ id, key, icon: Icon }) => <button type="button" key={id} role="tab" aria-selected={courseSection === id} onClick={() => { setManualBrowse(true); setCourseSection(id); }} className="min-w-0 rounded-lg px-1 py-2 flex flex-col items-center gap-1 text-[9px] font-semibold" style={{ background: courseSection === id ? "color-mix(in srgb, #c084fc 20%, var(--fill))" : "var(--fill)", color: courseSection === id ? "#d8b4fe" : "var(--text-dim)" }}><Icon size={13} /><span className="w-full truncate text-center">{t(key)}</span></button>)}
+                </div>
+                {sectionTabs.filter(({ id }) => id === courseSection).map(({ id, key, copy, icon: Icon }) => <motion.div key={id} role="tabpanel" aria-label={t(key)} initial={reduceMotion ? false : { opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25 }} className="rounded-xl p-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}><div className="flex items-center gap-2 text-[11px] font-bold"><Icon size={14} color="#c084fc" />{t(key)}</div><div className="text-[10px] leading-relaxed mt-1.5" style={{ color: "var(--text-dim)" }}>{t(copy)}</div></motion.div>)}
+              </motion.div>}
+            </AnimatePresence>
+          </motion.div>
+        </AnimatePresence>
+        <div className="flex justify-center gap-1 mt-1.5" aria-hidden="true"><span className="w-1.5 h-1.5 rounded-full" style={{ background: semester === 0 ? "#a89cff" : "var(--fill-2)" }} /><span className="w-1.5 h-1.5 rounded-full" style={{ background: semester === 1 ? "#a89cff" : "var(--fill-2)" }} /></div>
+      </div>
+    </div>
+  );
+}
+
+function PeoplePlannerPreview() {
+  const t = useT();
+  const reduceMotion = useReducedMotion();
+  const [phase, setPhase] = useState(reduceMotion ? 4 : 0);
+  const [stoppedByUser, setStoppedByUser] = useState(false);
+  useEffect(() => {
+    if (reduceMotion || stoppedByUser) return;
+    let timers: number[] = [];
+    const playConversation = () => {
+      setPhase(0);
+      timers = [
+        window.setTimeout(() => setPhase(1), 200),
+        window.setTimeout(() => setPhase(2), 950),
+        window.setTimeout(() => setPhase(3), 1700),
+        window.setTimeout(() => setPhase(4), 2600),
+        window.setTimeout(playConversation, 6000),
+      ];
+    };
+    playConversation();
+    return () => timers.forEach(window.clearTimeout);
+  }, [reduceMotion, stoppedByUser]);
+  const showPlannerResult = () => {
+    setStoppedByUser(true);
+    setPhase(4);
+  };
+  return (
+    <div className="w-full max-w-[24rem] mx-auto rounded-[30px] p-3 shadow-xl" style={{ background: "color-mix(in srgb, var(--card) 90%, #000)", border: "1px solid var(--card-border)", boxShadow: "0 24px 64px -36px color-mix(in srgb, #fb7185 65%, transparent)" }}>
+      <div className="rounded-[23px] p-4 min-h-[440px] overflow-hidden" style={{ background: "var(--bg)" }}>
+        <div className="flex items-center gap-3 pb-4 border-b" style={{ borderColor: "var(--card-border)" }}><span className="w-10 h-10 rounded-full flex items-center justify-center" style={{ background: "color-mix(in srgb, #fb7185 18%, var(--fill))" }}><Users2 size={18} color="#fb7185" /></span><div className="min-w-0 flex-1"><div className="text-[13px] font-bold">{t("onboard.discover.preview.studyGroup")}</div><div className="text-[10px]" style={{ color: "var(--text-dim)" }}>{t("onboard.discover.preview.peopleCount")}</div></div><span className="rounded-full px-2.5 py-1.5 text-[9px] font-bold" style={{ background: "color-mix(in srgb, #c084fc 17%, var(--fill))", color: "#d8b4fe" }}>{t("people.plannerChat.toggle")}</span></div>
+        <div className="space-y-3 pt-5">
+          <AnimatePresence initial={false} mode="popLayout">
+            {phase >= 1 && <motion.button type="button" key="question" onClick={showPlannerResult} aria-label={t("onboard.discover.preview.showMeetup")} initial={reduceMotion ? false : { opacity: 0, y: 12, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={reduceMotion ? undefined : { opacity: 0, y: -6 }} transition={{ duration: 0.35, ease: "easeOut" }} className="ml-auto block max-w-[84%] text-left rounded-2xl rounded-tr-md px-4 py-3 text-[12px] leading-snug active:scale-[0.98] transition-transform" style={{ background: "color-mix(in srgb, #8b7cff 23%, var(--card))", border: "1px solid color-mix(in srgb, #8b7cff 35%, var(--card-border))" }}>{t("onboard.discover.preview.meetQuestion")}</motion.button>}
+            {phase === 1 && <motion.div key="typing" initial={reduceMotion ? false : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={reduceMotion ? undefined : { opacity: 0, y: -4 }} transition={{ duration: 0.25 }} className="flex gap-2.5 items-center"><span className="w-8 h-8 rounded-full flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, #c084fc 20%, var(--fill))" }}><Sparkles size={16} color="#c084fc" /></span><div className="rounded-2xl rounded-tl-md px-4 py-3 flex gap-1.5" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>{[0, 1, 2].map((dot) => <motion.span key={dot} animate={reduceMotion ? undefined : { opacity: [0.35, 1, 0.35], y: [0, -2, 0] }} transition={{ repeat: Infinity, duration: 0.9, delay: dot * 0.15 }} className="w-1.5 h-1.5 rounded-full" style={{ background: "#c084fc" }} />)}</div></motion.div>}
+            {phase >= 3 && <motion.div key="answer" initial={reduceMotion ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={reduceMotion ? undefined : { opacity: 0, y: -4 }} transition={{ duration: 0.35, ease: "easeOut" }} className="flex gap-2.5 max-w-[96%]"><span className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 mt-0.5" style={{ background: "color-mix(in srgb, #c084fc 20%, var(--fill))" }}><Sparkles size={16} color="#c084fc" /></span><div className="rounded-2xl rounded-tl-md px-4 py-3 text-[12px] leading-snug" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>{t("onboard.discover.preview.meetAnswer")}</div></motion.div>}
+            {phase >= 4 && <motion.div key="proposal" initial={reduceMotion ? false : { opacity: 0, y: 10, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={reduceMotion ? undefined : { opacity: 0, y: -5 }} transition={{ duration: 0.4, ease: "easeOut" }} className="ml-10 rounded-xl p-3.5" style={{ background: "color-mix(in srgb, #c084fc 10%, var(--card))", border: "1px solid color-mix(in srgb, #c084fc 28%, var(--card-border))" }}><div className="flex items-center gap-2 text-[11px] font-bold"><CalendarDays size={15} color="#c084fc" />{t("onboard.discover.preview.meetEvent")}</div><div className="text-[11px] mt-1.5" style={{ color: "var(--text-dim)" }}>{t("onboard.discover.preview.meetTime")}</div><div className="mt-2.5 inline-flex rounded-lg px-2.5 py-1.5 text-[10px] font-bold" style={{ background: "var(--fill-2)", color: "var(--accent-soft)" }}>{t("people.plannerChat.pendingForYou")}</div></motion.div>}
+          </AnimatePresence>
+          {!stoppedByUser && phase < 4 && <button type="button" onClick={showPlannerResult} className="mt-4 ml-10 inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-[10px] font-bold active:scale-[0.98] transition-transform" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>{t("onboard.discover.preview.showMeetup")}<ChevronRight size={12} /></button>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function OnboardingDiscoveryPage({ page }: { page: number }) {
+  const t = useT();
+  if (page === 0) {
+    return (
+      <StoryPage eyebrow={t("onboard.discover.hub.eyebrow")} title={t("onboard.discover.hub.title")} body={t("onboard.discover.hub.body")}>
+        <HubScreenPreview />
+      </StoryPage>
+    );
+  }
+
+  if (page === 1) {
+    return (
+      <StoryPage eyebrow={t("onboard.discover.study.eyebrow")} title={t("onboard.discover.study.title")} body={t("onboard.discover.study.body")}>
+        <StudyWorkspacePreview />
+      </StoryPage>
+    );
+  }
+
+  return (
+    <StoryPage eyebrow={t("onboard.discover.people.eyebrow")} title={t("onboard.discover.people.title")} body={t("onboard.discover.people.body")}>
+      <PeoplePlannerPreview />
+    </StoryPage>
   );
 }
 

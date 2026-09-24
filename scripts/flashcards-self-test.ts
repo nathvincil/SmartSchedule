@@ -83,6 +83,8 @@ const biologyPrompt = buildFlashcardGenerationPrompt({ courseId: "bio", courseNa
 assert.match(biologyPrompt, /mechanisms, causal chains, structure-function relationships/, "biology prompt prioritizes mechanisms over vocabulary trivia");
 const historyPrompt = buildFlashcardGenerationPrompt({ courseId: "hist", courseName: "Modern history", topics: ["Industrial Revolution"], count: 15 }, "2026-08-03");
 assert.match(historyPrompt, /causation, chronology with significance/, "history prompt prioritizes evidence and causal reasoning");
+const deepLessonPrompt = buildFlashcardGenerationPrompt({ courseId: "engr", topics: ["Separable equations"], count: 5, focus: { kind: "topics", label: "Separable equations", topics: ["Separable equations"], detailLevel: "deep" } }, "2026-08-03");
+assert.match(deepLessonPrompt, /Deep practice mode: use multi-step prompts/, "Pro lesson prompts request more detailed worked reasoning");
 
 assert.deepEqual(
   textbookNotationTokens("5^5"),

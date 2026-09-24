@@ -71,7 +71,9 @@ assert.deepEqual(snapshot.cycleDay, [{ name: "Day A/B", label: "Day A" }]);
 assert.equal(snapshot.appearance.id, "valentines");
 assert.equal(snapshot.appearance.mode, "dark");
 assert.equal(snapshot.today.length, 2);
-const combinedWidgetState = { ...state, events: [urgent, { ...urgent, id: "urgent-apple" }], eventCombinations: [{ id: "widget-group", members: [{ eventId: urgent.id }, { eventId: "urgent-apple" }] }] };
+// `combineEvents` marks owned sources so automatic fuzzy dedupe cannot undo a
+// user's explicit choice after they later separate the pair.
+const combinedWidgetState = { ...state, events: [{ ...urgent, combinationSource: true }, { ...urgent, id: "urgent-apple", combinationSource: true }], eventCombinations: [{ id: "widget-group", members: [{ eventId: urgent.id }, { eventId: "urgent-apple" }] }] };
 assert.equal(buildWidgetSnapshot(combinedWidgetState, now.valueOf()).today.length, 2, "widget shows one combined appointment plus the shared seminar");
 assert.equal(buildWidgetSnapshot({ ...combinedWidgetState, eventCombinations: [] }, now.valueOf()).today.length, 3, "separation restores both originals to the widget");
 const mixedCombination = buildWidgetSnapshot({ ...state,

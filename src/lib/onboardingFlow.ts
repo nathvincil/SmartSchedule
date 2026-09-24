@@ -14,6 +14,7 @@ export type OnboardingDraft = {
   challenge: string;
   importChoice: string;
   importJobId: string | null;
+  discoveryPage?: number;
   savedAt: number;
 };
 
@@ -35,6 +36,7 @@ export function loadOnboardingDraft(owner = "anonymous"): OnboardingDraft | null
       challenge: typeof value.challenge === "string" ? value.challenge : "balance",
       importChoice: typeof value.importChoice === "string" ? value.importChoice : "other",
       importJobId: typeof value.importJobId === "string" ? value.importJobId : null,
+      discoveryPage: typeof value.discoveryPage === "number" ? Math.max(0, Math.min(3, Math.floor(value.discoveryPage))) : 0,
       savedAt: typeof value.savedAt === "number" ? value.savedAt : 0,
     };
   } catch { return null; }

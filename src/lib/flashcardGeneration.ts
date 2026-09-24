@@ -2,13 +2,17 @@ import { ApiError, generateFlashcards } from "./ai";
 import { trackAnalyticsEvent } from "./analytics";
 import { courseLabel } from "./course";
 import { todayISO } from "./date";
-import { sendSharingNotification } from "./notify";
+import { buildFlashcardReadyNotification, sendSharingNotification } from "./notify";
 import { useStore } from "./store";
-import { MAX_FLASHCARD_SOURCE_CHARS, type FlashcardFocus } from "./flashcards";
+import { MAX_FLASHCARD_SOURCE_CHARS, normalizeFlashcardCount, type FlashcardFocus } from "./flashcards";
 import type { CourseSource, CourseItem } from "./types";
 import type { Flashcard } from "./types";
 
 const FLASHCARD_COUNT = 15;
+const LESSON_FLASHCARD_COUNT = 3;
+const PLUS_LESSON_FLASHCARD_COUNT = 3;
+const PRO_LESSON_FLASHCARD_COUNT = 5;
+const MAX_FOCUSED_SOURCE_CHARS = 8_000;
 const runningByCourse = new Map<string, Promise<void>>();
 
 const STUDY_ITEM_TYPES = new Set<CourseItem["type"]>(["topic", "lecture", "lab", "reading", "exam", "quiz"]);
@@ -39,6 +43,36 @@ function combinedSourceText(sources: CourseSource[]): string | undefined {
   return sections.length ? sections.join("\n\n") : undefined;
 }
 
+/** Keep lesson-sized requests grounded in the few source passages that mention
+ * the class topics. Sending the whole syllabus and exercise book for three cards
+ * would erase most of the cost benefit of incremental generation. */
+function focusedSourceText(sources: CourseSource[], topics: string[]): string | undefined {
+  const terms = [...new Set(topics.flatMap((topic) => topic.toLowerCase().match(/[a-z0-9]{3,}/g) || []))]
+    .filter((term) => !new Set(["the", "and", "for", "with", "from", "into", "what", "how", "lecture", "class", "today"]).has(term));
+  if (!terms.length) return undefined;
+  const matches: Array<{ section: string; score: number; length: number }> = [];
+  for (const source of sources) {
+    if (!source.rawText?.trim()) continue;
+    const paragraphs = source.rawText.split(/\n\s*\n|(?<=\.)\s{2,}|\n(?=[A-Z0-9])/).map((part) => part.trim()).filter((part) => part.length >= 50);
+    for (const paragraph of paragraphs) {
+      const normalized = paragraph.toLowerCase();
+      const score = terms.reduce((total, term) => total + (normalized.includes(term) ? 1 : 0), 0);
+      if (score) matches.push({ section: `SOURCE: ${source.title || source.type}\n${paragraph}`, score, length: paragraph.length });
+    }
+  }
+  matches.sort((left, right) => right.score - left.score || left.length - right.length);
+  let remaining = MAX_FOCUSED_SOURCE_CHARS;
+  const selected: string[] = [];
+  for (const match of matches) {
+    if (remaining <= 0) break;
+    const passage = match.section.slice(0, remaining);
+    if (passage.length < 50) continue;
+    selected.push(passage);
+    remaining -= passage.length + 2;
+  }
+  return selected.length ? selected.join("\n\n") : undefined;
+}
+
 function generationInput(courseId: string, focus: FlashcardFocus) {
   const state = useStore.getState();
   const course = state.courses.find((candidate) => candidate.id === courseId);
@@ -47,7 +81,9 @@ function generationInput(courseId: string, focus: FlashcardFocus) {
     .filter((candidate) => candidate.courseId === courseId && !!candidate.rawText?.trim())
     .sort((left, right) => sourcePriority(right) - sourcePriority(left) || (right.rawText?.length || 0) - (left.rawText?.length || 0));
   const source = sources[0];
-  const sourceText = combinedSourceText(sources);
+  const sourceText = focus.kind === "topics" && focus.topics?.length
+    ? focusedSourceText(sources, focus.topics) || (sources.length ? undefined : combinedSourceText(sources))
+    : combinedSourceText(sources);
   const allTopics = [...new Set(state.courseItems
     .filter((item) => item.courseId === courseId && item.status !== "dismissed")
     .flatMap((item) => [
@@ -83,7 +119,11 @@ const retryDelay = (attempt: number) => new Promise((resolve) => setTimeout(reso
 /** Starts one detached deck request for a course. The request belongs to the app
  * store rather than a mounted screen, so closing the sheet or navigating away does
  * not cancel it or make a second request possible. */
-export function startFlashcardGeneration(courseId: string, focus: FlashcardFocus = { kind: "all", label: "All course material" }): string | null {
+export function startFlashcardGeneration(
+  courseId: string,
+  focus: FlashcardFocus = { kind: "all", label: "All course material" },
+  options: { count?: number; preview?: boolean } = {},
+): string | null {
   const alreadyRunning = useStore.getState().flashcardGenerationJobs.find(
     (job) => job.courseId === courseId && job.status === "generating" && !job.dismissed,
   );
@@ -92,12 +132,16 @@ export function startFlashcardGeneration(courseId: string, focus: FlashcardFocus
   const input = generationInput(courseId, focus);
   if (!input) return null;
   const { course, source, sources, sourceText, topics, assessmentLabels } = input;
+  const generationTier = useStore.getState().tier;
+  const lessonCount = generationTier === "pro" ? PRO_LESSON_FLASHCARD_COUNT : generationTier === "plus" ? PLUS_LESSON_FLASHCARD_COUNT : LESSON_FLASHCARD_COUNT;
+  const requestedCount = normalizeFlashcardCount(options.count ?? (focus.lessonKey ? lessonCount : FLASHCARD_COUNT));
+  const preview = options.preview ?? !!focus.preview;
   const state = useStore.getState();
   const jobId = state.addFlashcardGenerationJob({
     courseId,
-    ...(source ? { sourceId: source.id } : {}),
+    ...(sourceText && source ? { sourceId: source.id } : {}),
     courseLabel: courseLabel(course),
-    requestedCount: FLASHCARD_COUNT,
+    requestedCount,
     scope: focus,
     startedAt: Date.now(),
     attempts: 0,
@@ -106,7 +150,7 @@ export function startFlashcardGeneration(courseId: string, focus: FlashcardFocus
   const task = finishFlashcardGeneration({
     jobId,
     courseId,
-    sourceId: source?.id,
+    sourceId: sourceText ? source?.id : undefined,
     sourceText,
     topics,
     focus,
@@ -117,10 +161,12 @@ export function startFlashcardGeneration(courseId: string, focus: FlashcardFocus
     specialization: course.category?.specialization,
     exerciseProfile: course.category?.exerciseProfile,
     level: course.category?.level,
-    sourceIds: sources.map((candidate) => candidate.id),
-    sourceTypes: sources.map((candidate) => candidate.type),
-    materialLabels: sources.map((candidate) => `${candidate.type}: ${candidate.title || candidate.fileName || "Course material"}`),
+    sourceIds: sourceText ? sources.map((candidate) => candidate.id) : [],
+    sourceTypes: sourceText ? sources.map((candidate) => candidate.type) : [],
+    materialLabels: sourceText ? sources.map((candidate) => `${candidate.type}: ${candidate.title || candidate.fileName || "Course material"}`) : [],
     assessmentLabels,
+    requestedCount,
+    preview,
   });
   runningByCourse.set(courseId, task);
   void task.finally(() => {
@@ -147,11 +193,14 @@ async function finishFlashcardGeneration(input: {
   sourceTypes: import("./types").CourseSourceType[];
   materialLabels: string[];
   assessmentLabels: string[];
+  requestedCount: number;
+  preview: boolean;
 }) {
   try {
     let generated: Flashcard[] | null = null;
     let lastError: unknown;
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const maxAttempts = input.preview ? 1 : 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       useStore.getState().updateFlashcardGenerationJob(input.jobId, { attempts: attempt, lastError: undefined });
       try {
         generated = await generateFlashcards({
@@ -168,14 +217,15 @@ async function finishFlashcardGeneration(input: {
           topics: input.topics,
           assessmentLabels: input.assessmentLabels,
           focus: input.focus,
-          count: FLASHCARD_COUNT,
+          count: input.requestedCount,
+          preview: input.preview,
         }, todayISO());
         break;
       } catch (error) {
         lastError = error;
         const message = error instanceof Error ? error.message : "Generation failed";
         useStore.getState().updateFlashcardGenerationJob(input.jobId, { lastError: message.slice(0, 160) });
-        if (attempt >= 3 || !retryableFlashcardError(error)) throw error;
+        if (attempt >= maxAttempts || !retryableFlashcardError(error)) throw error;
         await retryDelay(attempt);
       }
     }
@@ -208,6 +258,9 @@ async function finishFlashcardGeneration(input: {
         materialLabels: input.materialLabels,
         assessedSkills: input.topics.slice(0, 40),
         assessmentLabels: input.assessmentLabels,
+        ...(input.focus.lessonKey ? { lessonKey: input.focus.lessonKey } : {}),
+        ...(input.focus.lessonDate ? { lessonDate: input.focus.lessonDate } : {}),
+        ...(input.focus.topics?.length ? { studyTopics: input.focus.topics.slice(0, 10) } : {}),
         generatedAt,
       },
     }));
@@ -222,11 +275,14 @@ async function finishFlashcardGeneration(input: {
       meta: { count: cards.length, grounding: input.sourceText ? "sourceText" : "topics", background: true },
     });
     if (state.notifPrefs.enabled && typeof document !== "undefined" && document.visibilityState === "hidden") {
+      const copy = buildFlashcardReadyNotification(input.courseName, cards.length, state.language, input.jobId);
       void sendSharingNotification(
         "flashcards",
-        "Flashcards ready",
-        `${cards.length} flashcards for ${input.courseName} are ready to review.`,
+        copy.title,
+        copy.body,
         `flashcards:${input.jobId}`,
+        undefined,
+        { courseId: input.courseId },
       );
     }
   } catch (error) {

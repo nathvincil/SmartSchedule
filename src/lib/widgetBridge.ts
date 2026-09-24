@@ -9,6 +9,7 @@ import { buildWidgetSnapshot, WIDGET_SNAPSHOT_KEY } from "./widgetSnapshot";
 interface WidgetBridgePlugin {
   setSnapshot(options: { group: string; key: string; json: string; eventUpdateURL?: string; eventUpdateHeaders?: Record<string, string>; eventUpdateOwner?: string }): Promise<void>;
   reload(): Promise<void>;
+  setLockScreenWidgetsEnabled?(options: { enabled: boolean }): Promise<void>;
   getPendingActions(): Promise<{ actions?: NativeWidgetAction[] }>;
 }
 
@@ -135,6 +136,18 @@ export async function exportWidgetSnapshot(force = false): Promise<void> {
  */
 export function flushPomodoroTimerToNative(): Promise<void> {
   return exportWidgetSnapshot(true);
+}
+
+/** Persist the native-surface preference in the shared app group and reconcile
+ * any active Live Activities immediately. Web builds simply keep the app
+ * preference; the native bridge is intentionally best-effort. */
+export async function setLockScreenWidgetsEnabled(enabled: boolean): Promise<void> {
+  if (!Capacitor.isNativePlatform() || !WidgetBridge.setLockScreenWidgetsEnabled) return;
+  try {
+    await WidgetBridge.setLockScreenWidgetsEnabled({ enabled });
+  } catch {
+    // Older native shells do not expose this method yet.
+  }
 }
 
 /**

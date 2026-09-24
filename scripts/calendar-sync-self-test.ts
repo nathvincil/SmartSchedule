@@ -35,6 +35,16 @@ assert.equal(overnight.endMs - overnight.startMs, 4 * 60 * 60 * 1000, "overnight
 const missingEnd = timeBounds({ date: today, start: "14:00", end: undefined, allDay: false });
 assert.equal(missingEnd.endMs - missingEnd.startMs, 60 * 60 * 1000, "events without an end keep the one-hour safety fallback");
 
+// Run under Toronto, Paris and Auckland to exercise both hemispheres' DST
+// transitions. Calendar end times are wall-clock times, not fixed 24-hour offsets.
+for (const date of ["2026-03-07", "2026-10-31", "2026-03-28", "2026-10-24", "2026-04-04", "2026-09-26"]) {
+  const tomorrow = dayjs(date).add(1, "day").format("YYYY-MM-DD");
+  const bounds = timeBounds({ date, start: "22:00", end: "04:00", allDay: false });
+  assert.equal(bounds.endMs, dayjs(`${tomorrow}T04:00`).valueOf(), `overnight end stays at 04:00 across DST: ${date}`);
+  const allDayBounds = timeBounds({ date: tomorrow, start: "00:00", end: "23:59", allDay: true });
+  assert.equal(allDayBounds.endMs, dayjs(tomorrow).add(1, "day").startOf("day").valueOf(), "all-day end is exclusive local midnight");
+}
+
 function resetStore(events: SchedEvent[] = []) {
   storage.clear();
   useStore.setState({
@@ -1568,7 +1578,7 @@ function testSharedReviewAndUndoDoNotMutateOwnerData() {
 
 function testCalendarVersionPreservesIdentityAndUndoLinks() {
   resetStore([
-    event("canonical", { courseId: "physics", tasks: [{ id: "task", text: "Prepare", done: false }] }),
+    event("canonical", { courseId: "physics", location: "Lab 3", calendarEditedAt: 123, tasks: [{ id: "task", text: "Prepare", done: false }] }),
     event("mirror", { origin: "device", extId: deviceKey("native"), start: "10:15", notes: "Calendar notes" }),
     event("dependent", { title: "Homework" }),
   ]);
@@ -1577,11 +1587,15 @@ function testCalendarVersionPreservesIdentityAndUndoLinks() {
   useStore.getState().resolveCalMatch("choose", "theirs");
   const chosen = useStore.getState().events.find((item) => item.id === "canonical")!;
   assert.equal(chosen.start, "10:15");
+  assert.equal(chosen.location, "Lab 3", "missing native metadata does not erase the local location");
+  assert.ok(chosen.calendarEditedAt! > 123, "explicit resolution is a durable revision");
+  assert.ok(chosen.calendarIdentityHistory?.some((item) => item.start === "10:00"));
   assert.equal(chosen.courseId, "physics", "choosing native content preserves Fasti course identity");
   assert.equal(chosen.tasks?.[0]?.id, "task");
   assert.equal(useStore.getState().links[0]?.prerequisiteId, "canonical", "dependencies follow the retained identity");
   useStore.getState().undoCalMatch();
   assert.equal(useStore.getState().events.length, 3);
+  assert.ok(useStore.getState().events.find((item) => item.id === "canonical")!.calendarEditedAt! > chosen.calendarEditedAt!, "undo wins against a synced resolution on another device");
   assert.equal(useStore.getState().links[0]?.prerequisiteId, "mirror", "undo restores dependency targets");
 }
 
@@ -1750,7 +1764,153 @@ async function testSharedOwnerDeviceCalendarFilterRemovesDeselectedFriend() {
   assert.equal(device.events.length, 2, "selecting all friends again restores the deselected projection");
 }
 
+async function testEditedShapeSurvivesStaleSecondDevice() {
+  resetStore([event("durable-edit", { location: "Room 101", notes: "Bring notebook" })]);
+  const phone = makeDevice([]);
+  await sync();
+  const stale = { ...phone.events[0] };
+  useStore.getState().updateEvent("durable-edit", { category: "work", start: "12:00", end: "13:00" });
+  await sync();
+  const edited = useStore.getState().events[0];
+  assert.equal(edited.category, "work");
+  assert.equal(phone.events[0].start, "12:00");
+  const tablet = makeDevice([{ ...stale, nativeId: "tablet-old-event", modifiedAt: Date.now() + 60_000 }]);
+  for (let i = 0; i < 3; i++) await sync();
+  assert.equal(useStore.getState().events.length, 1, "stale second device must not add the pre-edit event");
+  assert.equal(useStore.getState().pendingCalMatches.length, 0, "known revision must not request duplicate review");
+  assert.equal(useStore.getState().events[0].start, "12:00", "a stale echo with a bumped native timestamp must not undo the edit");
+  assert.equal(useStore.getState().events[0].category, "work", "native inference must not reset the chosen category");
+  assert.equal(tablet.events[0].start, "12:00");
+  assert.equal(tablet.events[0].location, "Room 101");
+  assert.match(tablet.events[0].notes!, /Bring notebook/);
+  assert.equal(tablet.calls.created.length, 0);
+  const writes = tablet.calls.modified.length;
+  await sync();
+  assert.equal(tablet.calls.modified.length, writes, "an unchanged sync must not repeatedly rewrite the event");
+}
+
+async function testUnmarkedHistoryRebindAndPreserveDetails() {
+  resetStore([event("old-import", { location: "Lab 4", notes: "Required reading" })]);
+  useStore.getState().updateEvent("old-import", { start: "15:00", end: "16:00", category: "personal" });
+  const device = makeDevice([{ nativeId: "legacy-calendar-id", title: "Physics Lab", date: today, start: "10:00", end: "11:00" }]);
+  await sync();
+  await sync();
+  assert.equal(useStore.getState().events.length, 1, "history identifies the old shape even without a Fasti marker");
+  assert.equal(useStore.getState().pendingCalMatches.length, 0);
+  assert.equal(device.calls.created.length, 0);
+  assert.equal(device.events[0].start, "15:00");
+  assert.equal(device.events[0].location, "Lab 4");
+  assert.match(device.events[0].notes!, /Required reading/);
+}
+
+async function testEditedDeviceMirrorBecomesAccountData() {
+  resetStore();
+  makeDevice([{ nativeId: "native-mirror", title: "Physics Lab", date: today, start: "10:00", end: "11:00" }]);
+  await sync();
+  const id = useStore.getState().events[0].id;
+  useStore.getState().updateEvent(id, { category: "work", notes: "Personal instructions" });
+  const edited = useStore.getState().events[0];
+  assert.notEqual(edited.origin, "device", "user edits must no longer be excluded from account sync");
+  assert.ok(edited.calendarEditedAt);
+  assert.equal(edited.calendarIdentityHistory?.length, 1);
+  const payload = combinationCloud.parsePayload(combinationCloud.currentSyncPayload());
+  assert.ok((payload.state.events as SchedEvent[]).some((e) => e.id === id));
+  await sync();
+  await sync();
+  assert.equal(useStore.getState().events[0].notes, "Personal instructions");
+  assert.equal(useStore.getState().events[0].category, "work");
+}
+
+async function testNativeAllDaySpanKeepsCanonicalRange() {
+  resetStore();
+  const endDate = dayjs(today).add(2, "day").format("YYYY-MM-DD");
+  const device = makeDevice([{ nativeId: "native-span", title: "Conference", date: today, endDate, start: "00:00", end: "23:59", allDay: true }]);
+  await sync();
+  assert.equal(useStore.getState().events.length, 1, "a native span is one canonical event");
+  const imported = useStore.getState().events[0];
+  assert.equal(imported.date, today);
+  assert.equal(imported.endDate, endDate);
+  await sync();
+  assert.equal(useStore.getState().events[0].date, today, "resync must not drift to the last day");
+  device.events[0].endDate = dayjs(today).add(3, "day").format("YYYY-MM-DD");
+  device.events[0].modifiedAt = Date.now() + 2000;
+  await sync();
+  assert.equal(useStore.getState().events[0].id, imported.id);
+  assert.equal(useStore.getState().events[0].endDate, device.events[0].endDate, "native span edits preserve identity");
+  assert.equal(device.calls.created.length, 0);
+}
+
+async function testNativeMissingDescriptionsAreNotDeletions() {
+  resetStore([event("description-safe", { extId: deviceKey("details-native"), location: "Room 2", notes: "Keep this", deviceSyncBaseline: oldDeviceBaseline({ location: "Room 2", notes: "Keep this" }) })]);
+  const device = makeDevice([{ nativeId: "details-native", title: "Physics Lab updated", date: today, start: "10:00", end: "11:00", modifiedAt: Date.now() + 1000 }]);
+  await sync();
+  assert.equal(useStore.getState().events[0].location, "Room 2");
+  assert.equal(useStore.getState().events[0].notes, "Keep this");
+  Object.assign(device.events[0], { title: "Physics Lab final", notes: "", location: "", modifiedAt: Date.now() + 2000 });
+  // An explicit deletion against an observed non-empty baseline is different
+  // from an unavailable native field.
+  useStore.getState().updateEvent("description-safe", { deviceSyncBaseline: oldDeviceBaseline({ title: "Physics Lab updated", location: "Room 2", notes: "Keep this" }), deviceDirty: false });
+  await sync();
+  assert.equal(useStore.getState().events[0].location, "");
+  assert.equal(useStore.getState().events[0].notes, "");
+}
+
+async function testPartialRecurringEditMakesProgress() {
+  const days = Array.from({ length: 43 }, (_, index) => dayjs(today).add(index, "day").format("YYYY-MM-DD"));
+  resetStore([event("large-series", { recurrence: "daily", recurrenceEnd: days.at(-1), deviceSyncIds: Object.fromEntries(days.map((date, i) => [date, deviceKey(`series-${i}`, date)])) })]);
+  const device = makeDevice(days.map((date, i) => ({ nativeId: `series-${i}`, title: "Physics Lab", date, start: "10:00", end: "11:00" })));
+  await sync();
+  const priorWrites = device.calls.modified.length;
+  useStore.getState().updateEvent("large-series", { start: "12:00", end: "13:00" });
+  await sync();
+  assert.equal(useStore.getState().events.find((e) => e.id === "large-series")?.deviceDirty, true, "partial series writes must remain pending");
+  for (let i = 0; i < 3; i++) await sync();
+  assert.equal(device.events.length, 43);
+  assert.ok(device.events.every((e) => e.start === "12:00" && e.end === "13:00"), "subsequent runs must finish the series, not keep rewriting its first forty entries");
+  assert.equal(useStore.getState().events.find((e) => e.id === "large-series")?.deviceDirty, false);
+  assert.equal(useStore.getState().pendingCalMatches.length, 0);
+  assert.equal(device.calls.modified.length - priorWrites, 43, "each changed occurrence is written once across budget-limited runs");
+}
+
+async function testRepeatedEditsAndDeviceSwitchesConverge() {
+  resetStore([event("switch-stress", { notes: "Keep my notes", location: "Original room" })]);
+  let device = makeDevice([]);
+  await sync();
+  for (let i = 0; i < 12; i++) {
+    const stale = { ...device.events[0] };
+    const start = `${String(8 + i % 10).padStart(2, "0")}:15`;
+    const end = `${String(9 + i % 10).padStart(2, "0")}:30`;
+    const date = i % 2 ? nextWeek : today;
+    const category = i % 2 ? "work" : "school";
+    const notes = `Keep my notes ${i}`;
+    useStore.getState().updateEvent("switch-stress", { start, end, date, category, notes });
+    await sync();
+    device = makeDevice([{ ...stale, nativeId: `second-device-${i}`, modifiedAt: Date.now() + 100_000 }]);
+    await sync();
+    await sync();
+    const state = useStore.getState();
+    assert.equal(state.events.length, 1, `device switch ${i}: one logical event`);
+    assert.equal(state.pendingCalMatches.length, 0, `device switch ${i}: no false review`);
+    assert.equal(state.events[0].date, date);
+    assert.equal(state.events[0].start, start);
+    assert.equal(state.events[0].category, category);
+    assert.equal(state.events[0].notes, notes);
+    assert.equal(device.events[0].date, date);
+    assert.equal(device.events[0].start, start);
+    assert.match(device.events[0].notes!, new RegExp(notes));
+    assert.equal(device.calls.created.length, 0);
+    assert.equal(device.calls.deleted.length, 0);
+  }
+}
+
 try {
+  await testRepeatedEditsAndDeviceSwitchesConverge();
+  await testPartialRecurringEditMakesProgress();
+  await testEditedShapeSurvivesStaleSecondDevice();
+  await testUnmarkedHistoryRebindAndPreserveDetails();
+  await testEditedDeviceMirrorBecomesAccountData();
+  await testNativeMissingDescriptionsAreNotDeletions();
+  await testNativeAllDaySpanKeepsCanonicalRange();
   await testCombinationRetainsBothSourcesAndNativeIdentity();
   testCombinationRespectsRecurrenceAndSharedOwnership();
   await testMarkedCombinationRebindsRetainedAliases();

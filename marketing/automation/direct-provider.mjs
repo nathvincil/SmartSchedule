@@ -124,7 +124,9 @@ export class DirectSocialProvider {
     if (this.instagramApiMode === 'facebook') params.upload_type = 'resumable';
     else {
       if (!this.publicBaseUrl) throw new ProviderError('Instagram Login mode needs FASTI_PUBLIC_MEDIA_BASE_URL.');
-      params.video_url = `${this.publicBaseUrl}/api/video/${encodeURIComponent(asset.id)}`;
+      // Instagram Login fetches media from the public hosting layer, so the
+      // worker publishes a stable static mirror of each queued asset there.
+      params.video_url = `${this.publicBaseUrl}/social-media/${encodeURIComponent(asset.id)}.mp4`;
     }
     url.search = new URLSearchParams(params);
     const result = await this.json(url, { method: 'POST' });

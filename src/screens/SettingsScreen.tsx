@@ -46,7 +46,7 @@ import { pppPriceFor, pppThemePriceFor, pppUploadPackPriceForRegion } from "../l
 // Leave it unset for App Store / Play release builds.
 const META_ENV = (import.meta as unknown as { env?: Record<string, string | undefined> & { DEV?: boolean } }).env || {};
 const DEBUG_TIERS = !!META_ENV.DEV || META_ENV.VITE_DEBUG_TIERS === "true";
-const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.7.16";
+const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.7.17";
 const SHOW_BILLING_DIAGNOSTICS = DEBUG_TIERS || META_ENV.VITE_DEBUG_BILLING === "true";
 const APPLE_SIGN_IN_AVAILABLE = Capacitor.getPlatform() === "ios" && META_ENV.VITE_ENABLE_APPLE_SIGN_IN !== "false";
 const VISIBLE_ACCENT_COUNT = 6;
@@ -55,7 +55,7 @@ type SettingsScreenProps = { initialSection?: string; initialFocus?: "themes" | 
 type SettingsCategory = "account" | "schedule" | "personalize" | "help";
 function categoryForSettingsSection(id: string): SettingsCategory {
   if (["notifications", "calendarSync", "classSchedules", "focusTimer", "presets"].includes(id)) return "schedule";
-  if (["personalization", "appearance", "feedback", "maps", "language"].includes(id)) return "personalize";
+  if (["personalization", "appearance", "feedback", "maps", "language", "temperature"].includes(id)) return "personalize";
   if (["guide", "about", "devBilling"].includes(id)) return "help";
   return "account";
 }
@@ -71,6 +71,7 @@ const SETTINGS_DESTINATIONS: { id: string; title: string; detail: string; keywor
   { id: "presets", title: "Planning presets", detail: "Sleep, study, work, and commute goals", keywords: "targets defaults work study sleep commute", icon: SlidersHorizontal },
   { id: "appearance", title: "Appearance & widgets", detail: "Theme, colors, and home-screen widgets", keywords: "dark light color theme widget", icon: Palette },
   { id: "language", title: "Language", detail: "Automatic or manual app language", keywords: "locale translation region", icon: Globe2 },
+  { id: "temperature", title: "Temperature unit", detail: "Celsius (°C) / Fahrenheit (°F)", keywords: "weather temperature celsius fahrenheit météo température", icon: Globe2 },
   { id: "guide", title: "Guide", detail: "Replay feature walkthroughs", keywords: "help tutorial tour learn", icon: LifeBuoy },
   { id: "feedback", title: "Feedback & sounds", detail: "Product feedback, updates, and sound effects", keywords: "support request audio whats new", icon: MessageSquarePlus },
   { id: "about", title: "About & privacy", detail: "Support, legal, version, and account deletion", keywords: "terms privacy support delete version", icon: Info },
@@ -81,7 +82,7 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
   const {
     tier, language, themeMode, accent, ownedThemes, events, mapsProvider, subscription,
     goals, userProfile, sharingConfig,
-    soundEffectsEnabled, languageAuto, whatsNewEnabled,
+    soundEffectsEnabled, languageAuto, whatsNewEnabled, temperatureUnit, setTemperatureUnit,
     setLanguage, setLanguageAuto, setThemeMode, setAccent, setOwnedThemes, setMapsProvider, setSoundEffectsEnabled, setWhatsNewEnabled, changeInterval, cancelSubscription, freshUsage, setGoals, setTier, setUserProfile,
   } = useStore();
   const usage = freshUsage();
@@ -840,6 +841,20 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
       )}
 
       {/* Language */}
+      {settingsCategory === "personalize" && (
+        <Section id="temperature" title={t("settings.temperatureUnit")}>
+          <div className="glass rounded-3xl p-2 flex gap-2">
+            {(["celsius", "fahrenheit"] as const).map((unit) => (
+              <Tap key={unit} haptic="selection" onClick={() => setTemperatureUnit(unit)}
+                aria-pressed={temperatureUnit === unit}
+                className="flex-1 py-3 rounded-2xl text-[14px] font-semibold"
+                style={{ background: temperatureUnit === unit ? "var(--grad)" : "transparent", color: temperatureUnit === unit ? "#fff" : "var(--text-dim)" }}>
+                {unit === "celsius" ? "Celsius (°C)" : "Fahrenheit (°F)"}
+              </Tap>
+            ))}
+          </div>
+        </Section>
+      )}
       {settingsCategory === "personalize" && (
       <Section id="language" title={t("settings.language")}>
         <div className="glass rounded-3xl p-2 space-y-1">

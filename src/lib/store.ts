@@ -4,6 +4,7 @@ import dayjs from "dayjs";
 import { revisionFingerprint, revisionSourceFingerprint, scheduleFields, SCHEDULE_FIELDS, type ScheduleRevisionPlan } from "./scheduleRevision";
 import { sanitizeEventDraft, sanitizeEventEndDate, sanitizeEventTasks, repairEventCollection, type EventRepairResult } from "./eventSanitize";
 import { isReceivedSharedProjection, preferredSharedProjection, sharedProjectionSourceKey } from "./sharedEventIdentity";
+import { isHighConfidenceDuplicate } from "./eventIdentity";
 import { annotateCombinations, sanitizeEventCombinations, sourceKey } from "./eventCombinations";
 import type {
   SchedEvent,
@@ -68,7 +69,8 @@ import { normalizePaySchedule } from "./pay";
 import type { ImportJob, ImportJobMeta, CourseImportJob, FlashcardGenerationJob } from "./importJob";
 import { deriveCourseGroups, inferTerm, pickCourseColor } from "./courseSync";
 import type { StoreEntitlement } from "./billing";
-import { advanceStreakDay, type RetentionProgress } from "./retention";
+import { advanceStreakDay, conflictDismissalKeysForKey, type RetentionProgress } from "./retention";
+import { calendarIdentityVersion, mergeCalendarHistory } from "./calendarReconciliation";
 import { normalizeHexColor } from "./calendarColors";
 import { normalizeEventAppearance } from "./eventAppearance";
 import { wantsPlannerAppMutation } from "./plannerAppRepair";
@@ -264,6 +266,7 @@ interface State {
   tier: Tier;
   language: Lang;
   languageAuto: boolean; // when true, follow device locale + detected region
+  temperatureUnit: "celsius" | "fahrenheit";
   themeMode: "light" | "dark" | "system";
   accent: Accent;
   /** Permanent one-time theme unlocks. Subscription tiers still unlock themes
@@ -277,6 +280,8 @@ interface State {
   cofounderThemeAnnouncedAt: number | null;
   mapsProvider: MapsProvider;
   soundEffectsEnabled: boolean;
+  /** Whether Fasti may publish native Home/Lock Screen widgets and Live Activities. */
+  lockScreenWidgetsEnabled: boolean;
   /** Monotonic revision for account-scoped preferences. It lets cloud restore pick
    * the newest settings without treating native permissions as portable. */
   accountPrefsUpdatedAt: number;
@@ -433,6 +438,7 @@ interface State {
   cancelSubscription: (reason?: string) => void;
   reconcileBilling: () => void; // roll renewal dates / downgrade on expiry
   setNotifPrefs: (p: Partial<NotifPrefs>) => void;
+  setLockScreenWidgetsEnabled: (enabled: boolean) => void;
   setCalendarSync: (p: Partial<CalendarSyncPrefs>) => void;
   setInvestmentProfile: (p: Partial<InvestmentProfile>) => void;
   dismissFeaturePrompt: (key: string) => void;
@@ -460,6 +466,7 @@ interface State {
   toggleChatMute: (chatId: string) => void;
   setSharingConfig: (config: SharingConfig | null, fetchedAt?: number | null) => void;
   setLanguage: (l: Lang) => void;
+  setTemperatureUnit: (unit: "celsius" | "fahrenheit") => void;
   setLanguageAuto: (enabled: boolean) => void;
   syncLanguageFromDevice: (region?: string | null) => void;
   setThemeMode: (m: "light" | "dark" | "system") => void;
@@ -746,7 +753,7 @@ export function normalizeRetention(r?: Partial<RetentionProgress> | null): Reten
     conflictReminders: base.conflictReminders && typeof base.conflictReminders === "object"
       ? Object.fromEntries(Object.entries(base.conflictReminders).filter(([, until]) => typeof until === "number" && Number.isFinite(until)).slice(-300))
       : {},
-    conflictNeverAsk: asArray<string>(base.conflictNeverAsk).filter((key) => typeof key === "string").slice(-300),
+    conflictNeverAsk: asArray<string>(base.conflictNeverAsk).filter((key) => typeof key === "string"),
     ...(typeof base.launchWeekDismissedDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(base.launchWeekDismissedDate)
       ? { launchWeekDismissedDate: base.launchWeekDismissedDate }
       : {}),
@@ -1025,6 +1032,38 @@ function sharedEventWithLocalOverride(event: SharedSchedEvent, override?: Shared
 // on the three input references, which stay stable across unrelated updates.
 let _visibleEventsCache: { events: SchedEvent[]; sharedEvents: Record<string, SharedSchedEvent>; shareView: ShareViewState; eventCombinations?: EventCombination[]; result: SchedEvent[] } | null = null;
 let _ownCombinationCache: { events: SchedEvent[]; groups?: EventCombination[]; result: SchedEvent[] } | null = null;
+
+function visibleEventQuality(event: SchedEvent, index: number): number {
+  const shared = isReceivedSharedProjection(event);
+  let score = 1000 - index / 1000;
+  // Keep the user's owned record as the display source when a shared projection
+  // is the duplicate. The shared record remains in sharedEvents for permissions,
+  // revocation and native-calendar lifecycle handling.
+  if (shared) score -= 40;
+  if (event.origin === "device") score -= 8;
+  if (event.notes?.trim()) score += 3;
+  if (event.location?.trim()) score += 2;
+  if (event.tasks?.length) score += Math.min(5, event.tasks.length);
+  if (event.courseId || event.courseItemId || event.importJobId) score += 2;
+  return score;
+}
+
+/** Hide only high-confidence duplicate cards at render time. Stored sources are
+ * untouched, so changing a source's title/time or native identity makes it eligible
+ * to reappear; native identities and explicit keep-both choices are protected by
+ * isHighConfidenceDuplicate. */
+function coalesceVisibleDuplicates(events: SchedEvent[]): SchedEvent[] {
+  const groups: SchedEvent[][] = [];
+  for (const event of events) {
+    const group = groups.find((candidate) => candidate.every((existing) => isHighConfidenceDuplicate(existing, event)));
+    if (group) group.push(event);
+    else groups.push([event]);
+  }
+  return groups.map((group) => group.length === 1
+    ? group[0]
+    : [...group].sort((a, b) => visibleEventQuality(b, events.indexOf(b)) - visibleEventQuality(a, events.indexOf(a)))[0]);
+}
+
 export function selectCombinedOwnEvents(state: { events: SchedEvent[]; eventCombinations?: EventCombination[] }): SchedEvent[] {
   if (_ownCombinationCache?.events === state.events && _ownCombinationCache.groups === state.eventCombinations) return _ownCombinationCache.result;
   const result = annotateCombinations(state.events, state.eventCombinations);
@@ -1060,7 +1099,7 @@ export function selectVisibleEvents(state: { events: SchedEvent[]; sharedEvents:
     byPlan.set(event.sharedPlanId, existing ? preferredSharedProjection(existing, event) : event);
   }
   shared.push(...byPlan.values());
-  const result = annotateCombinations([...own, ...shared], state.eventCombinations);
+  const result = annotateCombinations(coalesceVisibleDuplicates([...own, ...shared]), state.eventCombinations);
   _visibleEventsCache = { events: state.events, sharedEvents: state.sharedEvents, shareView: state.shareView, eventCombinations: state.eventCombinations, result };
   return result;
 }
@@ -2433,11 +2472,11 @@ const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "category", "date", "s
 function eventPatchMarksDeviceDirty(event: SchedEvent, patch: Partial<SchedEvent>): boolean {
   if (!(event.extId || Object.keys(event.deviceSyncIds || {}).length)) return false;
   if (patch.deviceDirty === false) return false;
-  return DEVICE_DIRTY_KEYS.some((key) => Object.prototype.hasOwnProperty.call(patch, key));
+  return DEVICE_DIRTY_KEYS.some((key) => Object.prototype.hasOwnProperty.call(patch, key) && JSON.stringify(event[key]) !== JSON.stringify(patch[key]));
 }
 
 function applyEventPatch(event: SchedEvent, patch: Partial<SchedEvent>): SchedEvent {
-  const marksUserMutation = patch.deviceDirty !== false && DEVICE_DIRTY_KEYS.some((key) => Object.prototype.hasOwnProperty.call(patch, key));
+  const marksUserMutation = patch.deviceDirty !== false && DEVICE_DIRTY_KEYS.some((key) => Object.prototype.hasOwnProperty.call(patch, key) && JSON.stringify(event[key]) !== JSON.stringify(patch[key]));
   const marksDirty = eventPatchMarksDeviceDirty(event, patch);
   const deviceDirty = patch.deviceDirty ?? (marksDirty ? true : event.deviceDirty);
   const hasExplicitEditTime = Object.prototype.hasOwnProperty.call(patch, "deviceLocalEditAt");
@@ -2454,7 +2493,13 @@ function applyEventPatch(event: SchedEvent, patch: Partial<SchedEvent>): SchedEv
     : marksUserMutation
       ? (event.deviceLocalRevision || 0) + 1
       : event.deviceLocalRevision;
-  const mergedBase = { ...event, ...patch, deviceDirty, deviceLocalEditAt, deviceLocalRevision };
+  const mergedBase = { ...event, ...patch, deviceDirty, deviceLocalEditAt, deviceLocalRevision,
+    ...(marksUserMutation ? {
+      calendarEditedAt: Math.max(Date.now(), (event.calendarEditedAt || 0) + 1),
+      calendarIdentityHistory: mergeCalendarHistory(event.calendarIdentityHistory, [calendarIdentityVersion(event)]),
+      ...(event.origin === "device" ? { origin: undefined, importLabel: event.importLabel === "Device calendar" ? undefined : event.importLabel } : {}),
+    } : {}),
+  };
   // Completion is an affirmative record that the work happened. If an older
   // or imported record still carries a stale cancellation flag, completing it
   // clears that contradiction so paid work remains eligible for revenue.
@@ -2494,6 +2539,8 @@ function comparableEventForRedo(event: SchedEvent): Record<string, unknown> {
     deviceRemoteModifiedAt: _deviceRemoteModifiedAt,
     deviceSyncBaseline: _deviceSyncBaseline,
     deviceObservedContent: _deviceObservedContent,
+    calendarEditedAt: _calendarEditedAt,
+    calendarIdentityHistory: _calendarIdentityHistory,
     ...rest
   } = event;
   return rest as Record<string, unknown>;
@@ -2508,11 +2555,15 @@ function sameRedoEventCollection(actual: SchedEvent[], expected: SchedEvent[]): 
 }
 
 function eventAfterRedo(snapshot: SchedEvent, current?: SchedEvent): SchedEvent {
-  if (!current || !hasCalendarLink(current)) return { ...snapshot };
+  const restored: SchedEvent = { ...snapshot,
+    calendarEditedAt: Math.max(Date.now(), current?.calendarEditedAt || 0, snapshot.calendarEditedAt || 0) + 1,
+    calendarIdentityHistory: mergeCalendarHistory(snapshot.calendarIdentityHistory, current?.calendarIdentityHistory, current ? [calendarIdentityVersion(current)] : []),
+  };
+  if (!current || !hasCalendarLink(current)) return restored;
   // Keep the device mapping when the event was restored before the native delete
   // completed. Marking it dirty lets the sync engine converge without a duplicate.
   return {
-    ...snapshot,
+    ...restored,
     extId: current.extId || snapshot.extId,
     deviceSyncIds: { ...(snapshot.deviceSyncIds || {}), ...(current.deviceSyncIds || {}) },
     origin: current.origin || snapshot.origin,
@@ -2746,6 +2797,7 @@ export const useStore = create<State>()(
       promo: null,
       language: detectLang(),
       languageAuto: true,
+      temperatureUnit: "celsius",
       themeMode: "system",
       accent: "default",
       ownedThemes: [],
@@ -2754,6 +2806,7 @@ export const useStore = create<State>()(
       cofounderThemeAnnouncedAt: null,
       mapsProvider: "auto",
       soundEffectsEnabled: true,
+      lockScreenWidgetsEnabled: true,
       accountPrefsUpdatedAt: 0,
       usage: { month: monthKey(), uploads: 0, aiAsks: 0, performanceInsights: 0 },
       comments: [],
@@ -3330,7 +3383,9 @@ export const useStore = create<State>()(
             // Do not orphan its course/tasks/shares by deleting the canonical record.
             events = events.filter((e) => e.id !== match.deviceEventId).map((e) => e.id !== local.id ? e : {
               ...e, title: mirror.title, date: mirror.date, start: mirror.start, end: mirror.end,
-              allDay: mirror.allDay, endDate: mirror.endDate, location: mirror.location, notes: mirror.notes,
+              allDay: mirror.allDay, endDate: mirror.endDate,
+              location: mirror.location === undefined ? e.location : mirror.location,
+              notes: mirror.notes === undefined ? e.notes : mirror.notes,
               color: mirror.color ?? e.color, extId: match.deviceKey, origin: undefined,
               deviceDirty: true, deviceLocalEditAt: Date.now(), deviceLocalRevision: (e.deviceLocalRevision || 0) + 1,
             });
@@ -3341,6 +3396,14 @@ export const useStore = create<State>()(
             // the explicitly retained pair back together.
             events = events.map((e) => e.id !== mirror.id ? e : {
               ...detachCalendarEvent(e), calendarKeepSeparate: true,
+            });
+          }
+          if (!sharedKey && keep !== "both") {
+            events = events.map((event) => event.id !== local.id ? event : {
+              ...event,
+              calendarEditedAt: Math.max(Date.now(), local.calendarEditedAt || 0, mirror.calendarEditedAt || 0) + 1,
+              calendarIdentityHistory: mergeCalendarHistory(local.calendarIdentityHistory, mirror.calendarIdentityHistory,
+                [calendarIdentityVersion(local), calendarIdentityVersion(mirror)]),
             });
           }
           const links = keep === "both" ? s.links : rewireEventLinks(s.links, {
@@ -3365,7 +3428,17 @@ export const useStore = create<State>()(
         // Never overwrite edits made while the review was open.
         if (JSON.stringify(current) !== JSON.stringify(undo.after) || JSON.stringify(s.links) !== JSON.stringify(undo.linksAfter) || (key && JSON.stringify(s.sharedEvents[key]) !== JSON.stringify(undo.sharedAfter))) return { calendarMatchUndo: undefined };
         return {
-          events: [...s.events.filter((event) => !ids.has(event.id)), ...undo.before],
+          events: [...s.events.filter((event) => !ids.has(event.id)), ...undo.before.map((event) => {
+            const latest = current.find((item) => item.id === event.id);
+            if (event.origin === "device") return event;
+            // Restore the original links exactly, but publish undo as a new content
+            // revision so another device cannot replay the resolved version.
+            return { ...event,
+              calendarEditedAt: Math.max(Date.now(), event.calendarEditedAt || 0, latest?.calendarEditedAt || 0) + 1,
+              calendarIdentityHistory: mergeCalendarHistory(event.calendarIdentityHistory, latest?.calendarIdentityHistory,
+                latest ? [calendarIdentityVersion(latest)] : []),
+            };
+          })],
           links: undo.linksBefore,
           sharedEvents: key && undo.sharedBefore ? { ...s.sharedEvents, [key]: undo.sharedBefore } : s.sharedEvents,
           calendarMatchUndo: undefined,
@@ -3376,7 +3449,13 @@ export const useStore = create<State>()(
       dedupeContentEvents: () =>
         set((s) => {
           const repaired = repairEventCollection(s.events);
-          return repaired.changed ? { events: repaired.events, links: rewireEventLinks(s.links, repaired), pendingCalMatches: pruneCalMatches(s.pendingCalMatches, repaired.events, s.sharedEvents) } : s;
+          if (!repaired.changed) return s;
+          const eventsBeforeRepair = [...s.events, ...Object.values(s.sharedEvents)];
+          return { events: repaired.events, links: rewireEventLinks(s.links, repaired), pendingCalMatches: pruneCalMatches(s.pendingCalMatches, repaired.events, s.sharedEvents),
+            retention: { ...s.retention,
+              conflictNeverAsk: [...new Set((s.retention.conflictNeverAsk || []).flatMap((key) => conflictDismissalKeysForKey(key, eventsBeforeRepair)))],
+            },
+          };
         }),
       deleteCourseItem: (id) =>
         set((s) => ({
@@ -4073,6 +4152,7 @@ export const useStore = create<State>()(
           ),
           accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
         })),
+      setLockScreenWidgetsEnabled: (enabled) => set({ lockScreenWidgetsEnabled: !!enabled }),
       setCalendarSync: (p) =>
         set((s) => ({
           calendarSync: {
@@ -4121,11 +4201,12 @@ export const useStore = create<State>()(
           if (!key) return s;
           const retention = normalizeRetention(s.retention);
           return {
+            accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
             retention: {
               ...retention,
               conflictReminders: {
                 ...(retention.conflictReminders || {}),
-                [key]: Math.max(Date.now(), Math.round(until)),
+                ...Object.fromEntries(conflictDismissalKeysForKey(key, [...s.events, ...Object.values(s.sharedEvents)]).map((alias) => [alias, Math.max(Date.now(), Math.round(until))])),
               },
             },
           };
@@ -4135,9 +4216,10 @@ export const useStore = create<State>()(
           if (!key) return s;
           const retention = normalizeRetention(s.retention);
           return {
+            accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
             retention: {
               ...retention,
-              conflictNeverAsk: Array.from(new Set([...(retention.conflictNeverAsk || []), key])).slice(-300),
+              conflictNeverAsk: Array.from(new Set([...(retention.conflictNeverAsk || []), ...conflictDismissalKeysForKey(key, [...s.events, ...Object.values(s.sharedEvents)])])),
             },
           };
         }),
@@ -4247,6 +4329,7 @@ export const useStore = create<State>()(
       setSharingConfig: (config, fetchedAt = Date.now()) =>
         set({ sharingConfig: normalizeSharingConfigForStore(config), sharingConfigFetchedAt: config ? fetchedAt : null }),
       setLanguage: (l) => set((s) => ({ language: l, languageAuto: false, accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
+      setTemperatureUnit: (unit) => set((s) => ({ temperatureUnit: unit === "fahrenheit" ? "fahrenheit" : "celsius", accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       setLanguageAuto: (enabled) =>
         set((s) => ({ languageAuto: !!enabled, ...(enabled ? { language: detectLang(s.userProfile.region) } : {}), accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s) })),
       syncLanguageFromDevice: (region) =>
@@ -4383,9 +4466,9 @@ export const useStore = create<State>()(
             const i = events.findIndex((e) => e.id === snap.id);
             if (i >= 0) {
               const linked = hasCalendarLink(events[i]) || hasCalendarLink(snap);
-              events[i] = linked ? { ...snap, deviceDirty: true, deviceLocalEditAt: Date.now(), deviceLocalRevision: (events[i].deviceLocalRevision || snap.deviceLocalRevision || 0) + 1 } : { ...snap };
+              events[i] = { ...eventAfterRedo(snap, events[i]), ...(linked ? { deviceDirty: true, deviceLocalEditAt: Date.now(), deviceLocalRevision: (events[i].deviceLocalRevision || snap.deviceLocalRevision || 0) + 1 } : {}) };
             } else {
-              events.push({ ...snap });
+              events.push(eventAfterRedo(snap));
             }
           }
           return {
@@ -4560,6 +4643,7 @@ export const useStore = create<State>()(
 
       reset: () =>
         set({
+          temperatureUnit: "celsius",
           onboarded: false,
           onboardedAt: null,
           areas: ["school", "work"],
@@ -4603,6 +4687,7 @@ export const useStore = create<State>()(
           themeMode: "system",
           mapsProvider: "auto",
           soundEffectsEnabled: true,
+          lockScreenWidgetsEnabled: true,
           accountPrefsUpdatedAt: 0,
           usage: { month: monthKey(), uploads: 0, aiAsks: 0, performanceInsights: 0 },
           comments: [],
@@ -4794,6 +4879,7 @@ export const useStore = create<State>()(
           usage: rolled(p.usage ?? current.usage),
           tier,
           languageAuto: typeof p.languageAuto === "boolean" ? p.languageAuto : current.languageAuto,
+          temperatureUnit: p.temperatureUnit === "fahrenheit" ? "fahrenheit" : "celsius",
           userProfile: normalizeUserProfile(preferLiveOnboarding ? current.userProfile : p.userProfile ?? current.userProfile),
           ownedThemes: normalizeOwnedThemes(p.ownedThemes ?? current.ownedThemes),
           cofounderThemeGrantedAt: typeof p.cofounderThemeGrantedAt === "number" && Number.isFinite(p.cofounderThemeGrantedAt)
@@ -4808,6 +4894,7 @@ export const useStore = create<State>()(
           featurePrompts: normalizeFeaturePrompts(p.featurePrompts ?? current.featurePrompts),
           investmentProfile: normalizeInvestmentProfile({ ...DEFAULT_INVESTMENT_PROFILE, ...current.investmentProfile, ...(p.investmentProfile || {}) }),
           soundEffectsEnabled: typeof p.soundEffectsEnabled === "boolean" ? p.soundEffectsEnabled : current.soundEffectsEnabled,
+          lockScreenWidgetsEnabled: typeof p.lockScreenWidgetsEnabled === "boolean" ? p.lockScreenWidgetsEnabled : current.lockScreenWidgetsEnabled,
           accountPrefsUpdatedAt: persistedAccountPrefsUpdatedAt,
           widgetOrder,
           todayCards: migrateTodayCards(p.todayCards, persistedTodayCardsVersion),
@@ -4837,7 +4924,9 @@ export const useStore = create<State>()(
           hubSeenPeopleActivityCount: typeof p.hubSeenPeopleActivityCount === "number" && Number.isFinite(p.hubSeenPeopleActivityCount)
             ? Math.max(0, Math.trunc(p.hubSeenPeopleActivityCount))
             : current.hubSeenPeopleActivityCount,
-          retention: normalizeRetention(p.retention),
+          retention: { ...normalizeRetention(p.retention),
+            conflictNeverAsk: [...new Set((p.retention?.conflictNeverAsk || []).flatMap((key) => conflictDismissalKeysForKey(key, [...asArray<SchedEvent>(p.events), ...Object.values(sharedEvents)])))],
+          },
           lastOpenedAt: typeof p.lastOpenedAt === "number" && Number.isFinite(p.lastOpenedAt)
             ? p.lastOpenedAt
             : current.lastOpenedAt,

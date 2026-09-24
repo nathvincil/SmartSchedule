@@ -103,6 +103,11 @@ assert.doesNotMatch(conflictAction?.body || "", /322 min/, "conflict cards must 
 const conflictPairs = enumerateConflicts(overlapEvents);
 assert.equal(conflictPairs.length, 1, "the same overlap should be represented by one stable pair");
 const conflictKey = conflictPairs[0].key;
+const dismissedReview = buildWeeklyReviewDiagnosis({ events: overlapEvents, goals,
+  metrics: computeWeek(overlapEvents, goals, dayjs("2026-06-29")), anchor: dayjs("2026-06-29"), now: dayjs("2026-06-29T08:00:00"),
+  retention: { completedActionIds: [], dismissedActionIds: [], streakDates: [], conflictNeverAsk: [conflictKey] },
+});
+assert.equal(dismissedReview.insights.some((insight) => /overlaps? needs a look/.test(insight.text)), false, "the weekly review must not revive an ignored conflict");
 assert.equal(actionableConflicts(overlapEvents, { completedActionIds: [], dismissedActionIds: [], streakDates: [], conflictReminders: { [conflictKey]: dayjs("2026-07-01").valueOf() } }, dayjs("2026-06-29T08:00:00").valueOf()).length, 0, "a snoozed conflict must not reappear before its reminder time");
 assert.equal(actionableConflicts(overlapEvents, { completedActionIds: [], dismissedActionIds: [], streakDates: [], conflictNeverAsk: [conflictKey] }, dayjs("2026-06-29T08:00:00").valueOf()).length, 0, "never-ask conflicts must stay suppressed");
 const launchDismissedLoop = buildFirstWeekLoop({

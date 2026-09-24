@@ -1850,6 +1850,10 @@ export function serverTierAllowsFeature(tier: ServerTier, feature: ServerTierFea
   return TIERS[tier].limits[feature];
 }
 
+export function serverAllowsFreeStudyPreview(tier: ServerTier, preview: unknown, count: unknown): boolean {
+  return tier === "free" && preview === true && Number(count) === 3;
+}
+
 export function plannerAssistantTierAccess(
   trustedTier: ServerTier,
   claims: { allowEdits?: unknown; allowAppChanges?: unknown },
@@ -15328,6 +15332,7 @@ const ANALYTICS_KNOWN_EVENT_NAMES = new Set([
   "theme_shop_view", "theme_preview_view", "theme_purchase_started", "theme_purchase_completed",
   "upload_pack_purchase_started", "upload_pack_purchase_completed",
   "workspace_source_added", "workspace_source_ready", "workspace_source_failed", "workspace_course_saved", "workspace_course_deleted", "workspace_events_published", "workspace_study_plan_published", "workspace_event_linked", "workspace_event_unlinked", "workspace_event_deleted", "workspace_item_saved", "workspace_item_deleted", "workspace_flashcards_generated", "workspace_flashcards_generation_failed", "workspace_flashcard_session_completed",
+  "calendar_sync_intent", "calendar_sync_paywall_shown", "calendar_sync_scope_selected", "calendar_sync_access_unlocked", "calendar_sync_permission_requested", "calendar_sync_permission_result", "calendar_sync_changes_delivered", "calendar_sync_disabled",
   "calendar_sync_enable_started", "calendar_sync_enabled", "calendar_sync_enable_failed", "calendar_sync_run_completed", "calendar_sync_run_failed", "calendar_sync_event_added",
   "review_prompt_view", "review_prompt_requested", "review_prompt_unavailable", "review_manual_request", "review_store_open",
   "runtime_startup", "runtime_frame_sample", "runtime_longtask_summary",
@@ -22413,7 +22418,11 @@ app.post("/api/course/classify", async (req, res) => {
 
 app.post("/api/course/flashcards", async (req, res) => {
   try {
-    if (!(await serverTierFeatureGuard(req, res, "studyTools"))) return;
+    const trustedTier = trustedAiRequestTier(req);
+    // Free gets a small, quota-bounded sample. The planner middleware still
+    // reserves the normal free monthly AI unit before this route runs.
+    const freeStudyPreview = serverAllowsFreeStudyPreview(trustedTier, req.body?.preview, req.body?.count);
+    if (!freeStudyPreview && !(await serverTierFeatureGuard(req, res, "studyTools"))) return;
     const courseId = cleanPortalText(req.body?.courseId, 120);
     if (!courseId) {
       await refundQuotaUsage(req, "planner", 1);
@@ -22431,8 +22440,9 @@ app.post("/api/course/flashcards", async (req, res) => {
       ? {
           kind: focusKind,
           label: cleanPortalText(rawFocus.label, 120),
-          ...(Array.isArray(rawFocus.topics) ? { topics: rawFocus.topics.map((topic: unknown) => cleanPortalText(topic, 120)).filter(Boolean).slice(0, 20) } : {}),
+          ...(Array.isArray(rawFocus.topics) ? { topics: rawFocus.topics.map((topic: unknown) => cleanPortalText(topic, 120)).filter(Boolean).slice(0, freeStudyPreview ? 3 : 20) } : {}),
           ...(focusAssessment ? { assessment: focusAssessment } : {}),
+          ...(rawFocus.detailLevel === "deep" ? { detailLevel: "deep" as const } : {}),
         }
       : undefined;
     const input: FlashcardGenerationInput = {
@@ -22444,11 +22454,13 @@ app.post("/api/course/flashcards", async (req, res) => {
       specialization: cleanPortalText(req.body?.specialization, 120) || undefined,
       exerciseProfile: cleanPortalText(req.body?.exerciseProfile, 40) as FlashcardGenerationInput["exerciseProfile"] || undefined,
       level: cleanPortalText(req.body?.level, 80) || undefined,
-      sourceText: typeof req.body?.sourceText === "string" ? req.body.sourceText : undefined,
-      topics: Array.isArray(req.body?.topics) ? req.body.topics : undefined,
+      sourceText: typeof req.body?.sourceText === "string"
+        ? req.body.sourceText.slice(0, freeStudyPreview ? 8_000 : 60_000)
+        : undefined,
+      topics: Array.isArray(req.body?.topics) ? req.body.topics.slice(0, freeStudyPreview ? 3 : 50) : undefined,
       assessmentLabels: Array.isArray(req.body?.assessmentLabels) ? req.body.assessmentLabels : undefined,
       focus,
-      count: req.body?.count,
+      count: freeStudyPreview ? 3 : req.body?.count,
     };
     // Validate grounding before a model call. The same builder used by the prompt
     // deliberately has no empty-input/hallucination path.

@@ -83,8 +83,10 @@ export function createApp({ store, engine, config, dataDir, rootDir = root, port
       instagramApiMode: String(req.body.instagramApiMode || 'facebook').trim() === 'instagram' ? 'instagram' : 'facebook',
       instagramGraphVersion: String(req.body.instagramGraphVersion || 'v25.0').trim(),
     };
-    if (!direct.instagramAccessToken || !direct.instagramUserId || !direct.tiktokAccessToken || (direct.instagramApiMode === 'instagram' && !/^https:\/\//.test(direct.publicBaseUrl))) {
-      return res.status(400).json({ error: direct.instagramApiMode === 'instagram' ? 'Instagram Login mode needs both tokens, the account ID, and an HTTPS public media URL.' : 'Enter both platform tokens and the Instagram account ID.' });
+    const hasInstagram = Boolean(direct.instagramAccessToken && direct.instagramUserId);
+    const hasTikTok = Boolean(direct.tiktokAccessToken);
+    if ((!hasInstagram && !hasTikTok) || (hasInstagram && direct.instagramApiMode === 'instagram' && !/^https:\/\//.test(direct.publicBaseUrl))) {
+      return res.status(400).json({ error: direct.instagramApiMode === 'instagram' ? 'Instagram Login mode needs an Instagram token, account ID, and HTTPS public media URL.' : 'Enter at least one platform token; Instagram also needs its account ID.' });
     }
     const provider = new DirectSocialProvider(direct);
     const accounts = await provider.accounts(config.handles);
@@ -104,7 +106,7 @@ export function createApp({ store, engine, config, dataDir, rootDir = root, port
       const provider = engine.providerFactory();
       if (!provider) return res.status(409).json({ error: 'Connect the publishing profile first.' });
       const accounts = await engine.verify(provider, new Date());
-      if (!config.platforms.every(p => accounts[p]?.verified)) return res.status(409).json({ error: 'Connect and verify @getfasti on both platforms before starting.', accounts });
+      if (!config.platforms.some(p => accounts[p]?.verified)) return res.status(409).json({ error: 'Connect and verify at least one @getfasti platform before starting.', accounts });
       store.set('accountBindings', Object.fromEntries(Object.entries(accounts).map(([p,a]) => [p,a.accountId])));
       store.set('connectionError', null);
       // Preview dates are tentative. Start from fresh future slots, not a dormant backlog.

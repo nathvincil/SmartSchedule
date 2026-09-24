@@ -40,3 +40,11 @@ Instagram and TikTok are not yet connected to the provider. Growth Studio remain
 - Muse operating brief: `MUSE_BRIEF.md`
 
 The worker needs this Mac awake, logged in, and online. It skips expired slots after sleep rather than publishing a backlog. All runtime data and credentials stay outside Git.
+
+## Current live state — 2026-09-22
+
+- Instagram `@getfasti` is verified through the official Instagram Graph API (Instagram Login mode).
+- The returned Instagram account ID is stored locally with the restricted direct credentials file.
+- Public media mirrors for all 31 available videos are deployed under `https://getfasti.com/social-media/<asset-id>.mp4`, so Instagram can fetch queued reels without a paid provider.
+- Autopilot is **live for verified platforms**. Instagram is active; TikTok remains paused automatically until TikTok approves the Content Posting API app and a TikTok access token is issued.
+- TikTok app `Fasti Growth Studio` remains **In review**. Once approved, run `npm run marketing:tiktok-auth url`, authorize `@getfasti`, and paste the resulting authorization code into `npm run marketing:tiktok-auth <code>` on this computer. The worker will then pick up TikTok without changing the Instagram connection.

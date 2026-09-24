@@ -621,6 +621,8 @@ export default function CourseHubScreen({ onNavigate, initialView, onInitialView
     [allCourses, confirmedTerms],
   );
   const courseSources = useStore((s) => s.courseSources);
+  const seenFlows = useStore((s) => s.seenFlows);
+  const markFlowSeen = useStore((s) => s.markFlowSeen);
   const courseItems = useStore((s) => s.courseItems);
   const flashcards = useStore((s) => s.flashcards);
   const events = useStore((s) => s.events);
@@ -657,12 +659,17 @@ export default function CourseHubScreen({ onNavigate, initialView, onInitialView
   const [courseSheetOpen, setCourseSheetOpen] = useState(false);
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
   const [sourceOpen, setSourceOpen] = useState(false);
+  const [studyIntroVisible, setStudyIntroVisible] = useState(false);
   const [itemSheetOpen, setItemSheetOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<CourseItem | null>(null);
   const [editingEvent, setEditingEvent] = useState<SchedEvent | null>(null);
   const [linkEventOpen, setLinkEventOpen] = useState(false);
   const [mergeCandidates, setMergeCandidates] = useState<MergeCandidate[]>([]);
   const mergeScanKeyRef = useRef("");
+  const handledStudySessionRequestsRef = useRef(new Set<string>());
+  const handledCourseMaterialsRequestsRef = useRef(new Set<string>());
+  const addSourceAfterCourseCreateRef = useRef(false);
+  const studyIntroHandledRef = useRef(false);
   const [notice, setNotice] = useState("");
   const [xpGain, setXpGain] = useState<{ itemId: string; amount: number; nonce: number } | null>(null);
   const [badgeQueue, setBadgeQueue] = useState<Badge[]>([]);
@@ -738,7 +745,96 @@ export default function CourseHubScreen({ onNavigate, initialView, onInitialView
     setFlashcardFocus({ kind: "all", label: t("flashcards.focusAll") });
   }, [selectedCourseId, t]);
 
+  useEffect(() => {
+    if (workspaceView !== "list" || studyIntroHandledRef.current || seenFlows["study-materials-intro"]) return;
+    studyIntroHandledRef.current = true;
+    setStudyIntroVisible(true);
+    markFlowSeen("study-materials-intro");
+  }, [markFlowSeen, seenFlows, workspaceView]);
+
+  useEffect(() => {
+    const openStudySession = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        courseId?: string;
+        focus?: FlashcardFocus;
+        generate?: boolean;
+        preview?: boolean;
+        count?: number;
+        requestId?: string;
+      }>).detail;
+      const courseId = detail?.courseId;
+      const courseExists = useStore.getState().courses.some((course) => course.id === courseId);
+      if (!courseId || !courseExists) return;
+      const requestId = detail.requestId;
+      if (requestId && handledStudySessionRequestsRef.current.has(requestId)) return;
+      if (requestId) {
+        handledStudySessionRequestsRef.current.add(requestId);
+        window.dispatchEvent(new CustomEvent("fasti-study-session-opened", { detail: { requestId } }));
+      }
+      const focus = detail.focus || { kind: "all" as const, label: t("flashcards.focusAll") };
+      const generate = !!detail.generate;
+      const preview = !!detail.preview;
+      const count = Math.max(3, Math.min(preview ? 3 : 5, Math.floor(Number(detail.count) || 3)));
+      setWorkspaceView("list");
+      setSelectedCourseId(courseId);
+      window.setTimeout(() => {
+        setFlashcardFocus(focus);
+        setFlashcardSession({ kind: "review", limit: count });
+        setFlashcardsError("");
+        setFlashcardsOpen(true);
+        if (!generate) return;
+
+        const state = useStore.getState();
+        const currentTier = state.tier;
+        const currentLimits = TIERS[currentTier].limits;
+        if (preview && currentTier !== "free") return;
+        if (!preview && !currentLimits.studyTools) {
+          setPaywallContext("studyTools");
+          setPaywallOpen(true);
+          haptics.warning();
+          return;
+        }
+        if (currentLimits.aiAsksPerMonth >= 0 && state.freshUsage().aiAsks >= currentLimits.aiAsksPerMonth) {
+          setPaywallContext(currentTier === "free" ? "aiAsks" : "aiAsksPro");
+          setPaywallOpen(true);
+          haptics.warning();
+          return;
+        }
+        const jobId = startFlashcardGeneration(courseId, focus, { count, preview });
+        if (!jobId) setFlashcardsError(t("workspace.flashcards.needSource"));
+      }, 40);
+    };
+    window.addEventListener("fasti-open-study-session", openStudySession);
+    return () => window.removeEventListener("fasti-open-study-session", openStudySession);
+  }, [t]);
+
+  useEffect(() => {
+    const openCourseMaterials = (event: Event) => {
+      const detail = (event as CustomEvent<{ courseId?: string; requestId?: string }>).detail;
+      const courseId = detail?.courseId;
+      const requestId = detail?.requestId;
+      if (!courseId || (requestId && handledCourseMaterialsRequestsRef.current.has(requestId))) return;
+      const state = useStore.getState();
+      const course = state.courses.find((candidate) => candidate.id === courseId);
+      if (!course) return;
+      if (requestId) handledCourseMaterialsRequestsRef.current.add(requestId);
+      state.setActiveTerm(course.term);
+      setWorkspaceView("list");
+      setSelectedCourseId(courseId);
+      setFlashcardsOpen(false);
+      setSourceOpen(true);
+      if (requestId) window.dispatchEvent(new CustomEvent("fasti-course-materials-opened", { detail: { requestId } }));
+    };
+    window.addEventListener("fasti-open-course-materials", openCourseMaterials);
+    return () => window.removeEventListener("fasti-open-course-materials", openCourseMaterials);
+  }, []);
+
   const selectedCourse = courses.find((c) => c.id === selectedCourseId) || null;
+  useEffect(() => {
+    if (!addSourceAfterCourseCreateRef.current || !selectedCourse || courseSheetOpen) return;
+    addSourceAfterCourseCreateRef.current = false;
+    setSourceOpen(true);
+  }, [courseSheetOpen, selectedCourse]);
   const selectedItems = useMemo(
     () => courseItems.filter((item) => item.courseId === selectedCourseId),
     [courseItems, selectedCourseId]
@@ -763,8 +859,15 @@ export default function CourseHubScreen({ onNavigate, initialView, onInitialView
     [events, selectedCourseId]
   );
   const selectedFlashcards = useMemo(
-    () => usefulFlashcards(flashcards.filter((card) => card.courseId === selectedCourseId)),
-    [flashcards, selectedCourseId],
+    () => {
+      const courseCards = usefulFlashcards(flashcards.filter((card) => card.courseId === selectedCourseId));
+      if (!flashcardFocus.lessonKey) return courseCards;
+      const lessonCards = courseCards.filter((card) => card.generationContext?.lessonKey === flashcardFocus.lessonKey);
+      if (lessonCards.length) return lessonCards;
+      const focusTopics = new Set((flashcardFocus.topics || []).map((topic) => topic.toLowerCase()));
+      return courseCards.filter((card) => focusTopics.has((card.topic || "").toLowerCase()));
+    },
+    [flashcardFocus, flashcards, selectedCourseId],
   );
   const selectedFlashcardJob = useMemo(
     () => flashcardGenerationJobs
@@ -834,6 +937,20 @@ export default function CourseHubScreen({ onNavigate, initialView, onInitialView
   const openNewCourse = () => {
     setEditingCourse(null);
     setCourseSheetOpen(true);
+  };
+
+  const startStudyMaterialsSetup = () => {
+    setStudyIntroVisible(false);
+    const targetCourse = courses.find((course) => !courseSources.some((source) => source.courseId === course.id)) || courses[0];
+    if (!targetCourse) {
+      addSourceAfterCourseCreateRef.current = true;
+      openNewCourse();
+      return;
+    }
+    setActiveTerm(targetCourse.term);
+    setWorkspaceView("list");
+    setSelectedCourseId(targetCourse.id);
+    setSourceOpen(true);
   };
 
   const openCourseItem = (item?: CourseItem) => {
@@ -1651,6 +1768,36 @@ export default function CourseHubScreen({ onNavigate, initialView, onInitialView
       )}
       <CourseImportBanner imports={courseImports} onDismiss={dismissCourseImport} />
       <FlashcardGenerationBanner jobs={flashcardGenerationJobs} onDismiss={dismissFlashcardGenerationJob} onOpen={openFlashcardsForCourse} />
+
+      <AnimatePresence initial={false}>
+        {studyIntroVisible && (
+          <motion.section
+            initial={{ opacity: 0, y: -8, height: 0 }}
+            animate={{ opacity: 1, y: 0, height: "auto" }}
+            exit={{ opacity: 0, y: -6, height: 0 }}
+            className="glass rounded-3xl p-4 overflow-hidden"
+            aria-labelledby="study-materials-intro-title"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, var(--fill))" }}><BookMarked size={19} color="var(--accent-soft)" /></div>
+              <div className="min-w-0 flex-1">
+                <h2 id="study-materials-intro-title" className="text-[14px] font-bold">{t("workspace.studyIntro.title")}</h2>
+                <p className="text-[12px] leading-relaxed mt-1" style={{ color: "var(--text-dim)" }}>{t("workspace.studyIntro.body")}</p>
+              </div>
+              <Tap haptic="light" onClick={() => setStudyIntroVisible(false)} aria-label={t("common.close")} className="w-8 h-8 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--fill)" }}><X size={15} /></Tap>
+            </div>
+            <div className="flex flex-wrap gap-1.5 mt-3 ml-[52px]">
+              {["workspace.studyIntro.syllabus", "workspace.studyIntro.notes", "workspace.studyIntro.exercises"].map((key) => (
+                <span key={key} className="rounded-full px-2.5 py-1 text-[10.5px] font-semibold" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>{t(key)}</span>
+              ))}
+            </div>
+            <div className="flex items-center gap-3 mt-3 ml-[52px]">
+              <PrimaryButton onClick={startStudyMaterialsSetup}>{courses.length ? t("workspace.studyIntro.addSource") : t("workspace.studyIntro.addCourse")}</PrimaryButton>
+              <Tap haptic="light" onClick={() => setStudyIntroVisible(false)} className="min-h-11 px-2 text-[12px] font-semibold" style={{ color: "var(--text-dim)" }}>{t("common.later")}</Tap>
+            </div>
+          </motion.section>
+        )}
+      </AnimatePresence>
 
       {/* An import guessed a semester for these courses and nobody has confirmed it yet.
           Asked once per term, then never again — see pendingTermSuggestion. */}

@@ -40,7 +40,7 @@ import { eventAppearanceStyle, resolveEventColor } from "../lib/eventAppearance"
 import { cycleLabelForDate, rotationCycleWithBreaks } from "../lib/rotation";
 import { taskProgress } from "../lib/taskProgress";
 import { isAndroidNative } from "../lib/platform";
-import { conflictAlertKey } from "../lib/retention";
+import { isConflictAlertSuppressed } from "../lib/retention";
 
 const isRecurring = (e?: SchedEvent | null) => !!e && ((!!e.recurrence && e.recurrence !== "none") || (!!e.rotationCycleId && Number.isInteger(e.rotationDayIndex)));
 const overlaps = (aS: string, aE: string, bS: string, bE: string) => toMin(aS) < toMin(bE) && toMin(bS) < toMin(aE);
@@ -359,12 +359,12 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
         const d = dayjs(iso);
         const dayEvs = expandEvents(rawEvents, d.startOf("day"), d.endOf("day"), { rotationCycles, breaks })
           .filter((x) => x.date === iso && !movingIds.has(x.id) && !x.cancelled && !x.allDay && !x.reminder && !isSharedEvent(x));
-        for (const x of dayEvs) if (overlaps(nt.start, nt.end, x.start, x.end)) out.push({ title: x.title, date: iso });
+        for (const x of dayEvs) if (overlaps(nt.start, nt.end, x.start, x.end) && !isConflictAlertSuppressed(retention, occurrence, x)) out.push({ title: x.title, date: iso });
       }
     };
     for (const [ev, nt] of moved) check(ev, nt);
     return out.slice(0, 4);
-  }, [breaks, pendingSwap, rawEvents, rotationCycles]);
+  }, [breaks, pendingSwap, rawEvents, rotationCycles, retention]);
 
   const exitSelect = () => {
     setSelectMode(false);
@@ -561,7 +561,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
                 onDragMove={onDragMove}
                 onDragEnd={onDragEnd}
                 onInsert={selectMode ? undefined : onInsert}
-                isConflictSuppressed={(first, second) => retention.conflictNeverAsk?.includes(conflictAlertKey(first, second)) === true || Number(retention.conflictReminders?.[conflictAlertKey(first, second)] || 0) > Date.now()}
+                isConflictSuppressed={(first, second) => isConflictAlertSuppressed(retention, first, second)}
                 onFix={selectMode ? undefined : (first, second) => setFixPair({ first, second })}
               />
             </div>

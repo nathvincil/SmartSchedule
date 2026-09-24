@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useRef } from "react";
-import { useStore, normalizeRetention, selectCombinedOwnEvents } from "../lib/store";
-import { buildRetentionNotificationPlan, syncNotifications } from "../lib/notify";
+import { useStore, selectCombinedOwnEvents } from "../lib/store";
+import { syncNotifications } from "../lib/notify";
 import { checkLocation, getCurrentLocation } from "../lib/permissions";
 import { TIERS } from "../lib/tiers";
-import { computeWeek } from "../lib/diagnostics";
-import { buildFirstWeekLoop } from "../lib/retention";
 
 /** Keeps device-scheduled notifications in sync with events + prefs (debounced). */
 export default function NotificationController() {
@@ -13,6 +11,9 @@ export default function NotificationController() {
   const prefs = useStore((s) => s.notifPrefs);
   const language = useStore((s) => s.language);
   const userProfile = useStore((s) => s.userProfile);
+  const courses = useStore((s) => s.courses);
+  const courseSources = useStore((s) => s.courseSources);
+  const courseImports = useStore((s) => s.courseImports);
   const tier = useStore((s) => s.tier);
   const markRetentionAction = useStore((s) => s.markRetentionAction);
   const setRetentionLaunchAction = useStore((s) => s.setRetentionLaunchAction);
@@ -43,6 +44,16 @@ export default function NotificationController() {
           if (extra?.kind === "checkin") {
             useStore.getState().touchRetentionDay();
             window.dispatchEvent(new CustomEvent("fasti-open-checkin"));
+            return;
+          }
+          if (extra?.kind === "sharing:flashcards" && typeof extra.courseId === "string") {
+            useStore.getState().touchRetentionDay();
+            window.dispatchEvent(new CustomEvent("fasti-open-course-flashcards", { detail: { courseId: extra.courseId } }));
+            return;
+          }
+          if (extra?.kind === "course-materials" && typeof extra.courseId === "string") {
+            useStore.getState().touchRetentionDay();
+            window.dispatchEvent(new CustomEvent("fasti-course-materials-notification-opened", { detail: { courseId: extra.courseId } }));
             return;
           }
           // A tapped sharing notification (new message/proposal) opens the People hub.
@@ -119,35 +130,17 @@ export default function NotificationController() {
           const pos = await getCurrentLocation();
           if (pos) currentOrigin = `${pos.lat},${pos.lng}`;
         }
-        const metrics = computeWeek(st.events, st.goals, st.investmentProfile, undefined, { rotationCycles: st.rotationCycles, breaks: st.breaks });
-        const loop = buildFirstWeekLoop({
-          events: combinedEvents,
-          goals: st.goals,
-          persona: st.persona,
-          areas: st.areas,
-          metrics,
-          checkIns: st.checkIns,
-          importJobs: st.importJobs,
-          onboardedAt: st.onboardedAt,
-          progress: normalizeRetention(st.retention),
-          rotationCycles: st.rotationCycles,
-          breaks: st.breaks,
-        });
-        const retentionPlan = buildRetentionNotificationPlan(loop.actions).filter((item) =>
-          !(st.notifPrefs.dailyCheckin && item.extra?.intent === "checkIn")
-        );
         await syncNotifications(combinedEvents, st.goals, st.notifPrefs, st.language, {
           enableCommuteAlerts,
           enableWeatherAlerts: true,
           currentOrigin,
           userProfile: st.userProfile,
-          extraPlan: retentionPlan,
-          streakDates: normalizeRetention(st.retention).streakDates,
           trial: null,
-          lastOpenedAt: st.lastOpenedAt,
-          weeklyRitual: st.notifPrefs.enabled,
           rotationCycles: st.rotationCycles,
           breaks: st.breaks,
+          courses: st.courses,
+          courseSources: st.courseSources,
+          courseImports: st.courseImports,
         });
       } while (syncPending.current);
     })().catch(() => {});
@@ -169,7 +162,7 @@ export default function NotificationController() {
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => { void syncNow(); }, 800);
     return () => { if (timer.current) clearTimeout(timer.current); };
-  }, [events, goals, prefs, language, tier, userProfile, syncNow]);
+  }, [events, goals, prefs, language, tier, userProfile, courses, courseSources, courseImports, syncNow]);
 
   useEffect(() => {
     const run = () => { void syncNowRef.current(); };

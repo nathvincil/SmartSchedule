@@ -9,6 +9,7 @@ import Paywall from "./Paywall";
 import { Sheet, Tap, Spinner } from "./ui";
 import { haptics } from "../lib/haptics";
 import { useT } from "../lib/useT";
+import { trackCalendarSyncEvent } from "../lib/calendarSyncAnalytics";
 
 /**
  * Per-event doorway to device-calendar sync — the discoverable placement for a feature that
@@ -62,7 +63,11 @@ export default function EventCalendarSyncRow({ event }: { event: SchedEvent }) {
   }
 
   const onTap = () => {
-    if (!entitled) { haptics.warning(); setPaywall(true); return; }
+    trackCalendarSyncEvent("calendar_sync_intent", "event_calendar_sync", { scope: entitled ? "chooser" : "feature_entry", tier });
+    if (!entitled) {
+      trackCalendarSyncEvent("calendar_sync_paywall_shown", "event_calendar_sync", { scope: "feature_entry", gateReason: "tier_locked", tier });
+      haptics.warning(); setPaywall(true); return;
+    }
     haptics.impact("light");
     setError("");
     setScope(true);
@@ -70,6 +75,7 @@ export default function EventCalendarSyncRow({ event }: { event: SchedEvent }) {
 
   const doOne = async () => {
     if (busy) return;
+    trackCalendarSyncEvent("calendar_sync_scope_selected", "event_calendar_sync", { scope: "single_event", tier });
     setBusy("one"); setError("");
     // Mirror exactly the instance the user is looking at (bounded to one native write).
     const r = await mirrorEventToDevice(event.id, {
@@ -85,8 +91,9 @@ export default function EventCalendarSyncRow({ event }: { event: SchedEvent }) {
 
   const doAll = async () => {
     if (busy) return;
+    trackCalendarSyncEvent("calendar_sync_scope_selected", "event_calendar_sync", { scope: "full", tier });
     setBusy("all"); setError("");
-    const ok = await enableFullCalendarSync();
+    const ok = await enableFullCalendarSync("event_calendar_sync");
     setBusy(null);
     if (ok) { haptics.success(); setScope(false); }
     else { setError(t("calsync.denied")); haptics.error?.(); }
@@ -111,7 +118,11 @@ export default function EventCalendarSyncRow({ event }: { event: SchedEvent }) {
           </Tap>
         </div>
       </Sheet>
-      <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="event_calendar_sync" context="calendarSync" />
+      <Paywall open={paywall} onClose={() => setPaywall(false)} onSuccess={() => {
+        if (TIERS[useStore.getState().tier].limits.calendarSync) {
+          trackCalendarSyncEvent("calendar_sync_access_unlocked", "event_calendar_sync", { tier: useStore.getState().tier });
+        }
+      }} highlight="plus" source="event_calendar_sync" context="calendarSync" />
     </>
   );
 }

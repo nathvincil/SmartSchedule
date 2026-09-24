@@ -867,6 +867,69 @@ async function testLegacySettingsMigrateWithoutFreshDeviceDefaultsOverwritingThe
   assert.equal(freshPayload.state.accountPrefs, undefined, "a fresh device does not publish default preferences over a legacy account");
 }
 
+async function testCalendarRevisionAndDismissalsAcrossDevices() {
+  const { conflictAlertKey, isConflictAlertSuppressed } = await import("../src/lib/retention");
+  const { tempC } = await import("../src/lib/weather");
+  const a = event("shift-a", { title: "Shift", notes: "Bring ID", location: "Office" });
+  const b = event("class-b", { title: "Lecture", category: "school", start: "11:00", end: "13:00" });
+  resetStore({ events: [a, b] });
+  useStore.getState().neverAskConflictAgain(conflictAlertKey(a, b));
+  useStore.getState().setTemperatureUnit("fahrenheit");
+  useStore.getState().updateEvent(a.id, { category: "personal", start: "10:30", notes: "" });
+  const updated = useStore.getState().events.find((e) => e.id === a.id)!;
+  const currentPayload = sync.currentSyncPayload();
+  for (const [remote, local] of [[currentPayload, payload({ events: [a, b] })], [payload({ events: [a, b] }), currentPayload]]) {
+    const merged = sync.parsePayload(sync.mergePayloads(remote, local));
+    const winner = (merged.state.events as SchedEvent[]).find((e) => e.id === a.id)!;
+    assert.equal(winner.start, "10:30", "newer event content wins regardless of merge direction");
+    assert.equal(winner.category, "personal");
+    assert.equal(winner.notes, "", "an intentional clear must not resurrect old notes");
+    assert.equal(winner.location, "Office");
+    assert.equal(winner.calendarEditedAt, updated.calendarEditedAt);
+    assert.equal(winner.calendarIdentityHistory?.length, 1);
+  }
+  resetStore();
+  sync.applyPayloadUnsafe(currentPayload, "calendar-preferences");
+  const second = useStore.getState();
+  assert.equal(second.temperatureUnit, "fahrenheit", "weather unit follows the account");
+  assert.equal(isConflictAlertSuppressed(second.retention, { ...a, id: "ipad-a", start: "10:30", category: "personal" }, { ...b, id: "ipad-b" }), true, "dismissals survive changed IDs, times and categories");
+  const retained = sync.currentSyncPayload();
+  const stalePrefs = payload({ events: [a, b], accountPrefs: accountPrefs(Date.now() + 100_000, { conflictNeverAsk: [] }) });
+  const merged = sync.mergePayloads(retained, stalePrefs);
+  sync.applyPayloadUnsafe(merged, "stale-account-echo");
+  assert.equal(isConflictAlertSuppressed(useStore.getState().retention, a, b), true, "newer preferences from a stale device cannot undo never-ask");
+  assert.equal(tempC(0, "fahrenheit"), "32°F");
+  assert.equal(tempC(20, "fahrenheit"), "68°F");
+  assert.equal(tempC(-40, "fahrenheit"), "-40°F");
+  assert.equal(tempC(20, "celsius"), "20°C");
+  assert.equal(tempC(Number.NaN), "—");
+  const cs = useStore.getState().applyChanges([{ type: "edit", id: a.id, patch: { start: "15:00", end: "16:00" } }], "Move shift");
+  assert.ok(cs);
+  const beforeUndo = sync.currentSyncPayload();
+  useStore.getState().undoChangeSet(cs!.id);
+  const afterUndo = sync.currentSyncPayload();
+  const undoMerged = sync.parsePayload(sync.mergePayloads(beforeUndo, afterUndo));
+  assert.equal((undoMerged.state.events as SchedEvent[]).find((e) => e.id === a.id)?.start, "10:30", "undo is a new authoritative revision, not a stale snapshot");
+  const commonClock = 12345;
+  const tieA = payload({ events: [event("tie", { calendarEditedAt: commonClock, notes: "A" })] });
+  const tieB = payload({ events: [event("tie", { calendarEditedAt: commonClock, notes: "B" })] });
+  assert.deepEqual(sync.parsePayload(sync.mergePayloads(tieA, tieB)).state.events, sync.parsePayload(sync.mergePayloads(tieB, tieA)).state.events, "same-millisecond edits converge deterministically");
+  const keys = Array.from({ length: 350 }, (_, i) => `permanent-${i}`);
+  useStore.setState({ retention: { ...useStore.getState().retention, conflictNeverAsk: keys } });
+  useStore.getState().neverAskConflictAgain(conflictAlertKey(a, b));
+  assert.ok(useStore.getState().retention.conflictNeverAsk?.includes(keys[0]), "new dismissals must not evict older permanent choices");
+  assert.equal(isConflictAlertSuppressed(useStore.getState().retention, { ...a, date: "2026-07-01" }, { ...b, date: "2026-07-01" }), true, "moving the same pair or its recurring occurrences cannot undo never-ask");
+  resetStore({ events: [a, b] });
+  const until = Date.now() + 60_000;
+  useStore.getState().snoozeConflictAlert(conflictAlertKey(a, b), until);
+  const snoozed = sync.currentSyncPayload();
+  resetStore();
+  sync.applyPayloadUnsafe(snoozed, "snoozed-other-device");
+  assert.equal(isConflictAlertSuppressed(useStore.getState().retention, { ...a, id: "new-id" }, b, until - 1), true);
+  assert.equal(isConflictAlertSuppressed(useStore.getState().retention, a, b, until + 1), false, "snoozes expire, permanent dismissals do not");
+}
+
+await testCalendarRevisionAndDismissalsAcrossDevices();
 await testDebtSyncsButEntitlementsDoNot();
 await testEventMoneyAndWorkspacePayloadCoverage();
 await testDuplicateSameIdRepairKeepsAllTasks();

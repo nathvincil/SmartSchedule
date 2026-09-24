@@ -7,11 +7,16 @@ import UIKit
 enum FastiWidgetStore {
     static let appGroup = "group.com.getfasti.app"
     static let snapshotKey = "fasti.widgetSnapshot.v1"
+    static let nativeSurfacesEnabledKey = "fasti.nativeSurfacesEnabled.v1"
     static let pendingFocusKey = "fasti.widget.pendingFocusAt"
     static let pendingFocusActionsKey = "fasti.widget.pendingFocusActions.v1"
 
     static var defaults: UserDefaults? {
         UserDefaults(suiteName: appGroup)
+    }
+
+    static var nativeSurfacesEnabled: Bool {
+        defaults?.object(forKey: nativeSurfacesEnabledKey) as? Bool ?? true
     }
 
     static func saveSnapshot(_ json: String) {
@@ -118,6 +123,7 @@ class WidgetBridgePlugin: CAPPlugin, CAPBridgedPlugin {
     let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "setSnapshot", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "reload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setLockScreenWidgetsEnabled", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getPendingActions", returnType: CAPPluginReturnPromise),
     ]
 
@@ -177,6 +183,27 @@ class WidgetBridgePlugin: CAPPlugin, CAPBridgedPlugin {
             Task {
                 await FastiPomodoroLiveActivityManager.syncStoredNow()
                 await FastiEventLiveActivityManager.syncStoredNow()
+                call.resolve()
+            }
+        } else {
+            call.resolve()
+        }
+    }
+
+    @objc func setLockScreenWidgetsEnabled(_ call: CAPPluginCall) {
+        let enabled = call.getBool("enabled") ?? true
+        FastiWidgetStore.defaults?.set(enabled, forKey: FastiWidgetStore.nativeSurfacesEnabledKey)
+        FastiWidgetStore.defaults?.synchronize()
+        WidgetCenter.shared.reloadAllTimelines()
+        if #available(iOS 16.1, *) {
+            Task {
+                if enabled {
+                    await FastiPomodoroLiveActivityManager.syncStoredNow()
+                    await FastiEventLiveActivityManager.syncStoredNow()
+                } else {
+                    await FastiPomodoroLiveActivityManager.stopAll()
+                    await FastiEventLiveActivityManager.stopAll()
+                }
                 call.resolve()
             }
         } else {

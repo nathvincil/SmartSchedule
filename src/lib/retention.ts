@@ -4,7 +4,7 @@ import type { ImportJob } from "./importJob";
 import type { WeekMetrics } from "./diagnostics";
 import { dateFallsInBreak, expandEvents, fmtMins, fmtTime, fromMin, isTimedEvent, minutes, overlapMinutes, toMin } from "./date";
 import { compareEventTimes } from "./eventSanitize";
-import { isDuplicateLikeEvent } from "./eventIdentity";
+import { isDuplicateLikeEvent, normalizeEventTitleForMatch } from "./eventIdentity";
 import { bufferTitleFor, isBufferEvent } from "./eventMeta";
 import { isReceivedSharedProjection } from "./sharedEventIdentity";
 import { validateScheduleCandidate } from "./scheduleSafety";
@@ -75,7 +75,7 @@ function normalizeRetentionProgress(progress?: RetentionProgress | null): Retent
     conflictReminders: base.conflictReminders && typeof base.conflictReminders === "object"
       ? Object.fromEntries(Object.entries(base.conflictReminders).filter(([, value]) => typeof value === "number" && Number.isFinite(value)).slice(0, 300))
       : {},
-    conflictNeverAsk: Array.isArray(base.conflictNeverAsk) ? base.conflictNeverAsk.filter((x) => typeof x === "string").slice(0, 300) : [],
+    conflictNeverAsk: Array.isArray(base.conflictNeverAsk) ? base.conflictNeverAsk.filter((x) => typeof x === "string") : [],
     ...(typeof base.launchWeekDismissedDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(base.launchWeekDismissedDate)
       ? { launchWeekDismissedDate: base.launchWeekDismissedDate }
       : {}),
@@ -85,6 +85,34 @@ function normalizeRetentionProgress(progress?: RetentionProgress | null): Retent
 /** Stable identity for the same two events, regardless of list order. */
 export function conflictAlertKey(first: Pick<SchedEvent, "id" | "date">, second: Pick<SchedEvent, "id" | "date">): string {
   return `conflict:${first.date}:${[first.id, second.id].sort().join(":")}`;
+}
+
+export function conflictDismissalKeys(first: SchedEvent, second: SchedEvent): string[] {
+  // Native IDs, categories and hours may change after an edit or a device switch.
+  // Remember the user's decision for this named pair on this day as well as its IDs.
+  const titles = [first, second].map((e) => normalizeEventTitleForMatch(e.title));
+  return [conflictAlertKey(first, second), `conflict-pair:${JSON.stringify([first.id, second.id].sort())}`, ...(titles.every(Boolean)
+    ? [`conflict-v2:${JSON.stringify([first.date, ...titles.sort()])}`] : [])];
+}
+
+export function conflictDismissalKeysForKey(key: string, events: SchedEvent[]): string[] {
+  const date = key.match(/^conflict:(\d{4}-\d{2}-\d{2}):/)?.[1];
+  if (!date) return [key];
+  const occurrences = expandEvents(events, dayjs(date).startOf("day"), dayjs(date).endOf("day"));
+  const byId = new Map(occurrences.map((event) => [event.id, event]));
+  const pairIds = key.slice(`conflict:${date}:`.length);
+  for (const first of occurrences) {
+    const prefix = `${first.id}:`;
+    if (!pairIds.startsWith(prefix)) continue;
+    const second = byId.get(pairIds.slice(prefix.length));
+    if (second && conflictAlertKey(first, second) === key) return conflictDismissalKeys(first, second);
+  }
+  return [key];
+}
+
+export function isConflictAlertSuppressed(progress: Pick<RetentionProgress, "conflictNeverAsk" | "conflictReminders">, first: SchedEvent, second: SchedEvent, nowMs = Date.now()): boolean {
+  return conflictDismissalKeys(first, second).some((key) => progress.conflictNeverAsk?.includes(key)
+    || Number(progress.conflictReminders?.[key] || 0) > nowMs);
 }
 
 export interface WeekHealth {
@@ -430,12 +458,7 @@ export function enumerateConflicts(events: SchedEvent[]): ConflictPair[] {
 
 export function actionableConflicts(events: SchedEvent[], progress: RetentionProgress, nowMs = Date.now()): ConflictPair[] {
   const safeProgress = normalizeRetentionProgress(progress);
-  const neverAsk = new Set(safeProgress.conflictNeverAsk || []);
-  return enumerateConflicts(events).filter((pair) => {
-    if (neverAsk.has(pair.key)) return false;
-    const snoozedUntil = Number(safeProgress.conflictReminders?.[pair.key] || 0);
-    return !Number.isFinite(snoozedUntil) || snoozedUntil <= nowMs;
-  });
+  return enumerateConflicts(events).filter((pair) => !isConflictAlertSuppressed(safeProgress, pair.first, pair.second, nowMs));
 }
 
 function firstOverlap(events: SchedEvent[], progress?: RetentionProgress, nowMs = Date.now()) {

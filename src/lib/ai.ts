@@ -860,6 +860,8 @@ export async function generateFlashcards(
     assessmentLabels?: string[];
     focus?: FlashcardFocus;
     count?: number;
+    /** Three-card server-enforced starter preview; limited to free-tier quota. */
+    preview?: boolean;
   },
   today: string,
 ): Promise<Flashcard[]> {

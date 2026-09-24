@@ -20,6 +20,7 @@ import { matchingMeetingGroupSiblings, recurringDonePatchForScope, scopedEventDe
 import { flushAnalytics, trackAnalyticsEvent } from "../lib/analytics";
 import { setSubtaskProgress, setTaskProgress, setTaskProgressTracking, taskProgress, taskTracksProgress, taskWeight, toggleSubtaskProgress, toggleTaskProgress } from "../lib/taskProgress";
 import { isReceivedSharedProjection } from "../lib/sharedEventIdentity";
+import { isConflictAlertSuppressed } from "../lib/retention";
 
 const CATS = Object.keys(CATEGORY_META) as Category[];
 const RECUR: Recurrence[] = ["none", "daily", "weekly", "biweekly", "monthly"];
@@ -56,6 +57,7 @@ export default function EventEditor({
   const investmentProfile = useStore((s) => s.investmentProfile);
   const courses = useStore((s) => s.courses);
   const allEvents = useStore((s) => s.events);
+  const retention = useStore((s) => s.retention);
   const personalEvents = useMemo(() => allEvents.filter((event) => !isReceivedSharedProjection(event)), [allEvents]);
   const rotationCycles = useStore((s) => s.rotationCycles);
   const breaks = useStore((s) => s.breaks);
@@ -214,7 +216,7 @@ export default function EventEditor({
     end: e.end,
     allDay: e.allDay,
     reminder: e.reminder,
-  }, personalEvents, { rotationCycles, breaks });
+  }, personalEvents, { rotationCycles, breaks }).filter((other) => !isConflictAlertSuppressed(retention, { ...e, id: myId || "unsaved-event" }, other));
 
   // changing a title → offer to rename the same-named siblings too. This is
   // intentionally based on the original title, so typing the new name does not

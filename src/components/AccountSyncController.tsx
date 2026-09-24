@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { User } from "firebase/auth";
 import dayjs from "dayjs";
-import { AlertTriangle, Check, Cloud, GitMerge, Smartphone, Trash2 } from "lucide-react";
+import { AlertTriangle, BellOff, Check, Cloud, GitMerge, Smartphone, Trash2 } from "lucide-react";
 import { Sheet, Tap, PrimaryButton } from "./ui";
 import {
   isCloudSyncConflictError,
@@ -10,6 +10,7 @@ import {
   resolveSyncConflict,
   startRealtimeSync,
   watchCloudUser,
+  findScheduleConflicts,
   type ScheduleConflict,
   type SyncConflict,
 } from "../lib/cloudSync";
@@ -18,6 +19,7 @@ import { TIERS } from "../lib/tiers";
 import { haptics } from "../lib/haptics";
 import { isOwnerDebugEmail } from "../lib/debugEntitlement";
 import { useT } from "../lib/useT";
+import { conflictAlertKey, isConflictAlertSuppressed } from "../lib/retention";
 
 const IGNORED_SCHEDULE_CONFLICTS_KEY = "fasti.ignored-schedule-conflicts-v1";
 
@@ -37,8 +39,11 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
   const [conflict, setConflict] = useState<SyncConflict | null>(null);
   const [busy, setBusy] = useState<"local" | "remote" | "merge" | null>(null);
   const [scheduleConflicts, setScheduleConflicts] = useState<ScheduleConflict[]>([]);
-  const [ignoredScheduleConflictIds, setIgnoredScheduleConflictIds] = useState<string[]>(readIgnoredScheduleConflictIds);
+  const [ignoredScheduleConflictIds] = useState<string[]>(readIgnoredScheduleConflictIds);
   const events = useStore((s) => s.events);
+  const retention = useStore((s) => s.retention);
+  const neverAskConflictAgain = useStore((s) => s.neverAskConflictAgain);
+  const snoozeConflictAlert = useStore((s) => s.snoozeConflictAlert);
   const deleteEvent = useStore((s) => s.deleteEvent);
   const deleteEventsByImportLabel = useStore((s) => s.deleteEventsByImportLabel);
   const planCloudSync = useStore((s) => TIERS[s.tier].limits.cloudSync);
@@ -112,16 +117,20 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
 
   const liveScheduleConflicts = useMemo(() => {
     if (!scheduleConflicts.length) return [];
-    const byId = new Map(events.map((event) => [event.id, event]));
-    return scheduleConflicts
-      .map((item) => {
-        const a = byId.get(item.a.id);
-        const b = byId.get(item.b.id);
-        return a && b ? { ...item, a, b } : null;
-      })
-      .filter((item): item is ScheduleConflict => !!item)
-      .filter((item) => !ignoredScheduleConflictIds.includes(item.id));
-  }, [events, ignoredScheduleConflictIds, scheduleConflicts]);
+    const pending = new Set(scheduleConflicts.map((item) => conflictAlertKey(item.a, item.b)));
+    return findScheduleConflicts(events)
+      .filter((item) => pending.has(conflictAlertKey(item.a, item.b)))
+      .filter((item) => !ignoredScheduleConflictIds.includes(item.id) && !isConflictAlertSuppressed(retention, item.a, item.b, Date.now()));
+  }, [events, ignoredScheduleConflictIds, scheduleConflicts, retention]);
+
+  useEffect(() => {
+    // Migrate the old popup-only decisions into account-synced suppression.
+    for (const item of scheduleConflicts) {
+      if (ignoredScheduleConflictIds.includes(item.id) && !isConflictAlertSuppressed(retention, item.a, item.b, Date.now())) {
+        neverAskConflictAgain(conflictAlertKey(item.a, item.b));
+      }
+    }
+  }, [scheduleConflicts, ignoredScheduleConflictIds, retention, neverAskConflictAgain]);
 
   const resolve = async (choice: "local" | "remote" | "merge") => {
     if (!user || !conflict || busy) return;
@@ -152,13 +161,14 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
   const ignoreScheduleConflicts = () => {
     const ids = liveScheduleConflicts.map((item) => item.id);
     if (!ids.length) return;
-    setIgnoredScheduleConflictIds((current) => {
-      const next = Array.from(new Set([...current, ...ids])).slice(-300);
-      try { localStorage.setItem(IGNORED_SCHEDULE_CONFLICTS_KEY, JSON.stringify(next)); } catch { /* storage unavailable */ }
-      return next;
-    });
+    for (const item of liveScheduleConflicts) neverAskConflictAgain(conflictAlertKey(item.a, item.b));
     setScheduleConflicts((current) => current.filter((item) => !ids.includes(item.id)));
     haptics.impact("light");
+  };
+
+  const snoozeScheduleConflicts = () => {
+    for (const item of liveScheduleConflicts) snoozeConflictAlert(conflictAlertKey(item.a, item.b));
+    setScheduleConflicts([]);
   };
 
   return (
@@ -200,7 +210,7 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
         )}
       </Sheet>
 
-      <Sheet open={liveScheduleConflicts.length > 0 && !conflict} onClose={() => setScheduleConflicts([])} title={t("syncConflict.scheduleTitle")}>
+      <Sheet open={liveScheduleConflicts.length > 0 && !conflict} onClose={snoozeScheduleConflicts} title={t("syncConflict.scheduleTitle")}>
         <div className="space-y-4 pb-2">
           <div className="text-[13px] leading-relaxed" style={{ color: "var(--text-dim)" }}>
             These events overlap after sync. Remove what you do not want, or open Calendar to adjust the timing.
@@ -216,8 +226,8 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
             ))}
           </div>
           <div className="flex gap-3">
-            <Tap haptic="light" onClick={() => setScheduleConflicts([])} className="flex-1 py-3 rounded-2xl text-[13px] font-semibold glass text-center">
-              Done
+            <Tap haptic="light" onClick={snoozeScheduleConflicts} className="flex-1 py-3 rounded-2xl text-[13px] font-semibold glass text-center">
+              {t("conflict.remindLater")}
             </Tap>
             <div className="flex-1">
               <PrimaryButton onClick={() => { setScheduleConflicts([]); onOpenCalendar(); }}>
@@ -226,7 +236,7 @@ export default function AccountSyncController({ onOpenCalendar }: { onOpenCalend
             </div>
           </div>
           <Tap haptic="light" onClick={ignoreScheduleConflicts} className="w-full py-2.5 rounded-2xl text-[12.5px] font-semibold text-center" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>
-            <span className="inline-flex items-center gap-2"><Trash2 size={14} /> Ignore these conflicts</span>
+            <span className="inline-flex items-center gap-2"><BellOff size={14} /> {t("conflict.neverAsk")}</span>
           </Tap>
         </div>
       </Sheet>

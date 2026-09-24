@@ -16,6 +16,7 @@ const {
   plannerAssistantTierAccess,
   quotaBucket,
   serverQuotaGuard,
+  serverAllowsFreeStudyPreview,
   serverTierFeatureGuard,
 } = await import("../server.ts");
 
@@ -146,6 +147,10 @@ assert.equal(TIERS.pro.perks.includes("perk.examMode"), true, "Pro advertises th
 assert.deepEqual(await featureGate("free", "studyTools"), {
   allowed: false, status: 403, body: { ok: false, error: "upgrade_required", tier: "plus" },
 }, "Free flashcard generation is rejected server-side");
+assert.equal(serverAllowsFreeStudyPreview("free", true, 3), true, "Free may request exactly the bounded three-card preview");
+assert.equal(serverAllowsFreeStudyPreview("free", true, 4), false, "Free cannot enlarge the preview deck");
+assert.equal(serverAllowsFreeStudyPreview("plus", true, 3), false, "a client preview flag cannot downgrade or bypass the trusted tier gate");
+assert.equal(serverAllowsFreeStudyPreview("free", false, 3), false, "Free cannot bypass studyTools without an explicit sample request");
 const courseHubSource = source("src/screens/CourseHubScreen.tsx");
 const studyGate = courseHubSource.indexOf("if (!studyTools)");
 const flashcardJobStart = courseHubSource.indexOf("startFlashcardGeneration(selectedCourse.id");
