@@ -1158,9 +1158,9 @@ export default function ChatScreen(props: ChatScreenProps) {
       )}
       <Paywall open={!!paywall} onClose={() => setPaywall(null)} highlight={paywall || "pro"} source="people_planner_chat" context="plannerChat" />
       {pendingDelete && (
-        <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="delete-message-title">
+        <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center overflow-y-auto overscroll-contain p-3" style={{ paddingTop: "max(calc(var(--safe-top) + 12px), 12px)", paddingBottom: "max(calc(var(--safe-bottom) + 12px), 12px)" }} role="dialog" aria-modal="true" aria-labelledby="delete-message-title">
           <button type="button" className="absolute inset-0" aria-label={t("chat.cancelDeleteAria")} style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => setPendingDelete(null)} />
-          <div className="relative w-full max-w-[420px] rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
+          <div className="relative w-full max-w-[420px] max-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-24px)] overflow-y-auto overscroll-contain rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
             <h2 id="delete-message-title" className="text-[17px] font-semibold">{t("chat.deleteMessageQ")}</h2>
             <p className="text-[12.5px] leading-relaxed" style={{ color: "var(--text-dim)" }}>
               {pendingDelete.scope === "everyone"
@@ -1175,9 +1175,9 @@ export default function ChatScreen(props: ChatScreenProps) {
         </div>
       )}
       {conductOpen && (
-        <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="conduct-title">
+        <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center overflow-y-auto overscroll-contain p-3" style={{ paddingTop: "max(calc(var(--safe-top) + 12px), 12px)", paddingBottom: "max(calc(var(--safe-bottom) + 12px), 12px)" }} role="dialog" aria-modal="true" aria-labelledby="conduct-title">
           <button type="button" className="absolute inset-0" aria-label={t("common.close")} style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} />
-          <div className="relative w-full max-w-[420px] rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
+          <div className="relative w-full max-w-[420px] max-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-24px)] overflow-y-auto overscroll-contain rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
             <div className="flex items-start gap-3">
               <div className="w-9 h-9 rounded-full flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 13%, transparent)" }}><ShieldCheck size={18} color="var(--accent-soft)" /></div>
               <div className="min-w-0 flex-1">
@@ -1199,9 +1199,9 @@ export default function ChatScreen(props: ChatScreenProps) {
         </div>
       )}
       {activeReport && (
-        <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="report-title">
+        <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center overflow-y-auto overscroll-contain p-3" style={{ paddingTop: "max(calc(var(--safe-top) + 12px), 12px)", paddingBottom: "max(calc(var(--safe-bottom) + 12px), 12px)" }} role="dialog" aria-modal="true" aria-labelledby="report-title">
           <button type="button" className="absolute inset-0" aria-label={t("chat.closeReportAria")} style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => setActiveReport(null)} />
-          <div className="relative w-full max-w-[420px] rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
+          <div className="relative w-full max-w-[420px] max-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-24px)] overflow-y-auto overscroll-contain rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
             <div className="flex items-start gap-3">
               <div className="w-9 h-9 rounded-full flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, #ff5c5c 12%, transparent)" }}><Flag size={17} color="#ff8f9b" /></div>
               <div className="min-w-0 flex-1">

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
+import Portal from "./Portal";
 import { UsersRound, X } from "lucide-react";
 import { Spinner, Tap, PrimaryButton, spring } from "./ui";
 import { joinGroup, previewGroupInvite, type GroupInvitePreview } from "../lib/groups";
@@ -48,9 +49,11 @@ export default function GroupInviteClaimScreen({ token, onClose, onClaimed }: { 
   };
 
   return (
+    <Portal>
     <motion.div
       initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={spring}
-      className="fixed inset-0 z-[60] flex flex-col items-center justify-center px-6" style={{ background: "var(--bg)" }}
+      className="fixed inset-0 z-[60] flex flex-col items-center overflow-y-auto overscroll-contain px-6"
+      style={{ background: "var(--bg)", paddingTop: "calc(var(--safe-top) + 72px)", paddingBottom: "calc(var(--safe-bottom) + 28px)" }}
     >
       <Tap haptic="light" onClick={onClose} ariaLabel={t("people.link.close")} className="absolute top-[calc(var(--safe-top)+12px)] right-5 w-9 h-9 rounded-full flex items-center justify-center" style={{ background: "var(--fill)" }}>
         <X size={16} />
@@ -90,5 +93,6 @@ export default function GroupInviteClaimScreen({ token, onClose, onClaimed }: { 
         </div>
       ) : null}
     </motion.div>
+    </Portal>
   );
 }

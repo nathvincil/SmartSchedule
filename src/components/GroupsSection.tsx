@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { collection, onSnapshot, query, where } from "firebase/firestore";
 import { ChevronDown, ChevronRight, Copy, Crown, Flag, LogOut, Mail, MessageCircle, Pencil, ShieldCheck, Trash2, UserMinus, UserPlus, UsersRound, X } from "lucide-react";
 import { motion } from "motion/react";
+import Portal from "./Portal";
 import { Spinner, Tap, spring } from "./ui";
 import Paywall from "./Paywall";
 import { addGroupMember, createGroup, createGroupInvite, disbandGroup, fetchMyGroups, joinGroup, kickGroupMember, leaveGroup, updateGroup, type Group } from "../lib/groups";
@@ -598,9 +599,9 @@ export default function GroupsSection({
         </motion.div>
       )}
       {pendingDestructiveAction && (
-        <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="group-delete-title">
+        <Portal><div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center overflow-y-auto overscroll-contain p-3" style={{ paddingTop: "max(calc(var(--safe-top) + 12px), 12px)", paddingBottom: "max(calc(var(--safe-bottom) + 12px), 12px)" }} role="dialog" aria-modal="true" aria-labelledby="group-delete-title">
           <button type="button" className="absolute inset-0" aria-label={t("groups.cancelActionAria")} style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => setPendingDestructiveAction(null)} />
-          <div className="relative w-full max-w-[420px] rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
+          <div className="relative w-full max-w-[420px] max-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-24px)] overflow-y-auto overscroll-contain rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
             <h2 id="group-delete-title" className="text-[17px] font-semibold">
               {pendingDestructiveAction.kind === "kick" ? `Remove ${pendingDestructiveAction.label}?` : pendingDestructiveAction.kind === "disband" ? `Delete ${pendingDestructiveAction.label}?` : `Leave ${pendingDestructiveAction.label}?`}
             </h2>
@@ -618,12 +619,12 @@ export default function GroupsSection({
               </Tap>
             </div>
           </div>
-        </div>
+        </div></Portal>
       )}
       {conductOpen && (
-        <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="group-conduct-title">
+        <Portal><div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center overflow-y-auto overscroll-contain p-3" style={{ paddingTop: "max(calc(var(--safe-top) + 12px), 12px)", paddingBottom: "max(calc(var(--safe-bottom) + 12px), 12px)" }} role="dialog" aria-modal="true" aria-labelledby="group-conduct-title">
           <button type="button" className="absolute inset-0" aria-label={t("common.close")} style={{ background: "rgba(0,0,0,0.58)" }} onClick={() => { pendingConductActionRef.current = null; setConductOpen(false); }} />
-          <div className="relative w-full max-w-[420px] rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
+          <div className="relative w-full max-w-[420px] max-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-24px)] overflow-y-auto overscroll-contain rounded-[18px] p-4 space-y-3" style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 20px 60px rgba(0,0,0,0.42)" }}>
             <div className="flex items-start gap-3">
               <div className="w-9 h-9 rounded-full flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 13%, transparent)" }}><ShieldCheck size={18} color="var(--accent-soft)" /></div>
               <div className="min-w-0 flex-1">
@@ -642,7 +643,7 @@ export default function GroupsSection({
               <Tap haptic="medium" disabled={!conductChecked || conductBusy} onClick={() => void confirmConduct()} className="py-2.5 rounded-[13px] text-[13px] font-semibold text-center" style={{ background: conductChecked ? "var(--accent-control)" : "var(--fill)", color: conductChecked ? "#fff" : "var(--text-dim)" }}>{conductBusy ? <Spinner size={14} /> : t("common.agreeContinue")}</Tap>
             </div>
           </div>
-        </div>
+        </div></Portal>
       )}
       <Paywall open={paywall} onClose={() => setPaywall(false)} highlight="plus" source="people_groups" context="groupCreate" />
     </section>

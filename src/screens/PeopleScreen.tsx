@@ -5,6 +5,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { AtSign, Ban, Calendar, Check, ChevronDown, ChevronRight, Contact, LogIn, MessageCircle, RefreshCw, Search, Send, ShieldCheck, Sparkles, UserPlus, UsersRound, X, type LucideIcon } from "lucide-react";
 import ChatScreen from "../components/ChatScreen";
 import GroupsSection from "../components/GroupsSection";
+import Portal from "../components/Portal";
 import type { Group as ShareGroup } from "../lib/groups";
 import { fetchMyGroups } from "../lib/groups";
 import PersonSheet from "../components/PersonSheet";
@@ -1127,8 +1128,10 @@ function ShareOfferPreviewDialog({
     return groups;
   }, {});
   return (
+    <Portal>
     <motion.div
-      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center overflow-y-auto overscroll-contain p-3 sm:p-5"
+      style={{ paddingTop: "max(calc(var(--safe-top) + 12px), 12px)", paddingBottom: "max(calc(var(--safe-bottom) + 12px), 12px)" }}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
@@ -1138,7 +1141,7 @@ function ShareOfferPreviewDialog({
     >
       <button aria-label={t("common.cancel")} onClick={onClose} disabled={responding} className="absolute inset-0 bg-black/60 backdrop-blur-[2px]" />
       <motion.section
-        className="people-offer-card relative w-full max-w-[520px] max-h-[calc(100dvh-24px)] overflow-y-auto rounded-[22px] p-5 sm:p-6"
+        className="people-offer-card relative w-full max-w-[520px] max-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-24px)] overflow-y-auto overscroll-contain rounded-[22px] p-5 sm:p-6"
         initial={{ opacity: 0, y: 20, scale: 0.985 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 20, scale: 0.985 }}
@@ -1198,6 +1201,7 @@ function ShareOfferPreviewDialog({
         </div>
       </motion.section>
     </motion.div>
+    </Portal>
   );
 }
 
@@ -1235,8 +1239,10 @@ function PeopleWelcomeDialog({
   t: (key: string, vars?: Record<string, string | number>) => string;
 }) {
   return (
+    <Portal>
     <motion.div
-      className="people-welcome-dialog fixed inset-0 z-[110] flex items-center justify-center overflow-y-auto p-3 sm:p-5"
+      className="people-welcome-dialog fixed inset-0 z-[110] flex items-start sm:items-center justify-center overflow-y-auto overscroll-contain p-3 sm:p-5"
+      style={{ paddingTop: "max(calc(var(--safe-top) + 12px), 12px)", paddingBottom: "max(calc(var(--safe-bottom) + 12px), 12px)" }}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
@@ -1246,7 +1252,7 @@ function PeopleWelcomeDialog({
     >
       <div className="absolute inset-0 bg-black/55 backdrop-blur-[2px]" />
       <motion.section
-        className="people-welcome-card relative w-full max-w-[460px] max-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-24px)] overflow-y-auto rounded-[22px] p-5 sm:p-6"
+        className="people-welcome-card relative w-full max-w-[460px] max-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-24px)] overflow-y-auto overscroll-contain rounded-[22px] p-5 sm:p-6"
         initial={{ opacity: 0, y: 20, scale: 0.985 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 20, scale: 0.985 }}
@@ -1292,6 +1298,7 @@ function PeopleWelcomeDialog({
         </div>
       </motion.section>
     </motion.div>
+    </Portal>
   );
 }
 

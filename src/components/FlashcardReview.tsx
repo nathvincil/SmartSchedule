@@ -477,9 +477,9 @@ export default function FlashcardReview({
             <AnimatePresence>
               {reporting && card && (
                 <motion.div
-                  className="fixed inset-0 z-[170] flex items-end sm:items-center justify-center p-4"
+                  className="fixed inset-0 z-[170] flex items-end sm:items-center justify-center overflow-y-auto overscroll-contain p-3 sm:p-4"
                   initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                  style={{ background: "rgba(7,9,20,0.58)", backdropFilter: isAndroidNative ? "none" : "blur(10px)" }}
+                  style={{ background: "rgba(7,9,20,0.58)", backdropFilter: isAndroidNative ? "none" : "blur(10px)", paddingTop: "max(calc(var(--safe-top) + 12px), 12px)", paddingBottom: "max(calc(var(--safe-bottom) + 12px), 12px)" }}
                   role="dialog"
                   aria-modal="true"
                   aria-label={t("flashcards.notUsefulTitle")}
@@ -488,7 +488,7 @@ export default function FlashcardReview({
                   <motion.div
                     initial={{ y: 30, scale: 0.97 }} animate={{ y: 0, scale: 1 }} exit={{ y: 20, scale: 0.98 }}
                     transition={{ type: "spring", stiffness: 320, damping: 28 }}
-                    className="w-full max-w-md rounded-[26px] p-5"
+                    className="w-full max-w-md max-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-24px)] overflow-y-auto overscroll-contain rounded-[26px] p-5"
                     style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 24px 70px rgba(0,0,0,.35)" }}
                     onClick={(event) => event.stopPropagation()}
                   >

@@ -49,6 +49,7 @@ import PersonSheet from "../components/PersonSheet";
 import Paywall from "../components/Paywall";
 import GradesSheet from "../components/GradesSheet";
 import FlashcardReview from "../components/FlashcardReview";
+import Portal from "../components/Portal";
 import FlashcardEditSheet from "../components/FlashcardEditSheet";
 import ExamModeSetup from "../components/ExamModeSetup";
 import PomodoroTimer, { PomodoroRingButton } from "../components/PomodoroTimer";
@@ -2238,14 +2239,15 @@ function BadgeUnlockCelebration({ badge, courses, onClose }: { badge?: Badge; co
   }, [badge, onClose]);
 
   return (
+    <Portal>
     <AnimatePresence mode="wait">
       {badge && (
         <motion.div
           key={badge.id}
-          className="fixed inset-0 z-[140] flex items-end sm:items-center justify-center p-4 sm:p-6 overflow-y-auto"
+          className="fixed inset-0 z-[140] flex items-end sm:items-center justify-center overflow-y-auto overscroll-contain p-4 sm:p-6"
+          style={{ paddingTop: "max(calc(var(--safe-top) + 16px), 16px)", paddingBottom: "max(calc(var(--safe-bottom) + 16px), 16px)", background: "rgba(4,6,14,0.58)", backdropFilter: isAndroidNative ? "none" : "blur(5px)" }}
           initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
           transition={{ duration: reduceMotion ? 0.08 : 0.18 }}
-          style={{ background: "rgba(4,6,14,0.58)", backdropFilter: isAndroidNative ? "none" : "blur(5px)" }}
           role="dialog"
           aria-modal="true"
           aria-labelledby="badge-unlock-title"
@@ -2256,7 +2258,7 @@ function BadgeUnlockCelebration({ badge, courses, onClose }: { badge?: Badge; co
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: reduceMotion ? 0 : 10, scale: reduceMotion ? 1 : 0.98 }}
             transition={reduceMotion ? { duration: 0.08 } : { type: "spring", stiffness: 420, damping: 34 }}
-            className="relative w-full max-w-[360px] rounded-[24px] p-5"
+            className="relative w-full max-w-[360px] max-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-32px)] overflow-y-auto overscroll-contain rounded-[24px] p-5"
             onClick={(event) => event.stopPropagation()}
             style={{ background: "var(--card)", border: "1px solid var(--card-border)", boxShadow: "0 24px 60px -28px rgba(0,0,0,0.6)" }}
           >
@@ -2299,6 +2301,7 @@ function BadgeUnlockCelebration({ badge, courses, onClose }: { badge?: Badge; co
         </motion.div>
       )}
     </AnimatePresence>
+    </Portal>
   );
 }
 
