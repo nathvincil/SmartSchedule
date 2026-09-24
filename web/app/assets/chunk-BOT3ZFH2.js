@@ -1,0 +1,1 @@
+import{e,f as n}from"/app/assets/chunk-QUHBOR6F.js";e();function o(){return n.DEV&&typeof window<"u"&&!!new URLSearchParams(window.location.search).get("marketingScene")}var t="marketing-alex";export{o as a,t as b};
