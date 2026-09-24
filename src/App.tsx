@@ -1585,7 +1585,7 @@ export default function App() {
   }, []);
 
   return (
-    <div className="relative h-full" style={{ minHeight: "100dvh" }}>
+    <div className={`app-shell relative h-full${keyboardOpen ? " keyboard-open" : ""}`} style={{ minHeight: "100dvh" }}>
       <style>{`
         [aria-live="polite"] [role="dialog"][aria-modal="true"] {
           background: var(--bg-soft) !important;
@@ -1674,7 +1674,6 @@ export default function App() {
                 style={{
                   paddingTop: "calc(var(--safe-top) + var(--page-top-pad))",
                   paddingBottom: "var(--app-page-bottom)",
-                  minHeight: "100dvh",
                   overflowX: "hidden",
                   overscrollBehavior: "contain",
                   touchAction: "pan-y",

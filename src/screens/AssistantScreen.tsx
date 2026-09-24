@@ -649,7 +649,7 @@ export default function AssistantScreen({
       animate={{ opacity: 1 }}
       transition={{ duration: 0.2 }}
       className="app-assistant-shell fixed inset-0 z-10 flex flex-col"
-      style={{ paddingTop: "calc(var(--safe-top) + 10px)" }}
+      style={{ paddingTop: "calc(var(--safe-top) + 10px)", bottom: keyboardOpen ? "var(--safe-bottom)" : "var(--app-dock-clearance)" }}
     >
       <div className="app-fixed-page flex items-center gap-2 mb-3 shrink-0">
         <div className="w-9 h-9 rounded-2xl flex items-center justify-center" style={{ background: "var(--grad)" }}>
@@ -700,7 +700,7 @@ export default function AssistantScreen({
 
       <div
         className="app-fixed-page keyboard-composer-shell pt-2 shrink-0"
-        style={{ paddingBottom: keyboardOpen ? "calc(var(--safe-bottom) + 10px)" : "calc(var(--safe-bottom) + 100px)" }}
+        style={{ paddingBottom: keyboardOpen ? "calc(var(--safe-bottom) + 10px)" : "12px" }}
       >
         {resumeNotice && <p role="status" className="growth-secondary px-1 pb-2">{t("growth.resumePlanner")}</p>}
         {(stagedAttachments.length > 0 || visionAttachmentError) && (

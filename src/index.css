@@ -32,12 +32,13 @@
   --app-content-wide-max: 100%;
   --app-content-home-max: 100%;
   --page-top-pad: 8px;
-  --app-page-bottom: calc(var(--safe-bottom) + 168px);
   --dock-max: 640px;
   --dock-side-pad: 16px;
   --dock-tab-h: 50px;
   --dock-action: 58px;
   --dock-bottom-offset: calc(var(--safe-bottom) + 10px);
+  --app-dock-clearance: calc(var(--dock-tab-h) + var(--dock-bottom-offset) + 16px);
+  --app-page-bottom: 16px;
   --dock-menu-bottom: calc(var(--safe-bottom) + 96px);
   --dock-menu-right: max(var(--dock-side-pad), calc((100vw - var(--dock-max)) / 2 + var(--dock-side-pad)));
   --motion-keyboard: 160ms;
@@ -1023,9 +1024,22 @@ input::-webkit-date-and-time-value {
 }
 
 .app-main-scroll {
+  height: calc(100dvh - var(--app-dock-clearance));
+  min-height: 0;
   padding-left: max(var(--app-page-inline), var(--safe-left));
   padding-right: max(var(--app-page-inline), var(--safe-right));
   scroll-padding-bottom: var(--app-page-bottom);
+}
+
+.app-shell.keyboard-open {
+  --app-dock-clearance: var(--safe-bottom);
+}
+
+/* The app page viewport stops before the fixed dock. Padding alone makes the
+   end of a page reachable but still lets controls render underneath the dock
+   while scrolling; this reserves the dock's actual height plus a small gap. */
+.app-assistant-shell {
+  bottom: var(--app-dock-clearance);
 }
 
 .app-main-scroll input:not([type="hidden"]),
@@ -1143,6 +1157,7 @@ input::-webkit-date-and-time-value {
     --app-content-wide-max: 1120px;
     --app-content-home-max: 1080px;
     --page-top-pad: 22px;
+    --app-dock-clearance: 0px;
     --app-page-bottom: 42px;
     --dock-menu-right: var(--app-desktop-side);
     --sheet-max: 720px;
@@ -1172,6 +1187,10 @@ input::-webkit-date-and-time-value {
     min-height: 0;
     overflow: hidden;
     border-left: 1px solid color-mix(in srgb, var(--card-border) 72%, transparent);
+  }
+
+  html[data-app-surface="web"] .app-main-scroll {
+    height: 100%;
   }
 
   html[data-app-surface="web"] .app-web-sidebar {
@@ -1326,12 +1345,13 @@ input::-webkit-date-and-time-value {
     --app-content-wide-max: 860px;
     --app-content-home-max: 780px;
     --page-top-pad: 18px;
-    --app-page-bottom: calc(var(--safe-bottom) + 126px);
     --dock-max: min(100vw, 820px);
     --dock-side-pad: 20px;
     --dock-tab-h: 56px;
     --dock-action: 64px;
     --dock-bottom-offset: calc(var(--safe-bottom) + 18px);
+    --app-dock-clearance: calc(var(--dock-tab-h) + var(--dock-bottom-offset) + 16px);
+    --app-page-bottom: 16px;
     --dock-menu-bottom: calc(var(--safe-bottom) + 112px);
     --sheet-max: 640px;
   }
@@ -1344,12 +1364,13 @@ input::-webkit-date-and-time-value {
     --app-content-wide-max: 1040px;
     --app-content-home-max: 920px;
     --app-page-inline: 32px;
-    --app-page-bottom: calc(var(--safe-bottom) + 132px);
     --dock-max: min(100vw, 880px);
     --dock-side-pad: 22px;
     --dock-tab-h: 58px;
     --dock-action: 66px;
     --dock-bottom-offset: calc(var(--safe-bottom) + 20px);
+    --app-dock-clearance: calc(var(--dock-tab-h) + var(--dock-bottom-offset) + 16px);
+    --app-page-bottom: 16px;
     --dock-menu-bottom: calc(var(--safe-bottom) + 118px);
     --sheet-max: 700px;
   }
@@ -1363,7 +1384,8 @@ input::-webkit-date-and-time-value {
     --app-content-wide-max: 1040px;
     --app-content-home-max: 900px;
     --page-top-pad: 10px;
-    --app-page-bottom: calc(var(--safe-bottom) + 92px);
+    --app-page-bottom: 16px;
+    --app-dock-clearance: calc(var(--dock-tab-h) + var(--dock-bottom-offset) + 16px);
     --dock-max: min(100vw, 880px);
     --dock-side-pad: 18px;
     --sheet-max: 700px;
@@ -1378,13 +1400,14 @@ input::-webkit-date-and-time-value {
     --app-content-wide-max: 900px;
     --app-content-home-max: 820px;
     --page-top-pad: 6px;
-    --app-page-bottom: calc(var(--safe-bottom) + 88px);
+    --app-page-bottom: 12px;
     --dock-max: min(100vw, 760px);
     --dock-side-pad: 12px;
     --dock-tab-h: 42px;
     --dock-action: 48px;
     --dock-bottom-offset: calc(var(--safe-bottom) + 6px);
     --dock-menu-bottom: calc(var(--safe-bottom) + 76px);
+    --app-dock-clearance: calc(var(--dock-tab-h) + var(--dock-bottom-offset) + 16px);
   }
 
   .aurora::before,
