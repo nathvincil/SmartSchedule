@@ -676,6 +676,42 @@ svg {
   -webkit-backdrop-filter: none;
 }
 
+/* A flashcard review is rendered above the app chrome. Keep the prompt and
+   choices compact enough for phone viewports while the answer explanation
+   scrolls independently from its always-visible Continue action. */
+.flashcard-review-prompt {
+  min-height: clamp(112px, 18dvh, 180px);
+  padding: clamp(16px, 3dvh, 24px);
+}
+.flashcard-review-choices {
+  display: grid;
+  gap: clamp(8px, 1.35dvh, 12px);
+  margin-top: clamp(12px, 2dvh, 20px);
+}
+.flashcard-review-choice {
+  gap: clamp(8px, 2.4vw, 12px);
+  padding: clamp(10px, 1.8dvh, 16px);
+}
+.flashcard-review-choice-text {
+  font-size: clamp(12px, 3.5vw, 14px);
+  line-height: 1.35;
+}
+.flashcard-review-explanation { margin-top: clamp(12px, 2dvh, 20px); }
+.flashcard-review-rationale { padding: clamp(12px, 2dvh, 16px); }
+.flashcard-review-continue {
+  box-shadow: 0 -10px 22px color-mix(in srgb, var(--bg) 82%, transparent);
+}
+
+@media (max-height: 760px) {
+  .flashcard-review-prompt {
+    min-height: clamp(88px, 15dvh, 124px);
+    padding: clamp(12px, 2.2dvh, 18px);
+  }
+  .flashcard-review-choices { gap: 8px; margin-top: 12px; }
+  .flashcard-review-choice { padding: 10px 12px; }
+  .flashcard-review-explanation { margin-top: 12px; }
+}
+
 /* Android keeps the same theme catalogue and scenery, but avoids a full-screen
    animated layer, masked blend texture, and live backdrop blur competing with
    scrolling and Framer Motion on lower-power devices. */

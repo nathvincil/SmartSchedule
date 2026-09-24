@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { Check, ChevronRight, Clock3, ListFilter, Lock, MessageSquareWarning, Pencil, RotateCcw, Sparkles, X, XCircle } from "lucide-react";
 import type { Flashcard } from "../lib/types";
@@ -180,18 +181,20 @@ export default function FlashcardReview({
     }
   };
 
-  return (
+  if (typeof document === "undefined") return null;
+
+  return createPortal((
     <AnimatePresence>
       {open && (
         <motion.div
-          className="fixed inset-0 z-[150] flex flex-col"
+          className="flashcard-review-dialog fixed inset-0 z-[150] flex flex-col"
           initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
           style={{ background: "color-mix(in srgb, var(--bg) 94%, #080b20)", backdropFilter: isAndroidNative ? "none" : "blur(20px)" }}
           role="dialog"
           aria-modal="true"
           aria-label={t("flashcards.dialogAria", { course: courseName })}
         >
-          <div className="w-full max-w-xl mx-auto flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col px-5 pt-[max(18px,env(safe-area-inset-top))] pb-[max(20px,env(safe-area-inset-bottom))]">
+          <div className="flashcard-review-scroll w-full max-w-xl mx-auto flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col px-4 sm:px-5 pt-[max(12px,env(safe-area-inset-top))] pb-4">
             <header className="flex items-center gap-3 mb-5">
               <Tap haptic="light" onClick={onClose} aria-label={t("flashcards.closeAria")} className="w-10 h-10 rounded-full glass flex items-center justify-center">
                 <X size={18} />
@@ -391,10 +394,10 @@ export default function FlashcardReview({
 
                   {card.type === "multipleChoice" ? (
                     <>
-                      <div className="glass rounded-[28px] p-6 min-h-[180px] flex items-center justify-center text-center">
-                        <div className="text-[20px] leading-snug font-black"><StudyText value={card.prompt} /></div>
+                      <div className="flashcard-review-prompt glass rounded-[28px] flex items-center justify-center text-center">
+                        <div className="text-[clamp(16px,4.8vw,20px)] leading-snug font-black"><StudyText value={card.prompt} /></div>
                       </div>
-                      <div className="space-y-3 mt-5">
+                      <div className="flashcard-review-choices">
                         {choices.map((choice, choiceIndex) => {
                           const picked = selectedChoice === choice;
                           const correct = choice === card.answer;
@@ -406,14 +409,14 @@ export default function FlashcardReview({
                               whileTap={graded ? undefined : { scale: 0.985 }}
                               onClick={() => choose(choice)}
                               disabled={graded}
-                              className="w-full rounded-2xl p-4 text-left flex items-center gap-3"
+                              className="flashcard-review-choice w-full rounded-2xl text-left flex items-center"
                               style={{
                                 background: graded && correct ? "rgba(52,211,153,0.16)" : picked ? "rgba(255,100,100,0.14)" : "var(--fill)",
                                 border: `1px solid ${graded && correct ? "rgba(52,211,153,0.5)" : picked ? "rgba(255,100,100,0.45)" : "var(--card-border)"}`,
                               }}
                             >
                               <span className="w-7 h-7 rounded-lg flex items-center justify-center text-[11px] font-black shrink-0" style={{ background: "var(--fill-2)" }}>{String.fromCharCode(65 + choiceIndex)}</span>
-                              <span className="text-[13.5px] font-semibold flex-1"><StudyText value={choice} /></span>
+                              <span className="flashcard-review-choice-text font-semibold flex-1"><StudyText value={choice} /></span>
                               {graded && correct && <Check size={16} color="#34d399" />}
                               {picked && !correct && <XCircle size={16} color="#ff7373" />}
                             </motion.button>
@@ -421,16 +424,13 @@ export default function FlashcardReview({
                         })}
                       </div>
                       {selectedChoice && (
-                        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="mt-5">
+                        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="flashcard-review-explanation">
                           {card.explanation && (
-                            <div className="rounded-2xl p-4 mb-3" style={{ background: "color-mix(in srgb, var(--accent) 10%, var(--fill))", border: "1px solid color-mix(in srgb, var(--accent) 24%, var(--card-border))" }}>
+                            <div className="flashcard-review-rationale rounded-2xl p-4 mb-3" style={{ background: "color-mix(in srgb, var(--accent) 10%, var(--fill))", border: "1px solid color-mix(in srgb, var(--accent) 24%, var(--card-border))" }}>
                               <div className="text-[10px] uppercase tracking-[0.14em] font-black mb-1.5" style={{ color: "var(--accent-soft)" }}>{t("flashcards.answer")}</div>
                               <div className="text-[13px] leading-relaxed font-semibold"><StudyText value={card.explanation} /></div>
                             </div>
                           )}
-                          <Tap haptic="light" onClick={continueAfterChoice} className="w-full rounded-2xl py-3.5 font-bold flex items-center justify-center gap-2" style={{ background: "var(--grad)", color: "#fff" }}>
-                            {t("common.continue")} <ChevronRight size={16} />
-                          </Tap>
                         </motion.div>
                       )}
                     </>
@@ -517,8 +517,20 @@ export default function FlashcardReview({
               )}
             </AnimatePresence>
           </div>
+          {card?.type === "multipleChoice" && selectedChoice && (
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="flashcard-review-continue shrink-0 w-full max-w-xl mx-auto px-4 pt-2"
+              style={{ paddingBottom: "max(12px, env(safe-area-inset-bottom))", background: "color-mix(in srgb, var(--bg) 96%, transparent)" }}
+            >
+              <Tap haptic="light" onClick={continueAfterChoice} className="w-full min-h-12 rounded-2xl py-3 font-bold flex items-center justify-center gap-2" style={{ background: "var(--grad)", color: "#fff" }}>
+                {t("common.continue")} <ChevronRight size={16} />
+              </Tap>
+            </motion.div>
+          )}
         </motion.div>
       )}
     </AnimatePresence>
-  );
+  ), document.body);
 }
