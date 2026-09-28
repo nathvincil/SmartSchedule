@@ -1,3 +1,4 @@
+import EventRoom from "./EventRoom";
 import {
   useEffect,
   useRef,
@@ -581,6 +582,7 @@ function SingleEventDetailSheet({
           </div>
           <WeatherChip dateISO={event.date} time={allDay ? undefined : event.start} location={event.location} eventTitle={event.title} variant="card" />
 
+          <EventRoom room={event.room} />
           {/* location + minimap */}
           {loc && (
             <div className="glass rounded-2xl p-3.5 space-y-3">

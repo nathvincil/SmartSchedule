@@ -282,6 +282,10 @@ interface State {
   soundEffectsEnabled: boolean;
   /** Whether Fasti may publish native Home/Lock Screen widgets and Live Activities. */
   lockScreenWidgetsEnabled: boolean;
+  /** Days when the upcoming-event Lock Screen Live Activity may appear. */
+  eventLiveActivityEnabled: boolean;
+  eventLiveActivityWeekdaysEnabled: boolean;
+  eventLiveActivityWeekendsEnabled: boolean;
   /** Monotonic revision for account-scoped preferences. It lets cloud restore pick
    * the newest settings without treating native permissions as portable. */
   accountPrefsUpdatedAt: number;
@@ -439,6 +443,8 @@ interface State {
   reconcileBilling: () => void; // roll renewal dates / downgrade on expiry
   setNotifPrefs: (p: Partial<NotifPrefs>) => void;
   setLockScreenWidgetsEnabled: (enabled: boolean) => void;
+  setEventLiveActivityDays: (patch: { weekdays?: boolean; weekends?: boolean }) => void;
+  setEventLiveActivityEnabled: (enabled: boolean) => void;
   setCalendarSync: (p: Partial<CalendarSyncPrefs>) => void;
   setInvestmentProfile: (p: Partial<InvestmentProfile>) => void;
   dismissFeaturePrompt: (key: string) => void;
@@ -875,7 +881,7 @@ export function sharedEventStoreKey(shareId: string, eventId: string): string {
 }
 
 const SHARED_DEVICE_CONTENT_KEYS: (keyof SchedEvent)[] = [
-  "title", "category", "date", "start", "end", "allDay", "reminder", "location", "notes",
+  "title", "category", "date", "start", "end", "allDay", "reminder", "location", "room", "notes",
   "cancelled", "done", "doneDates", "undoneDates", "tasks", "priority", "tags", "color",
   "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates",
 ];
@@ -1388,6 +1394,7 @@ function sanitizeCourseDraft(raw: Record<string, unknown>, fallbackColor: string
     weeklyStudyHours: Math.max(0, Math.min(80, Math.round((numberValue(raw.weeklyStudyHours) ?? 3) * 2) / 2)),
     ...(textValue(raw.instructor, 120) ? { instructor: textValue(raw.instructor, 120) } : {}),
     ...(textValue(raw.location, 180) ? { location: textValue(raw.location, 180) } : {}),
+    ...(textValue(raw.room, 120) ? { room: textValue(raw.room, 120) } : {}),
     ...(boolValue(raw.autoCreated) != null ? { autoCreated: boolValue(raw.autoCreated) } : {}),
     ...(numberValue(raw.credits) != null && numberValue(raw.credits)! > 0 ? { credits: Math.min(20, Math.round(numberValue(raw.credits)! * 100) / 100) } : {}),
     ...(weightText(raw.gradeTarget) ? { gradeTarget: weightText(raw.gradeTarget) } : {}),
@@ -1420,6 +1427,7 @@ function coursePatch(raw: Record<string, unknown>): Partial<Course> {
   }
   if (Object.prototype.hasOwnProperty.call(raw, "instructor")) patch.instructor = textValue(raw.instructor, 120) || undefined;
   if (Object.prototype.hasOwnProperty.call(raw, "location")) patch.location = textValue(raw.location, 180) || undefined;
+  if (Object.prototype.hasOwnProperty.call(raw, "room")) patch.room = textValue(raw.room, 120) || undefined;
   if (Object.prototype.hasOwnProperty.call(raw, "credits")) { const n = numberValue(raw.credits); patch.credits = n != null && n > 0 ? Math.min(20, Math.round(n * 100) / 100) : undefined; }
   if (Object.prototype.hasOwnProperty.call(raw, "gradeTarget")) patch.gradeTarget = weightText(raw.gradeTarget) || undefined;
   if (Object.prototype.hasOwnProperty.call(raw, "honors")) patch.honors = boolValue(raw.honors) || undefined;
@@ -1477,6 +1485,8 @@ function sanitizeCourseItemDraft(courseId: string, raw: Record<string, unknown>)
     ...(weightText(raw.weight) ? { weight: weightText(raw.weight) } : {}),
     ...(textValue(raw.score, 20) ? { score: textValue(raw.score, 20) } : {}),
     ...(multilineValue(raw.notes, 1200) ? { notes: multilineValue(raw.notes, 1200) } : {}),
+    ...(textValue(raw.room, 120) ? { room: textValue(raw.room, 120) } : {}),
+    ...(textValue(raw.location, 180) ? { location: textValue(raw.location, 180) } : {}),
     ...(Array.isArray(raw.topics) ? { topics: stringArray(raw.topics, 12, 120) } : {}),
     ...(numberValue(raw.mastery) != null ? { mastery: Math.max(0, Math.min(100, Math.round(numberValue(raw.mastery)!))) } : {}),
     ...(numberValue(raw.estimatedMinutes) != null ? { estimatedMinutes: Math.max(25, Math.min(900, Math.round(numberValue(raw.estimatedMinutes)!))) } : {}),
@@ -1505,6 +1515,8 @@ function courseItemPatch(raw: Record<string, unknown>, allowCompletion = false):
   if (Object.prototype.hasOwnProperty.call(raw, "weight")) patch.weight = weightText(raw.weight) || undefined;
   if (Object.prototype.hasOwnProperty.call(raw, "score")) patch.score = textValue(raw.score, 20) || undefined;
   if (Object.prototype.hasOwnProperty.call(raw, "notes")) patch.notes = multilineValue(raw.notes, 1200);
+  if (Object.prototype.hasOwnProperty.call(raw, "room")) patch.room = textValue(raw.room, 120) || undefined;
+  if (Object.prototype.hasOwnProperty.call(raw, "location")) patch.location = textValue(raw.location, 180) || undefined;
   if (Object.prototype.hasOwnProperty.call(raw, "topics")) patch.topics = stringArray(raw.topics, 12, 120);
   if (Object.prototype.hasOwnProperty.call(raw, "mastery")) {
     const value = numberValue(raw.mastery);
@@ -1592,6 +1604,7 @@ function mergeLmsCourseIntoState(
         ...existing,
         instructor: existing.instructor || incoming.instructor,
         location: existing.location || incoming.location,
+        room: existing.room || incoming.room,
         credits: existing.credits || incoming.credits,
         gradingContract: existing.gradingContract || incoming.gradingContract,
         lmsRefs: Array.from(new Map([...(existing.lmsRefs || []), courseRef].map((ref) => [`${ref.provider}:${ref.connectionId}:${ref.externalId}`, ref])).values()),
@@ -1608,6 +1621,7 @@ function mergeLmsCourseIntoState(
         autoCreated: true,
         ...(incoming.instructor ? { instructor: incoming.instructor } : {}),
         ...(incoming.location ? { location: incoming.location } : {}),
+        ...(incoming.room ? { room: incoming.room } : {}),
         ...(incoming.credits ? { credits: incoming.credits } : {}),
         ...(incoming.gradingContract ? { gradingContract: incoming.gradingContract } : {}),
         lmsRefs: [courseRef],
@@ -2467,7 +2481,7 @@ function previewPlannerAppChanges(s: State, changes: PlannerAppChange[], label: 
   };
 }
 
-const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "category", "date", "start", "end", "endDate", "allDay", "reminder", "location", "notes", "cancelled", "done", "doneDates", "undoneDates", "tasks", "priority", "tags", "color", "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates"];
+const DEVICE_DIRTY_KEYS: (keyof SchedEvent)[] = ["title", "category", "date", "start", "end", "endDate", "allDay", "reminder", "location", "room", "notes", "cancelled", "done", "doneDates", "undoneDates", "tasks", "priority", "tags", "color", "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates"];
 
 function eventPatchMarksDeviceDirty(event: SchedEvent, patch: Partial<SchedEvent>): boolean {
   if (!(event.extId || Object.keys(event.deviceSyncIds || {}).length)) return false;
@@ -2807,6 +2821,9 @@ export const useStore = create<State>()(
       mapsProvider: "auto",
       soundEffectsEnabled: true,
       lockScreenWidgetsEnabled: true,
+      eventLiveActivityEnabled: true,
+      eventLiveActivityWeekdaysEnabled: true,
+      eventLiveActivityWeekendsEnabled: true,
       accountPrefsUpdatedAt: 0,
       usage: { month: monthKey(), uploads: 0, aiAsks: 0, performanceInsights: 0 },
       comments: [],
@@ -3295,7 +3312,7 @@ export const useStore = create<State>()(
             const source = extracted[row.index];
             // A new source row cannot inherit another event's native identity,
             // sharing authority, combination membership, or completion history.
-            const extras = Object.fromEntries((["notes", "tasks", "reminder", "reminderLeadMinutes", "location", "tags", "priority", "color", "payRate", "commission", "courseComponent", "courseSection"] as const).map((key) => [key, source[key]]));
+            const extras = Object.fromEntries((["notes", "tasks", "reminder", "reminderLeadMinutes", "location", "room", "tags", "priority", "color", "payRate", "commission", "courseComponent", "courseSection"] as const).map((key) => [key, source[key]]));
             const draft = sanitizeEventDraft({ ...extras, ...row.incoming, category: target.category, importCategory: target.category, importLabel: target.label, importJobId: target.id, importLatestJobId: job.id });
             const id = uid();
             events.push({ ...draft, id, importBaseline: scheduleFields(draft) });
@@ -3385,6 +3402,7 @@ export const useStore = create<State>()(
               ...e, title: mirror.title, date: mirror.date, start: mirror.start, end: mirror.end,
               allDay: mirror.allDay, endDate: mirror.endDate,
               location: mirror.location === undefined ? e.location : mirror.location,
+              room: mirror.room === undefined ? e.room : mirror.room,
               notes: mirror.notes === undefined ? e.notes : mirror.notes,
               color: mirror.color ?? e.color, extId: match.deviceKey, origin: undefined,
               deviceDirty: true, deviceLocalEditAt: Date.now(), deviceLocalRevision: (e.deviceLocalRevision || 0) + 1,
@@ -4153,6 +4171,11 @@ export const useStore = create<State>()(
           accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
         })),
       setLockScreenWidgetsEnabled: (enabled) => set({ lockScreenWidgetsEnabled: !!enabled }),
+      setEventLiveActivityDays: (patch) => set((s) => ({
+        eventLiveActivityWeekdaysEnabled: typeof patch.weekdays === "boolean" ? patch.weekdays : s.eventLiveActivityWeekdaysEnabled,
+        eventLiveActivityWeekendsEnabled: typeof patch.weekends === "boolean" ? patch.weekends : s.eventLiveActivityWeekendsEnabled,
+      })),
+      setEventLiveActivityEnabled: (enabled) => set({ eventLiveActivityEnabled: !!enabled }),
       setCalendarSync: (p) =>
         set((s) => ({
           calendarSync: {
@@ -4688,6 +4711,9 @@ export const useStore = create<State>()(
           mapsProvider: "auto",
           soundEffectsEnabled: true,
           lockScreenWidgetsEnabled: true,
+          eventLiveActivityEnabled: true,
+          eventLiveActivityWeekdaysEnabled: true,
+          eventLiveActivityWeekendsEnabled: true,
           accountPrefsUpdatedAt: 0,
           usage: { month: monthKey(), uploads: 0, aiAsks: 0, performanceInsights: 0 },
           comments: [],
@@ -4895,6 +4921,9 @@ export const useStore = create<State>()(
           investmentProfile: normalizeInvestmentProfile({ ...DEFAULT_INVESTMENT_PROFILE, ...current.investmentProfile, ...(p.investmentProfile || {}) }),
           soundEffectsEnabled: typeof p.soundEffectsEnabled === "boolean" ? p.soundEffectsEnabled : current.soundEffectsEnabled,
           lockScreenWidgetsEnabled: typeof p.lockScreenWidgetsEnabled === "boolean" ? p.lockScreenWidgetsEnabled : current.lockScreenWidgetsEnabled,
+          eventLiveActivityEnabled: typeof p.eventLiveActivityEnabled === "boolean" ? p.eventLiveActivityEnabled : current.eventLiveActivityEnabled,
+          eventLiveActivityWeekdaysEnabled: typeof p.eventLiveActivityWeekdaysEnabled === "boolean" ? p.eventLiveActivityWeekdaysEnabled : current.eventLiveActivityWeekdaysEnabled,
+          eventLiveActivityWeekendsEnabled: typeof p.eventLiveActivityWeekendsEnabled === "boolean" ? p.eventLiveActivityWeekendsEnabled : current.eventLiveActivityWeekendsEnabled,
           accountPrefsUpdatedAt: persistedAccountPrefsUpdatedAt,
           widgetOrder,
           todayCards: migrateTodayCards(p.todayCards, persistedTodayCardsVersion),

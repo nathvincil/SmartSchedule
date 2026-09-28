@@ -1018,6 +1018,34 @@ async function testExplicitDeviceDirtyFalseStaysClean() {
   assert.equal(useStore.getState().events.find((e) => e.id === id)?.deviceDirty, false, "explicit deviceDirty:false keeps the event clean (documents why the editor must send undefined)");
 }
 
+async function testRoomRoundTripAndClear() {
+  resetStore([event("room-event", { title: "Room test", room: "H-820", location: "1455 De Maisonneuve", notes: "Bring laptop" })]);
+  const device = makeDevice([]);
+  await sync();
+  assert.equal(device.events.length, 1);
+  assert.equal(device.events[0].location, "1455 De Maisonneuve", "room must not replace native routing address");
+  assert.ok(device.events[0].notes?.includes('Fasti room: "H-820"'));
+  const before = calendarSyncWorkSignature(useStore.getState().events);
+  useStore.getState().updateEvent("room-event", { room: "H-920" });
+  assert.notEqual(calendarSyncWorkSignature(useStore.getState().events), before, "room-only changes wake sync");
+  await sync();
+  await sync();
+  assert.equal(device.events.length, 1, "room edit never creates a new event");
+  assert.ok(device.events[0].notes?.includes('Fasti room: "H-920"'));
+  assert.equal(useStore.getState().events[0].notes, "Bring laptop", "room metadata stays out of personal notes");
+  device.events[0].notes = device.events[0].notes!.replace('Fasti room: "H-920"', 'Fasti room: "H-930"');
+  device.events[0].modifiedAt = Date.now() + 2000;
+  await sync();
+  assert.equal(useStore.getState().events[0].room, "H-930", "native room metadata edit flows back");
+  useStore.getState().updateEvent("room-event", { room: "" });
+  device.events[0].modifiedAt = 1;
+  await sync();
+  await sync();
+  assert.equal(useStore.getState().events[0].room || "", "", "cleared room is not resurrected by resync");
+  assert.ok(device.events[0].notes?.includes('Fasti room: ""'));
+  assert.equal(useStore.getState().events[0].location, "1455 De Maisonneuve");
+}
+
 async function testPriorityTagsCarryToDeviceWithoutFooterLeak() {
   resetStore();
   const device = makeDevice([{ nativeId: "dev-pri", title: "Interview", date: today, start: "10:00", end: "11:00" }]);
@@ -1968,6 +1996,7 @@ try {
   await testEditorAllDayConversionPersists();
   await testExplicitDeviceDirtyFalseStaysClean();
   await testPriorityTagsCarryToDeviceWithoutFooterLeak();
+  await testRoomRoundTripAndClear();
   await testColorCarriesToDeviceAndBackWithoutFooterLeak();
   await testCategoryColorCarriesToDeviceWhenExplicitColorMissing();
   await testCategoryColorEditPushesDeviceColor();

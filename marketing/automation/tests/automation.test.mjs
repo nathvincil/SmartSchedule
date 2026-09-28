@@ -1,7 +1,8 @@
 import test from 'node:test';
 import { request as httpRequest } from 'node:http';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../store.mjs';
@@ -10,6 +11,7 @@ import { UploadPost, normalizeMetrics, publishOutcome, ProviderError } from '../
 import { Engine } from '../engine.mjs';
 import { loadConfig, createApp } from '../server.mjs';
 import { fileHash } from '../library.mjs';
+import { prepareAssetWithMusic, selectMusicTrack } from '../music.mjs';
 const config = loadConfig();
 const now = new Date('2026-09-17T16:15:00Z');
 function setup() {
@@ -37,6 +39,14 @@ test('seven-day plan is idempotent, unique by bytes/platform, spaced and future 
   assert.equal(new Set(posts.map(p=>`${p.asset_id}:${p.platform}`)).size,14);
   for (const p of posts) { assert.ok(Date.parse(p.scheduled_at)>+now); assert.equal(posts.filter(x=>x.local_day===p.local_day&&x.platform===p.platform).length,1); }
   for(const a of posts) for(const b of posts) if(a.id!==b.id&&a.platform===b.platform&&a.concept===b.concept) assert.ok(Math.abs(Date.parse(a.local_day)-Date.parse(b.local_day))>=config.conceptGapDays*DAY);
+  s.close();
+});
+test('unverified connected platforms are held out of new plans',()=>{
+  const s=setup();
+  s.set('accounts',{instagram:accounts.instagram,tiktok:{verified:false,handle:'',accountId:null,capabilities:[]}});
+  assert.equal(plan(s,config,now),7);
+  assert.equal(s.get("SELECT count(*) n FROM posts WHERE platform='tiktok'").n,0);
+  assert.equal(s.get("SELECT count(*) n FROM posts WHERE platform='instagram'").n,7);
   s.close();
 });
 test('Toronto posting slots stay on local time across DST',()=>{
@@ -92,6 +102,25 @@ test('reply payload uses exactly a comment target for Instagram and includes vid
 test('provider redacts its own credential from errors',async()=>{
   const p=new UploadPost({apiKey:'supersecret',user:'fasti',fetchImpl:async()=>new Response('{"error":"bad supersecret"}',{status:401})});
   await assert.rejects(()=>p.accounts(config.handles),e=>!e.message.includes('supersecret')&&e.status===401);
+});
+test('every live upload can receive a cached original music bed',async()=>{
+  const dir=mkdtempSync(path.join(os.tmpdir(),'fasti-music-'));
+  const publicDir=path.join(dir,'public-media');
+  const file=path.resolve('marketing/creator/out/syllabus-to-calendar-reel.mp4');
+  const asset={id:'music-asset',concept:'syllabus-to-calendar',file};
+  try {
+    const mixed=await prepareAssetWithMusic(asset,{platform:'tiktok'},dir,{enabled:true,volume:0.16,publicMediaDir:publicDir});
+    assert.ok(mixed.file.startsWith(path.join(dir,'music','videos')));
+    assert.ok(mixed.musicId);
+    assert.equal(mixed.musicId,selectMusicTrack(asset,{platform:'tiktok'}).id);
+    const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','format_tags=music_id:stream=codec_type,codec_name','-of','json',mixed.file],{encoding:'utf8'}));
+    assert.ok(probe.streams.some(stream=>stream.codec_type==='video'));
+    assert.ok(probe.streams.some(stream=>stream.codec_type==='audio'&&stream.codec_name==='aac'));
+    assert.match(mixed.file, new RegExp(`${mixed.musicId}-v1\\.mp4$`));
+    assert.ok(existsSync(path.join(publicDir,`${asset.id}.mp4`)));
+    const again=await prepareAssetWithMusic(asset,{platform:'tiktok'},dir,{enabled:true,volume:0.16,publicMediaDir:publicDir});
+    assert.equal(again.file,mixed.file,'music mix is cached for retries');
+  } finally { rmSync(dir,{recursive:true,force:true}); }
 });
 test('preview and pause make zero provider calls',async()=>{
   const s=setup(); let calls=0; const provider=fake({accounts:async()=>{calls++;return accounts;}}); const e=new Engine(s,config,()=>provider);

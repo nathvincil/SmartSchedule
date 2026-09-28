@@ -3,7 +3,7 @@
 ## Completed
 
 - Confirmed the existing `com.fasti.growth-studio` macOS login service is running.
-- All 24 publishing tests passed.
+- All 26 publishing tests passed.
 - Backed up the local publishing database to `data/launch-2026-09-22/before-launch.sqlite`.
 - Held 24 old assets from automatic reuse because the historical library includes already-published footage. Their files remain intact. Cancelled queue records retain the hold reason; they are not claims that every asset was published.
 - Rendered six new hook edits and combined them with the unused September 17 assignment edit: seven videos, 14 planned destination posts, one daily per platform in America/Toronto.
@@ -15,21 +15,19 @@
 
 - Upload-Post sign-in is complete.
 - The `getfasti` provider profile has been created.
-- Instagram OAuth is open and waiting for direct sign-in/authorization in the browser.
+- Instagram is connected and verified through the official Instagram Graph API for `@getfasti`.
 - Upload-Post explicitly blocks TikTok connections on the current Free plan. Its pricing page shows Basic at $16/month or Professional at $33/month, both with TikTok, Instagram, scheduling, analytics, and unlimited uploads. No plan has been purchased.
 - Added a free first-party adapter using the official TikTok Content Posting API and Instagram Graph API. It is dormant until local developer-app tokens are configured.
-- Created the TikTok developer app `Fasti Growth Studio` (App ID `7688324793464064018`), verified the `https://getfasti.com/` URL prefix, added Login Kit and Content Posting API with Direct Post and `video.publish`, uploaded the 1024px icon and review demo, and submitted the app for review. The app is currently marked In review.
+- Created the TikTok developer app `Fasti Growth Studio` (App ID `7688324793464064018`), verified the `https://getfasti.com/` URL prefix, added Login Kit and Content Posting API with Direct Post and `video.publish`, uploaded the 1024px icon and review demo, and submitted the app for review. TikTok rejected the production submission on 2026-09-25 because the described use case was personal/internal company use.
 - The OAuth callback page is live at `https://getfasti.com/oauth/tiktok/callback`; `tiktok-oauth.mjs` is ready to generate the authorization URL and exchange the code after review approval.
+- Stripe's RevenueCat app is connected; Stripe currently shows **Account connected** for RevenueCat.
 - Created the Meta enterprise app `Fasti Social Publishing` (App ID `1748860946227158`) and added the Instagram product. The remaining Meta step is authorizing the public professional `@getfasti` account in Instagram so Meta can issue the test access token.
 
-## Still required before live publishing
+## Remaining work before both platforms can publish
 
-Instagram and TikTok are not yet connected to the provider. Growth Studio remains in preview mode, with zero submitted or confirmed posts.
-
-1. Create and approve the TikTok developer app, authorize `@getfasti`, and configure the local direct API variables described in `FREE_DIRECT_SETUP.md`.
-2. Configure Instagram API credentials; the adapter uploads local MP4s through Meta's resumable upload endpoint.
-3. Restart the worker, verify both handles, start autopilot, and verify a completed post with a platform post ID and visible post on each account. An upload request alone is not proof of publication.
-4. Confirm Muse's research/analytics connector access separately. Do not introduce a second publisher or expose the local dashboard to the internet.
+1. Revise the TikTok app description/demo around a supported external-user integration, resubmit it, and obtain approval. Only then authorize `@getfasti` and configure the local token described in `FREE_DIRECT_SETUP.md`.
+2. Resolve the D2L agreement's required legal/business fields before signing.
+3. Keep the worker on the official direct adapters; do not introduce a second publisher or expose the local dashboard to the internet.
 
 ## Local outputs
 
@@ -41,10 +39,12 @@ Instagram and TikTok are not yet connected to the provider. Growth Studio remain
 
 The worker needs this Mac awake, logged in, and online. It skips expired slots after sleep rather than publishing a backlog. All runtime data and credentials stay outside Git.
 
-## Current live state — 2026-09-22
+## Current live state — 2026-09-28
 
 - Instagram `@getfasti` is verified through the official Instagram Graph API (Instagram Login mode).
 - The returned Instagram account ID is stored locally with the restricted direct credentials file.
 - Public media mirrors for all 31 available videos are deployed under `https://getfasti.com/social-media/<asset-id>.mp4`, so Instagram can fetch queued reels without a paid provider.
-- Autopilot is **live for verified platforms**. Instagram is active; TikTok remains paused automatically until TikTok approves the Content Posting API app and a TikTok access token is issued.
-- TikTok app `Fasti Growth Studio` remains **In review**. Once approved, run `npm run marketing:tiktok-auth url`, authorize `@getfasti`, and paste the resulting authorization code into `npm run marketing:tiktok-auth <code>` on this computer. The worker will then pick up TikTok without changing the Instagram connection.
+- Autopilot is **live for verified platforms**. Instagram is verified; TikTok is held automatically because no access token is configured.
+- TikTok app `Fasti Growth Studio` was **rejected on 2026-09-25**. The reviewer said TikTok does not support personal or internal-company use, including displaying accounts managed by the owner or team. The app must be revised to describe a supported external-user integration before resubmission.
+- The planner now stops creating new TikTok queue entries when the persisted account check marks TikTok unverified. Existing unsubmitted TikTok entries were held with a local cancellation reason so they cannot appear ready to publish.
+- As of this check, the local database has seven planned Instagram posts, three confirmed Instagram publishes, and two Instagram items in review. Historical worker events include interrupted direct requests; the worker is currently live with no active worker error.

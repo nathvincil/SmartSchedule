@@ -1,6 +1,7 @@
 import dayjs from "dayjs";
 import type { Course, CourseItem, CourseItemType, Recurrence, SchedEvent, GradingContract, GradeComponent, GradeCap, GradeVariant } from "./types";
 import type { SyllabusItem, SyllabusContext } from "./ai";
+import { normalizeEventPlace } from "./eventRoom";
 import { toMin } from "./date";
 import { buildGuidedStudyPlanForDate } from "./academicPlan";
 
@@ -565,6 +566,7 @@ export function syllabusItemToCourseItem(courseId: string, sourceId: string, it:
     sourceId,
     type,
     title: it.title,
+    ...normalizeEventPlace(it),
     date,
     start,
     end,
@@ -795,7 +797,11 @@ export function courseItemToEvent(course: Course, item: CourseItem): Omit<SchedE
     date,
     start,
     end,
-    location: course.location,
+    ...normalizeEventPlace({
+      location: item.location || course.location,
+      // Do not send students to the default lecture room for an unspecified exam.
+      room: item.room || (item.type === "lecture" ? course.room : undefined),
+    }),
     notes: [item.notes, `Course: ${courseLabel(course)}`].filter(Boolean).join("\n"),
     importLabel: course.code || course.name,
     importCategory: "school",

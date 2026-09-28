@@ -5,7 +5,7 @@ import { plan, evidence, classifyComment, localParts, DAY } from './strategy.mjs
 import { normalizeMetrics, publishOutcome } from './provider.mjs';
 
 export class Engine {
-  constructor(store, config, providerFactory, prepareContent = null) { this.store = store; this.config = config; this.providerFactory = providerFactory; this.prepareContent = prepareContent; }
+  constructor(store, config, providerFactory, prepareContent = null, prepareAsset = null) { this.store = store; this.config = config; this.providerFactory = providerFactory; this.prepareContent = prepareContent; this.prepareAsset = prepareAsset; }
   async verify(provider, now) {
     const accounts = await provider.accounts(this.config.handles);
     const bound = this.store.setting('accountBindings', {});
@@ -78,7 +78,8 @@ export class Engine {
         const claimed = s.run("UPDATE posts SET state='submitting',request_id=?,submitted_at=?,attempts=attempts+1 WHERE id=? AND state='planned' AND caption=?", post.request_id, now.toISOString(), post.id, post.caption);
         if (claimed.changes !== 1) continue;
         try {
-          const result = await provider.publish(post, asset);
+          const uploadAsset = this.prepareAsset ? await this.prepareAsset(asset, post) : asset;
+          const result = await provider.publish(post, uploadAsset);
           if (result.request_id) s.run('UPDATE posts SET request_id=? WHERE id=?', String(result.request_id), post.id);
           this.applyOutcome(post, result, now);
         } catch (error) {

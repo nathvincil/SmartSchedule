@@ -160,6 +160,8 @@ export interface SchedEvent {
   start: string; // HH:mm
   end: string; // HH:mm
   location?: string;
+  /** Indoor room/classroom identifier, separate from the routing address. */
+  room?: string;
   notes?: string;
   color?: string; // optional per-event accent color, independent from category
   appearance?: EventAppearance; // Fasti presentation metadata; not a device-calendar field
@@ -464,6 +466,7 @@ export interface Course {
   weeklyStudyHours: number;
   instructor?: string;
   location?: string;
+  room?: string;
   autoCreated?: boolean; // derived from an imported schedule (vs. hand-created)
   credits?: number; // credit hours / units — GPA weighting (defaults to 1 when unset)
   gradeTarget?: string; // target grade for this course, e.g. "90%" or "A-" (what-if goal)
@@ -494,6 +497,8 @@ export interface CourseItem {
   sourceId?: string;
   type: CourseItemType;
   title: string;
+  room?: string;
+  location?: string;
   date?: string;
   start?: string;
   end?: string;

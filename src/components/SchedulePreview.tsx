@@ -253,7 +253,7 @@ function PreviewFieldRow({ change }: { change: EventPreviewChange }) {
   return (
     <motion.div layout className="rounded-lg px-2 py-1.5" style={{ background: "color-mix(in srgb, var(--bg-soft) 72%, transparent)" }}>
       <div className="flex items-center gap-1.5 text-[10px] font-semibold" style={{ color: "var(--text-dim)" }}>
-        <Icon size={12} color="var(--accent-soft)" /> {change.label}
+        <Icon size={12} color="var(--accent-soft)" /> {change.kind === "room" ? t("editor.room") : change.label}
       </div>
       <div className="mt-1 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-1.5 items-center text-[11.5px]">
         <PreviewValue value={before} muted color={change.kind === "color" ? String(change.before || "") : undefined} />

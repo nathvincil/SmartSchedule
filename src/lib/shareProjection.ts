@@ -61,13 +61,14 @@ export const SHARE_TOGGLE_FIELDS: Record<string, keyof ShareFilter> = {
   doneDates: "includeCompletion",
   undoneDates: "includeCompletion",
   location: "includeLocation",
+  room: "includeLocation",
 };
 
 /** Documented-private fields — enumerated so the self-test can assert each one
  * never survives projection (money, sync, import/course provenance, media). */
 export const SHARE_PRIVATE_FIELDS = [
   "payRate", "commission", "actualPayReceived", "workProfileId",
-  "image", "notes", "tasks", "done", "doneDates", "undoneDates", "location",
+  "image", "notes", "tasks", "done", "doneDates", "undoneDates", "location", "room",
   "importJobId", "importLabel", "importCategory",
   "courseId", "courseItemId", "sourceId", "courseAutoLinkSuppressed",
   "courseComponent", "courseSection", "seriesKey", "confidence",

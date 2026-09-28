@@ -1,18 +1,18 @@
 import type { SchedEvent } from "./types";
 import { normalizeEventTitleForMatch } from "./eventIdentity";
 
-export type CalendarIdentityVersion = Pick<SchedEvent, "title" | "date" | "start" | "end" | "endDate" | "allDay" | "reminder" | "recurrence" | "recurrenceEnd" | "recurrenceStepDays" | "location" | "notes"> & { recordedAt?: number };
+export type CalendarIdentityVersion = Pick<SchedEvent, "title" | "date" | "start" | "end" | "endDate" | "allDay" | "reminder" | "recurrence" | "recurrenceEnd" | "recurrenceStepDays" | "location" | "room" | "notes"> & { recordedAt?: number };
 
 export function calendarIdentityVersion(event: SchedEvent): CalendarIdentityVersion {
-  const { title, date, start, end, endDate, allDay, reminder, recurrence, recurrenceEnd, recurrenceStepDays, location, notes } = event;
-  return { title, date, start, end, endDate, allDay, reminder, recurrence, recurrenceEnd, recurrenceStepDays, location, notes, recordedAt: event.calendarEditedAt || event.createdAt || 0 };
+  const { title, date, start, end, endDate, allDay, reminder, recurrence, recurrenceEnd, recurrenceStepDays, location, room, notes } = event;
+  return { title, date, start, end, endDate, allDay, reminder, recurrence, recurrenceEnd, recurrenceStepDays, location, room, notes, recordedAt: event.calendarEditedAt || event.createdAt || 0 };
 }
 
 export function mergeCalendarHistory(...histories: (CalendarIdentityVersion[] | undefined)[]): CalendarIdentityVersion[] {
   const versions = new Map<string, CalendarIdentityVersion>();
   for (const item of histories.flatMap((items) => items || [])) {
     const key = JSON.stringify([item.title, item.date, item.start, item.end, !!item.allDay, !!item.reminder,
-      item.recurrence || "none", item.recurrenceEnd || "", item.recurrenceStepDays || 0, item.location || "", item.notes || "", item.endDate || ""]);
+      item.recurrence || "none", item.recurrenceEnd || "", item.recurrenceStepDays || 0, item.location || "", item.room || "", item.notes || "", item.endDate || ""]);
     if (!versions.has(key) || (item.recordedAt || 0) > (versions.get(key)?.recordedAt || 0)) versions.set(key, item);
   }
   // Stable order matters: two devices merging in opposite directions must not

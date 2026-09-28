@@ -30,6 +30,10 @@
   "analyticsIntervalHours": 6,
   "commentIntervalMinutes": 30,
   "monitorDays": 30,
+  "music": {
+    "enabled": true,
+    "volume": 0.18
+  },
   "autoReplyFaq": true,
   "captions": {
     "syllabus-to-calendar": "Your timetable screenshot, turned into a week you can actually see.",

@@ -9,7 +9,7 @@ export type EventPreviewContext = {
 
 export type EventPreviewChangeKind =
   | "title" | "date" | "time" | "type" | "category" | "color"
-  | "location" | "notes" | "tasks" | "done" | "cancelled"
+  | "location" | "room" | "notes" | "tasks" | "done" | "cancelled"
   | "priority" | "tags" | "reminder" | "photo" | "recurrence"
   | "link" | "commute" | "money" | "completion" | "extra";
 
@@ -48,7 +48,7 @@ const INTERNAL_EVENT_FIELDS = new Set([
 
 const HANDLED_EVENT_FIELDS = new Set([
   "title", "date", "endDate", "start", "end", "allDay", "reminder", "category", "color",
-  "location", "notes", "tasks", "done", "cancelled", "priority", "tags",
+  "location", "room", "notes", "tasks", "done", "cancelled", "priority", "tags",
   "reminderLeadMinutes", "image", "recurrence", "recurrenceEnd", "recurrenceStepDays",
   "courseId", "courseItemId", "sourceId", "courseComponent", "courseSection",
   "importJobId", "importLabel", "importCategory",
@@ -241,6 +241,7 @@ export function eventPreviewChanges(beforeEvent?: SchedEvent, afterEvent?: Sched
   pushChange(out, "category", "Category", "category", before.category, after.category);
   pushChange(out, "color", "Color", "color", before.color, after.color);
   pushChange(out, "location", "Location", "location", before.location, after.location);
+  pushChange(out, "room", "Room / classroom", "room", before.room, after.room);
   pushChange(out, "notes", "Notes", "notes", before.notes, after.notes);
   pushChange(out, "tasks", "Tasks", "tasks", before.tasks, after.tasks);
   pushChange(out, "done", "Event status", "done", before.done === true, after.done === true);

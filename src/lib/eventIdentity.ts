@@ -409,6 +409,7 @@ export function mergeDuplicateEventPair(a: SchedEvent, b: SchedEvent): { event: 
     exDates: uniqueStrings(primary.exDates, secondary.exDates),
     tasks: mergeTasks(primary.tasks, secondary.tasks),
     location: hasNewerRevision ? primary.location : primary.location?.trim() || secondary.location?.trim() || undefined,
+    room: hasNewerRevision ? primary.room : primary.room?.trim() || secondary.room?.trim() || undefined,
     notes: hasNewerRevision ? primary.notes : mergeText(primary.notes, secondary.notes),
     importLabel: pickImportLabel(primary, secondary),
     importJobId: primary.importJobId || secondary.importJobId,

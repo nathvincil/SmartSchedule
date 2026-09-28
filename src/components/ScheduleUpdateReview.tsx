@@ -33,6 +33,7 @@ export default function ScheduleUpdateReview({ job, target, events, onApply, onB
           <span className="min-w-0"><strong className="block break-words">{row.incoming.title}</strong>
             {row.before && <span className="block growth-secondary">{row.before.title} · {describe(row.before)} →</span>}
             <span className="block text-sm">{describe(row.incoming)}</span>
+            {row.changes.includes("room") && <span className="block text-sm">{t("editor.room")}: {row.before?.room || "—"} → {row.incoming.room || "—"}</span>}
           </span>
         </label>
         {!!row.protectedFields.length && <p className="mt-2 growth-secondary">{t("growth.protected")}</p>}

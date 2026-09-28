@@ -31,6 +31,7 @@ private struct EventSummary: Codable, Identifiable {
     var start: String
     var category: String
     var location: String?
+    var room: String?
     var end: String?
     var allDay: Bool?
     var reminder: Bool?
@@ -383,11 +384,11 @@ private struct UpNextView: View {
         let currentEnd = event.flatMap { WidgetEventTiming.currentEnd($0, at: entry.date) }
         if #available(iOSApplicationExtension 16.0, *), family == .accessoryInline {
             if let event, let currentEnd {
-                (Text("\(event.title) · ") + Text(timerInterval: entry.date...currentEnd, countsDown: true))
+                (Text("\(event.room.map { "\($0) · " } ?? "")\(event.title) · ") + Text(timerInterval: entry.date...currentEnd, countsDown: true))
                     .lineLimit(1)
                     .widgetLabel { Text("Up Next") }
             } else {
-                Text(event.map { "\($0.timeLabel) · \($0.title)" } ?? "No upcoming events")
+                Text(event.map { "\($0.timeLabel) · \($0.room.map { "\($0) · " } ?? "")\($0.title)" } ?? "No upcoming events")
                     .lineLimit(1)
                     .widgetLabel { Text("Up Next") }
             }
@@ -405,7 +406,7 @@ private struct UpNextView: View {
                         .foregroundStyle(palette.start)
                 }
             }
-            .widgetLabel { Text(currentEnd == nil ? (event?.timeLabel ?? "Up Next") : "Time left") }
+            .widgetLabel { Text(event?.room ?? (currentEnd == nil ? (event?.timeLabel ?? "Up Next") : "Time left")) }
         } else if #available(iOSApplicationExtension 16.0, *), family == .accessoryRectangular {
             VStack(alignment: .leading, spacing: 2) {
                 Text("UP NEXT")
@@ -414,6 +415,9 @@ private struct UpNextView: View {
                 Text(event?.title ?? "No upcoming events")
                     .font(.caption.weight(.bold))
                     .lineLimit(1)
+                if let location = event?.location, !location.isEmpty {
+                    Text(location).font(.caption2).lineLimit(1)
+                }
                 if let currentEnd {
                     Text(timerInterval: entry.date...currentEnd, countsDown: true)
                         .font(.caption2.monospacedDigit())
@@ -563,10 +567,15 @@ private struct TodayView: View {
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(palette.muted)
                             .frame(width: 66, alignment: .leading)
-                        Text(event.title)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.text)
-                            .lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(event.title)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.text)
+                                .lineLimit(1)
+                            if let location = event.location, !location.isEmpty {
+                                Text(location).font(.caption2).foregroundStyle(palette.muted).lineLimit(1)
+                            }
+                        }
                         Spacer(minLength: 0)
                     }
                 }

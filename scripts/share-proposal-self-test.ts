@@ -145,6 +145,25 @@ function seedGroupProposal() {
   assert.equal(proposals.proposals.get(proposalId)?.status, "accepted");
 }
 
+// Room follows the location privacy grant and the same owner approval gate.
+{
+  const roomEvent: SchedEvent = { id: "e1", title: "Work", category: "work", date: "2026-07-10", start: "09:00", end: "17:00", room: "H-820", location: "Hall Building" };
+  const { social, shares, proposals, chat } = seedWithEvent(roomEvent);
+  const grant = shares.grants.get("s1")!;
+  shares.grants.set("s1", { ...grant, filter: { ...grant.filter, includeLocation: true }, permissions: { ...grant.permissions, edit: true } });
+  applyShareReprojectInMemory(shares, { uid: "owner", tier: "plus" }, { shareId: "s1", events: [roomEvent] }, config, { skipDebounce: true, nowMs: 12 });
+  const made = applyShareProposeInMemory(shares, social, proposals, chat, { uid: "friend", tier: "free" }, {
+    kind: "edit", shareId: "s1", eventId: "e1", patch: { room: "H-920" },
+  });
+  assert.equal(made.status, 200);
+  assert.equal(made.body.proposal.patch.room, "H-920", "server accepts a room-only proposal");
+  assert.equal(shares.ownerEvents.get("owner")?.[0].room, "H-820", "proposal is not applied without approval");
+  const accepted = applyShareProposalRespondInMemory(shares, social, proposals, chat, { uid: "owner", tier: "plus" }, { pid: made.body.proposal.id, action: "accept" }, config);
+  assert.equal(accepted.status, 200);
+  assert.equal(shares.ownerEvents.get("owner")?.[0].room, "H-920");
+  assert.equal(shares.ownerEvents.get("owner")?.[0].location, "Hall Building");
+}
+
 // Event checklist sharing is opt-in. When enabled, a recipient with edit
 // access can request a check-off; it is applied only after owner approval.
 {

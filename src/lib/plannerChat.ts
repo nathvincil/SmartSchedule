@@ -29,7 +29,7 @@ export type PlannerChatSelfAction = PlannerEventAction & {
 
 type PlannerChatEventContext = Pick<SchedEvent,
   "id" | "title" | "category" | "date" | "start" | "end" | "allDay" | "reminder" | "endDate"
-  | "location" | "notes" | "recurrence" | "recurrenceEnd" | "recurrenceStepDays"
+  | "location" | "room" | "notes" | "recurrence" | "recurrenceEnd" | "recurrenceStepDays"
   | "reminderLeadMinutes" | "priority" | "tags" | "tasks" | "done" | "cancelled"
   | "commuteMethod" | "color" | "exDates" | "doneDates" | "undoneDates"
   | "payRate" | "commission" | "actualPayReceived" | "workProfileId"
@@ -167,6 +167,7 @@ function plannerChatEventContext(event: SchedEvent): PlannerChatEventContext {
     reminder: !!event.reminder,
     ...(event.endDate ? { endDate: event.endDate } : {}),
     location: event.location || "",
+    room: event.room || "",
     notes: event.notes || "",
     recurrence: event.recurrence || "none",
     recurrenceEnd: event.recurrenceEnd || "",

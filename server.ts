@@ -12,6 +12,7 @@
 import "dotenv/config";
 import { activationPersonResolver, buildActivationOutcomes } from "./src/lib/activationOutcomes";
 import { buildSubscriptionOutcomes, type SubscriptionOutcomeEvent } from "./src/lib/subscriptionOutcomes";
+import { normalizeEventPlace } from "./src/lib/eventRoom";
 import express from "express";
 import type { NextFunction, Request, Response } from "express";
 import cors from "cors";
@@ -7413,6 +7414,8 @@ function sanitizeSharedEventPatch(raw: unknown, filter: ShareFilter):
       patch.notes = cleanPortalText(value, 4000);
     } else if (field === "location") {
       patch.location = cleanPortalText(value, 400);
+    } else if (field === "room") {
+      patch.room = cleanPortalText(value, 120);
     } else if (field === "tasks") {
       const tasks = cleanShareTasks(value);
       if (tasks) patch.tasks = tasks;
@@ -18102,12 +18105,12 @@ Rules:
 - Before creating or rescheduling a TIMED event, check the requested date/time against the relevant visible timed events in myEvents and sharedEvents. allDay items and reminders are headers/notifications, not busy intervals: never treat their normalized 00:00-23:59 values as a conflict and never use them to block a plan.
 - A trip/conference/retreat spanning multiple days is ONE all-day event (allDay:true) with "endDate" set to its last day, inclusive — never one event per day, and never a normal overlap conflict for any day it covers. An event's "endDate" field in myEvents/sharedEvents/ACCEPTED GROUP PLAN EVENTS marks it as an existing span; don't assume a multi-day request is brand new without checking there first.
 - If a REQUIRED field for the action is missing and cannot be reasonably inferred (most often: no title given for a new event), do NOT create anything yet — ask ONE short clarifying question in "reply" and return empty "selfActions"/"proposals". Never half-create an event with a placeholder title and ask afterward; get the field first, then act in one shot.
-- selfActions: "create" needs a full new event {title, category, date, start, end}; "edit" needs eventId + only the fields that change; "delete" needs just eventId. For the asker's own event, you may set allDay, reminder, location, notes, recurrence, recurrenceEnd, recurrenceStepDays, reminderLeadMinutes, priority, tags, tasks [{id,text,done}], done, cancelled, commuteMethod, color, exDates, doneDates, undoneDates, payRate, commission, actualPayReceived, workProfileId, and endDate. Omit fields that should stay unchanged, preserve the ids of existing tasks, and return an exact requested color hex. Set endDate ONLY on a multi-day all-day item, to its last day inclusive; to extend/shorten an existing span, edit only endDate (and date if the start also moves); to collapse a span back to one day, send endDate:null. "Notify/remind me N minutes before" changes reminderLeadMinutes only; it does not convert a timed event into a reminder item or collapse its end time. Event-linked money fields are private to the asker and must never be copied into proposals or mentioned to other participants. You cannot change a photo, linked-course metadata, imports, or any sync metadata here. These apply to the asker's own calendar, so do not ask the asker to accept their own change.
-- proposals: "reschedule" needs shareId + eventId + a "proposed" time that DIFFERS from the current time (end > start, "HH:mm" 24-hour); moving only "date" on an existing span shifts the whole span by the same number of days automatically — include an explicit "endDate" in "proposed" only when deliberately resizing it. "edit" needs shareId + eventId + a patch containing only changed shared-safe fields; "delete" needs shareId + eventId; "create" needs shareId + the same shared-safe new event fields requested for the asker's copy: title, category, date, start, end, and when requested allDay, reminder, location, notes, recurrence, recurrenceEnd, recurrenceStepDays, reminderLeadMinutes, priority, tags, tasks, done, cancelled, commuteMethod, color, exDates, doneDates, undoneDates, or endDate. Status/checklist/tag changes belong in an edit patch. Never put pay, job-profile, photo, course/import, device-sync, or other private metadata in a proposal. Set allDay:true for an all-day item (use 00:00/23:59) or reminder:true for a reminder (end equals start). Both stay non-blocking and still require confirmation.
+- selfActions: "create" needs a full new event {title, category, date, start, end}; "edit" needs eventId + only the fields that change; "delete" needs just eventId. For the asker's own event, you may set allDay, reminder, location, room, notes, recurrence, recurrenceEnd, recurrenceStepDays, reminderLeadMinutes, priority, tags, tasks [{id,text,done}], done, cancelled, commuteMethod, color, exDates, doneDates, undoneDates, payRate, commission, actualPayReceived, workProfileId, and endDate. Omit fields that should stay unchanged, preserve the ids of existing tasks, and return an exact requested color hex. Set endDate ONLY on a multi-day all-day item, to its last day inclusive; to extend/shorten an existing span, edit only endDate (and date if the start also moves); to collapse a span back to one day, send endDate:null. "Notify/remind me N minutes before" changes reminderLeadMinutes only; it does not convert a timed event into a reminder item or collapse its end time. Event-linked money fields are private to the asker and must never be copied into proposals or mentioned to other participants. You cannot change a photo, linked-course metadata, imports, or any sync metadata here. These apply to the asker's own calendar, so do not ask the asker to accept their own change.
+- proposals: "reschedule" needs shareId + eventId + a "proposed" time that DIFFERS from the current time (end > start, "HH:mm" 24-hour); moving only "date" on an existing span shifts the whole span by the same number of days automatically — include an explicit "endDate" in "proposed" only when deliberately resizing it. "edit" needs shareId + eventId + a patch containing only changed shared-safe fields; "delete" needs shareId + eventId; "create" needs shareId + the same shared-safe new event fields requested for the asker's copy: title, category, date, start, end, and when requested allDay, reminder, location, room, notes, recurrence, recurrenceEnd, recurrenceStepDays, reminderLeadMinutes, priority, tags, tasks, done, cancelled, commuteMethod, color, exDates, doneDates, undoneDates, or endDate. Status/checklist/tag changes belong in an edit patch. Never put pay, job-profile, photo, course/import, device-sync, or other private metadata in a proposal. Set allDay:true for an all-day item (use 00:00/23:59) or reminder:true for a reminder (end equals start). Both stay non-blocking and still require confirmation.
 - Never propose an unchanged time. If nothing should change, return empty arrays and say why in "reply".
 - Only touch events the user actually referenced; do not act on everything in either list.
 FINAL CHECK before you answer — ${isGroup ? "a group-wide create must contain exactly one matching create proposal and no selfAction; only an explicitly requester-only create may use selfActions." : "a shared create must contain the asker's selfAction and one matching proposal for the other person unless explicitly scoped only to the asker."}
-OUTPUT: a single JSON object { "reply": string, "selfActions": [ { "kind": "create"|"edit"|"delete", "eventId"?: string, "event"?: { "title"?: string, "category"?: string, "date"?: "YYYY-MM-DD", "start"?: "HH:mm", "end"?: "HH:mm", "allDay"?: boolean, "reminder"?: boolean, "endDate"?: "YYYY-MM-DD"|null, "location"?: string, "notes"?: string, "recurrence"?: string, "recurrenceEnd"?: "YYYY-MM-DD", "recurrenceStepDays"?: number, "reminderLeadMinutes"?: number|null, "priority"?: string, "tags"?: string[], "tasks"?: [{"id"?:string,"text":string,"done"?:boolean}], "done"?: boolean, "cancelled"?: boolean, "commuteMethod"?: string, "color"?: string, "exDates"?: string[], "doneDates"?: string[], "undoneDates"?: string[], "payRate"?: number, "commission"?: number, "actualPayReceived"?: number, "workProfileId"?: string } } ], "proposals": [ { "kind"?: "reschedule"|"edit"|"delete"|"create", "shareId": string, "eventId"?: string, "proposed"?: { "date":"YYYY-MM-DD", "start":"HH:mm", "end":"HH:mm", "allDay"?: boolean, "reminder"?: boolean, "endDate"?: "YYYY-MM-DD" }, "patch"?: object, "event"?: { "title": string, "category"?: string, "date":"YYYY-MM-DD", "start":"HH:mm", "end":"HH:mm", "allDay"?: boolean, "reminder"?: boolean, "endDate"?: "YYYY-MM-DD", "location"?: string, "notes"?: string, "recurrence"?: string, "recurrenceEnd"?: "YYYY-MM-DD", "recurrenceStepDays"?: number, "reminderLeadMinutes"?: number|null, "priority"?: string, "tags"?: string[], "tasks"?: [{"id"?:string,"text":string,"done"?:boolean}], "done"?: boolean, "cancelled"?: boolean, "commuteMethod"?: string, "color"?: string, "exDates"?: string[], "doneDates"?: string[], "undoneDates"?: string[] }, "note"?: string } ] }. "eventId" is required for reschedule/edit/delete; "patch" is required only for edit; "event" is required only for create.`;
+OUTPUT: a single JSON object { "reply": string, "selfActions": [ { "kind": "create"|"edit"|"delete", "eventId"?: string, "event"?: { "title"?: string, "category"?: string, "date"?: "YYYY-MM-DD", "start"?: "HH:mm", "end"?: "HH:mm", "allDay"?: boolean, "reminder"?: boolean, "endDate"?: "YYYY-MM-DD"|null, "location"?: string, "room"?: string, "notes"?: string, "recurrence"?: string, "recurrenceEnd"?: "YYYY-MM-DD", "recurrenceStepDays"?: number, "reminderLeadMinutes"?: number|null, "priority"?: string, "tags"?: string[], "tasks"?: [{"id"?:string,"text":string,"done"?:boolean}], "done"?: boolean, "cancelled"?: boolean, "commuteMethod"?: string, "color"?: string, "exDates"?: string[], "doneDates"?: string[], "undoneDates"?: string[], "payRate"?: number, "commission"?: number, "actualPayReceived"?: number, "workProfileId"?: string } } ], "proposals": [ { "kind"?: "reschedule"|"edit"|"delete"|"create", "shareId": string, "eventId"?: string, "proposed"?: { "date":"YYYY-MM-DD", "start":"HH:mm", "end":"HH:mm", "allDay"?: boolean, "reminder"?: boolean, "endDate"?: "YYYY-MM-DD" }, "patch"?: object, "event"?: { "title": string, "category"?: string, "date":"YYYY-MM-DD", "start":"HH:mm", "end":"HH:mm", "allDay"?: boolean, "reminder"?: boolean, "endDate"?: "YYYY-MM-DD", "location"?: string, "room"?: string, "notes"?: string, "recurrence"?: string, "recurrenceEnd"?: "YYYY-MM-DD", "recurrenceStepDays"?: number, "reminderLeadMinutes"?: number|null, "priority"?: string, "tags"?: string[], "tasks"?: [{"id"?:string,"text":string,"done"?:boolean}], "done"?: boolean, "cancelled"?: boolean, "commuteMethod"?: string, "color"?: string, "exDates"?: string[], "doneDates"?: string[], "undoneDates"?: string[] }, "note"?: string } ] }. "eventId" is required for reschedule/edit/delete; "patch" is required only for edit; "event" is required only for create.`;
 
     // Chat is a context/permission adapter around the same planner brain as the
     // main Planner tab. Simple requests stay quick; follow-ups, multiple people,
@@ -19737,6 +19740,7 @@ function normalizeEvents(raw: any, todayISO: string): any[] {
     const loc = e.location ? String(e.location).trim() : "";
     const notes = e.notes ? String(e.notes).trim() : "";
     if (loc) ev.location = loc;
+    Object.assign(ev, normalizeEventPlace(e));
     if (notes) ev.notes = notes;
     if (typeof e.reminderLeadMinutes === "number") ev.reminderLeadMinutes = e.reminderLeadMinutes;
     const key = `${ev.date}|${ev.start}|${ev.end}|${title.toLowerCase()}`;
@@ -19786,6 +19790,7 @@ function normalizeGridEvents(grid: any, todayISO: string): any[] {
     const loc = b.location ? String(b.location).trim() : "";
     const blockText = b.blockText ? String(b.blockText).replace(/\s+/g, " ").trim() : "";
     if (loc) ev.location = loc;
+    Object.assign(ev, normalizeEventPlace(b));
     if (blockText && blockText !== title) ev.notes = `Imported from calendar block: ${blockText}`;
     const key = `${date}|${start}|${end}|${title.toLowerCase()}`;
     if (seen.has(key)) continue;
@@ -20156,6 +20161,7 @@ const APP_EVENT_KIND_POLICY = `Fasti event-kind policy:
 - A MULTI-DAY event (a trip, conference, retreat, or anything spanning more than one calendar day) is ONE all-day event with "date" set to the first day and "endDate" set to the LAST day, inclusive — never one event per day and never a normal overlap conflict for the days in between. Only set endDate when the item genuinely spans multiple days; omit it for a normal single-day item.`;
 
 const FASTI_APP_MODEL_POLICY = `Fasti app model:
+- room is an indoor room/classroom (French local/salle); location is the venue/street address for maps. Read, create, edit or clear room independently. Never invent a room or use a room code as a map address.
 - The calendar has three surfaces: timed timeline blocks, all-day header items, and reminder/to-do header items. Only timed events consume clock time or create overlap conflicts.
 - Event fields are meaningful. category drives area grouping; courseId/courseComponent/courseSection/sourceId tie items to Course Hub; importLabel/importCategory/importJobId identify imported batches; seriesKey/recurrence/recurrenceStepDays describe recurring or rotating schedules.
 - cancelled=true means dropped/skipped; do not count it as load/pay/free-time conflict. done/doneDates/tasks describe progress and should inform check-ins and advice without deleting the event.
@@ -20181,6 +20187,7 @@ const EVENT_SCHEMA = {
     reminder: { type: Type.BOOLEAN, description: "true for reminders/tasks/to-dos; shown in the reminder/header area" },
     endDate: { type: Type.STRING, description: "optional ISO date YYYY-MM-DD — set ONLY on a multi-day all-day span (allDay:true) to the LAST day it covers, inclusive. A single-day item omits this entirely; never repeat a multi-day item as separate events." },
     location: { type: Type.STRING },
+    room: { type: Type.STRING, description: "Room/classroom/local identifier (e.g. H-820). Separate from the street address in location. Copy only source-backed values; use empty string to clear on edits." },
     notes: { type: Type.STRING },
     color: { type: Type.STRING, description: "optional exact CSS hex color, for example #af52de" },
     recurrence: { type: Type.STRING, description: "none | daily | weekly | biweekly | monthly | yearly" },
@@ -20226,6 +20233,7 @@ const GRID_BLOCK_SCHEMA = {
     bottomY: { type: Type.NUMBER, description: "approximate bottom edge y-coordinate in image pixels or normalized image units" },
     timeReasoning: { type: Type.STRING, description: "brief explanation of which gridlines/sub-lines gave the start/end times" },
     location: { type: Type.STRING },
+    room: { type: Type.STRING, description: "Room/classroom/local identifier (e.g. H-820). Separate from the street address in location. Copy only source-backed values; use empty string to clear on edits." },
     confidence: { type: Type.NUMBER, description: "0-1 confidence in block geometry and text" },
   },
   required: ["blockText", "title", "weekday", "date", "start", "end", "confidence"],
@@ -20270,6 +20278,7 @@ const PATCH_SCHEMA = {
     reminder: { type: Type.BOOLEAN },
     endDate: { type: Type.STRING, description: "optional ISO date YYYY-MM-DD — set ONLY on a multi-day all-day span to the LAST day it covers, inclusive; omit to leave an existing span unchanged, or send null/empty to collapse it back to a single day" },
     location: { type: Type.STRING },
+    room: { type: Type.STRING, description: "Room/classroom/local identifier (e.g. H-820). Separate from the street address in location. Copy only source-backed values; use empty string to clear on edits." },
     notes: { type: Type.STRING },
     color: { type: Type.STRING },
     recurrence: { type: Type.STRING },
@@ -20395,6 +20404,7 @@ const APP_CHANGE_PAYLOAD_SCHEMA = {
     gradeTarget: { type: Type.STRING, description: "target final grade, e.g. '85%' or 'B+'" },
     instructor: { type: Type.STRING },
     location: { type: Type.STRING },
+    room: { type: Type.STRING, description: "Room/classroom/local identifier (e.g. H-820). Separate from the street address in location. Copy only source-backed values; use empty string to clear on edits." },
     recurrence: { type: Type.STRING, description: "courseItem cadence: none | daily | weekly | biweekly | monthly" },
     weight: { type: Type.STRING, description: "courseItem grade weight, e.g. '20%'" },
     score: { type: Type.STRING, description: "recorded result, e.g. '85%' or '17/20'" },
@@ -20496,6 +20506,8 @@ const PLANNER_SYNC_POLICY = `Calendar sync policy:
 const COURSE_ITEM_SCHEMA = {
   type: Type.OBJECT,
   properties: {
+    room: { type: Type.STRING, description: "The room/local for THIS meeting or exam, not an unrelated default classroom. Omit when unspecified." },
+    location: { type: Type.STRING, description: "Building/street address, separately from room." },
     type: { type: Type.STRING, description: "one of: deadline, exam, quiz, lecture, lab, officeHours, reading, topic, grading" },
     title: { type: Type.STRING, description: "concise item title, no date inside" },
     date: { type: Type.STRING, description: "ISO date YYYY-MM-DD if known" },
@@ -20886,6 +20898,7 @@ const SYLLABUS_SCHEMA = {
         courseName: { type: Type.STRING },
         instructor: { type: Type.STRING },
         location: { type: Type.STRING },
+    room: { type: Type.STRING, description: "Room/classroom/local identifier (e.g. H-820). Separate from the street address in location. Copy only source-backed values; use empty string to clear on edits." },
         term: { type: Type.STRING },
         suggestedStudyHours: { type: Type.NUMBER, description: "recommended weekly self-study hours based on credits/load" },
         gradingSummary: { type: Type.STRING, description: "one-line grade breakdown if available" },
@@ -22563,7 +22576,7 @@ Read the ${req.file ? "document/image" : "text"} and extract a structured, app-r
   • Never attach a grade weight to a lecture, lab, tutorial, seminar, class meeting, or office hours. A standalone grading component such as "Weekly quizzes: 15% total" must be its own quiz/grading item even when no exact quiz dates are known.
   • Connect graded items and reading milestones to the exact topics/chapters/skills named in the source. Put them in "topics" and "milestone"; never invent a chapter or skill.
   • Estimate the total preparation effort in "estimatedMinutes" only when the source gives enough scope to make a useful estimate. Add 2-3 concise "practicePrompts" grounded in those topics (recall, representative exercise, rubric check). These support the schedule; they are not extra calendar deadlines.
-- context: course code/name, instructor, default room, term, a recommended weekly self-study hours number, a one-line grading summary, and a 1-2 sentence summary of what matters most.
+- context: course code/name, instructor, default room (room field), venue/address (location field), term, a recommended weekly self-study hours number, a one-line grading summary, and a 1-2 sentence summary of what matters most.
 - context.gradingContract — REQUIRED whenever the grade is not a plain sum of weights. There are two triggers; you MUST populate it if EITHER is true:
   (1) CAP / BONUS BUFFER — the listed component weights add up to MORE than 100%, or a line states a group has a "maximum combined" mark (e.g. "the maximum combined mark for WebWork + Quizzes + Project is 20%"). Fill "components" (EVERY graded component: a stable lowercase key like "midterm","final","webwork","quizzes","assignments","project"; a label; its base weight) AND a "caps" entry {keys:[…the group…], cap:<number>}. The listed weights legitimately exceed 100%; the cap resolves the effective total to 100.
   (2) FLEXIBLE / MOST-ADVANTAGEOUS / BEST-OF — the grade uses whichever weighting helps the student most, e.g. "flexible grading", "if you do better on the final the midterm is dropped", "the final will count for a higher percentage", "Scheme A vs Scheme B". Fill "components" AND a "variants" array, one entry per scheme with its per-component "weights", plus "eligibilityKey"/"eligibilityMinScore" for any threshold (e.g. Midterm ≥ 35%). Include the default scheme as a variant too.
@@ -22809,8 +22822,9 @@ ${mode === "syllabus"
   : `Extract every distinct calendar event you can find from the provided ${req.file ? "document/image" : "text"}. Read carefully and do not merge or drop classes.`}
 ${TIME_RULES}
 ${policyInstruction}
+Extract room/classroom/local/salle codes into room, separately from the building/street address in location. Preserve exact codes such as H-820 or MB S2.330 and per-class differences. Never infer missing rooms.
 For each event return title, category, date (resolve relative dates against today), start/end in 24h HH:mm,
-allDay, reminder, location, notes, recurrence, and a confidence score 0-1 (lower it when a time is ambiguous or inferred). If a year is missing assume the nearest future date.
+allDay, reminder, location, room, notes, recurrence, and a confidence score 0-1 (lower it when a time is ambiguous or inferred). If a year is missing assume the nearest future date.
 Also set scheduleCount = the number of DISTINCT separate schedules/timetables in the source — 1 normally, 2+ only if the image clearly contains multiple separate schedules (e.g. two people's timetables, or two different weeks side by side).
 For a weekly/daily grid with a vertical time axis, also set timeAxisStart to the earliest visible printed hour label as HH:mm (for example "07:00"). Omit it for month calendars and non-grid sources.
 Return ONLY JSON matching the schema.${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`;
@@ -23658,6 +23672,7 @@ function plannerVisionScheduleEvidence(extractions: Array<{ label: string; event
         allDay: event.allDay === true,
         reminder: event.reminder === true,
         ...(event.location ? { location: event.location } : {}),
+        ...(event.room ? { room: event.room } : {}),
       })),
     }));
   if (!sources.length) return "";
@@ -24310,7 +24325,7 @@ REFLECTION: ${JSON.stringify(answers ?? {})}
 CALENDAR SYNC: ${JSON.stringify(calendarSync ?? {})}
 ROTATION CYCLES: ${JSON.stringify(Array.isArray(rotationCycles) ? rotationCycles : [])}
 SCHOOL BREAKS: ${JSON.stringify(Array.isArray(breaks) ? breaks : [])}
-TODAY'S EVENTS (with ids): ${JSON.stringify((dayEvents ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, cancelled: e.cancelled, location: e.location, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty, sharedPlanId: e.sharedPlanId, shareId: e.shareId, shareOwnerUid: e.shareOwnerUid })))}
+TODAY'S EVENTS (with ids): ${JSON.stringify((dayEvents ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, cancelled: e.cancelled, location: e.location, room: e.room, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty, sharedPlanId: e.sharedPlanId, shareId: e.shareId, shareOwnerUid: e.shareOwnerUid })))}
 UPCOMING EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, cancelled: e.cancelled, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty, sharedPlanId: e.sharedPlanId, shareId: e.shareId, shareOwnerUid: e.shareOwnerUid })))}
 GOALS: ${JSON.stringify(goals ?? {})}`;
 

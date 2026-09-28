@@ -2,6 +2,12 @@
 
 Growth Studio now has an optional first-party mode that does not use Upload-Post. It is selected with `FASTI_DIRECT_SOCIAL=1` in `marketing/automation/.env`.
 
+Before publishing, the worker embeds an original locally generated instrumental
+into each MP4, so direct TikTok and Instagram posts carry music. The platform APIs
+do not let this worker choose a copyrighted catalogue song by title; use the native
+TikTok/Instagram editor for catalogue audio, or replace the local beds with tracks
+you have commercial rights to.
+
 ## TikTok
 
 Create a TikTok for Developers app, add **Content Posting API**, request the `video.publish` scope, and complete the OAuth flow for `@getfasti`. Store the resulting access token locally as `FASTI_TIKTOK_ACCESS_TOKEN`. Set `FASTI_TIKTOK_OPEN_ID` when the OAuth response provides it. The worker uploads the local MP4 directly to TikTok, so it does not need a paid media service.

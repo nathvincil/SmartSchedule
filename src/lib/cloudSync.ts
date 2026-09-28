@@ -1011,7 +1011,7 @@ function hasDeviceLink(e: SchedEvent): boolean {
 }
 
 const CLOUD_DEVICE_CONTENT_KEYS: (keyof SchedEvent)[] = [
-  "title", "category", "date", "start", "end", "allDay", "reminder", "location", "notes",
+  "title", "category", "date", "start", "end", "allDay", "reminder", "location", "room", "notes",
   "cancelled", "done", "doneDates", "undoneDates", "tasks", "priority", "tags", "color",
   "recurrence", "recurrenceEnd", "recurrenceStepDays", "exDates",
 ];
@@ -1660,6 +1660,7 @@ function mergeSyncedEventRecord(remoteValue: unknown, localValue: unknown): unkn
     tags: uniqueStrings(remote.tags, local.tags),
     tasks: mergeEventTasks(remote.tasks, local.tasks),
     location: nonEmptyString(local.location) || nonEmptyString(remote.location),
+    room: nonEmptyString(local.room) || nonEmptyString(remote.room),
     notes: mergeText(local.notes, remote.notes),
     image: local.image || remote.image,
   } as SchedEvent);

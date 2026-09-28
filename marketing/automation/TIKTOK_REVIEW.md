@@ -1,5 +1,7 @@
 # TikTok Content Posting API review draft
 
+> **Current status (September 28, 2026): do not resubmit this draft.** TikTok rejected the app on September 25 because the demonstrated integration is for personal/internal company use. TikTok's review comment says the product must support an external creator use case. The current owner-only dashboard and @getfasti-only flow do not meet that requirement. Build and document an external-user creator flow before requesting another review; until then TikTok publishing remains disabled.
+
 ## App description
 
 Fasti helps students plan classes, work shifts, deadlines, study time, and money. This app lets Fasti prepare and publish approved short videos to the connected @getfasti TikTok account.

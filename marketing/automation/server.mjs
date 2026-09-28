@@ -11,6 +11,7 @@ import { UploadPost } from './provider.mjs';
 import { DirectSocialProvider } from './direct-provider.mjs';
 import { Engine } from './engine.mjs';
 import { createVariant } from './creative.mjs';
+import { prepareAssetWithMusic } from './music.mjs';
 
 export const here = path.dirname(fileURLToPath(import.meta.url));
 export const root = path.resolve(here, '../..');
@@ -24,6 +25,7 @@ export function loadConfig() {
   for (const key of ['planningDays','maxRepliesPerDay','maxRepliesPerAuthorPerDay','maxIdenticalRepliesPerDay','replyMaxAgeDays','minLearningAgeHours','minLearningViews','minLearningPosts','explorationEvery','conceptGapDays','lateWindowMinutes','analyticsIntervalHours','commentIntervalMinutes','monitorDays']) {
     if (!Number.isFinite(c[key]) || c[key] <= 0 || c[key] > 10000) throw new Error(`Invalid ${key}`);
   }
+  if (c.music?.enabled !== false && (!Number.isFinite(c.music?.volume) || c.music.volume <= 0 || c.music.volume > 1)) throw new Error('Invalid music volume');
   if (c.planningDays > 30) throw new Error('Plan at most 30 days.');
   return c;
 }
@@ -173,7 +175,13 @@ export async function main(args = process.argv.slice(2)) {
     const credentials = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { apiKey: process.env.UPLOAD_POST_API_KEY, user: process.env.UPLOAD_POST_USER };
     return credentials.apiKey && credentials.user ? new UploadPost(credentials) : null;
   };
-  const engine = new Engine(store, config, providerFactory, now => createVariant(store, config, root, dataDir, now));
+  const engine = new Engine(
+    store,
+    config,
+    providerFactory,
+    now => createVariant(store, config, root, dataDir, now),
+    (asset, post) => prepareAssetWithMusic(asset, post, dataDir, { ...config.music, publicMediaDir: path.join(root, 'web', 'social-media') }),
+  );
   if (args[0] === 'create-variant') { console.log(JSON.stringify(await createVariant(store,config,root,dataDir,new Date(),true))); plan(store,config); store.close(); return; }
   if (args[0] === 'scan') { console.log(JSON.stringify(await scanLibrary(store, root, dataDir), null, 2)); store.close(); return; }
   if (args[0] === 'plan') { console.log(JSON.stringify({ created: plan(store, config, new Date(), args.includes('--refresh')) })); store.close(); return; }

@@ -208,6 +208,7 @@ export type LmsNormalizedCourse = {
   term: string;
   instructor?: string;
   location?: string;
+  room?: string;
   credits?: number;
   gradingContract?: GradingContract;
   items: LmsNormalizedItem[];
@@ -375,7 +376,8 @@ function normalizeLmsCourse(raw: unknown, fallbackId: string): LmsNormalizedCour
   const dedupedItems = Array.from(new Map(items.map((item) => [`${item.externalId}|${item.type}|${item.title.toLowerCase()}|${item.date || ""}`, item])).values());
   const term = firstText(value, ["term", "semester", "period", "academicTerm"], 64);
   const instructor = firstText(value, ["instructor", "teacher", "professor", "lecturer"], 120);
-  const location = firstText(value, ["location", "room", "building"], 180);
+  const location = firstText(value, ["location", "building"], 180);
+  const room = firstText(value, ["room", "classroom", "local"], 120);
   const credits = numberValue(value.credits ?? value.creditHours ?? value.units);
   return {
     externalId: externalId(value, fallbackId),
@@ -384,6 +386,7 @@ function normalizeLmsCourse(raw: unknown, fallbackId: string): LmsNormalizedCour
     term,
     ...(instructor ? { instructor } : {}),
     ...(location ? { location } : {}),
+    ...(room ? { room } : {}),
     ...(credits != null && credits > 0 ? { credits: Math.min(20, credits) } : {}),
     ...(normalizeContract(value.gradingContract ?? value.grading ?? value.gradeContract) ? { gradingContract: normalizeContract(value.gradingContract ?? value.grading ?? value.gradeContract) } : {}),
     items: dedupedItems,

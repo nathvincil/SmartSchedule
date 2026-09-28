@@ -96,14 +96,14 @@ function FeaturePill({
       onClick={onSelect}
       ariaPressed={selected}
       ariaLabel={feature.title}
-      className="flex h-11 shrink-0 items-center justify-center gap-1 rounded-full px-1.5 text-left text-[11px] font-bold whitespace-nowrap glass"
+      className="relative flex h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-1 text-left text-[10px] font-bold whitespace-nowrap glass"
       style={{ border: selected ? `1px solid color-mix(in srgb, ${feature.accent} 70%, var(--card-border))` : "1px solid var(--card-border)", background: selected ? `color-mix(in srgb, ${feature.accent} 13%, var(--card))` : undefined, boxShadow: selected ? `0 8px 20px -16px ${feature.accent}` : undefined }}
     >
-      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full" style={{ background: `color-mix(in srgb, ${feature.accent} 17%, var(--fill))` }}>
-        <Icon size={14} color={feature.accent} />
+      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full" style={{ background: `color-mix(in srgb, ${feature.accent} 17%, var(--fill))` }}>
+        <Icon size={12} color={feature.accent} />
       </span>
-      <span>{feature.title}</span>
-      {!!attentionCount && <span className="min-w-4 h-4 px-1 rounded-full flex items-center justify-center text-[9px] font-black text-white" style={{ background: "#ff5c5c" }}>{attentionCount > 99 ? "99+" : attentionCount}</span>}
+      <span className="min-w-0 truncate">{feature.title}</span>
+      {!!attentionCount && <span className="absolute right-0 top-0 min-w-3.5 h-3.5 px-0.5 rounded-full flex items-center justify-center text-[8px] font-black text-white" style={{ background: "#ff5c5c" }}>{attentionCount > 99 ? "99+" : attentionCount}</span>}
     </Tap>
   );
 }
@@ -304,7 +304,7 @@ export default function HubScreen({
                 <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-dim)" }}>{t("hub.toolsDescStable")}</p>
               </div>
             </div>
-            <div className="flex w-full gap-1.5 overflow-x-auto px-0.5 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="group" aria-label={t("hub.toolsAria")}>
+            <div className="flex w-full min-w-0 gap-1 px-0.5 pb-1" role="group" aria-label={t("hub.toolsAria")}>
               {orderedPrimaryFeatures.map((feature) => (
                 <FeaturePill
                   key={feature.id}
@@ -319,7 +319,7 @@ export default function HubScreen({
                 onClick={onOpenWebApp}
                 ariaLabel={t("app.webApp")}
                 title={t("app.webApp")}
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full glass"
+                className="flex h-11 min-w-0 flex-1 items-center justify-center rounded-full glass"
                 style={{ border: "1px solid color-mix(in srgb, #38bdf8 70%, var(--card-border))", background: "color-mix(in srgb, #38bdf8 13%, var(--card))" }}
               >
                 <Globe2 size={17} color="#38bdf8" />

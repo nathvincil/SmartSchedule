@@ -2,7 +2,7 @@ import type { SchedEvent } from "./types";
 
 // Only source-owned schedule fields may change. Personal notes, tasks, reminders,
 // IDs, device links, and course associations are deliberately outside this list.
-export const SCHEDULE_FIELDS = ["title", "date", "start", "end", "endDate", "allDay", "recurrence", "recurrenceEnd", "recurrenceStepDays"] as const;
+export const SCHEDULE_FIELDS = ["title", "date", "start", "end", "endDate", "allDay", "recurrence", "recurrenceEnd", "recurrenceStepDays", "room"] as const;
 export type ScheduleFields = Pick<SchedEvent, typeof SCHEDULE_FIELDS[number]>;
 export type RevisionRow = {
   index: number;
@@ -33,7 +33,9 @@ export function planScheduleRevision(targetId: string, jobId: string, existing: 
     const match = candidates.length === 1 && !repeatedIncoming && !used.has(candidates[0].id) ? candidates[0] : undefined;
     if (!match) return { index, incoming: scheduleFields(event), changes: [], protectedFields: [], status: candidates.length || repeatedIncoming || (overrides[index] && overrides[index] !== "new") ? "ambiguous" : "added" };
     used.add(match.id);
-    const changes = SCHEDULE_FIELDS.filter((key) => !equal(match[key], event[key]));
+    // An unreadable/cropped room is absent information, not an instruction to
+    // clear it. An explicit empty value can still be reviewed as a removal.
+    const changes = SCHEDULE_FIELDS.filter((key) => !(key === "room" && event.room === undefined) && !equal(match[key], event[key]));
     const protectedFields = changes.filter((key) => !match.importBaseline || !equal(match[key], match.importBaseline[key]));
     return { index, incoming: scheduleFields(event), existingId: match.id, before: scheduleFields(match), changes, protectedFields,
       status: changes.length ? "changed" : "unchanged" };

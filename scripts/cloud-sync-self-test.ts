@@ -870,12 +870,12 @@ async function testLegacySettingsMigrateWithoutFreshDeviceDefaultsOverwritingThe
 async function testCalendarRevisionAndDismissalsAcrossDevices() {
   const { conflictAlertKey, isConflictAlertSuppressed } = await import("../src/lib/retention");
   const { tempC } = await import("../src/lib/weather");
-  const a = event("shift-a", { title: "Shift", notes: "Bring ID", location: "Office" });
+  const a = event("shift-a", { title: "Shift", notes: "Bring ID", location: "Office", room: "H-820" });
   const b = event("class-b", { title: "Lecture", category: "school", start: "11:00", end: "13:00" });
   resetStore({ events: [a, b] });
   useStore.getState().neverAskConflictAgain(conflictAlertKey(a, b));
   useStore.getState().setTemperatureUnit("fahrenheit");
-  useStore.getState().updateEvent(a.id, { category: "personal", start: "10:30", notes: "" });
+  useStore.getState().updateEvent(a.id, { category: "personal", start: "10:30", notes: "", room: "" });
   const updated = useStore.getState().events.find((e) => e.id === a.id)!;
   const currentPayload = sync.currentSyncPayload();
   for (const [remote, local] of [[currentPayload, payload({ events: [a, b] })], [payload({ events: [a, b] }), currentPayload]]) {
@@ -885,6 +885,7 @@ async function testCalendarRevisionAndDismissalsAcrossDevices() {
     assert.equal(winner.category, "personal");
     assert.equal(winner.notes, "", "an intentional clear must not resurrect old notes");
     assert.equal(winner.location, "Office");
+    assert.equal(winner.room || "", "", "cleared room survives stale account copies in both merge directions");
     assert.equal(winner.calendarEditedAt, updated.calendarEditedAt);
     assert.equal(winner.calendarIdentityHistory?.length, 1);
   }

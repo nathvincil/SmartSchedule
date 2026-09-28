@@ -265,6 +265,7 @@ export default function EventEditor({
     initial.title !== e.title ||
     initial.category !== e.category ||
     (initial.location || "") !== (e.location || "") ||
+    (initial.room || "") !== (e.room || "") ||
     (initial.notes || "") !== (e.notes || "") ||
     (initial.color || "") !== (e.color || "") ||
     JSON.stringify(initial.appearance || {}) !== JSON.stringify(e.appearance || {}) ||
@@ -856,6 +857,11 @@ export default function EventEditor({
             </span>
           </motion.div>
         )}
+
+        <Field label={t("editor.room")}>
+          <input value={e.room || ""} onChange={(ev) => set("room", ev.target.value)}
+            maxLength={120} placeholder={t("editor.roomPh")} className="input min-w-0" />
+        </Field>
 
         <Field label={t("editor.location")}>
           <input
@@ -1636,6 +1642,7 @@ function editorInitialKey(initial?: Partial<SchedEvent> | null): string {
     initial.allDay ? "allDay" : "",
     initial.reminder ? "reminder" : "",
     initial.location || "",
+    initial.room || "",
     initial.notes || "",
     initial.color || "",
     JSON.stringify(initial.appearance || {}),
@@ -1673,7 +1680,7 @@ function LinkPicker({
   const cats = Array.from(new Set(candidates.map((c) => c.category)));
   const filtered = candidates.filter((ev) => {
     if (catFilter && ev.category !== catFilter) return false;
-    if (q && !ev.title.toLowerCase().includes(q) && !(ev.location || "").toLowerCase().includes(q)) return false;
+    if (q && !ev.title.toLowerCase().includes(q) && !(ev.location || "").toLowerCase().includes(q) && !(ev.room || "").toLowerCase().includes(q)) return false;
     return true;
   });
 

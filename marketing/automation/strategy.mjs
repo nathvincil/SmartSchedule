@@ -53,8 +53,17 @@ export function plan(store, config, now = new Date(), refresh = false) {
     const missed = store.run("DELETE FROM posts WHERE state='missed' AND request_id IS NULL").changes;
     if (missed) store.event('missed', `Skipped ${missed} expired slots; unsent assets returned to the pool.`, now);
     const stats = evidence(store, config, now); let created = 0;
+    // Once a live account check has recorded a platform as unverified, do not
+    // keep generating a queue that the worker cannot publish. Preview setups
+    // without account state still plan every configured platform so the plan
+    // can be prepared before the first connection.
+    const checkedAccounts = store.setting('accounts', null);
+    const platforms = config.platforms.filter(platform => {
+      if (!checkedAccounts || !Object.prototype.hasOwnProperty.call(checkedAccounts, platform)) return true;
+      return checkedAccounts[platform]?.verified !== false;
+    });
     const allSlots = slots(config, now);
-    for (const platform of config.platforms) {
+    for (const platform of platforms) {
       for (const choices of allSlots) {
         const day = choices[0].day;
         const count = store.get("SELECT count(*) n FROM posts WHERE platform=? AND local_day=? AND state NOT IN ('cancelled','missed')", platform, day).n;

@@ -1,3 +1,4 @@
+import EventRoom from "../components/EventRoom";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MutableRefObject, PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent } from "react";
 import { AnimatePresence, motion, useMotionValue } from "motion/react";
@@ -1356,6 +1357,7 @@ function CalendarEventCard({
             {doneTasks}/{totalTasks} tasks
           </div>
         )}
+          <EventRoom room={event.room} />
         {event.location && (
           <div
             className="text-[12px] mt-0.5"
@@ -1545,6 +1547,7 @@ function DayPreviewSheet({
             return (
               <div key={`${event.id}:${event.start}`} data-time-rail-key={`${event.id}:${event.date}:${event.start}`} className="rounded-2xl px-3.5 py-3" style={{ background: current ? `color-mix(in srgb, ${eventAccentColor(event)} 22%, var(--fill))` : "var(--fill)", border: `1px solid ${current ? eventAccentColor(event) : "var(--card-border)"}` }}>
                 <div className="flex items-start justify-between gap-2"><div className="min-w-0 text-[14px] font-bold truncate">{event.title}</div><span className="shrink-0 text-[11px] font-semibold tabular-nums" style={{ color: "var(--text-dim)" }}>{fmtTime(event.start)}–{fmtTime(event.end)}</span></div>
+          <EventRoom room={event.room} />
                 {event.location && <div className="mt-1 text-[11.5px] truncate" style={{ color: "var(--text-dim)" }}>{event.location}</div>}
               </div>
             );

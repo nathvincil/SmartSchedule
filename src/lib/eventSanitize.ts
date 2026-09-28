@@ -1,4 +1,5 @@
 import dayjs from "dayjs";
+import { cleanEventRoom } from "./eventRoom";
 import { fromMin, todayISO, toMin } from "./date";
 import { isDuplicateLikeEvent, mergeDuplicateEventPair } from "./eventIdentity";
 import type { EventTask, SchedEvent, TaskType } from "./types";
@@ -122,6 +123,7 @@ export function sanitizeEventDraft<T extends Partial<SchedEvent>>(e: T): Omit<Sc
   const color = normalizeHexColor(e.color);
   return {
     ...storedFields,
+    room: cleanEventRoom(e.room) || undefined,
     title,
     date,
     start,
@@ -295,6 +297,7 @@ function mergeSameIdEventPair(primary: SchedEvent, secondary: SchedEvent): Sched
     exDates: uniqueStrings(primary.exDates, secondary.exDates),
     tasks: mergeEventTasks(primary.tasks, secondary.tasks),
     location: primary.location?.trim() || secondary.location?.trim() || undefined,
+    room: primary.room?.trim() || secondary.room?.trim() || undefined,
     notes: primary.notes?.trim() || secondary.notes?.trim() || undefined,
   };
   return sanitizeStoredEvent(merged);

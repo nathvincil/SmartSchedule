@@ -1,3 +1,4 @@
+import { eventPlaceLabel } from "./eventRoom";
 import dayjs from "dayjs";
 import { estimateCommuteBetweenPoints, fastestWithin, travelMinutes } from "./commute";
 import { expandEvents, isTimedEvent } from "./date";
@@ -44,6 +45,9 @@ export interface WidgetSnapshotState {
   pomodoroSettings?: PomodoroSettings;
   pomodoroTimer?: PomodoroTimerState;
   todaySourceSelection?: UpNextSourceSelection;
+  eventLiveActivityEnabled?: boolean;
+  eventLiveActivityWeekdaysEnabled?: boolean;
+  eventLiveActivityWeekendsEnabled?: boolean;
   widgetSettings?: HomeWidgetSettings;
   appAppearance?: { accent: Accent; tier: Tier; ownedThemes: readonly OwnedTheme[] };
   rotationCycles: RotationCycle[];
@@ -59,6 +63,7 @@ export interface WidgetEventSummary {
   start: string;
   category: string;
   location?: string;
+  room?: string;
   end?: string;
   allDay?: boolean;
   reminder?: boolean;
@@ -75,6 +80,7 @@ export interface WidgetSnapshot {
   /** The same filtered queue used by Up Next, so native surfaces can move
    * through events without inventing a second filtering rule. */
   upNextQueue: WidgetEventSummary[];
+  lockScreenEventCard: { enabled: boolean; weekdays: boolean; weekends: boolean };
   today: WidgetEventSummary[];
   focus: {
     status: "idle" | "running" | "paused";
@@ -124,7 +130,10 @@ function eventSummary(event: SchedEvent): WidgetEventSummary {
     ...(event.reminder ? { reminder: true } : {}),
     ...(event.done ? { done: true } : {}),
     ...(progress !== undefined ? { taskProgress: progress } : {}),
-    ...(event.location?.trim() ? { location: event.location.trim() } : {}),
+    // Native widgets/Live Activities consume this display-only location label.
+    // Keep room first so narrow widgets retain the actionable indoor destination.
+    ...(eventPlaceLabel(event) ? { location: eventPlaceLabel(event) } : {}),
+    ...(event.room?.trim() ? { room: event.room.trim() } : {}),
   };
 }
 
@@ -317,6 +326,11 @@ export function buildWidgetSnapshot(state: WidgetSnapshotState, nowMs?: number):
     streak: { count, alive: info.alive, includesToday: info.includesToday },
     upNext: upNextQueue[0] || null,
     upNextQueue,
+    lockScreenEventCard: {
+      enabled: state.eventLiveActivityEnabled !== false,
+      weekdays: state.eventLiveActivityWeekdaysEnabled !== false,
+      weekends: state.eventLiveActivityWeekendsEnabled !== false,
+    },
     today: todaysEvents.slice(0, 7).map(eventSummary),
     focus: focusSnapshot(state, timestamp),
     progress: {

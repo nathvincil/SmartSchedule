@@ -1,4 +1,5 @@
 import dayjs from "dayjs";
+import { cleanEventRoom, roomFromDeviceNotes } from "./eventRoom";
 import { sharedEventStoreKey, useStore } from "./store";
 import { TIERS } from "./tiers";
 import { inferCategory } from "./links";
@@ -334,6 +335,7 @@ export function calendarSyncWorkSignature(events: SchedEvent[]): string {
         event.recurrenceStepDays || "",
         (event.exDates || []).join(","),
         event.location || "",
+        event.room || "",
         event.notes || "",
         event.priority || "",
         (event.tags || []).join(","),
@@ -365,6 +367,7 @@ function syncContentSignature(event: {
   reminder?: boolean;
   cancelled?: boolean;
   location?: string;
+  room?: string;
   notes?: string;
   color?: string | null;
   category?: string | null;
@@ -390,7 +393,8 @@ function syncContentSignature(event: {
     [...(event.exDates || [])].sort(),
     // Keep legacy signatures for ordinary events; add span identity only when
     // present so upgrading doesn't turn every unchanged native echo into an edit.
-    ...(event.endDate ? [event.endDate] : []),
+    ...(event.endDate || event.room || roomFromDeviceNotes(event.notes)
+      ? [event.endDate || "", event.room ?? roomFromDeviceNotes(event.notes) ?? ""] : []),
   ]);
 }
 
@@ -693,16 +697,19 @@ function staleFastiRevision(local: SchedEvent, incoming: DeviceEvent): boolean {
       && !!occurrence.allDay === !!incoming.allDay
       && (occurrence.endDate || "") === (incoming.endDate || "")
       && (incoming.location === undefined || (occurrence.location || "") === incoming.location)
+      && (roomFromDeviceNotes(incoming.notes) === undefined || (occurrence.room || "") === roomFromDeviceNotes(incoming.notes))
       && (incoming.notes === undefined || (occurrence.notes || "") === stripDeviceFooter(incoming.notes));
   });
   return knownPast || !!(incoming.modifiedAt && incoming.modifiedAt < local.calendarEditedAt);
 }
 
-function calendarDescriptionPatch(local: SchedEvent, incoming: DeviceEvent): Pick<SchedEvent, "location" | "notes"> {
+function calendarDescriptionPatch(local: SchedEvent, incoming: DeviceEvent): Pick<SchedEvent, "location" | "room" | "notes"> {
   let baseline: unknown[] = [];
   try { const parsed = JSON.parse(local.deviceSyncBaseline || "null"); if (Array.isArray(parsed)) baseline = parsed; } catch { /* legacy baseline */ }
   return {
     location: reconcileCalendarText(local.location, incoming.location, typeof baseline[7] === "string" ? baseline[7] : undefined),
+    // A room is a single identifier, not prose: do not concatenate old/new rooms.
+    room: roomFromDeviceNotes(incoming.notes) ?? local.room,
     notes: reconcileCalendarText(local.notes, incoming.notes === undefined ? undefined : stripDeviceFooter(incoming.notes), typeof baseline[8] === "string" ? baseline[8] : undefined),
   };
 }
@@ -836,9 +843,10 @@ function deviceTitle(e: SchedEvent): string {
   return `[${sourceName}] ${e.title}`;
 }
 
-function deviceNotes(e: Pick<SchedEvent, "id" | "notes" | "priority" | "tags" | "tasks" | "done" | "color" | "category" | "calendarEditedAt"> & Partial<Pick<SharedSchedEvent, "shareId" | "shareOwnerUid" | "shareOwnerName" | "shareOwnerHandle" | "shareGroupName">>): string | undefined {
+function deviceNotes(e: Pick<SchedEvent, "id" | "notes" | "room" | "priority" | "tags" | "tasks" | "done" | "color" | "category" | "calendarEditedAt"> & Partial<Pick<SharedSchedEvent, "shareId" | "shareOwnerUid" | "shareOwnerName" | "shareOwnerHandle" | "shareGroupName">>): string | undefined {
   const base = stripDeviceFooter(e.notes);
   const lines: string[] = [];
+  lines.push(`Fasti room: ${JSON.stringify(cleanEventRoom(e.room))}`);
   const marker = priorityMarker(e.priority);
   const color = localDeviceColor(e);
   if (marker) lines.push(marker);
@@ -1636,6 +1644,7 @@ async function runCalendarSyncUnsafe(
         end: first.end,
         allDay: group.allDay,
         location: first.location || "",
+        room: roomFromDeviceNotes(first.notes),
         notes: stripDeviceFooter(first.notes),
         ...(firstColor ? { color: firstColor } : {}),
         recurrence: group.recurrence,
@@ -1870,6 +1879,7 @@ async function runCalendarSyncUnsafe(
         allDay: dAllDay,
         endDate: d.endDate,
         location: d.location || "",
+        room: roomFromDeviceNotes(d.notes),
         notes: stripDeviceFooter(d.notes),
         ...(remoteColor ? { color: remoteColor } : {}),
         recurrence: "none",

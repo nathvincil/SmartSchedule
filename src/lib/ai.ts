@@ -68,7 +68,7 @@ const FORBIDDEN_CALENDAR_FIELDS = new Set([
 // Fields already validated/coerced explicitly in toEventChange + applyRichEventFields.
 // These keep their exact existing handling — the pass-through never touches them.
 const HANDLED_CALENDAR_FIELDS = new Set([
-  "title", "category", "date", "start", "end", "allDay", "reminder", "location", "notes",
+  "title", "category", "date", "start", "end", "allDay", "reminder", "location", "room", "notes",
   "recurrence", "recurrenceEnd", "recurrenceStepDays", "reminderLeadMinutes", "priority",
   "tags", "tasks", "done", "cancelled", "commuteMethod", "payRate", "commission",
   "actualPayReceived", "workProfileId", "color",
@@ -188,6 +188,7 @@ export function toEventChange(c: any): EventChange | null {
       allDay,
       reminder,
       location: typeof e.location === "string" ? e.location : "",
+      ...(typeof e.room === "string" && e.room.trim() ? { room: e.room.trim().slice(0, 120) } : {}),
       notes: typeof e.notes === "string" ? e.notes : "",
       recurrence: VALID_RECURRENCES.has(e.recurrence) ? e.recurrence : "none",
     } as Omit<SchedEvent, "id">;
@@ -208,7 +209,7 @@ export function toEventChange(c: any): EventChange | null {
       if (time) p[k] = time;
     }
     if (VALID_RECURRENCES.has(patch.recurrence)) p.recurrence = patch.recurrence;
-    for (const k of ["location", "notes"] as const) {
+    for (const k of ["location", "room", "notes"] as const) {
       if (Object.prototype.hasOwnProperty.call(patch, k) && typeof patch[k] === "string") p[k] = patch[k];
     }
     if (typeof patch.allDay === "boolean") p.allDay = patch.allDay;
@@ -332,6 +333,7 @@ export function plannerEventSummary(e: SchedEvent) {
       subtasks: task.subtasks?.map((subtask) => ({ ...subtask, subtasks: undefined })).slice(0, 20),
     })).slice(0, 20),
     location: e.location || "",
+    room: e.room || "",
     notes: e.notes || "",
     importLabel: e.importLabel || "",
     importCategory: e.importCategory || "",
@@ -788,6 +790,8 @@ export async function transcribePlannerAudio(file: File, today: string): Promise
 }
 
 export interface SyllabusItem {
+  room?: string;
+  location?: string;
   type: "deadline" | "exam" | "quiz" | "lecture" | "lab" | "officeHours" | "reading" | "topic" | "grading";
   title: string;
   date?: string;
@@ -804,6 +808,7 @@ export interface SyllabusItem {
   confidence: number;
 }
 export interface SyllabusContext {
+  room?: string;
   courseCode?: string;
   courseName?: string;
   instructor?: string;

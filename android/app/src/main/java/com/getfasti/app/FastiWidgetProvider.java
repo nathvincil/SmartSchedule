@@ -311,7 +311,8 @@ public abstract class FastiWidgetProvider extends AppWidgetProvider {
             if (events != null && index < events.length()) {
                 JSONObject event = events.optJSONObject(index);
                 views.setViewVisibility(ids[index], View.VISIBLE);
-                views.setTextViewText(ids[index], eventTime(event) + "  " + eventTitle(event));
+                String place = event == null ? "" : event.optString("location", "").trim();
+                views.setTextViewText(ids[index], eventTime(event) + "  " + eventTitle(event) + (place.isEmpty() ? "" : " · " + place));
             } else {
                 views.setViewVisibility(ids[index], View.GONE);
             }

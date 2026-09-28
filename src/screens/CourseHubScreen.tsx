@@ -421,6 +421,7 @@ async function runCourseSyllabusImport(opts: {
       const patch: Partial<Course> = {};
       if (context.instructor && !latest.instructor) patch.instructor = context.instructor;
       if (context.location && !latest.location) patch.location = context.location;
+      if (context.room && !latest.room) patch.room = context.room;
       // Non-standard grade rules (a capped group, or a best-of/flexible scheme) → attach the
       // validated contract so the grade tracker computes caps and best-of exactly.
       // Explicit grading prose in the uploaded source is more trustworthy than a model

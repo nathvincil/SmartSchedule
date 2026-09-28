@@ -212,6 +212,10 @@ enum FastiEventLiveActivityManager {
             await stopNow()
             return false
         }
+        guard cardIsEnabledToday(in: root) else {
+            await stopNow()
+            return false
+        }
         let queue = queueFrom(root)
         guard !queue.isEmpty else {
             await registerRemote()
@@ -236,6 +240,10 @@ enum FastiEventLiveActivityManager {
               let json = UserDefaults(suiteName: appGroup)?.string(forKey: snapshotKey),
               let data = json.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        guard nativeSurfacesEnabled, cardIsEnabledToday(in: root) else {
+            await stopNow()
+            return
+        }
         let queue = queueFrom(root)
         guard !queue.isEmpty else { return }
         guard #available(iOS 16.2, *) else { return }
@@ -314,6 +322,13 @@ enum FastiEventLiveActivityManager {
 
     private static var nativeSurfacesEnabled: Bool {
         UserDefaults(suiteName: appGroup)?.object(forKey: nativeSurfacesEnabledKey) as? Bool ?? true
+    }
+
+    private static func cardIsEnabledToday(in snapshot: [String: Any]) -> Bool {
+        let card = snapshot["lockScreenEventCard"] as? [String: Any] ?? [:]
+        guard card["enabled"] as? Bool ?? true else { return false }
+        let dayKey = Calendar.current.isDateInWeekend(Date()) ? "weekends" : "weekdays"
+        return card[dayKey] as? Bool ?? true
     }
 
     private static func update(_ state: FastiEventAttributes.ContentState) async -> Bool {

@@ -1,3 +1,4 @@
+import EventRoom from "../components/EventRoom";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { AnimatePresence, motion, useDragControls, useMotionValue, animate as animateValue } from "motion/react";
 import dayjs from "dayjs";
@@ -85,6 +86,19 @@ const ICON: Record<DiagnosisInsight["icon"], typeof AlertTriangle> = {
 const SEV_COLOR = { high: "#ff6b6b", medium: "#ffb454", low: "#18e0c8" };
 const TIP_KEYS = ["tips.1", "tips.2", "tips.3", "tips.4", "tips.5", "tips.6"];
 const AI_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const TODAY_DISMISSALS_STORAGE_KEY = "fasti-today-card-dismissals-v1";
+
+function readTodayDismissals(date: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(TODAY_DISMISSALS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) as { date?: unknown; ids?: unknown } : null;
+    return parsed?.date === date && Array.isArray(parsed.ids)
+      ? parsed.ids.filter((id): id is string => typeof id === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
 
 function homeEventColor(event: SchedEvent): string {
   return resolveEventColor(event, isSharedEvent(event) ? shareOwnerAccent(event.shareOwnerUid).border : categoryMeta(event.category).color);
@@ -209,12 +223,14 @@ function StudyCompanionCard({
   tier,
   onOpen,
   onOpenDailyMix,
+  onDismiss,
 }: {
   lessons: CompletedLessonPrompt[];
   dueCards: Flashcard[];
   tier: "free" | "plus" | "pro";
   onOpen: (request: StudyLessonOpenRequest) => void;
   onOpenDailyMix: () => void;
+  onDismiss: () => void;
 }) {
   const t = useT();
   const [topicDrafts, setTopicDrafts] = useState<Record<string, string>>({});
@@ -246,6 +262,9 @@ function StudyCompanionCard({
           <div className="font-bold text-[15px]">{t("studyCompanion.title")}</div>
           <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("studyCompanion.subtitle")}</div>
         </div>
+        <Tap haptic="light" ariaLabel={t("common.close")} title={t("common.close")} onClick={onDismiss} className="w-8 h-8 -mt-1 -mr-1 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>
+          <X size={14} />
+        </Tap>
       </div>
 
       {lessons.map((lesson) => {
@@ -385,6 +404,20 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const homeSwipeControls = useDragControls();
   const { nowMs, refreshNow: refreshHomeClock } = useHomeClock();
   const now = useMemo(() => dayjs(nowMs), [nowMs]);
+  const todayDateKey = now.format("YYYY-MM-DD");
+  const [dismissedTodayCards, setDismissedTodayCards] = useState<string[]>(() => readTodayDismissals(todayDateKey));
+  useEffect(() => {
+    setDismissedTodayCards(readTodayDismissals(todayDateKey));
+  }, [todayDateKey]);
+  const dismissTodayCard = useCallback((id: string) => {
+    setDismissedTodayCards((current) => {
+      const next = current.includes(id) ? current : [...current, id];
+      try {
+        window.localStorage.setItem(TODAY_DISMISSALS_STORAGE_KEY, JSON.stringify({ date: todayDateKey, ids: next }));
+      } catch { /* A dismissal still applies for this screen if storage is unavailable. */ }
+      return next;
+    });
+  }, [todayDateKey]);
 
   // a period is navigable only in the day / week views; reset when leaving them
   const swipeView = view === "today" || view === "week";
@@ -910,7 +943,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const renderTodayCard = (id: string) => {
     switch (id) {
       case "launch":
-        return <FirstWeekLoopCard loop={firstWeekLoop} streakXpGain={streakXpGain} conflicts={launchConflicts} onAction={runRetentionAction} onComplete={markRetentionAction} onDismiss={dismissRetentionAction} onSnoozeConflict={snoozeConflictAlert} onNeverAskConflict={neverAskConflictAgain} onLocate={locateRetentionAction} onEditConflict={setDetailEvent} compact />;
+        return <FirstWeekLoopCard loop={firstWeekLoop} streakXpGain={streakXpGain} conflicts={launchConflicts} onAction={runRetentionAction} onComplete={markRetentionAction} onDismiss={dismissRetentionAction} onDismissCard={() => dismissTodayCard("launch")} onSnoozeConflict={snoozeConflictAlert} onNeverAskConflict={neverAskConflictAgain} onLocate={locateRetentionAction} onEditConflict={setDetailEvent} compact />;
       case "ring":
         return <TimeRing events={todayEvents} />;
       case "upnext": {
@@ -1084,7 +1117,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
               isToday ? (
                 <MotionStack className="space-y-4">
                   <DailyHeader events={todayEvents} />
-                  <StudyCompanionCard lessons={studyPrompts} dueCards={dailySampler} tier={tier} onOpen={openStudyLesson} onOpenDailyMix={() => setStudyMixOpen(true)} />
+                  {!dismissedTodayCards.includes("study-review") && <StudyCompanionCard lessons={studyPrompts} dueCards={dailySampler} tier={tier} onOpen={openStudyLesson} onOpenDailyMix={() => setStudyMixOpen(true)} onDismiss={() => dismissTodayCard("study-review")} />}
                   {!notifPrefs.enabled && !reminderPromptDismissed && todayEvents.length > 0 ? (
                     <SmartReminderPrompt
                       onEnable={async () => {
@@ -1099,7 +1132,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                   )}
                   <MultiDaySpanBanner span={focusSpan} />
                   <AllDayReminderBar items={focusDayHeader} onOpen={setDetailEvent} />
-                  {todayCards.map((id) => {
+                  {todayCards.filter((id) => id !== "launch" || !dismissedTodayCards.includes("launch")).map((id) => {
                     const card = renderTodayCard(id);
                     if (!card) return null;
                     const anchor = TODAY_CARD_TOUR_ANCHOR[id];
@@ -1248,6 +1281,7 @@ export function FirstWeekLoopCard({
   onAction,
   onComplete,
   onDismiss,
+  onDismissCard,
   onSnoozeConflict,
   onNeverAskConflict,
   onEditConflict,
@@ -1260,6 +1294,7 @@ export function FirstWeekLoopCard({
   onAction: (action: FirstWeekAction) => void;
   onComplete: (id: string) => void;
   onDismiss: (id: string) => void;
+  onDismissCard?: () => void;
   onSnoozeConflict?: (key: string) => void;
   onNeverAskConflict?: (key: string) => void;
   onEditConflict?: (event: SchedEvent) => void;
@@ -1408,6 +1443,9 @@ export function FirstWeekLoopCard({
           </div>
           {expanded && <div className="text-[14px] leading-snug mt-2" style={{ color: "var(--text-dim)" }}>{loop.health.summary}</div>}
         </div>
+        {onDismissCard && <Tap haptic="light" ariaLabel={t("common.close")} title={t("common.close")} onClick={onDismissCard} className="w-8 h-8 -mt-1 -mr-1 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>
+          <X size={14} />
+        </Tap>}
       </div>
       {expanded && <p className="growth-secondary mt-2">{t("growth.scheduleEstimate", { n: loop.health.score })}</p>}
       {expanded && <div className="flex items-center gap-1 mt-4">
@@ -2595,6 +2633,7 @@ function NextEventCard({ ev, onEdit, live = false, onBoundary }: { ev: SchedEven
       <div className="text-xl font-bold" style={{ textDecoration: ev.done ? "line-through" : "none" }}>{ev.title}</div>
       {shared && <div className="text-[12px] mt-1 font-semibold" style={{ color: "var(--text-dim)" }}>{t("home.sharedBy", { name: ev.shareOwnerName })}</div>}
       {!shared && <SharedEventIndicator event={ev} />}
+          <EventRoom room={ev.room} />
       {ev.location && <div className="text-[13px] mt-1" style={{ color: "var(--text-dim)" }} onClick={(e) => e.stopPropagation()}><LocationLink location={ev.location} /></div>}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <div className="text-[13px]" style={{ color: "var(--text-dim)" }}>{fmtTime(ev.start)} – {fmtTime(ev.end)} · {Math.round(durationH(ev) * 10) / 10}h</div>
@@ -2765,6 +2804,7 @@ function UpNextTaskAgenda({ event, events = [event], activeIndex = 0, onActiveIn
       {hasTrackedProgress && <div className="mt-2 h-1.5 rounded-full overflow-hidden" style={{ background: "color-mix(in srgb, var(--text) 10%, transparent)" }}>
         <motion.div className="h-full rounded-full" initial={{ width: 0 }} animate={{ width: `${overallProgress}%` }} transition={spring} style={{ background: `linear-gradient(90deg, ${color}, var(--accent-2))` }} />
       </div>}
+          <EventRoom room={activeEvent.room} />
       {activeEvent.location && (
         <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[12.5px]" style={{ color: "var(--text-dim)" }}>
           <MapPinned size={14} className="shrink-0" />
@@ -3257,6 +3297,7 @@ function TodayList({ events, onEdit, onInsert, onFix, isConflictSuppressed }: { 
             {shared && <div className="text-[11px] font-semibold mt-0.5 truncate" style={{ color: "var(--text-dim)" }}>{t("home.sharedBy", { name: e.shareOwnerName })}</div>}
             {!shared && <SharedEventIndicator event={e} />}
             <EventMetaLine event={e} dayEvents={events} />
+            <EventRoom room={e.room} />
           </div>
           <WeatherChip dateISO={e.date} time={e.start} location={e.location} eventTitle={e.title} variant="mini" interactive={false} />
           <span className="text-[12px] tabular-nums shrink-0 self-start mt-0.5" style={{ color: "var(--text-dim)" }}>{fmtTime(e.start)}–{fmtTime(e.end)}</span>

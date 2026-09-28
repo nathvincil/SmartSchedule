@@ -60,6 +60,11 @@ export default function HomeWidgetSettings({ appAccent, tier, ownedThemes }: Pro
   const [settings, setSettings] = useState<HomeWidgetSettingsValue>(() => loadHomeWidgetSettings());
   const lockScreenWidgetsEnabled = useStore((state) => state.lockScreenWidgetsEnabled);
   const setLockScreenWidgets = useStore((state) => state.setLockScreenWidgetsEnabled);
+  const eventLiveActivityEnabled = useStore((state) => state.eventLiveActivityEnabled);
+  const setEventLiveActivityEnabled = useStore((state) => state.setEventLiveActivityEnabled);
+  const eventWeekdaysEnabled = useStore((state) => state.eventLiveActivityWeekdaysEnabled);
+  const eventWeekendsEnabled = useStore((state) => state.eventLiveActivityWeekendsEnabled);
+  const setEventLiveActivityDays = useStore((state) => state.setEventLiveActivityDays);
   const unlockedAccents = useMemo(
     () => ALL_ACCENTS.filter((candidate) => accentUnlocked(candidate, tier, ownedThemes)),
     [tier, ownedThemes],
@@ -154,6 +159,56 @@ export default function HomeWidgetSettings({ appAccent, tier, ownedThemes }: Pro
           >
             <motion.div className="rounded-full bg-white" style={{ width: 24, height: 24 }} animate={{ x: lockScreenWidgetsEnabled ? 18 : 0 }} transition={spring} />
           </button>
+        </div>
+        <div className="rounded-2xl p-3.5 mb-4" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", opacity: lockScreenWidgetsEnabled ? 1 : 0.55 }}>
+          <div className="text-[12px] font-semibold">Up Next Lock Screen card</div>
+          <div className="text-[11px] mt-0.5 mb-2.5 leading-snug" style={{ color: "var(--text-dim)" }}>Show your next class or event on the Lock Screen, and choose which days it can appear.</div>
+          <button
+            type="button"
+            role="switch"
+            aria-label="Show Up Next Lock Screen card"
+            aria-checked={eventLiveActivityEnabled}
+            disabled={!lockScreenWidgetsEnabled}
+            onClick={() => {
+              setEventLiveActivityEnabled(!eventLiveActivityEnabled);
+              void syncWidgetSnapshot(true);
+              haptics.selection();
+            }}
+            className="w-full min-h-11 rounded-xl px-3 mb-2 flex items-center justify-between gap-3 text-[12px] font-semibold disabled:cursor-not-allowed"
+            style={{ background: "var(--surface)", border: "1px solid var(--card-border)" }}
+          >
+            <span>Show Up Next card</span>
+            <span className="w-8 h-[19px] rounded-full p-0.5 shrink-0" style={{ background: eventLiveActivityEnabled ? "var(--grad)" : "var(--fill-2)" }}>
+              <motion.span className="block w-[15px] h-[15px] rounded-full bg-white" animate={{ x: eventLiveActivityEnabled ? 11 : 0 }} transition={spring} />
+            </span>
+          </button>
+          <div className="grid grid-cols-2 gap-2" style={{ opacity: eventLiveActivityEnabled ? 1 : 0.55 }}>
+            {([
+              { key: "weekdays" as const, label: "Weekdays", enabled: eventWeekdaysEnabled },
+              { key: "weekends" as const, label: "Weekends", enabled: eventWeekendsEnabled },
+            ]).map((option) => (
+              <button
+                key={option.key}
+                type="button"
+                role="switch"
+                aria-label={`Show Lock Screen card on ${option.label.toLowerCase()}`}
+                aria-checked={option.enabled}
+                disabled={!lockScreenWidgetsEnabled || !eventLiveActivityEnabled}
+                onClick={() => {
+                  setEventLiveActivityDays({ [option.key]: !option.enabled });
+                  void syncWidgetSnapshot(true);
+                  haptics.selection();
+                }}
+                className="min-w-0 rounded-xl px-2.5 py-2.5 flex items-center justify-between gap-2 text-[11.5px] font-medium disabled:cursor-not-allowed"
+                style={{ background: "var(--surface)", border: "1px solid var(--card-border)" }}
+              >
+                <span className="truncate">{option.label}</span>
+                <span className="w-8 h-[19px] rounded-full p-0.5 shrink-0" style={{ background: option.enabled ? "var(--grad)" : "var(--fill-2)" }}>
+                  <motion.span className="block w-[15px] h-[15px] rounded-full bg-white" animate={{ x: option.enabled ? 11 : 0 }} transition={spring} />
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
         <div className="text-[13px] font-semibold mb-2.5">{t("ui.widgetAppearance")}</div>
         <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl" style={{ background: "var(--fill)" }}>

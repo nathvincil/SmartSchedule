@@ -3,7 +3,7 @@ import type { SchedEvent } from "./types";
 // Fields rendered by dedicated UI, plus identity/sync/provenance plumbing that
 // must never leak through the generic server-field fallback.
 const RENDERED_OR_INTERNAL_EVENT_KEYS = new Set([
-  "id", "title", "category", "date", "start", "end", "location", "notes", "color",
+  "id", "title", "category", "date", "start", "end", "location", "room", "notes", "color",
   "allDay", "reminder", "origin", "done", "doneDates", "undoneDates", "tasks", "image",
   "cancelled", "exDates", "createdAt", "completedAt",
   "importJobId", "importLabel", "importCategory", "courseId", "courseItemId", "sourceId",

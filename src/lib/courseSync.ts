@@ -110,11 +110,11 @@ function courseKeyForCourse(c: Course): string {
 /** A meeting's identity for duplicate detection. Includes section + exact times +
  * weekday + location, so two *distinct* sections never collapse — only an exact
  * re-import of the same meeting does. */
-export function meetingKey(e: Pick<SchedEvent, "title" | "date" | "start" | "end" | "location" | "recurrence">): string {
+export function meetingKey(e: Pick<SchedEvent, "title" | "date" | "start" | "end" | "location" | "room" | "recurrence">): string {
   const p = parseCourseTitle(e.title, isRecurring(e.recurrence));
   const slot = isRecurring(e.recurrence) ? "w" + dayjs(e.date).day() : e.date;
   const loc = (e.location || "").replace(/\s+/g, " ").trim().toLowerCase();
-  return [courseKey(p), p.component, p.section || "", slot, e.start, e.end, loc].join("|");
+  return [courseKey(p), p.component, p.section || "", slot, e.start, e.end, loc, ...(e.room ? [e.room.trim().toLowerCase()] : [])].join("|");
 }
 
 function isRecurring(r?: string): boolean {

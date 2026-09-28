@@ -327,6 +327,7 @@ export function buildPlan(events: SchedEvent[], goals: Goals, prefs: NotifPrefs,
         parts.push(fmtTime(e.start));
       }
       if (e.location) parts.push(`📍 ${e.location}`);
+      if (e.room) parts.push(`🚪 ${e.room}`);
       if (e.commuteMethod) {
         const cm = COMMUTE_METHODS[e.commuteMethod];
         parts.push(`${cm.emoji} ${cm.label}`);

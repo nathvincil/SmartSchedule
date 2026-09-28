@@ -56,9 +56,19 @@ const state: WidgetSnapshotState = {
 };
 
 const snapshot = buildWidgetSnapshot(state, now.valueOf());
+const roomSnapshot = buildWidgetSnapshot({ ...state, events: [{ ...urgent, room: "H-820" }], todaySourceSelection: ["me"] }, now.valueOf());
+assert.equal(roomSnapshot.upNext?.location, `H-820 · ${urgent.location}`, "room appears in native Home/Lock Screen labels without replacing the stored routing address");
+assert.equal(roomSnapshot.today.find(e => e.id === urgent.id)?.location, `H-820 · ${urgent.location}`);
+assert.equal(roomSnapshot.upNextQueue?.[0].location, `H-820 · ${urgent.location}`);
+const roomOnlySnapshot = buildWidgetSnapshot({ ...state, sharedEvents: {}, events: [{ ...urgent, room: "H-820", location: undefined }], todaySourceSelection: ["me"] }, now.valueOf());
+assert.equal(roomOnlySnapshot.upNext?.location, "H-820");
+assert.equal(roomOnlySnapshot.leaveBy, null, "a room code alone is not a routing destination");
 const activeDates = ["2026-07-29", "2026-07-30", "2026-07-31"];
 assert.deepEqual(snapshot.streak, { ...streakInfo(activeDates, now), count: 3 });
 assert.equal(snapshot.upNext?.id, sharedNext.id, "Up Next includes the visible full-map shared event");
+assert.deepEqual(snapshot.lockScreenEventCard, { enabled: true, weekdays: true, weekends: true }, "the event card is available every day by default");
+assert.deepEqual(buildWidgetSnapshot({ ...state, eventLiveActivityEnabled: false, eventLiveActivityWeekdaysEnabled: false }, now.valueOf()).lockScreenEventCard,
+  { enabled: false, weekdays: false, weekends: true }, "Lock Screen event-card visibility and day choices flow into the native snapshot");
 const activeEvent: SchedEvent = { ...urgent, id: "active-event", title: "Class in progress", start: "07:45", end: "09:15" };
 const activeSnapshot = buildWidgetSnapshot({ ...state, events: [activeEvent, urgent] }, dayjs("2026-07-31T08:45:00").valueOf());
 assert.equal(activeSnapshot.upNext?.id, activeEvent.id, "Up Next keeps the current event at the head until it ends");

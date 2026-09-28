@@ -93,6 +93,9 @@ export async function exportWidgetSnapshot(force = false): Promise<void> {
     pomodoroSettings: state.pomodoroSettings,
     pomodoroTimer: state.pomodoroTimer,
     todaySourceSelection: state.todaySourceSelection,
+    eventLiveActivityEnabled: state.eventLiveActivityEnabled,
+    eventLiveActivityWeekdaysEnabled: state.eventLiveActivityWeekdaysEnabled,
+    eventLiveActivityWeekendsEnabled: state.eventLiveActivityWeekendsEnabled,
     widgetSettings: loadHomeWidgetSettings(),
     appAppearance: { accent: state.accent, tier: state.tier, ownedThemes: state.ownedThemes },
     rotationCycles: state.rotationCycles,
@@ -190,6 +193,9 @@ function meaningfulWidgetStateChanged(
     || state.pomodoroSettings !== previous.pomodoroSettings
     || state.pomodoroTimer !== previous.pomodoroTimer
     || state.todaySourceSelection !== previous.todaySourceSelection
+    || state.eventLiveActivityEnabled !== previous.eventLiveActivityEnabled
+    || state.eventLiveActivityWeekdaysEnabled !== previous.eventLiveActivityWeekdaysEnabled
+    || state.eventLiveActivityWeekendsEnabled !== previous.eventLiveActivityWeekendsEnabled
     || state.accent !== previous.accent
     || state.tier !== previous.tier
     || state.ownedThemes !== previous.ownedThemes
