@@ -189,8 +189,12 @@ export default function ImportScreen({
     : [];
   const importSearchTerm = importSearch.trim().toLowerCase();
   const importHistoryHasOverflow = importJobs.length > 5;
-  const searchedImportJobs = importSearchTerm ? importJobs.filter((j) => importJobMatches(j, importSearchTerm)) : importJobs;
-  const visibleImportJobs = importHistoryExpanded ? searchedImportJobs : importJobs.slice(0, 5);
+  // Persisted installs can contain older jobs in legacy order. Always derive the
+  // display order from creation time so the five newest imports stay visible;
+  // only older history belongs behind “See more”.
+  const orderedImportJobs = [...importJobs].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const searchedImportJobs = importSearchTerm ? orderedImportJobs.filter((j) => importJobMatches(j, importSearchTerm)) : orderedImportJobs;
+  const visibleImportJobs = importHistoryExpanded ? searchedImportJobs : searchedImportJobs.slice(0, 5);
   const hiddenImportCount = Math.max(0, importJobs.length - 5);
 
   useEffect(() => {
