@@ -574,6 +574,19 @@ export default function ImportScreen({
             </div>
           )}
 
+          {mode === "choose" && (
+            <Tap
+              haptic="light"
+              onClick={() => { haptics.impact("light"); void beginSetup("file"); }}
+              className="w-full mb-4 rounded-2xl px-4 py-3.5 inline-flex items-center justify-center gap-2.5 text-[14px] font-bold"
+              style={{ background: "var(--grad)", color: "#fff", boxShadow: "0 14px 28px -22px var(--accent)" }}
+              aria-label={t("import.uploadTitle")}
+            >
+              <ImagePlus size={18} />
+              {t("import.uploadTitle")}
+            </Tap>
+          )}
+
           {/* pending & recent imports */}
           {mode === "choose" && importJobs.length > 0 && (
             <div className="mb-5">
