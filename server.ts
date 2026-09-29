@@ -23465,7 +23465,18 @@ app.post("/api/extract/jobs", upload.single("file"), async (req, res) => {
     await refundUploadUsage(req, 1);
     return res.status(400).json({ error: "source_required" });
   }
-  const quota = (req as any).ssQuota as QuotaChargeMeta | undefined;
+  // Local development intentionally bypasses the persistent quota middleware,
+  // but the durable job still needs a quota-shaped record for worker/refund
+  // bookkeeping. Give that explicitly local-only path a non-persisted allowance;
+  // production requests must still arrive with a real server quota context.
+  const quota = (req as any).ssQuota as QuotaChargeMeta | undefined
+    || (ALLOW_UNAUTHENTICATED_API ? {
+      key: `local_${requestIp(req)}`,
+      bucket: "uploads" as const,
+      month: quotaMonth(),
+      tier: "pro" as const,
+      limit: Number.MAX_SAFE_INTEGER,
+    } : undefined);
   if (!quota) return res.status(500).json({ error: "quota_context_missing" });
   const trusted = (req as any).ssTrustedRequest as TrustedRequestContext | undefined || await trustedRequestContext(req);
   const audit = scheduleUploadAnalyticsRecord(req, trusted, {
@@ -23601,13 +23612,18 @@ app.post("/api/internal/extract/jobs/:id/run", async (req, res) => {
     // the request-context/cache path would call req.get() and crash every task.
     const result = await withAiContext("/api/internal/extract/jobs/:id/run", claimedJob.quota?.key,
       () => extractFromRequest(workerReq, { manageQuota: false }));
+    // Model output is valid JSON-shaped data, but optional event fields can be
+    // represented as `undefined`. Firestore rejects undefined values, which used
+    // to make every durable upload retry forever after extraction succeeded.
+    // Normalize at this persistence boundary so the worker can mark the job done.
+    const firestoreResult = JSON.parse(JSON.stringify(result));
     await ref.set({
       status: "done",
-      result,
+      result: firestoreResult,
       updatedAt: Date.now(),
       leaseUntil: FieldValue.delete(),
     }, { merge: true });
-    await finishScheduleUploadAnalytics(claimedJob.analyticsEventId, "done", result);
+    await finishScheduleUploadAnalytics(claimedJob.analyticsEventId, "done", firestoreResult);
     await deleteExtractSource(claimedJob.sourceObject);
     return res.json({ ok: true });
   } catch (err: any) {
