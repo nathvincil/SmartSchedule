@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const version = process.env.IOS_VERSION_STRING || "1.7.20";
-const build = process.env.IOS_BUILD_NUMBER || "80";
+const build = process.env.IOS_BUILD_NUMBER || "81";
 const workspace = process.env.IOS_XCODE_WORKSPACE || path.join(root, "ios", "App", "App.xcworkspace");
 const scheme = process.env.IOS_XCODE_SCHEME || "App";
 const exportOptions = process.env.IOS_EXPORT_OPTIONS || path.join(root, "ios", "ExportOptions-AppStore.plist");
