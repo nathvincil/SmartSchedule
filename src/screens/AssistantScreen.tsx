@@ -231,7 +231,10 @@ export default function AssistantScreen({
 
   const stageVisionAttachments = async (files: FileList | File[]) => {
     const picked = Array.from(files);
-    const valid = validatePlannerVisionFiles(picked);
+    // Validate format/count first, but let large photos reach the compressor.
+    // Rejecting against the final 6 MB network limit here made ordinary phone
+    // photos fail before compressImageForUpload could shrink them.
+    const valid = validatePlannerVisionFiles(picked, { allowLargeImagesForCompression: true });
     if (!valid.ok) {
       setVisionAttachmentError(valid.message);
       haptics.warning();
@@ -242,8 +245,15 @@ export default function AssistantScreen({
     try {
       // Keep the prepared File objects in memory so an explicit visual follow-up
       // can reuse the source without making it a permanent active attachment.
-      const prepared = await Promise.all(picked.map((file) => compressImageForUpload(file)));
-      const preparedValid = validatePlannerVisionFiles(prepared);
+      const prepared: File[] = [];
+      // Decode photos sequentially to avoid holding several full-resolution
+      // camera images in memory at once on phones and tablets.
+      for (const file of picked) prepared.push(await compressImageForUpload(file));
+      // If the browser cannot decode a source format (notably HEIC on some
+      // Android WebViews), keep the original bounded photo and let the server's
+      // Sharp/libheif pipeline normalize it. The final request still contains
+      // only a resized JPEG, never the unbounded source bytes.
+      const preparedValid = validatePlannerVisionFiles(prepared, { allowLargeImagesForCompression: true });
       if (!preparedValid.ok) throw new Error(preparedValid.message);
       const next = prepared.map((file) => ({
         file,
@@ -735,7 +745,7 @@ export default function AssistantScreen({
             ref={fileInputRef}
             type="file"
             multiple
-            accept="image/*,application/pdf,text/plain,text/csv,.txt,.csv,.ics,.md"
+            accept="image/*,.heic,.heif,.avif,application/pdf,text/plain,text/csv,.txt,.csv,.ics,.md"
             className="hidden"
             onChange={(e) => {
               if (e.currentTarget.files?.length) void stageVisionAttachments(e.currentTarget.files);

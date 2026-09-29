@@ -297,7 +297,9 @@ const upload = multer({
 const visionUpload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: PLANNER_VISION_LIMITS.maxFileBytes,
+    // The client compresses common formats, but not every mobile WebView can
+    // decode HEIC. Accept a bounded source photo so the server can normalize it.
+    fileSize: PLANNER_VISION_LIMITS.maxSourceImageBytes,
     fieldSize: 256 * 1024,
     fields: 12,
     files: PLANNER_VISION_LIMITS.maxFiles,
@@ -23944,12 +23946,36 @@ function plannerVisionFileSignature(file: any): string {
     .digest("hex");
 }
 
+const PLANNER_IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp",
+  gif: "image/gif", heic: "image/heic", heif: "image/heif", avif: "image/avif",
+};
+
+export async function normalizePlannerVisionImage(file: any): Promise<Buffer> {
+  const extension = String(file?.originalname || "").split(".").pop()?.toLowerCase() || "";
+  const mimeType = String(file?.mimetype || "").startsWith("image/")
+    ? String(file.mimetype)
+    : PLANNER_IMAGE_MIME_BY_EXTENSION[extension];
+  if (!mimeType) throw Object.assign(new Error("I couldn't identify that photo format. Try exporting it as JPEG or PNG."), { code: "invalid_attachment" });
+  try {
+    // Always normalize here, even if the client already compressed it: this is
+    // the trusted boundary for unsupported formats, EXIF orientation and size.
+    return await sharp(file.buffer, { failOn: "error", limitInputPixels: 80_000_000 })
+      .rotate()
+      .resize({ width: IMAGE_MAX_DIM || 1600, height: IMAGE_MAX_DIM || 1600, fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 85, mozjpeg: true })
+      .toBuffer();
+  } catch {
+    throw Object.assign(new Error("I couldn't read that photo. Try a clearer JPEG or PNG image."), { code: "invalid_attachment" });
+  }
+}
+
 async function buildPlannerVisionParts(files: any[]): Promise<{ parts: any[]; signatures: string[]; labels: string[] }> {
-  const validation = validatePlannerVisionFiles(files.map((file) => ({ name: file?.originalname, type: file?.mimetype, size: file?.size })));
+  const validation = validatePlannerVisionFiles(files.map((file) => ({ name: file?.originalname, type: file?.mimetype, size: file?.size })), { allowLargeImagesForCompression: true });
   if (!validation.ok) throw Object.assign(new Error(validation.message), { code: "invalid_attachment" });
   const total = files.reduce((sum, file) => sum + Math.max(0, Number(file?.size) || 0), 0);
-  if (total > PLANNER_VISION_LIMITS.maxTotalBytes) {
-    throw Object.assign(new Error("The selected attachments must total 16 MB or less."), { code: "invalid_attachment" });
+  if (total > PLANNER_VISION_LIMITS.maxSourceTotalBytes) {
+    throw Object.assign(new Error("The selected files must total 32 MB or less."), { code: "invalid_attachment" });
   }
   const parts: any[] = [];
   const labels: string[] = [];
@@ -23959,9 +23985,8 @@ async function buildPlannerVisionParts(files: any[]): Promise<{ parts: any[]; si
     const label = cleanChatText(file.originalname || "attachment", 120) || "attachment";
     labels.push(label);
     if (kind === "image") {
-      const inputType = String(file.mimetype || "").startsWith("image/") ? file.mimetype : "image/jpeg";
-      const prepped = await prepImageBuffer(file.buffer, inputType);
-      parts.push({ inlineData: { mimeType: prepped.mimeType, data: prepped.data.toString("base64") } });
+      const normalized = await normalizePlannerVisionImage(file);
+      parts.push({ inlineData: { mimeType: "image/jpeg", data: normalized.toString("base64") } });
     } else if (kind === "pdf") {
       parts.push({ inlineData: { mimeType: "application/pdf", data: Buffer.from(file.buffer).toString("base64") } });
     } else {
@@ -24040,7 +24065,7 @@ function plannerVisionUploadMiddleware(req: Request, res: Response, next: NextFu
     if (!error) return next();
     void refundQuotaUsage(req, "planner").catch(() => {}).finally(() => {
       const message = error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE"
-        ? "Each attachment must be 6 MB or smaller."
+        ? "Each photo must be 24 MB or smaller; PDFs and other attachments must be 6 MB or smaller."
         : "You can attach up to 4 images, PDFs, or text files at once.";
       res.status(413).json({ error: "invalid_attachment", message });
     });

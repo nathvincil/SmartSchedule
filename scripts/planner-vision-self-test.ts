@@ -14,6 +14,7 @@ const {
   plannerVisionMessageRequestsMutation,
   plannerVisionNeedsScheduleGrounding,
   plannerVisionSessionMatches,
+  normalizePlannerVisionImage,
   repairAcademicGridFromImage,
 } = await import("../server.ts");
 
@@ -28,6 +29,22 @@ assert.equal(validatePlannerVisionFiles([image, pdf, calendar]).ok, true);
 assert.equal(validatePlannerVisionFiles([]).ok, false);
 assert.equal(validatePlannerVisionFiles(Array.from({ length: PLANNER_VISION_LIMITS.maxFiles + 1 }, () => image)).ok, false);
 assert.equal(validatePlannerVisionFiles([{ ...image, size: PLANNER_VISION_LIMITS.maxFileBytes + 1 }]).ok, false);
+assert.equal(validatePlannerVisionFiles(
+  [{ ...image, size: PLANNER_VISION_LIMITS.maxFileBytes + 1 }],
+  { allowLargeImagesForCompression: true },
+).ok, true, "large phone photos should be allowed through to the client compressor");
+assert.equal(validatePlannerVisionFiles(
+  [{ name: "camera-photo.heic", type: "application/octet-stream", size: 8_000_000 }],
+  { allowLargeImagesForCompression: true },
+).ok, true, "HEIC files with generic picker MIME types should be recognized as images");
+assert.equal(validatePlannerVisionFiles(
+  [{ ...image, size: PLANNER_VISION_LIMITS.maxSourceImageBytes + 1 }],
+  { allowLargeImagesForCompression: true },
+).ok, false, "source photo decoding must stay memory-bounded");
+assert.equal(validatePlannerVisionFiles(
+  [{ name: "large.pdf", type: "application/pdf", size: PLANNER_VISION_LIMITS.maxFileBytes + 1 }],
+  { allowLargeImagesForCompression: true },
+).ok, false, "PDFs cannot bypass the upload limit");
 assert.equal(validatePlannerVisionFiles([{ ...image, size: PLANNER_VISION_LIMITS.maxTotalBytes / 2 + 1 }, { ...pdf, size: PLANNER_VISION_LIMITS.maxTotalBytes / 2 + 1 }]).ok, false);
 assert.equal(validatePlannerVisionFiles([{ name: "unsafe.exe", type: "application/octet-stream", size: 4 }]).ok, false);
 
@@ -57,6 +74,18 @@ assert.equal(plannerVisionMessageRequestsMutation("Block 2 PM to 4 PM for study"
 assert.equal(plannerVisionMessageRequestsMutation("Move the Tuesday class to Thursday"), true);
 
 const academicImage = await readFile(new URL("../test-fixtures/import-screenshots/class-schedule-week-grid.png", import.meta.url));
+const normalizedPhonePhoto = await normalizePlannerVisionImage({
+  originalname: "phone-photo.png",
+  mimetype: "application/octet-stream",
+  buffer: academicImage,
+});
+assert.equal(normalizedPhonePhoto.subarray(0, 3).toString("hex"), "ffd8ff", "generic-MIME phone photos should be normalized to JPEG using their extension");
+assert.ok(normalizedPhonePhoto.length > 0);
+await assert.rejects(
+  normalizePlannerVisionImage({ originalname: "broken.heic", mimetype: "application/octet-stream", buffer: Buffer.from("not an image") }),
+  (error: any) => error?.code === "invalid_attachment",
+  "unreadable photos should produce an explicit upload error instead of reaching the model",
+);
 const shiftedAcademicEvents = [
   ["MATH 205 LEC", "2026-06-22", "08:30", "09:45"],
   ["COEN 244 LEC", "2026-06-22", "13:00", "14:15"],

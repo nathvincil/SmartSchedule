@@ -15,6 +15,7 @@ const MAX_EDGE = 1600;
 const JPEG_QUALITY = 0.72;
 // Below this there's nothing meaningful to save; skip the work.
 const MIN_BYTES_TO_COMPRESS = 600 * 1024;
+const IMAGE_EXTENSIONS = /\.(?:jpe?g|png|webp|gif|heic|heif|avif)$/i;
 
 type Drawable = { source: CanvasImageSource; width: number; height: number; cleanup: () => void };
 
@@ -54,11 +55,10 @@ export async function compressImageForUpload(file: File): Promise<File> {
     if (!file) return file;
     const type = typeof file.type === "string" ? file.type : "";
     const name = typeof file.name === "string" ? file.name.toLowerCase() : "";
-    // iPhone photos are HEIC/HEIF and sometimes arrive with an empty/odd MIME type from the
-    // file picker. Treat them as images by extension too so the biggest uploads still get
-    // downscaled and re-encoded to JPEG (which also sidesteps HEIC compatibility downstream).
-    const isHeic = type === "image/heic" || type === "image/heif" || /\.(heic|heif)$/.test(name);
-    if (!type.startsWith("image/") && !isHeic) return file;
+    // Mobile pickers sometimes return an empty/generic MIME for camera images,
+    // especially HEIC/HEIF. Use known image extensions as a fallback so those
+    // large photos can still be downscaled and normalized to JPEG.
+    if (!type.startsWith("image/") && !IMAGE_EXTENSIONS.test(name)) return file;
     if (type === "image/gif") return file; // could be animated — leave alone
     if (file.size <= MIN_BYTES_TO_COMPRESS) return file;
     if (typeof document === "undefined") return file; // node/self-test — no-op

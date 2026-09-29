@@ -2,6 +2,10 @@ export const PLANNER_VISION_LIMITS = {
   maxFiles: 4,
   maxFileBytes: 6 * 1024 * 1024,
   maxTotalBytes: 16 * 1024 * 1024,
+  // Phone photos may start larger than the wire limit but become small after
+  // client-side downscaling. Bound the source selection before decoding it.
+  maxSourceImageBytes: 24 * 1024 * 1024,
+  maxSourceTotalBytes: 32 * 1024 * 1024,
   maxTextBytesPerFile: 80 * 1024,
 } as const;
 
@@ -14,6 +18,7 @@ export type PlannerVisionFileLike = {
 export type PlannerVisionFileKind = "image" | "pdf" | "text";
 
 const TEXT_EXTENSIONS = new Set(["txt", "csv", "ics", "md", "markdown"]);
+const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "avif"]);
 
 /**
  * Prior uploads stay available as hidden conversational context, but ordinary
@@ -46,12 +51,16 @@ export function plannerVisionFileKind(file: PlannerVisionFileLike): PlannerVisio
   const name = String(file.name || "").toLowerCase().trim();
   const extension = name.includes(".") ? name.split(".").pop() || "" : "";
   if (type.startsWith("image/")) return "image";
+  if (IMAGE_EXTENSIONS.has(extension)) return "image";
   if (type === "application/pdf" || extension === "pdf") return "pdf";
   if (type.startsWith("text/") || type === "application/json" || TEXT_EXTENSIONS.has(extension)) return "text";
   return null;
 }
 
-export function validatePlannerVisionFiles(files: PlannerVisionFileLike[]): { ok: true } | { ok: false; message: string } {
+export function validatePlannerVisionFiles(
+  files: PlannerVisionFileLike[],
+  options: { allowLargeImagesForCompression?: boolean } = {},
+): { ok: true } | { ok: false; message: string } {
   if (!files.length) return { ok: false, message: "Choose at least one image, PDF, or text file." };
   if (files.length > PLANNER_VISION_LIMITS.maxFiles) {
     return { ok: false, message: `You can attach up to ${PLANNER_VISION_LIMITS.maxFiles} files at once.` };
@@ -62,13 +71,28 @@ export function validatePlannerVisionFiles(files: PlannerVisionFileLike[]): { ok
     if (!plannerVisionFileKind(file)) {
       return { ok: false, message: "Attach images, PDFs, or text-based schedule files only." };
     }
-    if (size > PLANNER_VISION_LIMITS.maxFileBytes) {
-      return { ok: false, message: "Each attachment must be 6 MB or smaller." };
+    const sourceImage = options.allowLargeImagesForCompression && plannerVisionFileKind(file) === "image";
+    const fileLimit = sourceImage ? PLANNER_VISION_LIMITS.maxSourceImageBytes : PLANNER_VISION_LIMITS.maxFileBytes;
+    if (size > fileLimit) {
+      return {
+        ok: false,
+        message: sourceImage
+          ? "Each photo must be 24 MB or smaller to prepare. Try cropping or choosing a smaller image."
+          : "Each attachment must be 6 MB or smaller.",
+      };
     }
     total += size;
   }
-  if (total > PLANNER_VISION_LIMITS.maxTotalBytes) {
-    return { ok: false, message: "The selected attachments must total 16 MB or less." };
+  const totalLimit = options.allowLargeImagesForCompression
+    ? PLANNER_VISION_LIMITS.maxSourceTotalBytes
+    : PLANNER_VISION_LIMITS.maxTotalBytes;
+  if (total > totalLimit) {
+    return {
+      ok: false,
+      message: options.allowLargeImagesForCompression
+        ? "The selected files must total 32 MB or less before photo compression."
+        : "The selected attachments must total 16 MB or less.",
+    };
   }
   return { ok: true };
 }
