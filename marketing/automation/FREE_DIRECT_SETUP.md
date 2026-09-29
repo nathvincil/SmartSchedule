@@ -16,6 +16,8 @@ The app's redirect page is `https://getfasti.com/oauth/tiktok/callback`. After r
 
 TikTok restricts unaudited clients to private visibility. Public automated posting requires TikTok to approve and audit the client.
 
+External creators can use the public [TikTok creator connection page](https://getfasti.com/tiktok-connect). It sends the creator through TikTok Login Kit, stores the returned access and refresh tokens encrypted on the API service, and lets that creator submit an approved Fasti video from the verified `getfasti.com` media domain. Configure `FASTI_TIKTOK_CLIENT_KEY`, `FASTI_TIKTOK_CLIENT_SECRET`, and a high-entropy `FASTI_TIKTOK_TOKEN_ENCRYPTION_KEY` on the API service before enabling this flow.
+
 ## Instagram
 
 Use a Meta app with Instagram API access and a professional `@getfasti` account. For local video uploads, use **Facebook Login for Business** and store the Page access token and professional account ID as `FASTI_INSTAGRAM_ACCESS_TOKEN` and `FASTI_INSTAGRAM_USER_ID`. Instagram Login can also be used, but it requires a public HTTPS media URL in `FASTI_PUBLIC_MEDIA_BASE_URL`.

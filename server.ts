@@ -25,14 +25,16 @@ import { Storage } from "@google-cloud/storage";
 import { CloudTasksClient } from "@google-cloud/tasks";
 import { BigQuery } from "@google-cloud/bigquery";
 import { GoogleAuth, OAuth2Client } from "google-auth-library";
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import dayjs from "dayjs";
 import { AiResultCache, aiSignal, runAiCall, stableAiKey, throwIfAiAborted, withAiContext, withAiDeadline, withAiStage, configureAiTelemetry, recordAiEvent } from "./src/server/aiExecution";
+import { aiRemainingMs, withAiSignal } from "./src/server/aiExecution";
+import { withModelFallback, type AiFallbackOptions } from "./src/server/aiFallback";
 import { AnalyticsEventCache } from "./src/server/analyticsEventCache";
 import { eventLiveActivityService } from "./src/server/eventLiveActivity";
 import { extractMoneyAppChangesFromText, mergePlannerAppChangesFromText, wantsPlannerAppMutation } from "./src/lib/plannerAppRepair";
 import { deterministicCalendarChangesFromText, deterministicCalendarFollowupEdit, formatPlannerDate, normalizePlannerCalendarChanges, repairCalendarChangesFromMessage } from "./src/lib/plannerDateGuard";
-import { assistantRequestLooksComplex, assistantRequestTimeoutMs } from "./src/lib/plannerRequestBudget";
+import { assistantRequestLooksComplex, assistantRequestTimeoutMs, plannerModelAttemptBudgetMs } from "./src/lib/plannerRequestBudget";
 import { PLANNER_VISION_LIMITS, plannerVisionFileKind, validatePlannerVisionFiles } from "./src/lib/plannerVision";
 import { prepareGeminiGenerationRequest, resolveGeminiRuntimeConfig } from "./src/lib/geminiModelConfig";
 import { diffProjection, projectEventsForShare, SHARE_BASE_FIELDS, SHARE_TOGGLE_FIELDS, type ProjectedEvent, type ShareFilter } from "./src/lib/shareProjection";
@@ -99,11 +101,25 @@ const EXTRACT_PASS1_HEDGE_MODEL = GEMINI_RUNTIME.extractPass1HedgeModel;
 const EXTRACT_TRACE = process.env.EXTRACT_TRACE === "1";
 const AI_REQUEST_TIMEOUT_MS = Math.max(10_000, Number(process.env.AI_REQUEST_TIMEOUT_MS || 60_000));
 const ASSISTANT_REQUEST_TIMEOUT_MS = Math.max(3_000, Math.min(15_000, Number(process.env.ASSISTANT_REQUEST_TIMEOUT_MS || 15_000)));
-const ASSISTANT_COMPLEX_REQUEST_TIMEOUT_MS = Math.max(ASSISTANT_REQUEST_TIMEOUT_MS, Math.min(60_000, Number(process.env.ASSISTANT_COMPLEX_REQUEST_TIMEOUT_MS || 45_000)));
-const EXTRACT_FAST_TIMEOUT_MS = Math.max(8_000, Number(process.env.EXTRACT_FAST_TIMEOUT_MS || 28_000));
-const EXTRACT_STRONG_TIMEOUT_MS = Math.max(12_000, Number(process.env.EXTRACT_STRONG_TIMEOUT_MS || 45_000));
-const SYLLABUS_AI_TIMEOUT_MS = Math.max(15_000, Math.min(90_000, Number(process.env.SYLLABUS_AI_TIMEOUT_MS || 60_000)));
+const ASSISTANT_COMPLEX_REQUEST_TIMEOUT_MS = Math.max(ASSISTANT_REQUEST_TIMEOUT_MS, Math.min(90_000, Number(process.env.ASSISTANT_COMPLEX_REQUEST_TIMEOUT_MS || 75_000)));
+const EXTRACT_FAST_TIMEOUT_MS = Math.max(8_000, Number(process.env.EXTRACT_FAST_TIMEOUT_MS || 45_000));
+const EXTRACT_STRONG_TIMEOUT_MS = Math.max(12_000, Number(process.env.EXTRACT_STRONG_TIMEOUT_MS || 75_000));
+const EXTRACT_PASS1_TOTAL_TIMEOUT_MS = Math.max(30_000, Math.min(120_000, Number(process.env.EXTRACT_PASS1_TOTAL_TIMEOUT_MS || 90_000)));
+const EXTRACT_GRID_TOTAL_TIMEOUT_MS = Math.max(30_000, Math.min(150_000, Number(process.env.EXTRACT_GRID_TOTAL_TIMEOUT_MS || 100_000)));
+const EXTRACT_VERIFY_TOTAL_TIMEOUT_MS = Math.max(20_000, Math.min(120_000, Number(process.env.EXTRACT_VERIFY_TOTAL_TIMEOUT_MS || 75_000)));
+const SCHEDULE_EXTRACTION_TIMEOUT_MS = Math.max(80_000, Math.min(300_000, Number(process.env.SCHEDULE_EXTRACTION_TIMEOUT_MS || 240_000)));
+const SYLLABUS_AI_TIMEOUT_MS = Math.max(30_000, Math.min(180_000, Number(process.env.SYLLABUS_AI_TIMEOUT_MS || 150_000)));
+const FLASHCARD_DECK_TIMEOUT_MS = Math.max(90_000, Math.min(240_000, Number(process.env.FLASHCARD_DECK_TIMEOUT_MS || 180_000)));
+const FLASHCARD_STAGE_TIMEOUT_MS = Math.max(45_000, Math.min(120_000, Number(process.env.FLASHCARD_STAGE_TIMEOUT_MS || 80_000)));
 const GOOGLE_FETCH_TIMEOUT_MS = Math.max(3_000, Number(process.env.GOOGLE_FETCH_TIMEOUT_MS || 9_000));
+const TIKTOK_CLIENT_KEY = (process.env.FASTI_TIKTOK_CLIENT_KEY || "").trim();
+const TIKTOK_CLIENT_SECRET = (process.env.FASTI_TIKTOK_CLIENT_SECRET || "").trim();
+const TIKTOK_REDIRECT_URI = (process.env.FASTI_TIKTOK_REDIRECT_URI || "https://getfasti.com/oauth/tiktok/callback").trim();
+const TIKTOK_TOKEN_ENCRYPTION_KEY = (process.env.FASTI_TIKTOK_TOKEN_ENCRYPTION_KEY || "").trim();
+const TIKTOK_OAUTH_TTL_MS = 10 * 60_000;
+const TIKTOK_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
+const tiktokOAuthMemory = new Map<string, { sessionId: string; expiresAt: number }>();
+const tiktokSessionMemory = new Map<string, { accessToken: string; refreshToken: string; expiresAt: number; openId: string; username: string; updatedAt: string }>();
 
 // Cap the longest image edge before it reaches the model. Gemini tiles/downscales
 // large images internally, so a 4000px phone photo just costs many extra tiles
@@ -188,6 +204,13 @@ async function decodePdfUpload(file: Express.Multer.File): Promise<string> {
 }
 
 let planningProvider: PlanningProviderClient | null = null;
+let testAiGeneration: ((request: any) => Promise<any>) | undefined;
+/** Explicit injection avoids brittle SDK prototype mocks accidentally billing
+ * real calls in fault-injection tests. Never available on a serving instance. */
+export function setAiGenerationForTest(generate?: (request: any) => Promise<any>) {
+  if (PORT !== 0 || process.env.NODE_ENV !== "test" || process.env.K_SERVICE) throw new Error("test_provider_forbidden");
+  testAiGeneration = generate;
+}
 function aiClient(): PlanningProviderClient {
   if (!planningProvider) {
     planningProvider = new PlanningProviderClient({
@@ -261,6 +284,7 @@ app.use(
   cors({
     origin: (origin, cb) => cb(null, !origin || ALLOWED_ORIGINS.has(origin)),
     allowedHeaders: CORS_ALLOWED_HEADERS,
+    credentials: true,
   }),
 );
 const upload = multer({
@@ -294,6 +318,13 @@ const PUBLIC_API_PATHS = new Set([
   // The marketing-site Android beta form cannot carry the app-embedded API key.
   // Keep the reward claim endpoint protected; only the signup intake is public.
   "/api/beta/android",
+  // TikTok's callback is a top-level redirect from TikTok, while the creator
+  // session is protected by a short-lived, HttpOnly cookie and OAuth state.
+  "/api/tiktok/oauth/start",
+  "/api/tiktok/oauth/callback",
+  "/api/tiktok/connection",
+  "/api/tiktok/publish",
+  "/api/tiktok/publish/status",
 ]);
 export function isPublicApiPath(method: string, path: string): boolean {
   const upperMethod = String(method || "GET").toUpperCase();
@@ -306,12 +337,288 @@ export function isPublicApiPath(method: string, path: string): boolean {
     path.startsWith("/api/share/ics/")
   );
 }
+
+type TikTokCreatorSession = {
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: number;
+  openId: string;
+  username: string;
+  updatedAt: string;
+};
+
+function tiktokCookie(req: Request, name: string): string {
+  const raw = String(req.get("cookie") || "");
+  const pair = raw.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${name}=`));
+  return pair ? decodeURIComponent(pair.slice(name.length + 1)) : "";
+}
+
+function tiktokSessionId(req: Request): string {
+  return tiktokCookie(req, "fasti_tiktok_session").replace(/[^a-f0-9]/gi, "").slice(0, 96);
+}
+
+function tiktokSetSessionCookie(res: Response, sessionId: string): void {
+  // The creator page is hosted on getfasti.com while the API is on Cloud Run;
+  // the session must be sent on credentialed cross-site fetches from that page.
+  res.setHeader("Set-Cookie", `fasti_tiktok_session=${encodeURIComponent(sessionId)}; Path=/; Max-Age=${Math.floor(TIKTOK_SESSION_TTL_MS / 1000)}; HttpOnly; Secure; SameSite=None`);
+}
+
+function tiktokEncryptionKey(): Buffer {
+  if (!TIKTOK_TOKEN_ENCRYPTION_KEY) throw new Error("TikTok creator connections are not configured.");
+  return createHash("sha256").update(TIKTOK_TOKEN_ENCRYPTION_KEY).digest();
+}
+
+function encryptTikTokSecret(value: string): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", tiktokEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+  return [iv, cipher.getAuthTag(), encrypted].map((part) => part.toString("base64url")).join(".");
+}
+
+function decryptTikTokSecret(value: string): string {
+  const [ivRaw, tagRaw, encryptedRaw] = String(value || "").split(".");
+  if (!ivRaw || !tagRaw || !encryptedRaw) throw new Error("Invalid TikTok token record.");
+  const decipher = createDecipheriv("aes-256-gcm", tiktokEncryptionKey(), Buffer.from(ivRaw, "base64url"));
+  decipher.setAuthTag(Buffer.from(tagRaw, "base64url"));
+  return Buffer.concat([decipher.update(Buffer.from(encryptedRaw, "base64url")), decipher.final()]).toString("utf8");
+}
+
+async function saveTikTokOAuthState(state: string, sessionId: string, expiresAt: number): Promise<void> {
+  const fs = quotaStore();
+  if (fs) {
+    await fs.collection("tiktok_oauth_states").doc(state).set({ sessionId, expiresAt, createdAt: isoNow() });
+    return;
+  }
+  tiktokOAuthMemory.set(state, { sessionId, expiresAt });
+}
+
+async function takeTikTokOAuthState(state: string): Promise<string | null> {
+  const fs = quotaStore();
+  if (fs) {
+    const ref = fs.collection("tiktok_oauth_states").doc(state);
+    const snap = await ref.get();
+    await ref.delete().catch(() => undefined);
+    const expiresAt = Number(snap.data()?.expiresAt || 0);
+    return snap.exists && expiresAt > Date.now() ? String(snap.data()?.sessionId || "") || null : null;
+  }
+  const pending = tiktokOAuthMemory.get(state);
+  tiktokOAuthMemory.delete(state);
+  return pending && pending.expiresAt > Date.now() ? pending.sessionId : null;
+}
+
+async function saveTikTokCreatorSession(sessionId: string, session: TikTokCreatorSession): Promise<void> {
+  const fs = quotaStore();
+  if (fs) {
+    await fs.collection("tiktok_creator_sessions").doc(sessionId).set({
+      accessToken: encryptTikTokSecret(session.accessToken),
+      refreshToken: session.refreshToken ? encryptTikTokSecret(session.refreshToken) : "",
+      expiresAt: session.expiresAt,
+      openId: session.openId,
+      username: session.username,
+      updatedAt: session.updatedAt,
+    });
+    return;
+  }
+  tiktokSessionMemory.set(sessionId, session);
+}
+
+async function loadTikTokCreatorSession(sessionId: string): Promise<TikTokCreatorSession | null> {
+  if (!sessionId) return null;
+  const fs = quotaStore();
+  if (!fs) return tiktokSessionMemory.get(sessionId) || null;
+  const snap = await fs.collection("tiktok_creator_sessions").doc(sessionId).get();
+  if (!snap.exists) return null;
+  const raw = snap.data() || {};
+  try {
+    return {
+      accessToken: decryptTikTokSecret(String(raw.accessToken || "")),
+      refreshToken: raw.refreshToken ? decryptTikTokSecret(String(raw.refreshToken)) : "",
+      expiresAt: Number(raw.expiresAt || 0),
+      openId: String(raw.openId || ""),
+      username: String(raw.username || ""),
+      updatedAt: String(raw.updatedAt || ""),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function tiktokJson(url: string, init: RequestInit = {}): Promise<any> {
+  const response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(30_000) });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || payload.error?.code && payload.error.code !== "ok") {
+    throw new Error(String(payload.error?.message || payload.error_description || payload.error || `TikTok request failed (${response.status})`).slice(0, 260));
+  }
+  return payload;
+}
+
+async function refreshTikTokCreatorSession(sessionId: string, session: TikTokCreatorSession): Promise<TikTokCreatorSession> {
+  if (session.expiresAt > Date.now() + 5 * 60_000 || !session.refreshToken) return session;
+  const payload = await tiktokJson("https://open.tiktokapis.com/v2/oauth/token/", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_key: TIKTOK_CLIENT_KEY, client_secret: TIKTOK_CLIENT_SECRET, grant_type: "refresh_token", refresh_token: session.refreshToken }),
+  });
+  const next = {
+    ...session,
+    accessToken: String(payload.access_token || session.accessToken),
+    refreshToken: String(payload.refresh_token || session.refreshToken),
+    expiresAt: Date.now() + Number(payload.expires_in || 86_400) * 1000,
+    updatedAt: isoNow(),
+  };
+  await saveTikTokCreatorSession(sessionId, next);
+  return next;
+}
+
+async function loadReadyTikTokCreatorSession(req: Request): Promise<{ sessionId: string; session: TikTokCreatorSession } | null> {
+  const sessionId = tiktokSessionId(req);
+  const session = await loadTikTokCreatorSession(sessionId);
+  if (!session) return null;
+  return { sessionId, session: await refreshTikTokCreatorSession(sessionId, session) };
+}
+
+function tiktokCreatorRedirect(query = ""): string {
+  return `https://getfasti.com/tiktok-connect.html${query ? `?${query}` : ""}`;
+}
+
+async function handleTikTokCreatorStart(_req: Request, res: Response): Promise<void> {
+  if (!TIKTOK_CLIENT_KEY || !TIKTOK_CLIENT_SECRET || !TIKTOK_TOKEN_ENCRYPTION_KEY) {
+    res.status(503).json({ ok: false, error: "tiktok_creator_flow_not_configured" });
+    return;
+  }
+  const sessionId = randomBytes(32).toString("hex");
+  const state = randomBytes(32).toString("hex");
+  await saveTikTokOAuthState(state, sessionId, Date.now() + TIKTOK_OAUTH_TTL_MS);
+  const authorize = new URL("https://www.tiktok.com/v2/auth/authorize/");
+  authorize.search = new URLSearchParams({
+    client_key: TIKTOK_CLIENT_KEY,
+    scope: "user.info.basic,video.publish,video.upload",
+    response_type: "code",
+    redirect_uri: TIKTOK_REDIRECT_URI,
+    state,
+  }).toString();
+  tiktokSetSessionCookie(res, sessionId);
+  res.redirect(authorize.toString());
+}
+
+async function handleTikTokCreatorCallback(req: Request, res: Response): Promise<void> {
+  const state = cleanPortalText(req.query.state, 160);
+  const sessionId = state ? await takeTikTokOAuthState(state) : null;
+  const error = cleanPortalText(req.query.error_description || req.query.error, 240);
+  if (!sessionId) {
+    res.redirect(tiktokCreatorRedirect(`error=${encodeURIComponent(error || "expired_authorization")}`));
+    return;
+  }
+  if (error) {
+    res.redirect(tiktokCreatorRedirect(`error=${encodeURIComponent(error)}`));
+    return;
+  }
+  const code = cleanPortalText(req.query.code, 2048);
+  if (!code || !TIKTOK_CLIENT_KEY || !TIKTOK_CLIENT_SECRET || !TIKTOK_TOKEN_ENCRYPTION_KEY) {
+    res.redirect(tiktokCreatorRedirect("error=authorization_not_configured"));
+    return;
+  }
+  try {
+    const payload = await tiktokJson("https://open.tiktokapis.com/v2/oauth/token/", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_key: TIKTOK_CLIENT_KEY, client_secret: TIKTOK_CLIENT_SECRET, code, grant_type: "authorization_code", redirect_uri: TIKTOK_REDIRECT_URI }),
+    });
+    const accessToken = String(payload.access_token || "");
+    if (!accessToken) throw new Error("TikTok did not return an access token.");
+    const creator = await tiktokJson("https://open.tiktokapis.com/v2/post/publish/creator_info/query/", { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" }, body: "{}" });
+    await saveTikTokCreatorSession(sessionId, {
+      accessToken,
+      refreshToken: String(payload.refresh_token || ""),
+      expiresAt: Date.now() + Number(payload.expires_in || 86_400) * 1000,
+      openId: String(payload.open_id || creator.data?.creator_open_id || ""),
+      username: String(creator.data?.creator_username || "").replace(/^@/, ""),
+      updatedAt: isoNow(),
+    });
+    res.setHeader("Set-Cookie", `fasti_tiktok_session=${encodeURIComponent(sessionId)}; Path=/; Max-Age=${Math.floor(TIKTOK_SESSION_TTL_MS / 1000)}; HttpOnly; Secure; SameSite=None`);
+    res.redirect(tiktokCreatorRedirect("connected=1"));
+  } catch (caught: any) {
+    res.redirect(tiktokCreatorRedirect(`error=${encodeURIComponent(String(caught?.message || "tiktok_authorization_failed").slice(0, 240))}`));
+  }
+}
+
+async function handleTikTokCreatorConnection(req: Request, res: Response): Promise<void> {
+  // A creator's connection state is session-specific and must never be
+  // served from a browser or intermediary cache after OAuth completes.
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  const ready = await loadReadyTikTokCreatorSession(req);
+  if (!ready) { res.json({ ok: true, connected: false }); return; }
+  res.json({ ok: true, connected: true, username: ready.session.username, openId: ready.session.openId, expiresAt: ready.session.expiresAt });
+}
+
+function validTikTokCreatorAsset(raw: unknown): string | null {
+  try {
+    const url = new URL(String(raw || ""));
+    if (url.protocol !== "https:" || !["getfasti.com", "www.getfasti.com"].includes(url.hostname.toLowerCase())) return null;
+    if (!/^\/social-media\/[a-z0-9-]+\.mp4$/i.test(url.pathname)) return null;
+    return url.toString();
+  } catch { return null; }
+}
+
+async function handleTikTokCreatorPublish(req: Request, res: Response): Promise<void> {
+  const ready = await loadReadyTikTokCreatorSession(req);
+  if (!ready) { res.status(401).json({ ok: false, error: "connect_tiktok_first" }); return; }
+  const sourceUrl = validTikTokCreatorAsset(req.body?.sourceUrl);
+  const caption = cleanPortalText(req.body?.caption, 2_200);
+  if (!sourceUrl || !caption) { res.status(400).json({ ok: false, error: "valid_fasti_video_and_caption_required" }); return; }
+  const media = await fetch(sourceUrl, { redirect: "error", signal: AbortSignal.timeout(60_000) });
+  if (!media.ok) { res.status(502).json({ ok: false, error: "video_unavailable" }); return; }
+  const bytes = Buffer.from(await media.arrayBuffer());
+  if (!bytes.length || bytes.length > 50 * 1024 * 1024) { res.status(400).json({ ok: false, error: "video_size_not_supported" }); return; }
+  // TikTok requires files under 5 MB to be sent as one whole-file chunk.
+  // Larger files use sequential 10 MB chunks (with the final chunk carrying
+  // any remainder).
+  const chunkSize = bytes.length < 5_000_000 ? bytes.length : 10_000_000;
+  const totalChunkCount = Math.ceil(bytes.length / chunkSize);
+  // Until TikTok approves the client, use the Upload API so the creator can
+  // finish editing and publish from TikTok. Unaudited clients cannot make a
+  // public Direct Post.
+  const init = await tiktokJson("https://open.tiktokapis.com/v2/post/publish/inbox/video/init/", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${ready.session.accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ source_info: { source: "FILE_UPLOAD", video_size: bytes.length, chunk_size: chunkSize, total_chunk_count: totalChunkCount } }),
+  });
+  const publishId = String(init.data?.publish_id || "");
+  const uploadUrl = String(init.data?.upload_url || "");
+  if (!publishId || !uploadUrl) throw new Error("TikTok did not return an upload session.");
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const end = Math.min(offset + chunkSize, bytes.length);
+    const chunk = bytes.subarray(offset, end);
+    const upload = await fetch(uploadUrl, {
+      method: "PUT",
+      headers: { "Content-Type": "video/mp4", "Content-Length": String(chunk.length), "Content-Range": `bytes ${offset}-${end - 1}/${bytes.length}` },
+      body: chunk,
+      redirect: "error",
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!upload.ok) throw new Error(`TikTok upload failed (${upload.status}).`);
+  }
+  res.json({ ok: true, publishId, username: ready.session.username, status: "submitted" });
+}
+
+async function handleTikTokCreatorStatus(req: Request, res: Response): Promise<void> {
+  const ready = await loadReadyTikTokCreatorSession(req);
+  const publishId = cleanPortalText(req.query.publishId, 240);
+  if (!ready || !publishId) { res.status(400).json({ ok: false, error: "connected_session_and_publish_id_required" }); return; }
+  const payload = await tiktokJson("https://open.tiktokapis.com/v2/post/publish/status/fetch/", { method: "POST", headers: { Authorization: `Bearer ${ready.session.accessToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ publish_id: publishId }) });
+  res.json({ ok: true, publishId, status: payload.data?.status || "UNKNOWN" });
+}
 if (!APP_KEY && !ALLOW_UNAUTHENTICATED_API) console.error("[security] APP_API_KEY not set — protected API routes will fail closed");
 if (!APP_KEY && ALLOW_UNAUTHENTICATED_API) console.warn("[security] ALLOW_UNAUTHENTICATED_API=1 — protected API routes are open for local/dev only");
 if (!FEEDBACK_ADMIN_KEY) console.warn("[feedback] FEEDBACK_ADMIN_KEY not set — admin feedback inbox disabled");
 if (!process.env.GOOGLE_MAPS_API_KEY) console.warn("[maps] GOOGLE_MAPS_API_KEY not set — /api/directions live traffic disabled");
 app.use((req, res, next) => {
-  if (req.method === "OPTIONS" || isPublicApiPath(req.method, req.path)) return next();
+  // TikTok's creator OAuth and publish endpoints are intentionally public at
+  // the app-key layer: OAuth starts before a session exists, and the callback
+  // comes directly from TikTok. Keep the explicit path check in addition to
+  // the allow-list so a proxy-added trailing slash or path normalization never
+  // turns a valid creator request into an app-key 401.
+  if (req.method === "OPTIONS" || req.path.startsWith("/api/tiktok/") || isPublicApiPath(req.method, req.path)) return next();
   if (req.path === "/api/billing/revenuecat/webhook") return next();
   if (req.path.startsWith("/api/portal/")) return next();
   if (req.path.startsWith("/api/internal/")) return next();
@@ -323,6 +630,30 @@ app.use((req, res, next) => {
   return res.status(401).json({ error: "unauthorized" });
 });
 app.use(express.json({ limit: "12mb" }));
+
+// External creator TikTok flow. The OAuth start/callback pair is deliberately
+// independent of the owner-only Growth Studio token file: each creator gets an
+// HttpOnly session and an encrypted server-side token record.
+app.get("/api/tiktok/oauth/start", async (req, res) => {
+  try { await handleTikTokCreatorStart(req, res); }
+  catch (error: any) { res.status(503).json({ ok: false, error: String(error?.message || "tiktok_creator_start_failed").slice(0, 200) }); }
+});
+app.get("/api/tiktok/oauth/callback", async (req, res) => {
+  try { await handleTikTokCreatorCallback(req, res); }
+  catch { res.redirect(tiktokCreatorRedirect("error=tiktok_callback_failed")); }
+});
+app.get("/api/tiktok/connection", async (req, res) => {
+  try { await handleTikTokCreatorConnection(req, res); }
+  catch { res.status(500).json({ ok: false, error: "tiktok_connection_failed" }); }
+});
+app.post("/api/tiktok/publish", async (req, res) => {
+  try { await handleTikTokCreatorPublish(req, res); }
+  catch (error: any) { res.status(502).json({ ok: false, error: String(error?.message || "tiktok_publish_failed").slice(0, 240) }); }
+});
+app.get("/api/tiktok/publish/status", async (req, res) => {
+  try { await handleTikTokCreatorStatus(req, res); }
+  catch (error: any) { res.status(502).json({ ok: false, error: String(error?.message || "tiktok_status_failed").slice(0, 240) }); }
+});
 
 // ── In-memory sliding-window rate limiter. Per-instance is sufficient as a guard
 // given max-instances caps the fleet; authenticated collaboration routes are keyed
@@ -14232,7 +14563,7 @@ async function summarizeFeedbackWithAI(entries: FeedbackEntry[]): Promise<{ summ
     platform: entry.platform,
     message: entry.message,
   }));
-  const response = await generateContentWithTimeout({
+  const response = await generateInteractiveContent({
     model: MODEL,
     contents: [
       {
@@ -14276,7 +14607,7 @@ async function buildFeedbackFixPrompt(entries: FeedbackEntry[]): Promise<{ promp
     platform: entry.platform,
     message: entry.message,
   }));
-  const response = await generateContentWithTimeout({
+  const response = await generateInteractiveContent({
     model: MODEL,
     contents: [
       {
@@ -16802,7 +17133,7 @@ async function answerAnalyticsQuestionWithAI(question: string, dashboard: Analyt
       lastSeen: user.lastSeen,
     })),
   };
-  const response = await generateContentWithTimeout({
+  const response = await generateInteractiveContent({
     model: MODEL,
     contents: [
       {
@@ -18140,11 +18471,13 @@ OUTPUT: a single JSON object { "reply": string, "selfActions": [ { "kind": "crea
     let planned: { reply?: unknown; proposals?: unknown; selfActions?: unknown } | null = null;
     let chatPlannerError: unknown = null;
     const chatPlannerDeadline = Date.now() + chatPlannerTimeoutMs;
-    for (const model of plannerModelCandidates(chatPlannerBudgetInput)) {
+    const chatModelCandidates = plannerModelCandidates(chatPlannerBudgetInput);
+    for (const [index, model] of chatModelCandidates.entries()) {
       const remainingMs = chatPlannerDeadline - Date.now();
       if (remainingMs < 2_000) break;
       try {
-        const response = await generateRobust(generationBase, [model], { attempts: 1, timeoutMs: remainingMs });
+        const response = await generateRobust(generationBase, [model], { attempts: 1,
+          timeoutMs: plannerModelAttemptBudgetMs(remainingMs, chatModelCandidates.length - index) });
         const candidate = safeJsonParse(response.text, null as any);
         if (candidate && typeof candidate === "object") {
           planned = candidate;
@@ -19478,42 +19811,31 @@ function withOperationTimeout<T>(work: () => Promise<T>, timeoutMs: number, labe
 
 function generateContentWithTimeout(args: any, timeoutMs = AI_REQUEST_TIMEOUT_MS): Promise<any> {
   const request = prepareGeminiGenerationRequest(args);
-  return runAiCall(request, timeoutMs, (request) => aiClient().models.generateContent(request));
+  return runAiCall(request, timeoutMs, (request) => testAiGeneration ? testAiGeneration(request) : aiClient().models.generateContent(request));
 }
 
-/**
- * Run generateContent with retries and model fallback. Tries each model in
- * `models` up to `attempts` times before moving to the next, so a transient
- * error or an overloaded strong model never breaks an upload.
- */
+/** Bounded, distinct-model failover; reserve time for backups before a stall. */
 async function generateRobust(
   base: { contents: any; config: any },
   models: string[],
-  attemptsOrOptions: number | {
-    attempts?: number;
-    timeoutMs?: number | ((model: string) => number);
-  } = 2,
+  attemptsOrOptions: number | (AiFallbackOptions & { validate?: (response: any) => boolean }) = 1,
 ): Promise<any> {
-  const attempts = typeof attemptsOrOptions === "number" ? attemptsOrOptions : attemptsOrOptions.attempts ?? 2;
-  const timeoutMs = typeof attemptsOrOptions === "number" ? undefined : attemptsOrOptions.timeoutMs;
-  let lastErr: any;
-  for (const model of models) {
-    for (let i = 0; i < attempts; i++) {
-      throwIfAiAborted();
-      try {
-        const modelTimeout = typeof timeoutMs === "function" ? timeoutMs(model) : timeoutMs;
-        const r = await generateContentWithTimeout({ ...base, model }, modelTimeout);
-        if (r && typeof r.text === "string" && r.text.trim()) return r;
-        lastErr = new Error("empty model response");
-      } catch (e: any) {
-        throwIfAiAborted();
-        lastErr = e;
-        console.warn(`[ai] ${model} attempt ${i + 1} failed:`, e?.message || e);
-      }
-      if (i + 1 < attempts) await sleep(350 * (i + 1));
+  const options = typeof attemptsOrOptions === "number" ? { attempts: attemptsOrOptions } : attemptsOrOptions;
+  return withModelFallback(models, async (model, budget) => {
+    const result = await generateContentWithTimeout({ ...base, model }, budget);
+    if (!result || typeof result.text !== "string" || !result.text.trim()) throw new Error("empty model response");
+    if (base.config?.responseMimeType === "application/json") {
+      const parsed = safeJsonParse(result.text, null);
+      if (!parsed || typeof parsed !== "object") throw new Error("invalid model json");
     }
-  }
-  throw lastErr || new Error("generation failed");
+    if (options.validate && !options.validate(result)) throw new Error("invalid model output");
+    return result;
+  }, { timeoutMs: AI_REQUEST_TIMEOUT_MS, ...options });
+}
+
+function generateInteractiveContent(args: any, timeoutMs = ASSISTANT_COMPLEX_REQUEST_TIMEOUT_MS): Promise<any> {
+  return generateRobust(args, [args.model, PLANNER_FAST_MODEL, PLANNER_FALLBACK_MODEL],
+    { attempts: 1, totalTimeoutMs: timeoutMs });
 }
 
 function extractionModelTimeout(model: string): number {
@@ -19539,21 +19861,24 @@ async function generateHedged(
   hedgeAfterMs: number,
   timeoutMs: number | ((model: string) => number),
 ): Promise<any> {
-  if (!hedgeAfterMs) {
+  if (!hedgeAfterMs || primaryModel === hedgeModel) {
     return generateRobust(base, [primaryModel, hedgeModel], { attempts: 1, timeoutMs });
   }
   const modelTimeout = (model: string) => typeof timeoutMs === "function" ? timeoutMs(model) : timeoutMs;
   let done = false;
   const hedgeState: { promise: Promise<any> | null } = { promise: null };
-  const primaryPromise = generateOneModel(base, primaryModel, modelTimeout(primaryModel));
+  const primaryController = new AbortController();
+  const hedgeController = new AbortController();
+  const primaryPromise = withAiSignal(primaryController.signal, () => generateOneModel(base, primaryModel, modelTimeout(primaryModel)));
   const startHedge = () => {
     if (done) return new Promise<any>(() => {});
     if (!hedgeState.promise) recordAiEvent("ai_hedge_started", { primaryModel, hedgeModel, hedgeAfterMs });
-    hedgeState.promise ||= generateOneModel(base, hedgeModel, modelTimeout(hedgeModel));
+    hedgeState.promise ||= withAiSignal(hedgeController.signal, () => generateOneModel(base, hedgeModel, modelTimeout(hedgeModel)));
     return hedgeState.promise;
   };
+  let hedgeTimer: ReturnType<typeof setTimeout>;
   const hedgeTrigger = Promise.race([
-    sleep(hedgeAfterMs),
+    new Promise<void>(resolve => { hedgeTimer = setTimeout(resolve, hedgeAfterMs); }),
     primaryPromise.catch(() => undefined),
   ]).then(startHedge);
   try {
@@ -19564,6 +19889,9 @@ async function generateHedged(
     throw e;
   } finally {
     done = true;
+    clearTimeout(hedgeTimer!);
+    primaryController.abort(new Error("ai_hedge_finished_abort"));
+    hedgeController.abort(new Error("ai_hedge_finished_abort"));
     primaryPromise.catch(() => {});
     const pendingHedge = hedgeState.promise;
     if (pendingHedge) pendingHedge.catch(() => {});
@@ -19937,6 +20265,11 @@ async function detectAcademicBlocks(
   if (blocks.length !== events.length) return null;
   const cols = Array.from(new Set(blocks.map((b) => b.x1))).sort((a, b) => a - b);
   if (cols.length < 4 || cols.length > 7) return null;
+  // Equal TOTAL counts cannot prove column identity. Geometry may correct a
+  // clock reading, but must never move a course to another day to make it fit.
+  const monday = academicWeekMonday(events, new Date().toISOString().slice(0, 10));
+  if (cols.some((x, col) => blocks.filter(block => block.x1 === x).length
+    !== events.filter(event => event.date === isoAddDays(monday, col)).length)) return null;
   const starts = events.map((e) => normalizeTime(e.start)).filter(Boolean) as string[];
   if (!starts.length) return null;
   const earliestStart = Math.min(...starts.map(toMin));
@@ -20129,11 +20462,10 @@ export async function repairAcademicGridFromImage(
 ): Promise<any[]> {
   const blocks = await detectAcademicBlocks(buf, mimetype, events, timeAxisStart, analysis);
   if (!blocks) return events;
-  const monday = academicWeekMonday(events, todayISO);
-  const rankedBlocks = [...blocks].sort((a, b) => toMin(a.start) - toMin(b.start) || a.col - b.col || a.y - b.y);
+  const rankedBlocks = [...blocks].sort((a, b) => a.col - b.col || toMin(a.start) - toMin(b.start) || a.y - b.y);
   const rankedEvents = events.map((event, i) => ({ event, i })).sort((a, b) =>
-    toMin(a.event.start) - toMin(b.event.start) ||
     String(a.event.date || "").localeCompare(String(b.event.date || "")) ||
+    toMin(a.event.start) - toMin(b.event.start) ||
     String(a.event.title || "").localeCompare(String(b.event.title || "")),
   );
   const out = [...events];
@@ -20142,7 +20474,7 @@ export async function repairAcademicGridFromImage(
     const target = rankedEvents[i];
     out[target.i] = {
       ...target.event,
-      date: isoAddDays(monday, block.col),
+      date: target.event.date,
       start: block.start,
       end: block.end,
       confidence: Math.min(typeof target.event.confidence === "number" ? target.event.confidence : 1, 0.94),
@@ -20962,6 +21294,10 @@ const FLASHCARD_GENERATION_SCHEMA = {
 };
 
 export async function generateCourseFlashcardsWithAi(input: FlashcardGenerationInput, today: string) {
+  return withOperationTimeout(() => generateCourseFlashcardsWithinBudget(input, today), FLASHCARD_DECK_TIMEOUT_MS, "flashcard_deck");
+}
+
+async function generateCourseFlashcardsWithinBudget(input: FlashcardGenerationInput, today: string) {
   const material = flashcardGenerationMaterial(input);
   const createdAt = Date.now();
   const normalizeDraft = (value: unknown, generation: number) => (Array.isArray(value) ? value : [])
@@ -20985,12 +21321,11 @@ export async function generateCourseFlashcardsWithAi(input: FlashcardGenerationI
         FLASHCARD_MODEL,
         EXTRACT_FALLBACK_MODEL,
         0,
-        (model) => model === EXTRACT_FALLBACK_MODEL ? Math.min(SYLLABUS_AI_TIMEOUT_MS, 45_000) : SYLLABUS_AI_TIMEOUT_MS,
+        (model) => model === EXTRACT_FALLBACK_MODEL ? Math.min(FLASHCARD_STAGE_TIMEOUT_MS, 60_000) : FLASHCARD_STAGE_TIMEOUT_MS,
       ),
-      // A fallback is intentionally still available after a slow primary. The
-      // deadline covers both sequential attempts; otherwise the outer timer
-      // aborts the fallback two seconds after the primary times out.
-      SYLLABUS_AI_TIMEOUT_MS * 2 + 2_000,
+      // Each draft/repair stage reserves time for the distinct fallback; the
+      // deck-level deadline covers both stages and response serialization.
+      FLASHCARD_STAGE_TIMEOUT_MS,
       "flashcard_generation_ai",
     );
     const parsed: any = safeJsonParse(response.text, { flashcards: [] });
@@ -22356,6 +22691,7 @@ ${gradingText}${sourceText ? `\n\nFULL SYLLABUS TEXT (authoritative — read the
   const resp = await generateRobust(
     { contents: [{ role: "user", parts }], config: { responseMimeType: "application/json", responseSchema: GRADING_CONTRACT_ONLY_SCHEMA, temperature: 0 } },
     [EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL],
+    { attempts: 1, totalTimeoutMs: 30_000 },
   );
   const parsed: any = safeJsonParse(resp.text, {});
   return structuredContractPresent(parsed?.gradingContract) ? parsed.gradingContract : null;
@@ -22595,6 +22931,11 @@ Be thorough but do not invent dates you cannot infer. Return ONLY JSON matching 
           config: { responseMimeType: "application/json", responseSchema: SYLLABUS_SCHEMA, temperature: 0 },
         },
         [EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL],
+        { attempts: 1, timeoutMs: model => model === EXTRACT_FALLBACK_MODEL ? 75_000 : SYLLABUS_AI_TIMEOUT_MS,
+          totalTimeoutMs: SYLLABUS_AI_TIMEOUT_MS, validate: response => {
+          const parsed = safeJsonParse<any>(response.text, null);
+          return Array.isArray(parsed?.items) && parsed.items.length > 0;
+        } },
       ),
       SYLLABUS_AI_TIMEOUT_MS,
       "syllabus_ai",
@@ -22754,11 +23095,12 @@ export async function extractFromRequest(
 ): Promise<{ events: any[]; scheduleCount: number }> {
   // The hash is over bytes, not file name or OCR text: revised shifts are different inputs.
   // The worker already owns quota accounting; keep that path independent.
-  if (options.manageQuota === false) return extractFromRequestUncached(req, options);
+  const extract = () => withOperationTimeout(() => extractFromRequestUncached(req, options), SCHEDULE_EXTRACTION_TIMEOUT_MS, "schedule_extraction");
+  if (options.manageQuota === false) return extract();
   return cachedAiResult(req, "extract", {
     body: req.body, file: req.file ? { name: req.file.originalname, mime: req.file.mimetype,
       hash: createHash("sha256").update(req.file.buffer).digest("hex") } : null,
-  }, () => extractFromRequestUncached(req, options), result => result.events.length > 0);
+  }, extract, result => result.events.length > 0);
 }
 
 async function extractFromRequestUncached(
@@ -22884,7 +23226,9 @@ For this app, university blocks usually have titles like ENGR 213 TUT, ENGR 213 
     // independent grid reconstruction and, if still uncertain, the pro audit. TEXT/PDF stays
     // on pro: it's already only a few seconds, and a single fast read has no second read to
     // catch a silently-dropped line, so there's no speed reason to risk completeness there.
-    const pass1Models = imagePart ? [EXTRACT_FAST_MODEL, EXTRACT_MODEL] : [EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL];
+    const pass1Models = imagePart?.inlineData.mimeType.startsWith("image/")
+      ? [EXTRACT_FAST_MODEL, EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL]
+      : [EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL];
     const pass1Base = { contents: [{ role: "user", parts: pass1Parts }], config: extractConfig };
     const academicImageAnalysis = gridEnabled && req.file
       ? await analyzeAcademicGridImage(req.file.buffer, req.file.mimetype)
@@ -22899,13 +23243,15 @@ For this app, university blocks usually have titles like ENGR 213 TUT, ENGR 213 
           temperature: 0,
         },
       },
-      [EXTRACT_FAST_MODEL, EXTRACT_GRID_MODEL, EXTRACT_MODEL],
-      { attempts: 1, timeoutMs: extractionModelTimeout },
+      // A visual timetable reconstruction is the high-precision pass, not a
+      // speed shortcut: prefer grid/strong models and retain Lite for recovery.
+      [EXTRACT_GRID_MODEL, EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL],
+      { attempts: 1, timeoutMs: extractionModelTimeout, totalTimeoutMs: Math.min(EXTRACT_GRID_TOTAL_TIMEOUT_MS, aiRemainingMs() - 1_000) },
     ).catch((e: any) => {
       console.warn("[extract] grid reconstruction skipped:", e?.message || e);
       return null;
     });
-    const shouldHedgePass1 = !!imagePart && EXTRACT_PASS1_HEDGE_MS > 0;
+    const shouldHedgePass1 = !!imagePart?.inlineData.mimeType.startsWith("image/") && EXTRACT_PASS1_HEDGE_MS > 0;
     trace("pass1:start", `models=${pass1Models.join(",")} prompt=${EXTRACT_PROMPT_STYLE}${shouldHedgePass1 ? ` hedge=${EXTRACT_PASS1_HEDGE_MODEL}@${EXTRACT_PASS1_HEDGE_MS}ms` : ""}`);
     const r1 = shouldHedgePass1
       ? await generateHedged(
@@ -22925,7 +23271,7 @@ For this app, university blocks usually have titles like ENGR 213 TUT, ENGR 213 
       : await generateRobust(
           pass1Base,
           pass1Models,
-          { attempts: imagePart ? 1 : 2, timeoutMs: imagePart ? extractionModelTimeout : undefined },
+          { attempts: 1, timeoutMs: extractionModelTimeout, totalTimeoutMs: EXTRACT_PASS1_TOTAL_TIMEOUT_MS },
         );
     const r1obj = safeJsonParse<any>(r1.text, {});
     let events = normalizeEvents(r1obj?.events ?? r1obj, todayISO);
@@ -23040,7 +23386,7 @@ ${JSON.stringify(events)}${text ? `\n\nSOURCE TEXT:\n${text}` : ""}`;
       const r2 = await generateRobust(
         { contents: [{ role: "user", parts: verifyParts }], config: extractConfig },
         [EXTRACT_MODEL, EXTRACT_FALLBACK_MODEL],
-        { attempts: 1, timeoutMs: extractionModelTimeout },
+        { attempts: 1, timeoutMs: extractionModelTimeout, totalTimeoutMs: Math.min(EXTRACT_VERIFY_TOTAL_TIMEOUT_MS, aiRemainingMs() - 1_000) },
       );
       const r2obj = safeJsonParse<any>(r2.text, {});
       timeAxisStart = r2obj?.timeAxisStart || timeAxisStart;
@@ -23322,7 +23668,7 @@ function calendarMutationUnavailableReply(allowEdits: unknown, trustedTier: Serv
 
 function aiGenerationUnavailable(err: any): boolean {
   const msg = typeof err?.message === "string" ? err.message : JSON.stringify(err ?? "");
-  return /lightning dunning|permission_denied|resource_exhausted|quota|rate.?limit|unavailable|overloaded|timeout|temporar/i.test(msg);
+  return /lightning dunning|permission_denied|resource_exhausted|quota|rate.?limit|unavailable|overloaded|timeout|temporar|invalid model|invalid planner json|empty model|ai_generation_failed/i.test(msg);
 }
 
 function addDaysDateIso(iso: string, days: number): string {
@@ -23427,7 +23773,7 @@ function plannerModelCandidates(input: {
 }): string[] {
   const complex = assistantRequestLooksComplex(input);
   return complex
-    ? uniqueModels([PLANNER_STRONG_MODEL, PLANNER_FALLBACK_MODEL, PLANNER_FAST_MODEL])
+    ? uniqueModels([PLANNER_STRONG_MODEL, PLANNER_FAST_MODEL, PLANNER_FALLBACK_MODEL])
     : uniqueModels([PLANNER_FAST_MODEL, PLANNER_STRONG_MODEL, PLANNER_FALLBACK_MODEL]);
 }
 
@@ -23865,14 +24211,15 @@ ${JSON.stringify(context ?? {}, null, 0)}`;
     const modelCandidates = options.preferFastModel
       ? uniqueModels([PLANNER_FAST_MODEL, PLANNER_STRONG_MODEL, PLANNER_FALLBACK_MODEL])
       : plannerModelCandidates(assistantBudgetInput);
-    for (const model of modelCandidates) {
+    for (const [index, model] of modelCandidates.entries()) {
       const remainingMs = plannerDeadline - Date.now();
       if (remainingMs < 2_000) break; // not enough time left for another useful attempt
+      const candidateBudgetMs = plannerModelAttemptBudgetMs(remainingMs, modelCandidates.length - index);
       try {
         const response = await generateRobust(
           generationBase,
           [model],
-          { attempts: 1, timeoutMs: remainingMs },
+          { attempts: 1, timeoutMs: candidateBudgetMs },
         );
         data = parsePlannerAssistantData(response.text);
         if (data) {
@@ -23996,7 +24343,10 @@ app.post("/api/assistant/vision", plannerVisionUploadMiddleware, async (req, res
           ssQuota: (req as any).ssQuota,
         } as unknown as Request;
         try {
-          const result = await extractFromRequest(extractionReq, { manageQuota: false });
+          // Grounding is optional: preserve time for Planner to inspect the
+          // original attachments directly when structured extraction is slow.
+          const result = await withOperationTimeout(() => extractFromRequest(extractionReq, { manageQuota: false }),
+            30_000, "vision_grounding");
           return {
             label: cleanChatText(file?.originalname || "attachment", 120) || "attachment",
             events: result.events,
@@ -24059,7 +24409,7 @@ GOALS: ${JSON.stringify(goals ?? {})}
 DEVICE CALENDAR SYNC: ${JSON.stringify(deviceCalendarSync ?? calendarSync ?? {})}
 EVENTS: ${JSON.stringify((events ?? []).slice(0, 60))}`;
 
-    const response = await generateContentWithTimeout({
+    const response = await generateInteractiveContent({
       model: MODEL,
       contents: prompt,
       config: {
@@ -24183,7 +24533,7 @@ ${PLANNER_SYNC_POLICY}
 NEW_EVENTS: ${JSON.stringify((newEvents ?? []).map((e: any) => ({ id: e.id, kind: e.kind, title: e.title, date: e.date, start: e.start, end: e.end, category: e.category, allDay: e.allDay, reminder: e.reminder, courseComponent: e.courseComponent, importLabel: e.importLabel, origin: e.origin, calendarLinked: e.calendarLinked })))}
 EXISTING_EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, kind: e.kind, title: e.title, date: e.date, start: e.start, end: e.end, category: e.category, allDay: e.allDay, reminder: e.reminder, courseComponent: e.courseComponent, importLabel: e.importLabel, origin: e.origin, calendarLinked: e.calendarLinked })))}`;
 
-    const response = await generateContentWithTimeout({
+    const response = await generateInteractiveContent({
       model: MODEL,
       contents: prompt,
       config: {
@@ -24255,7 +24605,7 @@ SCHOOL BREAKS: ${JSON.stringify(Array.isArray(breaks) ? breaks : [])}
 EXISTING EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, cancelled: e.cancelled, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty, sharedPlanId: e.sharedPlanId, shareId: e.shareId, shareOwnerUid: e.shareOwnerUid })))}
 GOALS: ${JSON.stringify(goals ?? {})}`;
 
-    const response = await generateContentWithTimeout({
+    const response = await generateInteractiveContent({
       model: MODEL,
       contents: prompt,
       config: {
@@ -24329,7 +24679,7 @@ TODAY'S EVENTS (with ids): ${JSON.stringify((dayEvents ?? []).map((e: any) => ({
 UPCOMING EVENTS: ${JSON.stringify((events ?? []).map((e: any) => ({ id: e.id, title: e.title, date: e.date, start: e.start, end: e.end, allDay: e.allDay, reminder: e.reminder, cancelled: e.cancelled, origin: e.origin, calendarLinked: e.calendarLinked, deviceDirty: e.deviceDirty, sharedPlanId: e.sharedPlanId, shareId: e.shareId, shareOwnerUid: e.shareOwnerUid })))}
 GOALS: ${JSON.stringify(goals ?? {})}`;
 
-    const response = await generateContentWithTimeout({
+    const response = await generateInteractiveContent({
       model: MODEL,
       contents: prompt,
       config: {

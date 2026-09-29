@@ -101,9 +101,9 @@ Free to start. Upgrade to Plus or Pro for more imports, planner help, and study 
 
 Subscriptions auto-renew unless cancelled at least 24h before the period ends; manage in your App Store settings. Terms: https://getfasti.com/terms · Privacy: https://getfasti.com/privacy
 ```
-### What's New (version 1.7.18)
+### What's New (version 1.7.19)
 ```
-Rooms and classrooms now carry through schedule imports, event editing, Planner, calendar sync, and widgets. This release also improves calendar reconciliation, event navigation, Lock Screen controls, onboarding and planner previews, course review, and sharing workflows.
+Fasti Planner and schedule imports are more reliable, with clearer progress, better bounded AI model routing, and resilient fallbacks for complex requests. Room and event details continue to carry through editing, calendar sync, and widgets.
 ```
 
 ### App Review notes (paste into "Notes" — this prevents rejections)

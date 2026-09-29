@@ -8,17 +8,10 @@
 </head>
 <body><main>
   <h1>TikTok authorization received</h1>
-  <p>Return to the local Fasti Growth Studio dashboard and exchange this authorization code using the TikTok client credentials.</p>
-  <p id="status"><small>Reading the callback…</small></p>
+  <p id="status"><small>Finishing your secure connection…</small></p>
   <code id="code">—</code>
-  <small>Keep this code private. It expires quickly and is not stored by this page.</small>
+  <small>Your authorization code is forwarded over HTTPS and is not stored in this page.</small>
 </main>
-<script>
-  const q = new URLSearchParams(location.search);
-  const code = q.get('code');
-  const error = q.get('error_description') || q.get('error');
-  document.querySelector('#status').textContent = error ? `TikTok returned an error: ${error}` : code ? 'Copy this code into the local exchange command.' : 'No authorization code was returned.';
-  document.querySelector('#code').textContent = code || '—';
-</script>
+<script src="/tiktok-callback.js" defer></script>
 </body>
 </html>

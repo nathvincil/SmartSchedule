@@ -11,6 +11,8 @@ const usage = normalizedAiUsage({ promptTokenCount: 1000, candidatesTokenCount: 
   promptTokensDetails: [{ modality: "TEXT", tokenCount: 1000 }], secret: "must not escape" });
 assert.equal(estimateAiTokenCost("gemini-3.6-flash", usage, new Date("2026-09-14"), "global"), 0.0025575);
 assert.equal(estimateAiTokenCost("gemini-3.6-flash", usage, new Date("2027-01-01"), "global"), 0.005115);
+assert.equal(estimateAiTokenCost("gemini-3.8-flash", usage, new Date("2026-09-14"), "global"), 0.0025575);
+assert.equal(estimateAiTokenCost("gemini-3.7-flash", usage, new Date("2027-01-01"), "global"), 0.005115);
 assert.equal(estimateAiTokenCost("unknown", usage, new Date()), null);
 assert.equal(estimateAiTokenCost("gemini-3.6-flash", null, new Date()), null);
 assert.ok(!JSON.stringify(usage).includes("secret"));

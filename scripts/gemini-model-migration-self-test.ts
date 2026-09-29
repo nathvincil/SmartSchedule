@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   GEMINI_MODEL_DEFAULTS,
+  GEMINI_RELEASE_ENV,
   migrateDeprecatedGeminiModel,
   normalizeGeminiLocation,
   prepareGeminiGenerationRequest,
@@ -18,6 +19,13 @@ assert.equal(defaults.extractModel, GEMINI_MODEL_DEFAULTS.strong);
 assert.equal(defaults.extractFastModel, GEMINI_MODEL_DEFAULTS.fast);
 assert.equal(defaults.extractFallbackModel, GEMINI_MODEL_DEFAULTS.fallback);
 assert.deepEqual(defaults.migrations, []);
+assert.deepEqual(resolveGeminiRuntimeConfig(GEMINI_RELEASE_ENV), defaults,
+  "release routing must match tested defaults even when Cloud Run previously pinned old models");
+assert.equal(GEMINI_RELEASE_ENV.EXTRACT_PASS1_HEDGE_MS, "0");
+assert.equal(GEMINI_RELEASE_ENV.EXTRACT_GRID_TOTAL_TIMEOUT_MS, "100000", "visual grid gets enough time for a strong-model pass and fallback");
+assert.equal(GEMINI_RELEASE_ENV.SCHEDULE_EXTRACTION_TIMEOUT_MS, "240000", "durable schedule imports allow multi-pass reconciliation");
+assert.equal(GEMINI_RELEASE_ENV.SYLLABUS_AI_TIMEOUT_MS, "150000", "large syllabi are not cut off at the old one-minute cap");
+assert.equal(GEMINI_RELEASE_ENV.FLASHCARD_DECK_TIMEOUT_MS, "180000", "deck generation has room for draft and quality repair");
 
 const productionLegacy = resolveGeminiRuntimeConfig({
   VERTEX_LOCATION: "us-central1",

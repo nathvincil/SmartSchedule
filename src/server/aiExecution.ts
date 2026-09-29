@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 
-type Context = { signal?: AbortSignal; requestId: string; operation: string | (() => string); subject?: string;
+type Context = { signal?: AbortSignal; deadlineAt?: number; requestId: string; operation: string | (() => string); subject?: string;
   actorType?: "internal_test" | "user" | "unknown"; stage?: string; counters: { calls: number } };
 const context = new AsyncLocalStorage<Context>();
 
@@ -45,6 +45,8 @@ export function estimateAiTokenCost(model: string, usage: ReturnType<typeof norm
   const promo = at.toISOString().slice(0, 10) <= "2026-12-31";
   const rates: Record<string, [number, number, number]> = {
     "gemini-3.6-flash": promo ? [0.75, 3.75, 0.075] : [1.5, 7.5, 0.15],
+    "gemini-3.8-flash": promo ? [0.75, 3.75, 0.075] : [1.5, 7.5, 0.15],
+    "gemini-3.7-flash": promo ? [0.75, 3.75, 0.075] : [1.5, 7.5, 0.15],
     "gemini-3.5-flash": [1.5, 9, 0.15],
     "gemini-3.5-flash-lite": [0.3, 2.5, 0.03],
     "gemini-3.1-flash-lite": [0.25, 1.5, 0.025],
@@ -81,6 +83,16 @@ export function recordAiEvent(kind: string, details: Record<string, unknown>) {
 
 export function aiSignal(): AbortSignal | undefined { return context.getStore()?.signal; }
 export function throwIfAiAborted() { aiSignal()?.throwIfAborted(); }
+export function aiRemainingMs(): number {
+  return Math.max(0, (context.getStore()?.deadlineAt ?? Infinity) - Date.now());
+}
+
+/** Scope cancellation to a speculative branch without cancelling its siblings. */
+export function withAiSignal<T>(signal: AbortSignal, work: () => T): T {
+  const previous = context.getStore();
+  if (!previous) return withAiContext("background", undefined, () => withAiSignal(signal, work));
+  return context.run({ ...previous, signal: previous.signal ? AbortSignal.any([previous.signal, signal]) : signal }, work);
+}
 
 /** A deadline owns the entire retry tree, not just the promise observed by HTTP.
  * Aborting transport does NOT guarantee provider-side cancellation or a refund. */
@@ -96,7 +108,8 @@ export async function withAiDeadline<T>(work: () => Promise<T>, timeoutMs: numbe
   const timer = setTimeout(() => controller.abort(new Error(`${label}_timeout`)), timeoutMs);
   const previous = context.getStore() || { requestId: randomUUID(), operation: label, counters: { calls: 0 } };
   try {
-    return await context.run({ ...previous, signal }, () => Promise.race([Promise.resolve().then(work), cancelled]));
+    const deadlineAt = Math.min(previous.deadlineAt ?? Infinity, Date.now() + timeoutMs);
+    return await context.run({ ...previous, signal, deadlineAt }, () => Promise.race([Promise.resolve().then(work), cancelled]));
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", onAbort);

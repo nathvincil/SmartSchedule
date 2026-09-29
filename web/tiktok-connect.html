@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Connect TikTok to Fasti</title>
+<meta name="description" content="Connect your TikTok account to upload an approved Fasti video from the creator studio." />
+<link rel="stylesheet" href="/styles.css" />
+<style>
+  main{max-width:720px;margin:0 auto;padding:10vh 24px 15vh}.card{background:rgba(255,255,255,.88);border:1px solid #dfe6d7;border-radius:24px;padding:30px;box-shadow:0 18px 50px #214f3b12}.eyebrow{letter-spacing:.12em;text-transform:uppercase;font-size:12px;font-weight:800;color:#6b7969}.muted{color:#667466}.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:22px}.field{display:grid;gap:7px;margin-top:18px}.field label{font-weight:700;font-size:14px}.field select,.field textarea{font:inherit;border:1px solid #ccd8c6;border-radius:12px;padding:11px;background:#fff;color:#214f3b}.field textarea{min-height:110px;resize:vertical}.status{margin-top:18px;padding:12px 14px;border-radius:12px;background:#eff6ec;color:#214f3b}.status.error{background:#fff0eb;color:#8d2d17}.hidden{display:none!important}.btn{border:0;cursor:pointer}.fine{font-size:13px;line-height:1.5}
+</style>
+</head>
+<body>
+<main><article class="card">
+  <p class="eyebrow">Fasti creator studio</p>
+  <h1>Upload your approved Fasti video to TikTok.</h1>
+  <p class="muted">Connect your own TikTok account, review the caption, and send the video to TikTok as a draft. Fasti never asks for your TikTok password.</p>
+  <div id="status" class="status">Checking your connection…</div>
+  <div id="connect-panel" class="row"><a class="btn btn-primary" href="https://smartschedule-api-896231089376.us-central1.run.app/api/tiktok/oauth/start">Connect with TikTok</a></div>
+  <form id="publish-form" class="hidden">
+    <div class="field"><label for="video">Video</label><select id="video" name="sourceUrl"></select></div>
+    <div class="field"><label for="caption">Caption</label><textarea id="caption" name="caption" maxlength="2200">Classes, deadlines, and the rest of your week in one place. Explore Fasti at getfasti.com. #studentplanner #collegeplanner</textarea></div>
+    <div class="row"><button class="btn btn-primary" type="submit">Upload draft to TikTok</button><a class="btn btn-ghost" href="/creators">Creator program</a></div>
+  </form>
+  <p class="fine muted">Until TikTok audits the app, the video is uploaded to your TikTok drafts for you to review and finish. Direct public posting becomes available after approval.</p>
+</article></main>
+<script src="/tiktok-connect.js" defer></script>
+</body>
+</html>

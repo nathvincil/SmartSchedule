@@ -1,7 +1,7 @@
 {
   "name": "fasti",
   "private": true,
-  "version": "1.7.18",
+  "version": "1.7.19",
   "type": "module",
   "scripts": {
     "dev": "concurrently -n web,api -c cyan,magenta \"vite\" \"tsx watch server.ts\"",
@@ -35,7 +35,7 @@
     "marketing:test": "node --test marketing/automation/tests/*.test.mjs",
     "marketing:install": "node marketing/automation/service.mjs install",
     "marketing:uninstall": "node marketing/automation/service.mjs uninstall",
-    "api:deploy:raw": "gcloud run deploy smartschedule-api --source . --region us-central1 --allow-unauthenticated --min-instances=0 --project ai-studio-applet-webapp-b5618",
+    "api:deploy:raw": "node --import tsx scripts/deploy-api.ts",
     "api:deploy": "npm run release:gate && npm run api:deploy:raw",
     "deploy:sharing": "node scripts/enable-sharing-config.mjs",
     "deploy:all": "npm run release:build && npm run webapp:build && firebase deploy --only hosting,firestore:rules && npm run api:deploy:raw && npm run deploy:sharing",
@@ -43,7 +43,7 @@
     "study-companion:test": "node --import tsx scripts/study-companion-self-test.ts",
     "cost-controls:test": "node --import tsx scripts/cost-controls-self-test.ts",
     "ai:usage:report": "node --import tsx scripts/ai-usage-report.ts",
-    "ai:model-migration:test": "node --import tsx scripts/gemini-model-migration-self-test.ts",
+    "ai:model-migration:test": "node --import tsx scripts/gemini-model-migration-self-test.ts && node --import tsx scripts/ai-fallback-self-test.ts && node --import tsx scripts/ai-routing-self-test.ts",
     "planner-budget:test": "node --import tsx scripts/planner-budget-self-test.ts",
     "planner-date:test": "node --import tsx scripts/planner-date-guard-self-test.ts",
     "planner-schedule:test": "node --import tsx scripts/planner-schedule-matrix-self-test.ts",

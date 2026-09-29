@@ -30,12 +30,12 @@ const keyId = process.env.APP_STORE_CONNECT_API_KEY || "L6DVJ52H7T";
 const issuerId = process.env.APP_STORE_CONNECT_ISSUER_ID || "";
 const p8Path = process.env.APP_STORE_CONNECT_P8_PATH || path.join(root, ".secrets", "app-store-connect", `AuthKey_${keyId}.p8`);
 const bundleId = args.get("bundle-id") || process.env.IOS_BUNDLE_ID || "com.getfasti.app";
-const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.7.18";
-const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "78";
+const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.7.19";
+const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "79";
 const withdrawOnly = args.get("withdraw") === "true";
 const whatsNew = args.get("whats-new")
   || process.env.IOS_WHATS_NEW
-  || "Stay on top of every course with guided study reviews and flashcards from your syllabus, notes, and exercise book. Explore Fasti through interactive previews, browse course materials by semester, and get clearer prompts to prepare for class. This release also improves calendar sync reliability, Pomodoro controls, home-screen widgets, and account sync.";
+  || "Meet a more reliable Fasti Planner with clearer progress and resilient AI fallbacks. Schedule imports and complex requests now use better bounded model routing while preserving your calendar, rooms, and event details.";
 const pollMinutes = Number(args.get("poll-minutes") || 35);
 const pollMs = 30_000;
 

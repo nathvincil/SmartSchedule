@@ -612,7 +612,7 @@ const toExtractJob = (data: any): ExtractJob => ({
 // network drop or the OS idle-timing the socket surfaced as "error while
 // uploading"). We give each attempt a generous timeout and transparently retry
 // transient failures (network errors / 5xx) so one blip doesn't kill the import.
-const EXTRACT_TIMEOUT_MS = 90_000;
+const EXTRACT_TIMEOUT_MS = 300_000;
 const EXTRACT_RETRIES = 1;
 
 /** True for failures worth retrying: network/abort errors, or 5xx server errors.
@@ -838,7 +838,7 @@ export async function extractSyllabus(
   if (input.text) fd.append("text", input.text);
   fd.append("today", today);
   if (courseHint) fd.append("course", courseHint);
-  const res = await fetch(`${API_BASE}/api/syllabus`, { method: "POST", headers: await apiHeadersAsync(), body: fd });
+  const res = await fetchWithTimeout(`${API_BASE}/api/syllabus`, { method: "POST", headers: await apiHeadersAsync(), body: fd }, 210_000);
   if (!res.ok) throw await responseError(res, "syllabus");
   const data = await res.json();
   return {
@@ -874,7 +874,7 @@ export async function generateFlashcards(
     method: "POST",
     headers: await apiHeadersAsync({ "Content-Type": "application/json" }),
     body: JSON.stringify({ ...input, today }),
-  }, 150_000);
+  }, 210_000);
   if (!res.ok) throw await responseError(res, "flashcards");
   const data = await res.json();
   return (data.flashcards || []) as Flashcard[];

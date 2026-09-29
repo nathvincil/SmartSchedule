@@ -19,14 +19,14 @@
 - Upload-Post explicitly blocks TikTok connections on the current Free plan. Its pricing page shows Basic at $16/month or Professional at $33/month, both with TikTok, Instagram, scheduling, analytics, and unlimited uploads. No plan has been purchased.
 - Added a free first-party adapter using the official TikTok Content Posting API and Instagram Graph API. It is dormant until local developer-app tokens are configured.
 - Created the TikTok developer app `Fasti Growth Studio` (App ID `7688324793464064018`), verified the `https://getfasti.com/` URL prefix, added Login Kit and Content Posting API with Direct Post and `video.publish`, uploaded the 1024px icon and review demo, and submitted the app for review. TikTok rejected the production submission on 2026-09-25 because the described use case was personal/internal company use.
-- The OAuth callback page is live at `https://getfasti.com/oauth/tiktok/callback`; `tiktok-oauth.mjs` is ready to generate the authorization URL and exchange the code after review approval.
+- The OAuth callback page is live at `https://getfasti.com/oauth/tiktok/callback`; the public creator connection page is live at `https://getfasti.com/tiktok-connect`. The API handles TikTok Login Kit state, encrypted creator sessions, cache-safe credentialed CORS, Content Posting API draft upload, and publish-status checks. An external-creator sandbox test connected `@getfasti` and returned a TikTok draft publish ID. Production credentials are restored; public direct posting remains held until TikTok approves the revised app.
 - Stripe's RevenueCat app is connected; Stripe currently shows **Account connected** for RevenueCat.
 - Created the Meta enterprise app `Fasti Social Publishing` (App ID `1748860946227158`) and added the Instagram product. The remaining Meta step is authorizing the public professional `@getfasti` account in Instagram so Meta can issue the test access token.
 
 ## Remaining work before both platforms can publish
 
-1. Revise the TikTok app description/demo around a supported external-user integration, resubmit it, and obtain approval. Only then authorize `@getfasti` and configure the local token described in `FREE_DIRECT_SETUP.md`.
-2. Resolve the D2L agreement's required legal/business fields before signing.
+1. Record the completed external-creator sandbox flow and submit the saved Draft app for review. TikTok's approval is required before public direct posting; unaudited clients remain visibility-limited.
+2. D2L DocuSign is complete; the signed copy was received by all parties.
 3. Keep the worker on the official direct adapters; do not introduce a second publisher or expose the local dashboard to the internet.
 
 ## Local outputs
@@ -45,6 +45,6 @@ The worker needs this Mac awake, logged in, and online. It skips expired slots a
 - The returned Instagram account ID is stored locally with the restricted direct credentials file.
 - Public media mirrors for all 31 available videos are deployed under `https://getfasti.com/social-media/<asset-id>.mp4`, so Instagram can fetch queued reels without a paid provider.
 - Autopilot is **live for verified platforms**. Instagram is verified; TikTok is held automatically because no access token is configured.
-- TikTok app `Fasti Growth Studio` was **rejected on 2026-09-25**. The reviewer said TikTok does not support personal or internal-company use, including displaying accounts managed by the owner or team. The app must be revised to describe a supported external-user integration before resubmission.
+- TikTok app `Fasti Growth Studio` is **Draft after the 2026-09-25 rejection**. The reviewer said TikTok does not support personal or internal-company use, including displaying accounts managed by the owner or team. The external creator flow is deployed, production credentials are in Cloud Run Secret Manager, and the revised text is saved. The external-creator sandbox flow has been verified through OAuth and a successful draft upload. The app should be resubmitted after recording that flow.
 - The planner now stops creating new TikTok queue entries when the persisted account check marks TikTok unverified. Existing unsubmitted TikTok entries were held with a local cancellation reason so they cannot appear ready to publish.
 - As of this check, the local database has seven planned Instagram posts, three confirmed Instagram publishes, and two Instagram items in review. Historical worker events include interrupted direct requests; the worker is currently live with no active worker error.

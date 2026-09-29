@@ -314,7 +314,9 @@ export default function AssistantScreen({
     let deniedGamePlan = isGamePlan && !planLimits.gamePlan;
     let deniedAppEdit = !isGamePlan && isAppEdit && !planLimits.plannerAppEdits;
     let deniedEdit = !isGamePlan && wantsEdit(msg) && !planLimits.aiEdits;
-    if (deniedGamePlan || deniedAppEdit || deniedEdit || (planAiLimit >= 0 && freshUsage().aiAsks >= planAiLimit)) {
+    // Refresh server-verified Pro access before each app-wide edit. This keeps a
+    // stale local tier from sending a request that the server silently strips.
+    if (isAppEdit || deniedGamePlan || deniedAppEdit || deniedEdit || (planAiLimit >= 0 && freshUsage().aiAsks >= planAiLimit)) {
       planTier = await syncStoreEntitlement({ force: true });
       planLimits = TIERS[planTier].limits;
       planAiLimit = planLimits.aiAsksPerMonth;
@@ -612,7 +614,9 @@ export default function AssistantScreen({
       if (!appCs) {
         patch.text = failures.length
           ? `I couldn't make that change yet.\n\n${failures.join(" ")}`
-          : "I couldn't make that change yet. Check that Pro is active, then try again.";
+          : TIERS[useStore.getState().tier].limits.plannerAppEdits
+            ? "I couldn't apply those updates. Nothing was changed. Please retry once; if it happens again, send the course and item details as text so I can identify what failed."
+            : "This device couldn't verify Pro access, so I didn't apply the updates. Refresh your plan in Settings and retry; if Settings already shows Pro, contact support so we can resolve the entitlement mismatch.";
         haptics.warning();
       } else if (failures.length) {
         const count = appCs.summaries.length;
@@ -620,7 +624,11 @@ export default function AssistantScreen({
         haptics.warning();
       }
     } else if (!changes.length && !plannerReply && wantsPlannerAppMutation(userText)) {
-      patch.text = "I couldn't make that app change in the app yet. If your Pro plan is active, open Settings and restore/manage your plan, then try again.";
+      // Preserve a planner fallback explanation instead of mislabeling a model
+      // timeout or failed attachment parse as an inactive subscription.
+      patch.text = successfulResponse
+        ? "I couldn't prepare that app update, so nothing was changed. Try again with the course name and the item or date you want added."
+        : (reply.trim() || "The planner couldn't complete this request just now. Nothing was changed; please try again.");
       haptics.warning();
     }
     if (result.calendar || result.app) lastApplyResult.current = result;

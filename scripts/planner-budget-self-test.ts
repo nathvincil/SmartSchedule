@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { assistantRequestLooksComplex, assistantRequestTimeoutMs } from "../src/lib/plannerRequestBudget";
+import { assistantRequestLooksComplex, assistantRequestTimeoutMs, plannerModelAttemptBudgetMs } from "../src/lib/plannerRequestBudget";
 
 const opts = { fastMs: 15_000, complexMs: 45_000 };
 
@@ -51,5 +51,10 @@ assert.equal(
   45_000,
   "follow-ups need the quality budget because they require reference resolution",
 );
+
+assert.equal(plannerModelAttemptBudgetMs(45_000, 3), 22_500, "a slow strong model cannot consume a complex request's entire deadline");
+assert.equal(plannerModelAttemptBudgetMs(22_500, 2), 14_625, "the second candidate keeps most of the remaining budget");
+assert.equal(plannerModelAttemptBudgetMs(7_500, 1), 7_500, "the last candidate can use all remaining time");
+assert.equal(plannerModelAttemptBudgetMs(1_000, 3), 500, "short remaining budgets stay bounded and never exceed the wall-clock deadline");
 
 console.log("planner budget self-test passed");

@@ -52,3 +52,16 @@ export function assistantRequestTimeoutMs(input: AssistantBudgetInput, opts: Ass
   const complexMs = Math.max(fastMs, opts.complexMs ?? DEFAULT_ASSISTANT_COMPLEX_TIMEOUT_MS);
   return assistantRequestLooksComplex(input) ? complexMs : fastMs;
 }
+
+/**
+ * Split a request's remaining wall-clock budget across sequential model
+ * candidates. The first model gets most of the budget, but cannot starve the
+ * backups (the old planner let candidate one consume the entire 45s ceiling).
+ */
+export function plannerModelAttemptBudgetMs(remainingMs: number, candidatesRemaining: number): number {
+  const remaining = Math.max(0, Math.floor(remainingMs));
+  const count = Math.max(1, Math.floor(candidatesRemaining));
+  if (count === 1) return remaining;
+  const firstShare = count === 2 ? 0.65 : 0.5;
+  return Math.min(remaining, Math.max(0, Math.floor(remaining * firstShare)));
+}

@@ -137,6 +137,16 @@ assert.equal(repairedFullAcademicEvents.length, 15);
 assert.equal(repairedFullAcademicEvents.filter((event) => event.title === "MATH 205 LEC" && event.start === "08:45" && event.end === "10:00").length, 2);
 assert.equal(repairedFullAcademicEvents.filter((event) => event.title === "COEN 212 LAB" && event.start === "17:45" && event.end === "20:30").length, 1);
 
+// A single misread start must not reorder identities across weekday columns.
+// The old global start-time sort swapped Mon MATH with Tue COEN here.
+const unevenClockReads = fullAcademicEvents.map(event => event.title === "COEN 212 LEC" && event.date === "2026-07-07"
+  ? { ...event, start: "07:45" } : event);
+const repairedUneven = await repairAcademicGridFromImage(fullAcademicImage, "image/png", unevenClockReads, "2026-07-08", "07:00");
+assert.deepEqual(repairedUneven.map(event => `${event.date}|${event.title}`).sort(),
+  fullAcademicEvents.map(event => `${event.date}|${event.title}`).sort());
+assert.equal(repairedUneven.find(event => event.title === "MATH 205 LEC" && event.date === "2026-07-06")?.start, "08:45");
+assert.equal(repairedUneven.find(event => event.title === "COEN 212 LEC" && event.date === "2026-07-07")?.start, "08:45");
+
 const datedAcademicImage = await readFile(new URL("../test-fixtures/import-screenshots/academic-timetable-june-1-7-2026.png", import.meta.url));
 const datedAcademicEvents = [
   ["COEN 311 LEC", "2026-06-01", "10:45", "13:30"],
