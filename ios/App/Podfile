@@ -1,4 +1,4 @@
-require_relative '../../node_modules/@capacitor/ios/scripts/pods_helpers'
+require_relative '../../../../Developer/fasti-deps/node_modules/@capacitor/ios/scripts/pods_helpers'
 
 platform :ios, '15.0'
 use_frameworks!
@@ -9,28 +9,28 @@ use_frameworks!
 install! 'cocoapods', :disable_input_output_paths => true
 
 def capacitor_pods
-  pod 'Capacitor', :path => '../../node_modules/@capacitor/ios'
-  pod 'CapacitorCordova', :path => '../../node_modules/@capacitor/ios'
-  pod 'CapacitorCommunityContacts', :path => '../../node_modules/@capacitor-community/contacts'
-  pod 'CapacitorCommunityInAppReview', :path => '../../node_modules/@capacitor-community/in-app-review'
-  pod 'CapacitorFirebaseAuthentication', :path => '../../node_modules/@capacitor-firebase/authentication'
-  pod 'CapacitorApp', :path => '../../node_modules/@capacitor/app'
-  pod 'CapacitorClipboard', :path => '../../node_modules/@capacitor/clipboard'
-  pod 'CapacitorGeolocation', :path => '../../node_modules/@capacitor/geolocation'
-  pod 'CapacitorHaptics', :path => '../../node_modules/@capacitor/haptics'
-  pod 'CapacitorKeyboard', :path => '../../node_modules/@capacitor/keyboard'
-  pod 'CapacitorLocalNotifications', :path => '../../node_modules/@capacitor/local-notifications'
-  pod 'CapacitorPushNotifications', :path => '../../node_modules/@capacitor/push-notifications'
-  pod 'CapacitorStatusBar', :path => '../../node_modules/@capacitor/status-bar'
-  pod 'EbarooniCapacitorCalendar', :path => '../../node_modules/@ebarooni/capacitor-calendar'
-  pod 'RevenuecatPurchasesCapacitor', :path => '../../node_modules/@revenuecat/purchases-capacitor'
+  pod 'Capacitor', :path => '../../../../Developer/fasti-deps/node_modules/@capacitor/ios'
+  pod 'CapacitorCordova', :path => '../../../../Developer/fasti-deps/node_modules/@capacitor/ios'
+  pod 'CapacitorCommunityContacts', :path => '../../../../Developer/fasti-deps/node_modules/@capacitor-community/contacts'
+  pod 'CapacitorCommunityInAppReview', :path => '../../../../Developer/fasti-deps/node_modules/@capacitor-community/in-app-review'
+  pod 'CapacitorFirebaseAuthentication', :path => '../../../../Developer/fasti-deps/node_modules/@capacitor-firebase/authentication'
+  pod 'CapacitorApp', :path => '../../../../Developer/fasti-deps/node_modules/@capacitor/app'
+  pod 'CapacitorClipboard', :path => '../../../../Developer/fasti-deps/node_modules/@capacitor/clipboard'
+  pod 'CapacitorGeolocation', :path => '../../../../Developer/fasti-deps/node_modules/@capacitor/geolocation'
+  pod 'CapacitorHaptics', :path => '../../../../Developer/fasti-deps/node_modules/@capacitor/haptics'
+  pod 'CapacitorKeyboard', :path => '../../../../Developer/fasti-deps/node_modules/@capacitor/keyboard'
+  pod 'CapacitorLocalNotifications', :path => '../../../../Developer/fasti-deps/node_modules/@capacitor/local-notifications'
+  pod 'CapacitorPushNotifications', :path => '../../../../Developer/fasti-deps/node_modules/@capacitor/push-notifications'
+  pod 'CapacitorStatusBar', :path => '../../../../Developer/fasti-deps/node_modules/@capacitor/status-bar'
+  pod 'EbarooniCapacitorCalendar', :path => '../../../../Developer/fasti-deps/node_modules/@ebarooni/capacitor-calendar'
+  pod 'RevenuecatPurchasesCapacitor', :path => '../../../../Developer/fasti-deps/node_modules/@revenuecat/purchases-capacitor'
 end
 
 target 'App' do
   capacitor_pods
   # Add your Pods here
   # Enable native Google Sign-In for @capacitor-firebase/authentication
-  pod 'CapacitorFirebaseAuthentication/Google', :path => '../../node_modules/@capacitor-firebase/authentication'
+  pod 'CapacitorFirebaseAuthentication/Google', :path => '../../../../Developer/fasti-deps/node_modules/@capacitor-firebase/authentication'
   # FCM provides a Firebase registration token on iOS. The Capacitor push
   # plugin itself receives APNs registration, but the API delivers through FCM.
   pod 'FirebaseMessaging', '~> 11.7.0'

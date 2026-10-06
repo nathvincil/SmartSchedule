@@ -11,4 +11,13 @@
     <string name="widget_focus_name">Fasti Pomodoro</string>
     <string name="widget_heads_up_name">Fasti Heads Up</string>
     <string name="widget_progress_name">Fasti Daily Progress</string>
+    <string name="event_lock_screen_channel">Calendar on lock screen</string>
+    <string name="event_lock_screen_channel_description">A quiet glance at your current or next calendar event, with time remaining and quick navigation.</string>
+    <string name="event_lock_screen_now">Now · %1$s</string>
+    <string name="event_lock_screen_up_next">Up next · %1$s</string>
+    <string name="event_lock_screen_time_left">Time left</string>
+    <string name="event_lock_screen_starts_in">Starts in</string>
+    <string name="event_lock_screen_location">%1$s · %2$s</string>
+    <string name="event_lock_screen_previous">Previous event</string>
+    <string name="event_lock_screen_next">Next event</string>
 </resources>

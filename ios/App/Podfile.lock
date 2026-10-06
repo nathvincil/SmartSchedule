@@ -126,23 +126,23 @@ PODS:
     - PurchasesHybridCommon (= 17.25.0)
 
 DEPENDENCIES:
-  - "Capacitor (from `../../node_modules/@capacitor/ios`)"
-  - "CapacitorApp (from `../../node_modules/@capacitor/app`)"
-  - "CapacitorClipboard (from `../../node_modules/@capacitor/clipboard`)"
-  - "CapacitorCommunityContacts (from `../../node_modules/@capacitor-community/contacts`)"
-  - "CapacitorCommunityInAppReview (from `../../node_modules/@capacitor-community/in-app-review`)"
-  - "CapacitorCordova (from `../../node_modules/@capacitor/ios`)"
-  - "CapacitorFirebaseAuthentication (from `../../node_modules/@capacitor-firebase/authentication`)"
-  - "CapacitorFirebaseAuthentication/Google (from `../../node_modules/@capacitor-firebase/authentication`)"
-  - "CapacitorGeolocation (from `../../node_modules/@capacitor/geolocation`)"
-  - "CapacitorHaptics (from `../../node_modules/@capacitor/haptics`)"
-  - "CapacitorKeyboard (from `../../node_modules/@capacitor/keyboard`)"
-  - "CapacitorLocalNotifications (from `../../node_modules/@capacitor/local-notifications`)"
-  - "CapacitorPushNotifications (from `../../node_modules/@capacitor/push-notifications`)"
-  - "CapacitorStatusBar (from `../../node_modules/@capacitor/status-bar`)"
-  - "EbarooniCapacitorCalendar (from `../../node_modules/@ebarooni/capacitor-calendar`)"
+  - "Capacitor (from `../../../../Developer/fasti-deps/node_modules/@capacitor/ios`)"
+  - "CapacitorApp (from `../../../../Developer/fasti-deps/node_modules/@capacitor/app`)"
+  - "CapacitorClipboard (from `../../../../Developer/fasti-deps/node_modules/@capacitor/clipboard`)"
+  - "CapacitorCommunityContacts (from `../../../../Developer/fasti-deps/node_modules/@capacitor-community/contacts`)"
+  - "CapacitorCommunityInAppReview (from `../../../../Developer/fasti-deps/node_modules/@capacitor-community/in-app-review`)"
+  - "CapacitorCordova (from `../../../../Developer/fasti-deps/node_modules/@capacitor/ios`)"
+  - "CapacitorFirebaseAuthentication (from `../../../../Developer/fasti-deps/node_modules/@capacitor-firebase/authentication`)"
+  - "CapacitorFirebaseAuthentication/Google (from `../../../../Developer/fasti-deps/node_modules/@capacitor-firebase/authentication`)"
+  - "CapacitorGeolocation (from `../../../../Developer/fasti-deps/node_modules/@capacitor/geolocation`)"
+  - "CapacitorHaptics (from `../../../../Developer/fasti-deps/node_modules/@capacitor/haptics`)"
+  - "CapacitorKeyboard (from `../../../../Developer/fasti-deps/node_modules/@capacitor/keyboard`)"
+  - "CapacitorLocalNotifications (from `../../../../Developer/fasti-deps/node_modules/@capacitor/local-notifications`)"
+  - "CapacitorPushNotifications (from `../../../../Developer/fasti-deps/node_modules/@capacitor/push-notifications`)"
+  - "CapacitorStatusBar (from `../../../../Developer/fasti-deps/node_modules/@capacitor/status-bar`)"
+  - "EbarooniCapacitorCalendar (from `../../../../Developer/fasti-deps/node_modules/@ebarooni/capacitor-calendar`)"
   - FirebaseMessaging (~> 11.7.0)
-  - "RevenuecatPurchasesCapacitor (from `../../node_modules/@revenuecat/purchases-capacitor`)"
+  - "RevenuecatPurchasesCapacitor (from `../../../../Developer/fasti-deps/node_modules/@revenuecat/purchases-capacitor`)"
 
 SPEC REPOS:
   trunk:
@@ -169,35 +169,35 @@ SPEC REPOS:
 
 EXTERNAL SOURCES:
   Capacitor:
-    :path: "../../node_modules/@capacitor/ios"
+    :path: "../../../../Developer/fasti-deps/node_modules/@capacitor/ios"
   CapacitorApp:
-    :path: "../../node_modules/@capacitor/app"
+    :path: "../../../../Developer/fasti-deps/node_modules/@capacitor/app"
   CapacitorClipboard:
-    :path: "../../node_modules/@capacitor/clipboard"
+    :path: "../../../../Developer/fasti-deps/node_modules/@capacitor/clipboard"
   CapacitorCommunityContacts:
-    :path: "../../node_modules/@capacitor-community/contacts"
+    :path: "../../../../Developer/fasti-deps/node_modules/@capacitor-community/contacts"
   CapacitorCommunityInAppReview:
-    :path: "../../node_modules/@capacitor-community/in-app-review"
+    :path: "../../../../Developer/fasti-deps/node_modules/@capacitor-community/in-app-review"
   CapacitorCordova:
-    :path: "../../node_modules/@capacitor/ios"
+    :path: "../../../../Developer/fasti-deps/node_modules/@capacitor/ios"
   CapacitorFirebaseAuthentication:
-    :path: "../../node_modules/@capacitor-firebase/authentication"
+    :path: "../../../../Developer/fasti-deps/node_modules/@capacitor-firebase/authentication"
   CapacitorGeolocation:
-    :path: "../../node_modules/@capacitor/geolocation"
+    :path: "../../../../Developer/fasti-deps/node_modules/@capacitor/geolocation"
   CapacitorHaptics:
-    :path: "../../node_modules/@capacitor/haptics"
+    :path: "../../../../Developer/fasti-deps/node_modules/@capacitor/haptics"
   CapacitorKeyboard:
-    :path: "../../node_modules/@capacitor/keyboard"
+    :path: "../../../../Developer/fasti-deps/node_modules/@capacitor/keyboard"
   CapacitorLocalNotifications:
-    :path: "../../node_modules/@capacitor/local-notifications"
+    :path: "../../../../Developer/fasti-deps/node_modules/@capacitor/local-notifications"
   CapacitorPushNotifications:
-    :path: "../../node_modules/@capacitor/push-notifications"
+    :path: "../../../../Developer/fasti-deps/node_modules/@capacitor/push-notifications"
   CapacitorStatusBar:
-    :path: "../../node_modules/@capacitor/status-bar"
+    :path: "../../../../Developer/fasti-deps/node_modules/@capacitor/status-bar"
   EbarooniCapacitorCalendar:
-    :path: "../../node_modules/@ebarooni/capacitor-calendar"
+    :path: "../../../../Developer/fasti-deps/node_modules/@ebarooni/capacitor-calendar"
   RevenuecatPurchasesCapacitor:
-    :path: "../../node_modules/@revenuecat/purchases-capacitor"
+    :path: "../../../../Developer/fasti-deps/node_modules/@revenuecat/purchases-capacitor"
 
 SPEC CHECKSUMS:
   AppAuth: d4f13a8fe0baf391b2108511793e4b479691fb73
@@ -236,6 +236,6 @@ SPEC CHECKSUMS:
   RevenueCat: eab035bbab271faccfef5c36eaff2a1ffef14dc0
   RevenuecatPurchasesCapacitor: fa376932f9967c7ab4b5eac477e824d90393b91a
 
-PODFILE CHECKSUM: 89179920ae5670ec1f77a0e16438e0c96399fcb1
+PODFILE CHECKSUM: d2184bae078e1965ec6c270f9956461533eabd29
 
 COCOAPODS: 1.16.2

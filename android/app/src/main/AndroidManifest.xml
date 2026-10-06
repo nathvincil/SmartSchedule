@@ -942,6 +942,22 @@
                 android:value="Keeps a user-started Pomodoro timer visible with pause, skip, and reset controls." />
         </service>
 
+        <receiver android:name=".EventLockScreenReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="com.getfasti.app.event.REFRESH_LOCK_SCREEN" />
+                <action android:name="com.getfasti.app.event.NEXT_LOCK_SCREEN" />
+                <action android:name="com.getfasti.app.event.PREVIOUS_LOCK_SCREEN" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".EventLockScreenRestoreReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <receiver android:name=".FastiUpNextWidget" android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -985,6 +1001,7 @@
 
     <!-- Reminders, daily check-in & summary notifications -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

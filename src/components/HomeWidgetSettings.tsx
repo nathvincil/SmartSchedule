@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
+import { Capacitor } from "@capacitor/core";
 import {
   BellRing,
   CalendarDays,
@@ -57,6 +58,7 @@ function previewCopy(kind: HomeWidgetKind, t: (key: string, vars?: Record<string
 
 export default function HomeWidgetSettings({ appAccent, tier, ownedThemes }: Props) {
   const t = useT();
+  const isAndroid = Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
   const [settings, setSettings] = useState<HomeWidgetSettingsValue>(() => loadHomeWidgetSettings());
   const lockScreenWidgetsEnabled = useStore((state) => state.lockScreenWidgetsEnabled);
   const setLockScreenWidgets = useStore((state) => state.setLockScreenWidgetsEnabled);
@@ -139,9 +141,11 @@ export default function HomeWidgetSettings({ appAccent, tier, ownedThemes }: Pro
         <div className="flex items-center gap-3 pb-4 mb-4 border-b" style={{ borderColor: "var(--border)" }}>
           <LockKeyhole size={18} color="var(--accent-soft)" className="shrink-0" />
           <div className="flex-1 min-w-0">
-            <div className="text-[13px] font-semibold">Lock Screen widgets & Live Activities</div>
+            <div className="text-[13px] font-semibold">{isAndroid ? "Lock Screen glance & widgets" : "Lock Screen widgets & Live Activities"}</div>
             <div className="text-[11.5px] mt-0.5 leading-snug" style={{ color: "var(--text-dim)" }}>
-              {lockScreenWidgetsEnabled ? "Fasti may show native widgets and timers." : "Native widgets and timers are hidden."}
+              {isAndroid
+                ? (lockScreenWidgetsEnabled ? "A quiet current/next event and active timer can appear on your Lock Screen. Widget availability depends on your Android device." : "Fasti Lock Screen notifications and timers are hidden.")
+                : (lockScreenWidgetsEnabled ? "Fasti may show native widgets and timers." : "Native widgets and timers are hidden.")}
             </div>
           </div>
           <button
@@ -162,7 +166,11 @@ export default function HomeWidgetSettings({ appAccent, tier, ownedThemes }: Pro
         </div>
         <div className="rounded-2xl p-3.5 mb-4" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", opacity: lockScreenWidgetsEnabled ? 1 : 0.55 }}>
           <div className="text-[12px] font-semibold">Up Next Lock Screen card</div>
-          <div className="text-[11px] mt-0.5 mb-2.5 leading-snug" style={{ color: "var(--text-dim)" }}>Show your next class or event on the Lock Screen, and choose which days it can appear.</div>
+          <div className="text-[11px] mt-0.5 mb-2.5 leading-snug" style={{ color: "var(--text-dim)" }}>
+            {isAndroid
+              ? "Show the current or next event, time remaining, location, and previous/next controls. Android shows this as a quiet notification; lock-screen widgets depend on your device."
+              : "Show your next class or event on the Lock Screen, and choose which days it can appear."}
+          </div>
           <button
             type="button"
             role="switch"

@@ -1,5 +1,6 @@
 package com.getfasti.app;
 
+import android.Manifest;
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -10,8 +11,10 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
+import android.content.pm.PackageManager;
 
 import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -69,6 +72,12 @@ final class EventLockScreenNotification {
             manager.cancel(NOTIFICATION_ID);
             return;
         }
+        if ((Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            || !androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            manager.cancel(NOTIFICATION_ID);
+            return;
+        }
 
         List<Event> events = events(snapshot.optJSONArray("upNextQueue"));
         long now = System.currentTimeMillis();
@@ -99,7 +108,7 @@ final class EventLockScreenNotification {
             : context.getString(R.string.event_lock_screen_location, range, location.trim());
         String timing = current
             ? context.getString(R.string.event_lock_screen_time_left)
-            : context.getString(R.string.event_lock_screen_starts_at, range);
+            : context.getString(R.string.event_lock_screen_starts_in);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_my_calendar)
@@ -245,7 +254,7 @@ final class EventLockScreenNotification {
             try {
                 Date date = parser.parse(event.date);
                 if (date != null && !android.text.format.DateUtils.isToday(date.getTime())) {
-                    dateLabel = android.text.format.DateFormat.getMediumDateFormat(context).format(date) + " · ";
+                    dateLabel = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(date) + " · ";
                 }
             } catch (ParseException ignored) { /* Keep a useful time even for malformed optional dates. */ }
         }
@@ -260,4 +269,5 @@ final class EventLockScreenNotification {
             this.location = location; this.startAt = startAt; this.endAt = endAt;
         }
     }
+
 }
