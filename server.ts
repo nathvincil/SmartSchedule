@@ -1121,6 +1121,9 @@ type AnalyticsRetentionCohort = {
 };
 type AnalyticsDashboard = {
   rangeDays: number;
+  throughDay: string;
+  latestCompleteDay: string;
+  rangeStartDay: string;
   platform: AnalyticsPlatform;
   overview: {
     events: number;
@@ -1239,6 +1242,27 @@ type AnalyticsDashboard = {
   // nudges (a user who's never opened one of these is a nudge candidate) and lets
   // the dashboard show how much of the base has actually found each area.
   featureAdoption: { totalUsers: number; features: AnalyticsCount[] };
+  studyLoop: {
+    impressions: { events: number; users: number };
+    actions: { events: number; users: number };
+    actionUsersAfterImpression: number;
+    actionRate: AnalyticsGatedRate;
+    generateActions: number;
+    savedReviewActions: number;
+    dailyMixActions: number;
+    courseMaterials: {
+      added: { events: number; users: number };
+      ready: { events: number; users: number };
+      failed: { events: number; users: number };
+    };
+    generated: { events: number; users: number; previewEvents: number; lessonReviewEvents: number };
+    failures: { events: number; users: number };
+    sessions: { events: number; users: number; reviewedCards: number; correctCards: number; accuracyPct: number | null };
+    sessionsAfterImpression: number;
+    materialsNotificationOpens: { events: number; users: number };
+    flashcardsNotificationOpens: { events: number; users: number };
+    note: string;
+  };
   productMetrics: AnalyticsProductMetrics;
   trackingHealth: AnalyticsTrackingHealth;
   users: Array<{
@@ -1260,7 +1284,7 @@ type AnalyticsDashboard = {
   }>;
   recent: AnalyticsEventRecord[];
   // ── decision layer (dashboard revamp) ─────────────────────────────────────
-  coverage: { start: string; end: string; days: number; truncated: boolean };
+  coverage: { start: string; end: string; startDay: string; endDay: string; days: number; truncated: boolean };
   versionFilter: {
     appVersion: string;
     minBuild: number | null;
@@ -1305,9 +1329,10 @@ type AnalyticsDashboard = {
   };
   tierUsage: Array<{ tier: ServerTier; total: number; families: Array<{ family: string; users: number }> }>;
   acquisition: {
-    rows: Array<{ source: string; visits: number; ctaClicks: number; ctaRate: number | null; installs: number | null }>;
+    rows: Array<{ source: string; visits: number; ctaSessions: number; ctaRate: number | null; installs: number | null }>;
     unattributedInstalls: number;
-    pullThrough: AnalyticsGatedRate;
+    attributedStarts: number;
+    totalAppStarts: number;
   };
   scheduleUploads: {
     uploads: number;
@@ -15027,27 +15052,49 @@ async function saveAnalyticsBatch(req: Request): Promise<{ saved: number }> {
   return { saved: records.length };
 }
 
-// The admin dashboard uses this for cohort calculations, so a newest-event cap
-// can silently erase older users and turn a healthy funnel into 0/0. Keep a
-// larger, responsive guardrail for unusually busy periods, while retaining the
-// explicit `truncated` warning when even that guardrail is reached.
-async function listAnalyticsEvents(days = 30, limit = 20_000, force = false): Promise<AnalyticsEventRecord[]> {
+// Page through events rather than letting one Firestore query silently limit
+// the dashboard to the newest few busy days. One extra row is fetched as a
+// truncation sentinel, so exactly reaching the hard cap is not a false alarm.
+const ANALYTICS_EVENT_HARD_CAP = 100_000;
+async function listAnalyticsEvents(days = 30, limit = ANALYTICS_EVENT_HARD_CAP, force = false, throughDay?: string): Promise<AnalyticsEventRecord[]> {
   const safeDays = Math.max(1, Math.min(Math.round(days) || 30, 240));
-  const safeLimit = Math.max(100, Math.min(Math.round(limit) || 20_000, 20_000));
-  const cacheKey = `${safeDays}:${safeLimit}`;
-  const since = daysAgoIso(safeDays);
+  const safeLimit = Math.max(100, Math.min(Math.round(limit) || ANALYTICS_EVENT_HARD_CAP, ANALYTICS_EVENT_HARD_CAP));
+  const endDay = isValidAnalyticsDayKey(throughDay) ? throughDay : analyticsDayKey(new Date().toISOString());
+  const startDay = addDaysKey(endDay, -(safeDays - 1));
+  // Start conservatively before Toronto midnight; final inclusion is by local
+  // day key below, avoiding UTC/DST boundary errors in the report itself.
+  const since = new Date(Date.parse(`${startDay}T00:00:00Z`) - 12 * 60 * 60 * 1000).toISOString();
+  const cacheKey = `${safeDays}:${safeLimit}:${endDay}`;
+  const cacheLimit = safeLimit + 1;
+  const endIso = new Date(analyticsDayEndMs(endDay)).toISOString();
   const col = analyticsCollection();
-  return analyticsReadCache.read(cacheKey, since, safeLimit, async (querySince, queryLimit) => {
-    const events = !col
-      ? [...analyticsMemory.values()]
-        .filter((entry) => eventInWindow(entry.createdAt, querySince))
+  return analyticsReadCache.read(cacheKey, since, cacheLimit, async (querySince, queryLimit) => {
+    let events: AnalyticsEventRecord[];
+    if (!col) {
+      events = [...analyticsMemory.values()]
+        .filter((entry) => eventInWindow(entry.createdAt, querySince) && Date.parse(entry.createdAt) <= Date.parse(endIso))
         .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-        .slice(0, queryLimit)
-      : (await col
-        .where("createdAtIso", ">=", querySince)
-        .orderBy("createdAtIso", "desc")
-        .limit(queryLimit)
-        .get()).docs.map((doc) => analyticsDocToRecord(doc.id, doc.data()));
+        .slice(0, queryLimit);
+    } else {
+      events = [];
+      let cursor: any = null;
+      // The existing dashboard routinely needed >20k rows. Large cursor pages
+      // reduce round trips while keeping each response bounded in memory.
+      const pageSize = 20_000;
+      while (events.length < queryLimit) {
+        const requestedPageSize = Math.min(pageSize, queryLimit - events.length);
+        let query: any = col.where("createdAtIso", ">=", querySince)
+          .where("createdAtIso", "<=", endIso)
+          .orderBy("createdAtIso", "desc")
+          .limit(requestedPageSize);
+        if (cursor) query = query.startAfter(cursor);
+        const page = await query.get();
+        if (!page.docs.length) break;
+        events.push(...page.docs.map((doc: any) => analyticsDocToRecord(doc.id, doc.data())));
+        cursor = page.docs[page.docs.length - 1];
+        if (page.docs.length < requestedPageSize) break;
+      }
+    }
     recordAiEvent("data_read", { component: "admin_analytics", documents: events.length, fullWindow: querySince === since });
     return events;
   }, force);
@@ -15415,25 +15462,39 @@ function analyticsReferrerHost(raw: string): string {
   }
 }
 
+function analyticsAttributionPrefix(event: AnalyticsEventRecord): "first" | "current" | "last" {
+  if (analyticsMetaText(event, "first_utm_source", 80) || analyticsMetaText(event, "first_utm_medium", 80) || analyticsMetaText(event, "first_utm_campaign", 120)) return "first";
+  if (analyticsMetaText(event, "firstTouchedAt", 64) || analyticsMetaText(event, "firstLanding", 240)) return "first";
+  if (analyticsMetaText(event, "utm_source", 80) || analyticsMetaText(event, "utm_medium", 80) || analyticsMetaText(event, "utm_campaign", 120)) return "current";
+  if (analyticsMetaText(event, "last_utm_source", 80) || analyticsMetaText(event, "last_utm_medium", 80) || analyticsMetaText(event, "last_utm_campaign", 120)) return "last";
+  return "current";
+}
+
 function analyticsTrafficSource(event: AnalyticsEventRecord): string {
-  const source = analyticsMetaText(event, "utm_source", 80) || analyticsMetaText(event, "last_utm_source", 80) || analyticsMetaText(event, "first_utm_source", 80);
-  const medium = analyticsMetaText(event, "utm_medium", 80) || analyticsMetaText(event, "last_utm_medium", 80) || analyticsMetaText(event, "first_utm_medium", 80);
+  const prefix = analyticsAttributionPrefix(event);
+  const key = (field: "source" | "medium") => prefix === "current" ? `utm_${field}` : `${prefix}_utm_${field}`;
+  const source = analyticsMetaText(event, key("source"), 80);
+  const medium = analyticsMetaText(event, key("medium"), 80);
   if (source && medium) return `${source} / ${medium}`;
   if (source) return source;
-  const partner = analyticsMetaText(event, "ref", 80) || analyticsMetaText(event, "partner", 80) || analyticsMetaText(event, "last_ref", 80);
+  const partner = prefix === "first"
+    ? analyticsMetaText(event, "first_ref", 80) || analyticsMetaText(event, "first_partner", 80)
+    : analyticsMetaText(event, "ref", 80) || analyticsMetaText(event, "partner", 80) || analyticsMetaText(event, "last_ref", 80);
   if (partner) return `partner:${partner}`;
-  if (analyticsMetaText(event, "click_id_google", 40) || analyticsMetaText(event, "last_click_id_google", 40)) return "google paid";
-  if (analyticsMetaText(event, "click_id_meta", 40) || analyticsMetaText(event, "last_click_id_meta", 40)) return "meta paid";
-  if (analyticsMetaText(event, "click_id_tiktok", 40) || analyticsMetaText(event, "last_click_id_tiktok", 40)) return "tiktok paid";
+  if (analyticsMetaText(event, prefix === "first" ? "first_click_id_google" : "click_id_google", 40)) return "google paid";
+  if (analyticsMetaText(event, prefix === "first" ? "first_click_id_meta" : "click_id_meta", 40)) return "meta paid";
+  if (analyticsMetaText(event, prefix === "first" ? "first_click_id_tiktok" : "click_id_tiktok", 40)) return "tiktok paid";
+  // Once first-touch metadata exists, later campaign params/referrers are not
+  // allowed to backfill an unknown/direct acquisition source.
+  if (prefix === "first") return analyticsMetaText(event, "firstReferrer", 120) || "unattributed";
   const refHost = analyticsMetaText(event, "referrerHost", 120) || analyticsReferrerHost(event.referrer);
   return refHost || "direct";
 }
 
 function analyticsCampaign(event: AnalyticsEventRecord): string {
-  return analyticsMetaText(event, "utm_campaign", 120) ||
-    analyticsMetaText(event, "last_utm_campaign", 120) ||
-    analyticsMetaText(event, "first_utm_campaign", 120) ||
-    "none";
+  const prefix = analyticsAttributionPrefix(event);
+  const key = prefix === "current" ? "utm_campaign" : `${prefix}_utm_campaign`;
+  return analyticsMetaText(event, key, 120) || "none";
 }
 
 function analyticsDeviceLabel(event: AnalyticsEventRecord): string {
@@ -15527,6 +15588,31 @@ function addDaysKey(dateKey: string, days: number): string {
   if (!Number.isFinite(date.getTime())) return dateKey;
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
+}
+
+function analyticsDayEndMs(dayKey: string): number {
+  const [year, month, day] = dayKey.split("-").map(Number);
+  if (![year, month, day].every(Number.isFinite)) return Date.now();
+  const partsFmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: ANALYTICS_TZ, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  });
+  // Toronto's UTC offset can change with daylight saving. Resolve the offset
+  // from a point on the selected local day instead of assuming EST/EDT.
+  let candidate = Date.parse(`${dayKey}T12:00:00Z`);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const parts = Object.fromEntries(partsFmt.formatToParts(new Date(candidate)).map((part) => [part.type, part.value]));
+    const representedUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second));
+    const offsetMs = representedUtc - Math.floor(candidate / 1000) * 1000;
+    candidate = Date.UTC(year, month - 1, day, 23, 59, 59, 999) - offsetMs;
+  }
+  return candidate;
+}
+
+function isValidAnalyticsDayKey(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T12:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
 function daysBetweenKeys(a: string, b: string): number {
@@ -15659,6 +15745,8 @@ function analyticsProductFeature(event: AnalyticsEventRecord): { key: string; la
 // recognized and reported separately instead of being mixed into current KPIs.
 const ANALYTICS_KNOWN_EVENT_NAMES = new Set([
   "onboarding_example_selected", "onboarding_example_import_selected", "schedule_update_reviewed", "schedule_update_applied", "inline_upgrade_viewed", "inline_upgrade_selected", "inline_upgrade_dismissed", "calendar_connections_viewed", "share_preview_viewed", "share_claim_started", "share_claim_succeeded", "share_recipient_activated", "share_recipient_refresh_failed", "upgrade_intent_started", "upgrade_intent_unlocked", "upgrade_action_completed", "import_corrected", "calendar_duplicate_reviewed", "calendar_duplicate_reported",
+  "onboarding_feature_page_completed", "onboarding_feature_pages_skipped", "onboarding_preview_date_selected", "onboarding_preview_view_changed",
+  "study_companion_impression", "study_companion_action", "study_materials_notification_opened", "study_flashcards_notification_opened",
   "app_open", "app_resume", "screen_view", "ui_click", "geolocation",
   "onboarding_started", "onboarding_step_view", "onboarding_ready_reached", "onboarding_paywall_shown", "onboarding_completed", "onboarding_complete",
   "paywall_open_requested", "paywall_view", "paywall_navigate", "paywall_cta_click", "paywall_purchase_start", "paywall_purchase_success", "paywall_purchase_cancelled", "paywall_purchase_error", "paywall_restore_success", "paywall_restore_empty", "paywall_restore_error", "paywall_manage_failed", "paywall_skip", "paywall_close", "paywall_yearly_switch_success",
@@ -16270,12 +16358,19 @@ export function buildAnalyticsDashboard(
     appVersion?: string;
     minBuild?: number | null;
     testIdentityKeys?: ReadonlySet<string>;
+    throughDay?: string;
+    historyStartDay?: string;
   } = {},
 ): AnalyticsDashboard {
   const safeDays = Math.max(1, Math.min(Math.round(rangeDays) || 30, 180));
-  const now = Date.now();
-  const todayKey = analyticsDayKey(new Date(now).toISOString());
-  const rangeSince = daysAgoIso(safeDays);
+  const requestedThrough = isValidAnalyticsDayKey(opts.throughDay) ? opts.throughDay : analyticsDayKey(new Date().toISOString());
+  const todayKey = requestedThrough;
+  const rangeStartKey = addDaysKey(todayKey, -(safeDays - 1));
+  const now = analyticsDayEndMs(todayKey);
+  const isInDisplayRange = (event: AnalyticsEventRecord) => {
+    const day = analyticsDayKey(event.createdAt);
+    return day >= rangeStartKey && day <= todayKey;
+  };
   // Fold in legacy links too: when historical data contains a signed-in tester
   // event, any older anonymous activity on the same install is excluded as well.
   const knownTestIdentityKeys = new Set(opts.testIdentityKeys || []);
@@ -16284,7 +16379,13 @@ export function buildAnalyticsDashboard(
       for (const key of analyticsIdentityKeys(event)) knownTestIdentityKeys.add(key);
     }
   }
-  const analyticsEvents = allEvents.filter((event) => !isSyntheticAnalyticsEvent(event) && !isExcludedAnalyticsEvent(event, knownTestIdentityKeys));
+  const analyticsEvents = allEvents.filter((event) => {
+    const at = Date.parse(event.createdAt || "");
+    const eventDay = Number.isFinite(at) ? analyticsDayKey(event.createdAt) : "";
+    return Number.isFinite(at) && eventDay <= todayKey
+      && (!isValidAnalyticsDayKey(opts.historyStartDay) || eventDay >= opts.historyStartDay)
+      && !isSyntheticAnalyticsEvent(event) && !isExcludedAnalyticsEvent(event, knownTestIdentityKeys);
+  });
   // Sandbox/real segmentation. "real" keeps everything that isn't a CONFIRMED
   // test identity (production + unknown); "sandbox" keeps only confirmed testers.
   const segment = opts.segment || "all";
@@ -16310,7 +16411,7 @@ export function buildAnalyticsDashboard(
     .filter(isQualifiedProductAnalyticsEvent)
     .filter(inPlatform)
     .filter((event) => !isAnalyticsDiagnosticEvent(event))
-    .filter((event) => eventInWindow(event.createdAt, rangeSince));
+    .filter(isInDisplayRange);
   const segmentCounts = { real: { users: 0, events: 0 }, sandbox: { users: 0, events: 0 }, unknown: { users: 0, events: 0 } };
   const segUserSets = { real: new Set<string>(), sandbox: new Set<string>(), unknown: new Set<string>() };
   for (const event of windowProductEvents) {
@@ -16326,7 +16427,7 @@ export function buildAnalyticsDashboard(
   const segmentedProductEvents = analyticsEvents.filter(isQualifiedProductAnalyticsEvent).filter(inSegment).filter(inPlatform);
   const windowSegmentedProductEvents = segmentedProductEvents
     .filter((event) => !isAnalyticsDiagnosticEvent(event))
-    .filter((event) => eventInWindow(event.createdAt, rangeSince));
+    .filter(isInDisplayRange);
   const versionCohorts = analyticsVersionCohorts(windowSegmentedProductEvents);
   const qualifiedAnalyticsEvents = segmentedProductEvents.filter(inVersionFilter);
   // Keep diagnostics in qualifiedAnalyticsEvents for the Android health panel,
@@ -16334,7 +16435,7 @@ export function buildAnalyticsDashboard(
   // become users, sessions, acquisition, or retention.
   const events = qualifiedAnalyticsEvents
     .filter((event) => !isAnalyticsDiagnosticEvent(event))
-    .filter((event) => eventInWindow(event.createdAt, rangeSince));
+    .filter(isInDisplayRange);
   const versionFilter = {
     appVersion: appVersionFilter,
     minBuild: minBuildFilter,
@@ -16344,13 +16445,13 @@ export function buildAnalyticsDashboard(
   const siteEvents = analyticsEvents
     .filter(isSiteAnalyticsEvent)
     .filter(inPlatform)
-    .filter((event) => eventInWindow(event.createdAt, rangeSince));
+    .filter(isInDisplayRange);
   const sitePageViews = eventsNamed(siteEvents, "site_page_view");
   const siteVisits = eventsNamed(siteEvents, "site_visit");
   const siteCtaClicks = eventsNamed(siteEvents, "site_cta_click");
   const siteOutboundClicks = eventsNamed(siteEvents, "site_outbound_click");
   const siteScrollEvents = eventsNamed(siteEvents, "site_scroll_depth");
-  const since7 = daysAgoIso(7);
+  const since7Day = addDaysKey(todayKey, -6);
   const sessions = new Set(events.map((event) => event.sessionId).filter(Boolean));
   const users = distinctUsers(events);
   const clicks = events.filter((event) => event.category === "click" || event.name === "ui_click");
@@ -16439,8 +16540,8 @@ export function buildAnalyticsDashboard(
   const metric = (names: string | string[]) => analyticsMetric(eventsNamed(events, names));
   const androidEvents = qualifiedAnalyticsEvents
     .filter((event) => event.platform.toLowerCase().trim() === "android")
-    .filter((event) => eventInWindow(event.createdAt, rangeSince));
-  const androidNow = Date.now();
+    .filter(isInDisplayRange);
+  const androidNow = now;
   const androidLast24h = androidEvents.filter((event) => {
     const at = Date.parse(event.createdAt);
     return Number.isFinite(at) && at >= androidNow - 24 * 60 * 60 * 1000;
@@ -16568,7 +16669,7 @@ export function buildAnalyticsDashboard(
     if (event.name === "import_ready") row.importReady = true;
     if (at >= row.tierMs) { row.tier = event.tier; row.tierMs = at; }
     const source = analyticsTrafficSource(event);
-    if (source && source !== "direct" && (row.sourceMs === 0 || at < row.sourceMs)) { row.sourceLabel = source; row.sourceMs = at; }
+    if (source && source !== "direct" && source !== "unattributed" && (row.sourceMs === 0 || at < row.sourceMs)) { row.sourceLabel = source; row.sourceMs = at; }
   }
   for (const row of identityMap.values()) row.firstDay = analyticsDayKey(new Date(row.firstMs).toISOString());
   const identities = [...identityMap.values()];
@@ -16591,13 +16692,14 @@ export function buildAnalyticsDashboard(
     start: hasCoverage ? new Date(coverageStartMs).toISOString() : "",
     end: hasCoverage ? new Date(coverageEndMs).toISOString() : "",
     days: hasCoverage ? daysBetweenKeys(coverageStartDay, todayKey) + 1 : 0,
+    startDay: hasCoverage ? coverageStartDay : "",
+    endDay: hasCoverage ? todayKey : "",
     truncated: !!opts.truncated,
   };
 
   // Window boundaries. Display window includes today; delta-comparison windows
   // use complete days only.
   const yesterdayKey = addDaysKey(todayKey, -1);
-  const rangeStartKey = addDaysKey(todayKey, -(safeDays - 1));
   const cmpCurStartKey = addDaysKey(todayKey, -safeDays);
   const cmpPrevStartKey = addDaysKey(todayKey, -2 * safeDays);
   const cmpPrevEndKey = addDaysKey(todayKey, -safeDays - 1);
@@ -16757,6 +16859,54 @@ export function buildAnalyticsDashboard(
     yearlySwitchCount: eventsNamed(events, "paywall_yearly_switch_success").length,
   };
 
+  const studyImpressions = eventsNamed(events, "study_companion_impression");
+  const studyActions = eventsNamed(events, "study_companion_action");
+  const studyGenerated = eventsNamed(events, "workspace_flashcards_generated");
+  const studyFailures = eventsNamed(events, "workspace_flashcards_generation_failed");
+  const studySessions = eventsNamed(events, "workspace_flashcard_session_completed");
+  const impressionUsers = distinctUsers(studyImpressions);
+  const actionUsers = distinctUsers(studyActions);
+  const sessionUsers = distinctUsers(studySessions);
+  const sharedUsers = (candidate: Set<string>) => [...candidate].filter((key) => impressionUsers.has(key)).length;
+  const reviewedCards = studySessions.reduce((total, event) => total + Math.max(0, Math.floor(Number(event.meta?.reviewedCount) || 0)), 0);
+  const correctCards = studySessions.reduce((total, event) => {
+    const reviewed = Math.max(0, Math.floor(Number(event.meta?.reviewedCount) || 0));
+    const correct = Math.max(0, Math.floor(Number(event.meta?.correctCount) || 0));
+    return total + Math.min(reviewed, correct);
+  }, 0);
+  const studyLoop: AnalyticsDashboard["studyLoop"] = {
+    impressions: { events: studyImpressions.length, users: impressionUsers.size },
+    actions: { events: studyActions.length, users: actionUsers.size },
+    actionUsersAfterImpression: sharedUsers(actionUsers),
+    actionRate: gatedRate(sharedUsers(actionUsers), impressionUsers.size, 20),
+    generateActions: studyActions.filter((event) => analyticsMetaText(event, "action", 40) === "generate_lesson").length,
+    savedReviewActions: studyActions.filter((event) => analyticsMetaText(event, "action", 40) === "review_saved_lesson").length,
+    dailyMixActions: studyActions.filter((event) => analyticsMetaText(event, "action", 40) === "open_daily_mix").length,
+    courseMaterials: {
+      added: metric("workspace_source_added"),
+      ready: metric("workspace_source_ready"),
+      failed: metric("workspace_source_failed"),
+    },
+    generated: {
+      events: studyGenerated.length,
+      users: distinctUsers(studyGenerated).size,
+      previewEvents: studyGenerated.filter((event) => event.meta?.preview === true || analyticsMetaText(event, "preview", 8) === "true").length,
+      lessonReviewEvents: studyGenerated.filter((event) => analyticsMetaText(event, "generationFlow", 40) === "lesson_review").length,
+    },
+    failures: { events: studyFailures.length, users: distinctUsers(studyFailures).size },
+    sessions: {
+      events: studySessions.length,
+      users: sessionUsers.size,
+      reviewedCards,
+      correctCards,
+      accuracyPct: reviewedCards ? Math.round(correctCards / reviewedCards * 100) : null,
+    },
+    sessionsAfterImpression: sharedUsers(sessionUsers),
+    materialsNotificationOpens: metric("study_materials_notification_opened"),
+    flashcardsNotificationOpens: metric("study_flashcards_notification_opened"),
+    note: "User counts are distinct identities in this selected range. Shared users indicate both signals occurred in-range; they do not prove event order or causality. Older builds do not emit study prompt impressions/actions.",
+  };
+
   // Who to email this week. Flag priority: paying-but-quiet > faded regular >
   // onboarded-but-never-activated > stuck import.
   const userRowById = new Map(allUserRows.map((row) => [row.id, row]));
@@ -16865,34 +17015,35 @@ export function buildAnalyticsDashboard(
   // attribution (only utm/ref-tagged installs are attributed; the rest are an
   // explicit "unattributed" bucket, not a guess).
   const siteSessionEvents = [...sitePageViews, ...siteVisits];
-  const bySource = new Map<string, { visits: Set<string>; cta: number }>();
+  const bySource = new Map<string, { visits: Set<string>; ctaSessions: Set<string> }>();
   for (const event of siteSessionEvents) {
     const source = analyticsTrafficSource(event) || "direct";
-    const entry = bySource.get(source) || { visits: new Set<string>(), cta: 0 };
+    const entry = bySource.get(source) || { visits: new Set<string>(), ctaSessions: new Set<string>() };
     entry.visits.add(event.sessionId || event.id);
     bySource.set(source, entry);
   }
   for (const event of siteCtaClicks) {
     const source = analyticsTrafficSource(event) || "direct";
-    const entry = bySource.get(source) || { visits: new Set<string>(), cta: 0 };
-    entry.cta += 1;
+    const entry = bySource.get(source) || { visits: new Set<string>(), ctaSessions: new Set<string>() };
+    entry.ctaSessions.add(event.sessionId || event.id);
     bySource.set(source, entry);
   }
-  const attributedInstallCount = newInstallRows.filter((row) => row.sourceLabel).length;
-  const totalSiteSessions = new Set(siteSessionEvents.map((event) => event.sessionId || event.id)).size;
+  const attributedInstallCount = newInstallRows.filter((row) => row.sourceLabel && row.sourceLabel !== "unattributed").length;
+  const totalAppStarts = newInstallRows.length;
   const acquisition: AnalyticsDashboard["acquisition"] = {
     rows: [...bySource.entries()]
       .map(([source, entry]) => ({
         source,
         visits: entry.visits.size,
-        ctaClicks: entry.cta,
-        ctaRate: gatedRate(entry.cta, entry.visits.size, 20).rate,
+        ctaSessions: entry.ctaSessions.size,
+        ctaRate: gatedRate(entry.ctaSessions.size, entry.visits.size, 20).rate,
         installs: attributedInstallCount > 0 ? newInstallRows.filter((row) => row.sourceLabel === source).length : null,
       }))
       .sort((a, b) => b.visits - a.visits)
       .slice(0, 8),
     unattributedInstalls: newInstallRows.length - attributedInstallCount,
-    pullThrough: gatedRate(newInstallRows.length, totalSiteSessions, 20),
+    attributedStarts: attributedInstallCount,
+    totalAppStarts,
   };
 
   // Upload receipts are created by the API, not the app binary, so they do not
@@ -16900,7 +17051,7 @@ export function buildAnalyticsDashboard(
   // intentionally independent of the optional app-build filter.
   const authoritativeUploads = reconcileScheduleUploadEvents(windowSegmentedProductEvents).events;
   const scheduleUploads = buildScheduleUploadSummary(windowSegmentedProductEvents);
-  const trackingHealth = buildTrackingHealth(events, scheduleUploads);
+  const trackingHealth = buildTrackingHealth(events, scheduleUploads, now);
   const importStartUsers = new Set(
     (authoritativeUploads.length ? authoritativeUploads : eventsNamed(events, "import_started")).map(analyticsUserKey),
   );
@@ -16916,9 +17067,9 @@ export function buildAnalyticsDashboard(
   }).length;
 
   const dataNotes = [
-    hasCoverage ? `Event log covers ${coverage.days} day(s) (${coverageStartDay} → ${todayKey})${coverage.truncated ? " — fetch cap reached, older events are missing" : ""}.` : "No analytics events recorded yet.",
+    hasCoverage ? `Report window: ${rangeStartKey} → ${todayKey} (${safeDays} calendar days). Historical event lookback loaded: ${coverage.days} observed day(s) (${coverageStartDay} → ${todayKey})${coverage.truncated ? " — the 100,000-event safety cap was reached, so cohorts are incomplete" : ""}. Events after the selected cutoff are excluded.` : `Report window: ${rangeStartKey} → ${todayKey} (${safeDays} calendar days). No analytics events recorded yet.`,
     platform === "all" ? "Platform filter: all product surfaces combined." : `Platform filter: ${platform}. Users are counted inside this platform selection only.`,
-    "Client checkout success can include trials or sandbox purchases. Subscription lifecycle uses production RevenueCat webhooks; revenue snapshot estimates are separate.",
+    `Product and subscription-lifecycle reporting is cut off at ${todayKey} (Toronto). Current RevenueCat entitlements, revenue snapshot, finance costs, and billing health are live snapshots and are not historicalized by this selector. Client checkout success can include trials or sandbox purchases.`,
     "Activation outcomes link known email/account/RevenueCat IDs across devices; anonymous installs join only when exactly one account is known. Never equate unrelated IDs across systems.",
     "Read denominators and pending windows beside rates. Very small cohorts are diagnostic only, not evidence of uplift.",
     segment === "all"
@@ -16943,6 +17094,9 @@ export function buildAnalyticsDashboard(
 
   return {
     rangeDays: safeDays,
+    throughDay: todayKey,
+    latestCompleteDay: addDaysKey(analyticsDayKey(new Date().toISOString()), -1),
+    rangeStartDay: rangeStartKey,
     platform,
     androidActivity,
     overview: {
@@ -16953,7 +17107,7 @@ export function buildAnalyticsDashboard(
       knownUsers: knownUsers.size,
       anonymousUsers: anonymousUsers.size,
       activeToday: distinctUsers(events.filter((event) => analyticsDayKey(event.createdAt) === todayKey)).size,
-      active7d: distinctUsers(events.filter((event) => eventInWindow(event.createdAt, since7))).size,
+      active7d: distinctUsers(events.filter((event) => analyticsDayKey(event.createdAt) >= since7Day && analyticsDayKey(event.createdAt) <= todayKey)).size,
       avgEventsPerSession: sessions.size ? Math.round((events.length / sessions.size) * 10) / 10 : 0,
     },
     series,
@@ -17037,6 +17191,7 @@ export function buildAnalyticsDashboard(
           : distinctUsers(events.filter((event) => analyticsProductFeature(event)?.key === (PRODUCT_FEATURE_ALIASES[key] || key))).size,
       })),
     },
+    studyLoop,
     productMetrics,
     trackingHealth,
     users: userRows,
@@ -17078,6 +17233,7 @@ async function answerAnalyticsQuestionWithAI(question: string, dashboard: Analyt
     revenue: dashboard.revenue || null,
     verdict: dashboard.verdict,
     activation: dashboard.activation,
+    studyLoop: dashboard.studyLoop,
     paywallFunnel: dashboard.paywallFunnel,
     atRisk: dashboard.atRisk.map((row) => ({ ...row, email: row.email ? "known-user" : "anonymous", id: undefined })),
     retentionWeekly: dashboard.retentionWeekly,
@@ -19641,14 +19797,21 @@ function normalizeAnalyticsPlatform(raw: unknown): AnalyticsPlatform {
 async function composeAdminAnalyticsDashboard(
   days: number,
   segment: "real" | "sandbox" | "all" = "real",
-  limit = 20_000,
-  filters: { appVersion?: string; minBuild?: number | null; platform?: AnalyticsPlatform; refreshGoogleCloud?: boolean; refreshEvents?: boolean } = {},
+  limit = ANALYTICS_EVENT_HARD_CAP,
+  filters: { appVersion?: string; minBuild?: number | null; platform?: AnalyticsPlatform; refreshGoogleCloud?: boolean; refreshEvents?: boolean; throughDay?: string } = {},
 ): Promise<AnalyticsDashboard> {
   const nowMs = Date.now();
   const fetchDays = Math.max(days + 31, Math.min(days * 2, 180));
+  const currentDay = analyticsDayKey(new Date(nowMs).toISOString());
+  const latestCompleteDay = addDaysKey(currentDay, -1);
+  const throughDay = isValidAnalyticsDayKey(filters.throughDay) && filters.throughDay <= latestCompleteDay
+    ? filters.throughDay
+    : latestCompleteDay;
+  const reportAsOfMs = analyticsDayEndMs(throughDay);
+  const reportStartMs = analyticsDayEndMs(addDaysKey(throughDay, -days)) + 1;
   let testExclusionsAvailable = true;
   const [events, entitlements, ledger, testIdentityKeys, financeRecord, googleCloud, subscriptionHistory] = await Promise.all([
-    listAnalyticsEvents(fetchDays, limit, filters.refreshEvents),
+    listAnalyticsEvents(fetchDays, limit, filters.refreshEvents, throughDay),
     listServerEntitlements().catch((e) => { console.warn("[portal] entitlements read failed:", e?.message || e); return []; }),
     listRecentPartnerLedger().catch((e) => { console.warn("[portal] ledger read failed:", e?.message || e); return []; }),
     listAnalyticsTestIdentityKeys().catch((e) => { testExclusionsAvailable = false; console.warn("[portal] test identity read failed:", e?.message || e); return new Set<string>(); }),
@@ -19656,9 +19819,14 @@ async function composeAdminAnalyticsDashboard(
     readGoogleCloudCostSnapshot(nowMs, filters.refreshGoogleCloud).catch((e) => { console.warn("[portal] Google Cloud billing read failed:", e?.message || e); return emptyGoogleCloudCostSnapshot("error", "Google Cloud billing could not be read.", nowMs); }),
     listSubscriptionOutcomes().catch(() => null),
   ]);
-  const classifier = classifyAnalyticsEnvironments(events, entitlements);
-  const dashboard = buildAnalyticsDashboard(events, days, {
-    truncated: events.length >= limit,
+  const boundedLimit = Math.max(100, Math.min(Math.round(limit) || ANALYTICS_EVENT_HARD_CAP, ANALYTICS_EVENT_HARD_CAP));
+  const truncated = events.length > boundedLimit;
+  const reportEvents = events.slice(0, boundedLimit);
+  const classifier = classifyAnalyticsEnvironments(reportEvents, entitlements);
+  const dashboard = buildAnalyticsDashboard(reportEvents, days, {
+    throughDay,
+    historyStartDay: addDaysKey(throughDay, -(fetchDays - 1)),
+    truncated,
     segment,
     platform: filters.platform || "all",
     envOf: classifier.ofEvent,
@@ -19667,12 +19835,13 @@ async function composeAdminAnalyticsDashboard(
     minBuild: filters.minBuild,
     testIdentityKeys,
   });
+  dashboard.latestCompleteDay = latestCompleteDay;
   // Revenue is always production truth (entitlement-environment based) regardless
   // of which analytics segment is shown.
   dashboard.revenue = buildRevenueSummary(entitlements, ledger, nowMs, daysAgoIso(days));
   const excludedSubscribers = new Set([...testIdentityKeys].filter((key) => key.startsWith("revenuecat:")).map((key) => key.slice("revenuecat:".length)));
   for (const event of events) if (isExcludedAnalyticsEvent(event, testIdentityKeys) && event.rcUserHash) excludedSubscribers.add(event.rcUserHash);
-  dashboard.revenue.subscriptionOutcomes = { ...buildSubscriptionOutcomes(subscriptionHistory || [], Date.parse(daysAgoIso(days)), nowMs, excludedSubscribers), available: subscriptionHistory !== null && testExclusionsAvailable, truncated: (subscriptionHistory?.length || 0) >= 20000 };
+  dashboard.revenue.subscriptionOutcomes = { ...buildSubscriptionOutcomes(subscriptionHistory || [], reportStartMs, reportAsOfMs, excludedSubscribers), available: subscriptionHistory !== null && testExclusionsAvailable, truncated: (subscriptionHistory?.length || 0) >= 20000 };
   dashboard.finance = buildAdminFinanceSnapshot(financeRecord, dashboard, nowMs, googleCloud);
   dashboard.alerts = buildAlerts(dashboard, dashboard.revenue);
   return dashboard;
@@ -19682,15 +19851,18 @@ app.get("/api/portal/admin/analytics", requirePortalAdmin, async (req, res) => {
   try {
     res.set("Cache-Control", "no-store, max-age=0");
     const days = Math.max(1, Math.min(Number(req.query.days) || 30, 180));
+    const throughRaw = String(req.query.through || "");
+    if (throughRaw && !isValidAnalyticsDayKey(throughRaw)) return res.status(400).json({ error: "invalid_analytics_cutoff" });
     const segment = normalizeAnalyticsSegment(req.query.segment);
     const platform = normalizeAnalyticsPlatform(req.query.platform);
     const minBuildRaw = Number(req.query.minBuild);
     const minBuild = Number.isFinite(minBuildRaw) && minBuildRaw > 0 ? Math.round(minBuildRaw) : null;
-    const dashboard = await composeAdminAnalyticsDashboard(days, segment, Number(req.query.limit) || 20_000, {
+    const dashboard = await composeAdminAnalyticsDashboard(days, segment, Number(req.query.limit) || ANALYTICS_EVENT_HARD_CAP, {
       refreshEvents: req.query.refresh === "1",
       appVersion: cleanPortalText(req.query.appVersion, 64),
       minBuild,
       platform,
+      throughDay: throughRaw || undefined,
     });
     return res.json({ ok: true, dashboard });
   } catch (e: any) {

@@ -17,6 +17,7 @@ This is the next public version after Apple approved build 8 / version 1.0.
 
 ---
 
+
 ## June 2026 rejection (Submission 2620fedb) — fixes & resubmission
 
 Rejected on 2.3.3, 3.1.2(c), 2.1(a), 5.1.1(iv). All four are resolved.

@@ -8,7 +8,13 @@ import {
   chooseGrowthPrompt,
   referralPromptSnapshot,
 } from "../src/lib/referralPrompt";
-import { claimAutomaticGrowthPrompt, resetAutomaticGrowthPromptForTest } from "../src/lib/review";
+import {
+  claimAutomaticGrowthPrompt,
+  resetAutomaticGrowthPromptForTest,
+  REVIEW_PROMPT_MIN_INSTALL_AGE_MS,
+  REVIEW_PROMPT_MIN_SESSIONS,
+  reviewPromptSnapshotForState,
+} from "../src/lib/review";
 import { eligibleTrialDaysForPaywall } from "../src/lib/billing";
 import { claimReferralExpiryPaywall, referralPromoExpiry } from "../src/lib/referralExpiry";
 
@@ -24,6 +30,19 @@ assert.equal(referralPromptSnapshot({ ...mature, installAt: now }, now).eligible
 assert.equal(referralPromptSnapshot({ ...mature, sessions: 4 }, now).eligible, false, "prompt waits for mature repeat use");
 assert.equal(referralPromptSnapshot({ ...mature, positiveOutcomes: 1 }, now).eligible, false, "prompt waits for real success moments");
 assert.equal(referralPromptSnapshot(mature, now).eligible, true, "mature repeat use after real successes is eligible");
+
+const reviewReady = {
+  installAt: now - REVIEW_PROMPT_MIN_INSTALL_AGE_MS,
+  sessions: REVIEW_PROMPT_MIN_SESSIONS,
+  positiveOutcomes: 2,
+  promptHistory: [],
+};
+assert.equal(reviewPromptSnapshotForState({ ...reviewReady, installAt: now - 2 * 24 * 60 * 60 * 1000 }, now).eligible, false, "store review waits at least three days after install");
+assert.equal(reviewPromptSnapshotForState({ ...reviewReady, sessions: REVIEW_PROMPT_MIN_SESSIONS - 1 }, now).eligible, false, "store review waits for three sessions");
+assert.equal(reviewPromptSnapshotForState({ ...reviewReady, positiveOutcomes: 1 }, now).eligible, false, "store review requires two successful value moments");
+assert.equal(reviewPromptSnapshotForState(reviewReady, now).eligible, true, "three-day, three-session users with two successes can be asked");
+assert.equal(reviewPromptSnapshotForState({ ...reviewReady, promptHistory: [now - 60 * 24 * 60 * 60 * 1000] }, now).eligible, false, "store review keeps the four-month spacing guard");
+assert.equal(reviewPromptSnapshotForState({ ...reviewReady, promptHistory: [now - 365 * 24 * 60 * 60 * 1000 + 1, now - 200 * 24 * 60 * 60 * 1000, now - 10 * 24 * 60 * 60 * 1000] }, now).eligible, false, "store review never exceeds three attempts in the rolling year");
 
 const lastPrompt = now - REFERRAL_PROMPT_GAP_MS + 1;
 assert.equal(referralPromptSnapshot({ ...mature, promptHistory: [lastPrompt] }, now).eligible, false, "14-day gap blocks an early repeat");

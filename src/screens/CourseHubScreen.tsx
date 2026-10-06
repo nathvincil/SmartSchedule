@@ -1058,8 +1058,21 @@ export default function CourseHubScreen({ onNavigate, initialView, onInitialView
 
   const completeFlashcardSession = ({ sessionId, reviewedCount, correctCount, kind }: { sessionId: string; reviewedCount: number; correctCount: number; kind: "review" | "exam" }) => {
     const course = selectedCourse;
+    if (!course) return;
     const amount = flashcardSessionXp(reviewedCount, correctCount);
-    if (!course || amount <= 0) return;
+    trackAnalyticsEvent({
+      name: "workspace_flashcard_session_completed",
+      category: "feature",
+      feature: "courses",
+      screen: "courses",
+      meta: {
+        reviewedCount,
+        correctCount,
+        accuracyPct: reviewedCount > 0 ? Math.round((correctCount / reviewedCount) * 100) : null,
+        kind,
+      },
+    });
+    if (amount <= 0) return;
     void reportXpEvent({
       source: "flashcardSession",
       action: "completed",
@@ -1072,13 +1085,6 @@ export default function CourseHubScreen({ onNavigate, initialView, onInitialView
     }).then(({ grantedXp }) => {
       if (grantedXp > 0) setNotice(t("workspace.notice.flashcardXp", { amount: grantedXp }));
     }).catch(() => {});
-    trackAnalyticsEvent({
-      name: "workspace_flashcard_session_completed",
-      category: "feature",
-      feature: "courses",
-      screen: "courses",
-      meta: { reviewedCount, correctCount, kind },
-    });
   };
 
   const removeCourse = () => {

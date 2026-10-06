@@ -516,6 +516,33 @@ function featureUsageCard(dashboard) {
   </div>`;
 }
 
+function studyLoopCard(study = {}) {
+  const impressions = study.impressions || {};
+  const actions = study.actions || {};
+  const generated = study.generated || {};
+  const failures = study.failures || {};
+  const sessions = study.sessions || {};
+  const materials = study.materialsNotificationOpens || {};
+  const ready = study.flashcardsNotificationOpens || {};
+  const sources = study.courseMaterials || {};
+  const accuracy = sessions.accuracyPct == null ? "—" : `${num(sessions.accuracyPct)}%`;
+  return `<section class="card core-card">
+    <div class="row" style="justify-content:space-between;align-items:flex-start">
+      <div><h2 style="margin:0">Study loop · prompt to practice</h2><div class="muted" style="font-size:12.5px;margin-top:3px">Selected platform, audience, build, and date window. New prompt events arrive only from updated app builds.</div></div>
+      <span class="nbadge">${fmtRate(study.actionRate)}</span>
+    </div>
+    <div style="overflow-x:auto;margin-top:10px"><table><thead><tr><th>Step</th><th>Events</th><th>Distinct users</th><th>Context</th></tr></thead><tbody>
+      <tr><td>Today class-review card viewed</td><td>${num(impressions.events)}</td><td>${num(impressions.users)}</td><td>At least half the card entered the viewport</td></tr>
+      <tr><td>Card action</td><td>${num(actions.events)}</td><td>${num(actions.users)}</td><td>${num(study.actionUsersAfterImpression || 0)} also had an impression · generate ${num(study.generateActions)} · saved review ${num(study.savedReviewActions)} · daily mix ${num(study.dailyMixActions)}</td></tr>
+      <tr><td>Course material added / processed</td><td>${num(sources.added?.events)} / ${num(sources.ready?.events)}</td><td>—</td><td>${num(sources.added?.users)} users added · ${num(sources.ready?.users)} ready · ${num(sources.failed?.events)} processing failures</td></tr>
+      <tr><td>Deck generated</td><td>${num(generated.events)}</td><td>${num(generated.users)}</td><td>${num(generated.previewEvents)} free previews · ${num(generated.lessonReviewEvents)} class-review decks · ${num(failures.events)} failed</td></tr>
+      <tr><td>Study session completed</td><td>${num(sessions.events)}</td><td>${num(sessions.users)}</td><td>${num(sessions.reviewedCards)} cards reviewed · ${accuracy} correct · ${num(study.sessionsAfterImpression || 0)} users also had an impression</td></tr>
+      <tr><td>Notification opened</td><td>${num(materials.events + ready.events)}</td><td>—</td><td>Course-material prompt ${num(materials.events)} events / ${num(materials.users)} users · ready-to-review ${num(ready.events)} events / ${num(ready.users)} users</td></tr>
+    </tbody></table></div>
+    <div class="muted" style="font-size:11.5px;margin-top:8px">${esc(study.note || "Counts describe observed events; older builds may not emit prompt view/action events.")}</div>
+  </section>`;
+}
+
 function dashboardBuildFilterValue(dashboard, fallback = "") {
   const filter = dashboard?.versionFilter || {};
   if (filter.minBuild != null) return `min:${filter.minBuild}`;
@@ -651,11 +678,11 @@ function activationOutcomesCard(outcomes) {
     </tbody></table></div></section>`;
 }
 
-function subscriptionOutcomesCard(outcomes) {
+function subscriptionOutcomesCard(outcomes, throughDay = "") {
   if (!outcomes?.available) return `<section class="card" style="margin-bottom:14px"><h3>Subscription lifecycle · production</h3><p class="muted">Webhook history unavailable. Trial conversion, refunds, and early cancellations are unknown—not zero.</p></section>`;
   const rate = outcomes.maturedTrials ? `${num(outcomes.convertedTrials)} / ${num(outcomes.maturedTrials)} (${Math.round(outcomes.trialConversionRate * 100)}%)` : "Not enough mature trial data";
   return `<section class="card" style="margin-bottom:14px"><h3>Subscription lifecycle · production</h3>
-    <p class="muted">Authoritative RevenueCat webhook history, recorded forward from rollout; no historical backfill is implied. All production platforms/versions, excluding known test/internal aliases, regardless of app analytics filters. Selected range defines trial starts and refund/cancellation signals. Counts below are subscription trial episodes, not people.</p>
+    <p class="muted">Authoritative RevenueCat webhook history, recorded forward from rollout; no historical backfill is implied. All production platforms/versions, excluding known test/internal aliases, regardless of app analytics filters. Trial starts/refund signals are bounded by the selected window through ${esc(throughDay)} (Toronto); trial maturity is evaluated as of that cutoff. The revenue and entitlement snapshot elsewhere is live, not historical. Counts below are subscription trial episodes, not people.</p>
     <p class="muted">${outcomes.observedFrom ? `Earliest stored event: ${esc(new Date(outcomes.observedFrom).toISOString())}.` : "No production webhook history recorded yet."} ${outcomes.truncated ? "⚠ The 20,000-event history cap was reached; these cohorts may be incomplete." : ""}</p>
     <div style="overflow-x:auto"><table><thead><tr><th>Metric</th><th>Observed result</th></tr></thead><tbody>
     <tr><td>Trial → first billed renewal</td><td>${rate}</td></tr>
@@ -666,7 +693,7 @@ function subscriptionOutcomesCard(outcomes) {
     </tbody></table></div><p class="muted">A trial matures 48h after its recorded/extended expiry. Conversion requires a positive-price trial-conversion renewal on the same original transaction. Late billing recovery can revise the result. Disabling renewal is not immediate loss of access or confirmed churn. Refund signals are event counts, not refunded dollars.</p></section>`;
 }
 
-function activationCard(activation, verdict, growthSignals = {}, coverage = {}, rangeDays = 30) {
+function activationCard(activation, verdict, growthSignals = {}, coverage = {}, rangeDays = 30, rangeStartDay = "") {
   if (!activation) return "";
   const steps = (activation.steps || []).map((step) => ({ ...step }));
   let leakKey = "";
@@ -681,7 +708,7 @@ function activationCard(activation, verdict, growthSignals = {}, coverage = {}, 
       <h2 style="margin:0">Activation — observed app use → value → return</h2>
       <span class="muted" style="font-size:12px">${activation.medianTtvMin != null ? `median time to first value: ${num(activation.medianTtvMin)} min` : "time to value: needs ≥3 activated users"}</span>
     </div>
-    ${(coverage.truncated || (coverage.days && coverage.days < rangeDays)) ? `<div class="card" style="margin:10px 0 0;border-color:var(--warn);padding:10px 14px"><span class="muted" style="font-size:12px">⚠ Activation cohorts are incomplete: only ${num(coverage.days || 0)} day(s) of event history were loaded${coverage.truncated ? " because the fetch cap was reached" : ""}. The 0/0 values are not a statement that the app had no activity; use the product activity and RevenueCat panels below while older events load.</span></div>` : ""}
+    ${(coverage.truncated || (coverage.startDay && rangeStartDay && coverage.startDay > rangeStartDay)) ? `<div class="card" style="margin:10px 0 0;border-color:var(--warn);padding:10px 14px"><span class="muted" style="font-size:12px">⚠ ${coverage.truncated ? "The event safety cap was reached; activation counts are partial." : `No events were loaded before ${esc(coverage.startDay)}; earlier report days have no records in the available history.`} Cohort counts should be interpreted with this coverage limit.</span></div>` : ""}
     ${funnelHtml(steps)}
     <div class="mini-block" style="margin-top:10px">
       <div class="mini-title">Meaningful first-value actions</div>
@@ -971,6 +998,10 @@ const ADMIN_EVENT_LABELS = {
   workspace_flashcards_generated: "Study cards generated",
   workspace_flashcards_generation_failed: "Study cards generation failed",
   workspace_flashcard_session_completed: "Study session completed",
+  study_companion_impression: "Class-review prompt viewed",
+  study_companion_action: "Class-review prompt action",
+  study_materials_notification_opened: "Course-material prompt opened",
+  study_flashcards_notification_opened: "Study-card notification opened",
   paywall_shown: "Legacy paywall view",
   purchase_started: "Legacy purchase started",
   purchase_completed: "Legacy purchase completed",
@@ -984,22 +1015,22 @@ function acquisitionCard(dashboard) {
   const site = dashboard.site || {};
   return `<div class="card" style="margin-bottom:14px">
     <div class="row" style="justify-content:space-between">
-      <h2 style="margin:0">Acquisition — site → observed app start</h2>
-      <span class="muted" style="font-size:12px">Pull-through: ${fmtRate(acq.pullThrough)}</span>
+      <h2 style="margin:0">Acquisition signals — website and app kept distinct</h2>
+      <span class="muted" style="font-size:12px">Tagged new app identities: ${num(acq.attributedStarts || 0)} / ${num(acq.totalAppStarts || 0)}</span>
     </div>
     <div style="overflow:auto">
       <table>
-        <thead><tr><th>Source</th><th>Site sessions</th><th>CTA clicks</th><th>CTA rate</th><th>Attributed app starts</th></tr></thead>
+        <thead><tr><th>First-touch source</th><th>Site sessions</th><th>Sessions with CTA</th><th>CTA session rate</th><th>Tagged new app identities*</th></tr></thead>
         <tbody>${(acq.rows || []).map((row) => `<tr>
           <td><strong>${esc(row.source)}</strong></td>
           <td>${num(row.visits)}</td>
-          <td>${num(row.ctaClicks)}</td>
+          <td>${num(row.ctaSessions)}</td>
           <td>${row.ctaRate != null ? `${row.ctaRate}%` : `<span class="nbadge">small n</span>`}</td>
           <td>${row.installs != null ? num(row.installs) : "—"}</td>
-        </tr>`).join("") || `<tr><td colspan="5" class="empty">No campaign-tagged traffic this window — everything is direct/unknown.</td></tr>`}</tbody>
+        </tr>`).join("") || `<tr><td colspan="5" class="empty">No tagged traffic this window — direct/unattributed visits are not guessed into a channel.</td></tr>`}</tbody>
       </table>
     </div>
-    ${acq.unattributedInstalls ? `<div class="muted" style="font-size:12px;margin-top:6px">${num(acq.unattributedInstalls)} observed app start(s) had no utm/ref tag — shown here instead of guessed into a channel.</div>` : ""}
+    <div class="muted" style="font-size:12px;margin-top:6px">*App identities carrying a first-touch tag in Fasti analytics; this is not a user-level website-to-install join or proof that a site session caused an install. ${num(acq.unattributedInstalls || 0)} new observed app identity/identities have no usable tag.</div>
     <details style="margin-top:10px"><summary class="muted">Site detail — pages, campaigns, CTAs, devices</summary>
       <div class="mini-grid" style="margin-top:10px">
         <div><h2>Landing pages</h2>${bars(site.pages)}</div>
@@ -1108,10 +1139,12 @@ async function loadAnalytics(opts = {}) {
   const currentDays = $("a-days")?.value || "30";
   const currentSeg = $("a-seg")?.value || "real";
   const currentPlatform = $("a-platform")?.value || analyticsPlatform || "all";
+  const currentThrough = $("a-through")?.value || "";
   const requestedBuildFilter = $("a-build")?.value ?? analyticsBuildFilter;
   if (!opts.quiet) host.innerHTML = `<div class="card"><div class="spinner"></div></div>`;
   try {
     const params = new URLSearchParams({ days: String(currentDays), segment: String(currentSeg), platform: String(currentPlatform) });
+    if (currentThrough) params.set("through", currentThrough);
     if (opts.force) params.set("refresh", "1");
     if (requestedBuildFilter.startsWith("min:")) params.set("minBuild", requestedBuildFilter.slice(4));
     else if (requestedBuildFilter) params.set("appVersion", requestedBuildFilter);
@@ -1130,7 +1163,7 @@ async function loadAnalytics(opts = {}) {
       /* storage may be unavailable */
     }
     const updated = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const shortCoverage = coverage.days && coverage.days < dashboard.rangeDays;
+    const shortCoverage = coverage.startDay && coverage.startDay > dashboard.rangeStartDay;
     const hiddenSandbox = (seg.active === "real" && seg.sandbox?.users) ? seg.sandbox.users : 0;
     analyticsPlatform = activePlatform;
     host.innerHTML = `
@@ -1162,6 +1195,9 @@ async function loadAnalytics(opts = {}) {
               ${[7, 14, 30, 60, 90, 180].map((d) => `<option value="${d}"${String(d) === String(dashboard.rangeDays) ? " selected" : ""}>Last ${d} days</option>`).join("")}
             </select>
           </label>
+          <label class="filter-control">Through (Toronto)
+            <input id="a-through" type="date" value="${esc(dashboard.throughDay || "")}" max="${esc(dashboard.latestCompleteDay || dashboard.throughDay || "")}" aria-label="Analytics cutoff date" title="Uses complete Toronto calendar days only">
+          </label>
           <label class="filter-control">Release build
             <select id="a-build" aria-label="Analytics release build filter" title="Filter product analytics to an app or Web release build">
               ${buildFilterOptions(dashboard, activeBuildFilter)}
@@ -1173,15 +1209,16 @@ async function loadAnalytics(opts = {}) {
         <span class="muted">Showing <strong style="color:var(--text)">${esc(PLATFORMS.find((item) => item.id === activePlatform)?.label || activePlatform)}</strong> · <strong style="color:var(--text)">${esc(SEGMENTS.find((s) => s.id === seg.active)?.label || seg.active)}</strong> · ${num(seg.real?.users || 0)} real · ${num(seg.sandbox?.users || 0)} sandbox · ${num(seg.unknown?.users || 0)} unclassified</span>
         ${hiddenSandbox ? `<span class="nbadge amber">${num(hiddenSandbox)} test user${hiddenSandbox === 1 ? "" : "s"} hidden</span>` : ""}
       </div>
-      ${coverage.truncated || shortCoverage ? `<div class="card" style="margin-bottom:14px;border-color:var(--warn);padding:10px 16px"><span class="muted" style="font-size:12.5px">⚠ Data covers ${num(coverage.days || 0)} day(s)${coverage.truncated ? " and the event cap was reached" : ""} — deltas and observed-app-user counts are unreliable for this range.</span></div>` : ""}
+      ${coverage.truncated || shortCoverage ? `<div class="card" style="margin-bottom:14px;border-color:var(--warn);padding:10px 16px"><span class="muted" style="font-size:12.5px">⚠ ${coverage.truncated ? "The 100,000-event safety cap was reached; user, activation, and retention counts are partial and should not be used as totals." : `The oldest event currently available is ${esc(coverage.startDay)}; there are no earlier records in the loaded history for this report.`} ${num(coverage.days || 0)} observed day(s) are loaded through ${esc(dashboard.throughDay || "")}.</span></div>` : ""}
       ${alertsHtml(dashboard.alerts)}
       ${trackingHealthCard(dashboard.trackingHealth)}
       ${retentionHeroCard(dashboard)}
       ${primaryMetricsCard(dashboard)}
       ${featureUsageCard(dashboard)}
-      ${activationCard(dashboard.activation, verdict, dashboard.funnels?.growthSignals, dashboard.coverage, dashboard.rangeDays)}
+      ${studyLoopCard(dashboard.studyLoop)}
+      ${activationCard(dashboard.activation, verdict, dashboard.funnels?.growthSignals, dashboard.coverage, dashboard.rangeDays, dashboard.rangeStartDay)}
       ${activationOutcomesCard(dashboard.funnels?.outcomes)}
-      ${subscriptionOutcomesCard(revenue.subscriptionOutcomes)}
+      ${subscriptionOutcomesCard(revenue.subscriptionOutcomes, dashboard.throughDay)}
       ${dashboard.funnels?.experiences?.length ? `<section class="card" style="margin-bottom:14px"><h3>Experience versions · observed adoption</h3><p class="muted">Distinct reconciled users within the selected range and filters. Versions can overlap; these are not ordered conversion funnels or proof of uplift. Share activation requires events loaded after a successful claim, not a link click. Flow/paywall versions are explicit onboarding metadata; blank means the event came from another surface or an older build.</p><div style="overflow-x:auto"><table><thead><tr><th>Version</th><th>Users</th><th>Onboarding flow</th><th>Paywall</th><th>Imports accepted</th><th>Update reviewed / applied</th><th>Inline offer viewed / selected</th><th>Share claimed / loaded</th></tr></thead><tbody>${dashboard.funnels.experiences.map((row) => `<tr><td>${esc(row.version)}</td><td>${num(row.users)}</td><td>${esc((row.flowVersions || []).join(", ") || "—")}</td><td>${esc((row.paywallVersions || []).join(", ") || "—")}</td><td>${num(row.importsAccepted)}</td><td>${num(row.updateReviewers)} / ${num(row.updateAppliers)}</td><td>${num(row.inlineOfferViewers)} / ${num(row.inlineOfferSelectors)}</td><td>${num(row.shareClaimants)} / ${num(row.shareActivated)}</td></tr>`).join("")}</tbody></table></div></section>` : ""}
       ${scheduleUploadsCard(dashboard.scheduleUploads)}
       <details class="card" style="margin-bottom:14px">
@@ -1217,6 +1254,7 @@ async function loadAnalytics(opts = {}) {
       loadAnalytics();
     }));
     $("a-days").addEventListener("change", () => loadAnalytics());
+    $("a-through").addEventListener("change", () => loadAnalytics());
     $("a-seg").addEventListener("change", () => loadAnalytics());
     $("a-build").addEventListener("change", () => loadAnalytics());
     $("a-refresh").addEventListener("click", () => loadAnalytics({ force: true }));

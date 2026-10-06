@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -87,12 +87,20 @@ function missingPods() {
   return canaryFiles.filter((rel) => !existsSync(path.join(iosAppDir, rel)));
 }
 
+function podsNeedDeploymentTargetAlignment() {
+  const projectPath = path.join(podsDir, "Pods.xcodeproj", "project.pbxproj");
+  if (!existsSync(projectPath)) return false;
+  const project = readFileSync(projectPath, "utf8");
+  return [...project.matchAll(/IPHONEOS_DEPLOYMENT_TARGET\s*=\s*([0-9.]+);/g)]
+    .some(([, version]) => Number.parseFloat(version) < 15);
+}
+
 function runPodInstall({ clean = false } = {}) {
   if (clean) {
     console.log("[repair:ios] removing Pods for a clean reinstall");
     spawnSync("rm", ["-rf", "Pods", "Podfile.lock"], { cwd: iosAppDir, stdio: "inherit" });
   } else {
-    console.log("[repair:ios] reinstalling CocoaPods (missing pod files detected)");
+    console.log("[repair:ios] running CocoaPods install");
   }
 
   const result = spawnSync("pod", ["install"], {
@@ -134,12 +142,18 @@ async function main() {
   if (healed > 0) console.log(`[repair:ios] healed ${healed} iCloud conflict path(s)`);
 
   const missing = missingPods();
-  if (missing.length === 0) {
+  const needsDeploymentTargetAlignment = podsNeedDeploymentTargetAlignment();
+  if (missing.length === 0 && !needsDeploymentTargetAlignment) {
     console.log("[repair:ios] CocoaPods look intact");
     return;
   }
 
-  console.log(`[repair:ios] missing ${missing.length} pod file(s); likely iCloud eviction`);
+  if (needsDeploymentTargetAlignment) {
+    console.log("[repair:ios] generated Pods project contains iOS targets below 15; running pod install to apply the Podfile minimum");
+  }
+  if (missing.length > 0) {
+    console.log(`[repair:ios] missing ${missing.length} pod file(s); likely iCloud eviction`);
+  }
   for (const file of missing) console.log(`  - ${file}`);
   runPodInstall();
 
@@ -153,6 +167,11 @@ async function main() {
     console.error("[repair:ios] pod install completed but files are still missing:");
     for (const file of stillMissing) console.error(`  - ${file}`);
     console.error("[repair:ios] keep the project on local disk (not iCloud) or download Pods before building.");
+    process.exit(1);
+  }
+
+  if (podsNeedDeploymentTargetAlignment()) {
+    console.error("[repair:ios] pod install completed but Pods.xcodeproj still contains an iOS deployment target below 15.0");
     process.exit(1);
   }
 

@@ -7,19 +7,11 @@ import WidgetKit
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate, MessagingDelegate {
 
-    var window: UIWindow?
-
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         #if DEBUG && targetEnvironment(simulator)
         // Deterministic widget QA without loading the web app/account or
         // replacing calendar data. The fixture writes only app-group prefs.
         if ProcessInfo.processInfo.environment["FASTI_WIDGET_QA"] == "1" {
-            let testWindow = UIWindow(frame: UIScreen.main.bounds)
-            let controller = UIViewController()
-            controller.view.backgroundColor = .systemBackground
-            testWindow.rootViewController = controller
-            window = testWindow
-            testWindow.makeKeyAndVisible()
             WidgetCenter.shared.reloadTimelines(ofKind: "FastiUpNext")
             return true
         }
@@ -132,6 +124,78 @@ class AppDelegate: UIResponder, UIApplicationDelegate, MessagingDelegate {
 
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
         BackgroundUploadCoordinator.shared.handleEvents(identifier: identifier, completionHandler: completionHandler)
+    }
+
+}
+
+/// Owns the UI window under UIKit's scene-based application lifecycle.
+@objc(FastiSceneDelegate)
+class FastiSceneDelegate: UIResponder, UIWindowSceneDelegate {
+
+    var window: UIWindow?
+
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        guard let windowScene = scene as? UIWindowScene else { return }
+
+        let window = UIWindow(windowScene: windowScene)
+        if ProcessInfo.processInfo.environment["FASTI_WIDGET_QA"] == "1" {
+            let controller = UIViewController()
+            controller.view.backgroundColor = .systemBackground
+            window.rootViewController = controller
+        } else {
+            window.rootViewController = UIStoryboard(name: "Main", bundle: nil).instantiateInitialViewController()
+        }
+        self.window = window
+        window.makeKeyAndVisible()
+
+        for context in connectionOptions.urlContexts {
+            route(url: context.url, options: context.options)
+        }
+        for activity in connectionOptions.userActivities {
+            route(userActivity: activity)
+        }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        for context in URLContexts {
+            route(url: context.url, options: context.options)
+        }
+    }
+
+    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        route(userActivity: userActivity)
+    }
+
+    private func route(url: URL, options: UIScene.OpenURLOptions) {
+        var applicationOptions: [UIApplication.OpenURLOptionsKey: Any] = [
+            .openInPlace: options.openInPlace,
+        ]
+        if let sourceApplication = options.sourceApplication {
+            applicationOptions[.sourceApplication] = sourceApplication
+        }
+        if let annotation = options.annotation {
+            applicationOptions[.annotation] = annotation
+        }
+        if let eventAttribution = options.eventAttribution {
+            applicationOptions[.eventAttribution] = eventAttribution
+        }
+        _ = (UIApplication.shared.delegate as? AppDelegate)?.application(
+            UIApplication.shared,
+            open: url,
+            options: applicationOptions
+        )
+    }
+
+    private func route(userActivity: NSUserActivity) {
+        _ = (UIApplication.shared.delegate as? AppDelegate)?.application(
+            UIApplication.shared,
+            continue: userActivity,
+            restorationHandler: { _ in }
+        )
     }
 
 }

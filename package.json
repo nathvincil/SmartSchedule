@@ -1,7 +1,7 @@
 {
   "name": "fasti",
   "private": true,
-  "version": "1.7.20",
+  "version": "1.7.21",
   "type": "module",
   "scripts": {
     "dev": "concurrently -n web,api -c cyan,magenta \"vite\" \"tsx watch server.ts\"",
@@ -191,7 +191,7 @@
     "ios:apple-signin:verify": "node scripts/verify-ios-apple-signin-artifact.mjs",
     "ios:run": "npm run ios:device",
     "ios:open": "npm run ios:device",
-    "ios:device": "npm run repair:ios-deps && npm run build && CAPACITOR_PLATFORM=ios LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 cap sync ios && npm run ios:widgets:configure && node scripts/run-ios-device.mjs",
+    "ios:device": "npm run repair:ios-deps && npm run build && CAPACITOR_PLATFORM=ios LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 node scripts/sync-ios-device.mjs && npm run ios:widgets:configure && node scripts/run-ios-device.mjs",
     "android:sync": "npm run repair:android-deps && npm run assets:icons && npm run build && npm run clean:native:android && CAPACITOR_PLATFORM=android LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 cap sync android && npm run clean:generated",
     "android:build": "npm run android:sync && node scripts/run-android-gradle.mjs assembleDebug",
     "android:release": "npm run release:gate && npm run android:trials:verify && npm run android:sync && node scripts/run-android-gradle.mjs bundleRelease",

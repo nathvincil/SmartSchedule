@@ -56,16 +56,19 @@ public abstract class FastiWidgetProvider extends AppWidgetProvider {
         }
         if (ACTION_REFRESH_UP_NEXT.equals(intent.getAction())) {
             updateAll(context);
+            EventLockScreenNotification.reconcile(context);
             return;
         }
         if (ACTION_NEXT_UP_NEXT.equals(intent.getAction())) {
             advanceUpNext(context, 1);
             updateAll(context);
+            EventLockScreenNotification.reconcile(context);
             return;
         }
         if (ACTION_PREVIOUS_UP_NEXT.equals(intent.getAction())) {
             advanceUpNext(context, -1);
             updateAll(context);
+            EventLockScreenNotification.reconcile(context);
             return;
         }
         super.onReceive(context, intent);

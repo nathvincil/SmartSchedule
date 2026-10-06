@@ -758,8 +758,8 @@ export default function App() {
     if (Capacitor.isNativePlatform()) setAccountHydrationReady(false);
     failStaleImports();
     if (onboarded && notifEnabled) notifPermission().catch(() => {});
-    // general "rate the app" trigger (day-1, then weekly) — gated & spaced so it
-    // never collides with the tune-in prompt. Delay so it never interrupts launch.
+    // Count mature sessions only; review requests happen after a successful value
+    // moment, never on launch, and share the once-per-session growth-prompt guard.
     if (onboarded) {
       reviewTimer = setTimeout(() => {
         import("./lib/review").then((m) => m.maybeRequestReviewInApp()).catch(() => {});

@@ -473,6 +473,60 @@ assert.equal(dashboard.trackingHealth.legacyEvents, 0, "current fixture has no l
 assert.ok(dashboard.trackingHealth.identityCoveragePct! >= 90, "qualified product events retain stable identity coverage");
 assert.ok(dashboard.tierUsage.some((tier) => tier.families.some((family) => family.family === "study")), "study replaces the retired workspace label in admin taxonomy");
 
+const cutoffDashboard = buildAnalyticsDashboard([
+  event({ id: "cutoff_inside", email: "cutoff@example.com", emailHash: "cutoff", subjectHash: "cutoff", installHash: "cutoff", createdAt: "2026-10-05T17:00:00.000Z" }),
+  event({ id: "cutoff_end_of_day", email: "cutoff@example.com", emailHash: "cutoff", subjectHash: "cutoff", installHash: "cutoff", createdAt: "2026-10-06T03:59:59.000Z" }),
+  event({ id: "cutoff_future", email: "future@example.com", emailHash: "future", subjectHash: "future", installHash: "future", createdAt: "2026-10-06T04:00:00.000Z" }),
+], 14, { segment: "all", throughDay: "2026-10-05" });
+assert.equal(cutoffDashboard.throughDay, "2026-10-05", "report cutoff is an explicit Toronto calendar day");
+assert.equal(cutoffDashboard.rangeStartDay, "2026-09-22", "14-day range includes exactly 14 calendar dates");
+assert.equal(cutoffDashboard.overview.events, 2, "events after the local cutoff are excluded while cutoff-day late events remain included");
+assert.equal(cutoffDashboard.overview.users, 1, "post-cutoff identities cannot affect report counts");
+
+const onboardingCatalog = buildTrackingHealth([
+  ...["onboarding_feature_page_completed", "onboarding_feature_pages_skipped", "onboarding_preview_date_selected", "onboarding_preview_view_changed"]
+    .map((name, index) => event({ id: `catalog_${index}`, name })),
+], { uploads: 0, processing: 0, queueFallbacks: 0 });
+assert.equal(onboardingCatalog.unknownEvents, 0, "all currently emitted onboarding/preview events are mapped in tracking health");
+
+const sourceConsistency = buildAnalyticsDashboard([
+  event({ id: "site_first_touch", name: "site_page_view", category: "site", feature: "marketing", sessionId: "site_session", email: "", subjectHash: "", installHash: "", hasInstallId: false, meta: { firstTouchedAt: "2026-10-01T00:00:00Z", firstLanding: "/", first_utm_source: "search", first_utm_medium: "organic", first_utm_campaign: "fall", utm_source: "retarget", utm_medium: "paid", utm_campaign: "later" } }),
+  event({ id: "site_cta_click_a", name: "site_cta_click", category: "site", feature: "marketing", sessionId: "site_session", email: "", subjectHash: "", installHash: "", hasInstallId: false, meta: { firstTouchedAt: "2026-10-01T00:00:00Z", first_utm_source: "search", first_utm_medium: "organic", utm_source: "retarget", utm_medium: "paid" } }),
+  event({ id: "site_cta_click_b", name: "site_cta_click", category: "site", feature: "marketing", sessionId: "site_session", email: "", subjectHash: "", installHash: "", hasInstallId: false, meta: { firstTouchedAt: "2026-10-01T00:00:00Z", first_utm_source: "search", first_utm_medium: "organic", utm_source: "retarget", utm_medium: "paid" } }),
+  event({ id: "site_direct_first", name: "site_visit", category: "site", feature: "marketing", sessionId: "direct_session", email: "", subjectHash: "", installHash: "", hasInstallId: false, meta: { firstTouchedAt: "2026-10-01T00:00:00Z", firstLanding: "/", utm_source: "later_campaign", utm_medium: "paid" } }),
+], 30, { segment: "all" });
+const searchAcquisition = sourceConsistency.acquisition.rows.find((row) => row.source === "search / organic");
+assert.equal(searchAcquisition?.visits, 1, "first-touch UTMs consistently label site sessions");
+assert.equal(searchAcquisition?.ctaSessions, 1, "repeat CTA taps in one session count once for the CTA session rate");
+assert.equal(sourceConsistency.acquisition.rows.some((row) => row.source === "unattributed"), true, "a later campaign cannot overwrite an explicitly untagged first touch");
+
+const studyLoopDashboard = buildAnalyticsDashboard([
+  event({ id: "study_impression", name: "study_companion_impression", createdAt: "2026-10-05T17:00:00.000Z", meta: { lessonCount: 2, dueCardCount: 3 } }),
+  event({ id: "study_action", name: "study_companion_action", createdAt: "2026-10-05T17:01:00.000Z", meta: { action: "generate_lesson" } }),
+  event({ id: "study_generated", name: "workspace_flashcards_generated", createdAt: "2026-10-05T17:02:00.000Z", meta: { count: 3, preview: true, generationFlow: "lesson_review" } }),
+  event({ id: "study_completed", name: "workspace_flashcard_session_completed", createdAt: "2026-10-05T17:05:00.000Z", meta: { reviewedCount: 4, correctCount: 3, accuracyPct: 75, kind: "review" } }),
+  event({ id: "study_materials_open", name: "study_materials_notification_opened", createdAt: "2026-10-05T17:06:00.000Z" }),
+  event({ id: "study_source_added", name: "workspace_source_added", createdAt: "2026-10-05T17:07:00.000Z" }),
+  event({ id: "study_source_ready", name: "workspace_source_ready", createdAt: "2026-10-05T17:08:00.000Z" }),
+], 30, { segment: "all", throughDay: "2026-10-05" });
+assert.equal(studyLoopDashboard.studyLoop.impressions.users, 1, "study prompt impressions count distinct users");
+assert.equal(studyLoopDashboard.studyLoop.actionUsersAfterImpression, 1, "study prompt action users are intersected with in-range viewers");
+assert.equal(studyLoopDashboard.studyLoop.actionRate.rate, null, "study prompt rates are withheld for small cohorts");
+assert.equal(studyLoopDashboard.studyLoop.generateActions, 1);
+assert.equal(studyLoopDashboard.studyLoop.generated.previewEvents, 1);
+assert.equal(studyLoopDashboard.studyLoop.generated.lessonReviewEvents, 1);
+assert.equal(studyLoopDashboard.studyLoop.sessions.reviewedCards, 4);
+assert.equal(studyLoopDashboard.studyLoop.sessions.accuracyPct, 75);
+assert.equal(studyLoopDashboard.studyLoop.materialsNotificationOpens.events, 1);
+assert.equal(studyLoopDashboard.studyLoop.courseMaterials.added.events, 1);
+assert.equal(studyLoopDashboard.studyLoop.courseMaterials.ready.events, 1);
+
+const studyCatalog = buildTrackingHealth([
+  ...["study_companion_impression", "study_companion_action", "study_materials_notification_opened", "study_flashcards_notification_opened"]
+    .map((name, index) => event({ id: `study_catalog_${index}`, name })),
+], { uploads: 0, processing: 0, queueFallbacks: 0 });
+assert.equal(studyCatalog.unknownEvents, 0, "study-loop events are mapped in tracking health");
+
 const trackingHealth = buildTrackingHealth([
   event({ id: "health_current", name: "app_open" }),
   event({ id: "health_legacy", name: "purchase_started" }),

@@ -37,8 +37,8 @@ const productionLegacy = resolveGeminiRuntimeConfig({
 });
 assert.equal(productionLegacy.location, "us");
 assert.equal(productionLegacy.planningModel, "gemini-3.5-flash-lite");
-assert.equal(productionLegacy.plannerStrongModel, "gemini-3.6-flash");
-assert.equal(productionLegacy.extractModel, "gemini-3.6-flash");
+assert.equal(productionLegacy.plannerStrongModel, "gemini-3.8-flash");
+assert.equal(productionLegacy.extractModel, "gemini-3.8-flash");
 assert.equal(productionLegacy.extractFastModel, "gemini-3.5-flash-lite");
 assert.equal(productionLegacy.extractFallbackModel, "gemini-3.1-flash-lite");
 assert.equal(productionLegacy.flashcardModel, "gemini-3.5-flash-lite");
@@ -47,11 +47,19 @@ assert.equal(productionLegacy.migrations.length, 7);
 assert.deepEqual(
   migrateDeprecatedGeminiModel("projects/demo/locations/us/publishers/google/models/gemini-2.5-pro"),
   {
-    model: "projects/demo/locations/us/publishers/google/models/gemini-3.6-flash",
+    model: "projects/demo/locations/us/publishers/google/models/gemini-3.8-flash",
     from: "projects/demo/locations/us/publishers/google/models/gemini-2.5-pro",
   },
 );
 assert.deepEqual(migrateDeprecatedGeminiModel("gemini-3.5-flash"), { model: "gemini-3.5-flash" });
+assert.deepEqual(migrateDeprecatedGeminiModel("gemini-3.6-flash"), {
+  model: "gemini-3.8-flash",
+  from: "gemini-3.6-flash",
+});
+assert.deepEqual(migrateDeprecatedGeminiModel("gemini-3.7-flash"), {
+  model: "gemini-3.8-flash",
+  from: "gemini-3.7-flash",
+});
 assert.deepEqual(normalizeGeminiLocation("europe-west4"), { location: "eu", from: "europe-west4" });
 assert.deepEqual(normalizeGeminiLocation("asia-southeast1"), { location: "global", from: "asia-southeast1" });
 

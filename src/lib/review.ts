@@ -5,7 +5,8 @@ import { trackAnalyticsEvent } from "./analytics";
 
 const KEY = "fasti-review-v3";
 const DAY_MS = 24 * 60 * 60 * 1000;
-const MIN_INSTALL_AGE_MS = 7 * DAY_MS;
+export const REVIEW_PROMPT_MIN_INSTALL_AGE_MS = 3 * DAY_MS;
+export const REVIEW_PROMPT_MIN_SESSIONS = 3;
 const PROMPT_GAP_MS = 120 * DAY_MS;
 const HISTORY_WINDOW_MS = 365 * DAY_MS;
 const MAX_PROMPTS_PER_YEAR = 3;
@@ -13,7 +14,7 @@ const MAX_PROMPTS_PER_YEAR = 3;
 export type AutomaticGrowthPrompt = "review" | "referral";
 let automaticGrowthPromptThisSession: AutomaticGrowthPrompt | null = null;
 
-type ReviewState = {
+export type ReviewState = {
   installAt?: number;
   sessions?: number;
   positiveOutcomes?: number;
@@ -65,15 +66,19 @@ async function requestNativeReview(target: string, meta: Record<string, string |
   }
 }
 
-function eligible(state: ReviewState, now: number): boolean {
+export function reviewPromptSnapshotForState(state: ReviewState, now: number): ReviewPromptSnapshot {
   const history = state.promptHistory || [];
   const last = history[history.length - 1] || 0;
-  return !!state.installAt
-    && now - state.installAt >= MIN_INSTALL_AGE_MS
-    && (state.sessions || 0) >= 5
-    && (state.positiveOutcomes || 0) >= 2
-    && history.length < MAX_PROMPTS_PER_YEAR
-    && (!last || now - last >= PROMPT_GAP_MS);
+  return {
+    eligible: !!state.installAt
+      && now - state.installAt >= REVIEW_PROMPT_MIN_INSTALL_AGE_MS
+      && (state.sessions || 0) >= REVIEW_PROMPT_MIN_SESSIONS
+      && (state.positiveOutcomes || 0) >= 2
+      && history.length < MAX_PROMPTS_PER_YEAR
+      && (!last || now - last >= PROMPT_GAP_MS),
+    lastPromptAt: last,
+    promptsThisYear: history.length,
+  };
 }
 
 export function currentAutomaticGrowthPrompt(): AutomaticGrowthPrompt | null {
@@ -95,11 +100,7 @@ export type ReviewPromptSnapshot = { eligible: boolean; lastPromptAt: number; pr
 export function reviewPromptSnapshot(now = Date.now()): ReviewPromptSnapshot {
   const state = ensureInstall(read());
   const history = (state.promptHistory || []).filter((at) => now - at < HISTORY_WINDOW_MS);
-  return {
-    eligible: eligible({ ...state, promptHistory: history }, now),
-    lastPromptAt: history[history.length - 1] || 0,
-    promptsThisYear: history.length,
-  };
+  return reviewPromptSnapshotForState({ ...state, promptHistory: history }, now);
 }
 
 export function noteReviewPositiveOutcome(): void {
@@ -110,7 +111,7 @@ export function noteReviewPositiveOutcome(): void {
 
 async function requestIfEligible(state: ReviewState, target = "automatic"): Promise<boolean> {
   const now = Date.now();
-  if (!eligible(state, now) || !claimAutomaticGrowthPrompt("review")) return false;
+  if (!reviewPromptSnapshotForState(state, now).eligible || !claimAutomaticGrowthPrompt("review")) return false;
   state.promptHistory = [...(state.promptHistory || []), now];
   write(state);
   await requestNativeReview("automatic", {

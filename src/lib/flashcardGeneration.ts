@@ -272,7 +272,13 @@ async function finishFlashcardGeneration(input: {
       category: "feature",
       feature: "courses",
       screen: "courses",
-      meta: { count: cards.length, grounding: input.sourceText ? "sourceText" : "topics", background: true },
+      meta: {
+        count: cards.length,
+        grounding: input.sourceText ? "sourceText" : "topics",
+        generationFlow: input.focus.lessonKey ? "lesson_review" : "course_library",
+        preview: input.preview,
+        asyncJob: true,
+      },
     });
     if (state.notifPrefs.enabled && typeof document !== "undefined" && document.visibilityState === "hidden") {
       const copy = buildFlashcardReadyNotification(input.courseName, cards.length, state.language, input.jobId);
@@ -299,7 +305,12 @@ async function finishFlashcardGeneration(input: {
       category: "feature",
       feature: "courses",
       screen: "courses",
-      meta: { source: input.sourceText ? "sourceText" : "topics", message: error instanceof Error ? error.message.slice(0, 120) : "unknown" },
+      meta: {
+        source: input.sourceText ? "sourceText" : "topics",
+        generationFlow: input.focus.lessonKey ? "lesson_review" : "course_library",
+        preview: input.preview,
+        message: error instanceof Error ? error.message.slice(0, 120) : "unknown",
+      },
     });
   }
 }

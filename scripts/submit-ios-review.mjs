@@ -30,12 +30,12 @@ const keyId = process.env.APP_STORE_CONNECT_API_KEY || "L6DVJ52H7T";
 const issuerId = process.env.APP_STORE_CONNECT_ISSUER_ID || "";
 const p8Path = process.env.APP_STORE_CONNECT_P8_PATH || path.join(root, ".secrets", "app-store-connect", `AuthKey_${keyId}.p8`);
 const bundleId = args.get("bundle-id") || process.env.IOS_BUNDLE_ID || "com.getfasti.app";
-const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.7.20";
-const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "81";
+const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.7.21";
+const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "82";
 const withdrawOnly = args.get("withdraw") === "true";
 const whatsNew = args.get("whats-new")
   || process.env.IOS_WHATS_NEW
-  || "Meet a more reliable Fasti Planner with clearer progress and resilient AI fallbacks. Schedule imports and complex requests now use better bounded model routing while preserving your calendar, rooms, and event details.";
+  || "Review a few focused questions after class, then revisit them when due. Fasti also brings clearer study prompts and more reliable schedule imports and Planner updates.";
 const pollMinutes = Number(args.get("poll-minutes") || 35);
 const pollMs = 30_000;
 

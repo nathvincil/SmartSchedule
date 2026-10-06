@@ -67,6 +67,7 @@ import { setSubtaskProgress, setTaskProgress, taskProgress, taskTracksProgress, 
 import { cycleLabelForDate, rotationCycleWithBreaks } from "../lib/rotation";
 import { completedLessonPrompts, dailyStudySamplerCards, freeDailyLessonPrompts, type CompletedLessonPrompt } from "../lib/studyCompanion";
 import type { FlashcardFocus } from "../lib/flashcards";
+import { trackAnalyticsEvent } from "../lib/analytics";
 import {
   UP_NEXT_ME_SOURCE,
   filterUpNextEvents,
@@ -221,6 +222,7 @@ function StudyCompanionCard({
   lessons,
   dueCards,
   tier,
+  reportDay,
   onOpen,
   onOpenDailyMix,
   onDismiss,
@@ -228,6 +230,7 @@ function StudyCompanionCard({
   lessons: CompletedLessonPrompt[];
   dueCards: Flashcard[];
   tier: "free" | "plus" | "pro";
+  reportDay: string;
   onOpen: (request: StudyLessonOpenRequest) => void;
   onOpenDailyMix: () => void;
   onDismiss: () => void;
@@ -237,23 +240,70 @@ function StudyCompanionCard({
   const [askingForTopic, setAskingForTopic] = useState<Record<string, boolean>>({});
   const paid = tier === "plus" || tier === "pro";
   const count = tier === "pro" ? 5 : 3;
+  const cardRef = useRef<HTMLDivElement>(null);
+  const reportedImpression = useRef("");
   const dueByCourse = new Map<string, Flashcard[]>();
   for (const card of dueCards) {
     const group = dueByCourse.get(card.courseId) || [];
     group.push(card);
     dueByCourse.set(card.courseId, group);
   }
-  const openLesson = (lesson: CompletedLessonPrompt, topics: string[], generate: boolean) => onOpen({
-    lesson,
-    topics,
-    generate,
-    preview: !paid && generate,
-    count: generate ? count : Math.min(count, lesson.savedCards.length || 3),
-  });
+  useEffect(() => {
+    if (!lessons.length && !dueByCourse.size) return;
+    const courseCount = new Set([...lessons.map((lesson) => lesson.course.id), ...dueByCourse.keys()]).size;
+    const impressionKey = `${reportDay}:${lessons.length}:${dueCards.length}`;
+    const report = () => {
+      if (reportedImpression.current === impressionKey) return;
+      reportedImpression.current = impressionKey;
+      trackAnalyticsEvent({
+        name: "study_companion_impression",
+        category: "feature",
+        feature: "study_companion",
+        screen: "home",
+        meta: {
+          lessonCount: lessons.length,
+          dueCardCount: dueCards.length,
+          courseCount,
+          missingTopicCount: lessons.filter((lesson) => !lesson.topics.length).length,
+        },
+      });
+    };
+    const node = cardRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      report();
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting && entry.intersectionRatio >= 0.5)) {
+        report();
+        observer.disconnect();
+      }
+    }, { threshold: 0.5 });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [dueCards.length, lessons, reportDay]);
+
+  const openLesson = (lesson: CompletedLessonPrompt, topics: string[], generate: boolean) => {
+    trackAnalyticsEvent({
+      name: "study_companion_action",
+      category: "feature",
+      feature: "study_companion",
+      screen: "home",
+      target: generate ? "generate_lesson" : "review_saved_lesson",
+      meta: {
+        action: generate ? "generate_lesson" : "review_saved_lesson",
+        lessonType: lesson.lessonKey.startsWith("free-sample:") ? "free_daily_sampler" : "after_class",
+        topicsAvailable: topics.length > 0,
+        topicInputNeeded: !lesson.topics.length,
+        requestedCount: generate ? count : Math.min(count, lesson.savedCards.length || 3),
+      },
+    });
+    onOpen({ lesson, topics, generate, preview: !paid && generate, count: generate ? count : Math.min(count, lesson.savedCards.length || 3) });
+  };
 
   if (!lessons.length && !dueByCourse.size) return null;
   return (
-    <div className="glass rounded-3xl p-4 space-y-3" data-testid="study-companion-card">
+    <div ref={cardRef} className="glass rounded-3xl p-4 space-y-3" data-testid="study-companion-card">
       <div className="flex items-start gap-3">
         <div className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)", color: "var(--accent-soft)" }}>
           <Sparkles size={18} />
@@ -329,7 +379,10 @@ function StudyCompanionCard({
       {dueByCourse.size > 0 && (
         <div className="space-y-2">
           <div className="text-[11px] uppercase tracking-wide font-bold" style={{ color: "var(--text-dim)" }}>{t("studyCompanion.dueToday")}</div>
-          <Tap haptic="light" onClick={onOpenDailyMix} className="w-full flex items-center gap-3 rounded-2xl px-3.5 py-3 text-left" style={{ background: "var(--fill)" }}>
+          <Tap haptic="light" onClick={() => {
+            trackAnalyticsEvent({ name: "study_companion_action", category: "feature", feature: "study_companion", screen: "home", target: "open_daily_mix", meta: { action: "open_daily_mix", dueCardCount: dueCards.length, courseCount: dueByCourse.size } });
+            onOpenDailyMix();
+          }} className="w-full flex items-center gap-3 rounded-2xl px-3.5 py-3 text-left" style={{ background: "var(--fill)" }}>
             <div className="min-w-0 flex-1">
               <div className="text-[12.5px] font-bold">{t("studyCompanion.dailyMix")}</div>
               <div className="text-[11px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("studyCompanion.mixCount", { count: dueCards.length, courses: dueByCourse.size })}</div>
@@ -1117,7 +1170,10 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
               isToday ? (
                 <MotionStack className="space-y-4">
                   <DailyHeader events={todayEvents} />
-                  {!dismissedTodayCards.includes("study-review") && <StudyCompanionCard lessons={studyPrompts} dueCards={dailySampler} tier={tier} onOpen={openStudyLesson} onOpenDailyMix={() => setStudyMixOpen(true)} onDismiss={() => dismissTodayCard("study-review")} />}
+                  {!dismissedTodayCards.includes("study-review") && <StudyCompanionCard lessons={studyPrompts} dueCards={dailySampler} tier={tier} reportDay={now.format("YYYY-MM-DD")} onOpen={openStudyLesson} onOpenDailyMix={() => setStudyMixOpen(true)} onDismiss={() => {
+                    trackAnalyticsEvent({ name: "study_companion_action", category: "feature", feature: "study_companion", screen: "home", target: "dismiss", meta: { action: "dismiss" } });
+                    dismissTodayCard("study-review");
+                  }} />}
                   {!notifPrefs.enabled && !reminderPromptDismissed && todayEvents.length > 0 ? (
                     <SmartReminderPrompt
                       onEnable={async () => {

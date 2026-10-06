@@ -36,6 +36,10 @@ public final class PomodoroForegroundService extends Service {
     private final Runnable finishRunnable = this::finishIfNeeded;
 
     static void sync(Context context) {
+        if (!WidgetBridgePlugin.preferences(context).getBoolean(EventLockScreenNotification.NATIVE_SURFACES_ENABLED, true)) {
+            context.stopService(new Intent(context, PomodoroForegroundService.class));
+            return;
+        }
         JSONObject focus = FastiWidgetProvider.readSnapshot(context).optJSONObject("focus");
         String status = focus == null ? "idle" : focus.optString("status", "idle");
         Intent service = new Intent(context, PomodoroForegroundService.class).setAction(ACTION_SYNC);

@@ -16,6 +16,7 @@ import { isDeviceCalendarReminderGroup } from "./reminderGroups";
 import { isExplicitMultiDaySpan } from "./multiDay";
 import { parseCourseTitle } from "./courseSync";
 import { normalizeContactNickname, safePersonNameForDisplay, sanitizePlannerChatDisplayText, socialProfileHandleForDisplay } from "./userFacingText";
+import { trackAnalyticsEvent } from "./analytics";
 
 const native = Capacitor?.isNativePlatform?.() ?? false;
 const SYNC_NOTIFICATION_IDS_KEY = "fasti:syncNotificationIds:v1";
@@ -844,6 +845,7 @@ export async function sendSharingNotification(kind: string, title: string, body:
         notification.onclick = () => {
           window.focus();
           if (kind === "flashcards" && extraData?.courseId) {
+            trackAnalyticsEvent({ name: "study_flashcards_notification_opened", category: "notification", feature: "study_companion", screen: "notification", target: "flashcards" });
             window.dispatchEvent(new CustomEvent("fasti-open-course-flashcards", { detail: { courseId: extraData.courseId } }));
           } else if (kind !== "flashcards") {
             window.dispatchEvent(new CustomEvent("fasti-open-people", { detail: chatId ? { chatId } : undefined }));

@@ -138,6 +138,7 @@ public class WidgetBridgePlugin extends Plugin {
         preferences(getContext()).edit().putString(SNAPSHOT, merged).apply();
         PomodoroForegroundService.sync(getContext());
         FastiWidgetProvider.updateAll(getContext());
+        EventLockScreenNotification.reconcile(getContext());
         call.resolve();
     }
 
@@ -145,7 +146,32 @@ public class WidgetBridgePlugin extends Plugin {
     public void reload(PluginCall call) {
         PomodoroForegroundService.sync(getContext());
         FastiWidgetProvider.updateAll(getContext());
+        EventLockScreenNotification.reconcile(getContext());
         call.resolve();
+    }
+
+    @PluginMethod
+    public void setLockScreenWidgetsEnabled(PluginCall call) {
+        Boolean enabled = call.getBoolean("enabled");
+        if (enabled == null) {
+            call.reject("Missing enabled state");
+            return;
+        }
+        preferences(getContext()).edit()
+            .putBoolean(EventLockScreenNotification.NATIVE_SURFACES_ENABLED, enabled)
+            .apply();
+        if (enabled) {
+            PomodoroForegroundService.sync(getContext());
+            FastiWidgetProvider.updateAll(getContext());
+        } else {
+            stopService(getContext(), PomodoroForegroundService.class);
+        }
+        EventLockScreenNotification.reconcile(getContext());
+        call.resolve();
+    }
+
+    private static void stopService(Context context, Class<?> service) {
+        context.stopService(new android.content.Intent(context, service));
     }
 
     @PluginMethod

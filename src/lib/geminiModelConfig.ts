@@ -1,12 +1,10 @@
 export const GEMINI_MODEL_DEFAULTS = {
-  // 3.6 Flash is the strong/general production candidate. Keep the Lite
-  // tiers separate: they are intentionally optimized for cheap first-pass
-  // extraction and fallback work.
-  general: "gemini-3.6-flash",
+  // Use Google's current supported strong model for complex work. Keep the
+  // Lite tiers separate for cheap first-pass extraction and fallback work.
+  general: "gemini-3.8-flash",
   fast: "gemini-3.5-flash-lite",
-  strong: "gemini-3.6-flash",
-  // Keep flashcards on 3.5 while the 3.6 quality-gate replay is tuned. In the
-  // current workload, 3.6 occasionally triggers a second full deck request.
+  strong: "gemini-3.8-flash",
+  // Keep flashcards on the 3.5 route with the measured deck-generation path.
   flashcard: "gemini-3.5-flash",
   fallback: "gemini-3.1-flash-lite",
 } as const;
@@ -42,6 +40,8 @@ const DEPRECATED_GEMINI_MODELS: Record<string, string> = {
   "gemini-2.5-flash-lite": "gemini-3.1-flash-lite",
   "gemini-2.5-flash": GEMINI_MODEL_DEFAULTS.fast,
   "gemini-2.5-pro": GEMINI_MODEL_DEFAULTS.strong,
+  "gemini-3.6-flash": GEMINI_MODEL_DEFAULTS.strong,
+  "gemini-3.7-flash": GEMINI_MODEL_DEFAULTS.strong,
 };
 
 type Environment = Record<string, string | undefined>;

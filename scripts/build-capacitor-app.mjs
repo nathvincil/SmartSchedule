@@ -92,9 +92,10 @@ async function copyPublic() {
 async function buildCss() {
   const tempCss = path.join(assets, "index.css");
   const bin = path.join(root, "node_modules", ".bin", "tailwindcss");
+  console.log("[build] compiling Tailwind CSS");
   execFileSync(
     bin,
-    ["-i", "src/index.css", "-o", tempCss, "--content", "index.html", "--content", "src/**/*.{ts,tsx}", "--minify"],
+    ["-i", "src/index.css", "-o", tempCss, "--minify"],
     {
       cwd: root,
       stdio: "inherit",
@@ -104,10 +105,12 @@ async function buildCss() {
   const hash = createHash("sha256").update(css).digest("hex").slice(0, 8);
   const hashedName = `index-${hash}.css`;
   await rename(tempCss, path.join(assets, hashedName));
+  console.log("[build] Tailwind CSS complete");
   return hashedName;
 }
 
 async function buildJs(env) {
+  console.log("[build] bundling app JavaScript with esbuild");
   const result = await build({
     absWorkingDir: root,
     entryPoints: ["src/main.tsx"],
@@ -147,6 +150,7 @@ async function buildJs(env) {
   });
   const entry = Object.entries(result.metafile.outputs).find(([, output]) => output.entryPoint === "src/main.tsx");
   if (!entry) throw new Error("Could not find generated app entry");
+  console.log("[build] app JavaScript bundle complete");
   return path.basename(entry[0]);
 }
 
@@ -161,10 +165,13 @@ async function writeHtml(jsFile, cssFile) {
 async function main() {
   await rm(dist, { recursive: true, force: true });
   await mkdir(assets, { recursive: true });
+  console.log(`[build] preparing public assets in ${outDir}`);
   await copyPublic();
 
   const env = await loadEnv("production");
-  const [cssFile, jsFile] = await Promise.all([buildCss(), buildJs(env)]);
+  const cssPromise = buildCss();
+  const jsPromise = buildJs(env);
+  const [cssFile, jsFile] = await Promise.all([cssPromise, jsPromise]);
   await writeHtml(jsFile, cssFile);
 
   const files = await readdir(assets);

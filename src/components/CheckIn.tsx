@@ -226,7 +226,8 @@ function CheckInSheet({ open, onClose }: { open: boolean; onClose: () => void })
     });
     setRescheduleOpen(false);
     haptics.success();
-    // ask for a review after the first check-in, then at most weekly (OS-throttled)
+    // A saved check-in is a positive value moment; the review module applies the
+    // maturity, spacing, and rolling-year limits before asking the store.
     setTimeout(() => { maybeRequestReviewAfterCheckin(); }, 1800);
 
     let planTier = tier;

@@ -3,6 +3,7 @@ import { useStore, selectCombinedOwnEvents } from "../lib/store";
 import { syncNotifications } from "../lib/notify";
 import { checkLocation, getCurrentLocation } from "../lib/permissions";
 import { TIERS } from "../lib/tiers";
+import { trackAnalyticsEvent } from "../lib/analytics";
 
 /** Keeps device-scheduled notifications in sync with events + prefs (debounced). */
 export default function NotificationController() {
@@ -47,11 +48,13 @@ export default function NotificationController() {
             return;
           }
           if (extra?.kind === "sharing:flashcards" && typeof extra.courseId === "string") {
+            trackAnalyticsEvent({ name: "study_flashcards_notification_opened", category: "notification", feature: "study_companion", screen: "notification", target: "flashcards" });
             useStore.getState().touchRetentionDay();
             window.dispatchEvent(new CustomEvent("fasti-open-course-flashcards", { detail: { courseId: extra.courseId } }));
             return;
           }
           if (extra?.kind === "course-materials" && typeof extra.courseId === "string") {
+            trackAnalyticsEvent({ name: "study_materials_notification_opened", category: "notification", feature: "study_companion", screen: "notification", target: "course_materials" });
             useStore.getState().touchRetentionDay();
             window.dispatchEvent(new CustomEvent("fasti-course-materials-notification-opened", { detail: { courseId: extra.courseId } }));
             return;

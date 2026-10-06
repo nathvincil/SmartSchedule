@@ -1,6 +1,6 @@
 # TikTok Content Posting API review draft
 
-> **Current status (September 29, 2026): draft, do not submit yet.** TikTok rejected the first submission on September 25 because the demonstrated integration was for personal/internal company use. The external creator flow is implemented and deployed at https://getfasti.com/tiktok-connect, with server-side OAuth state, cache-safe credentialed CORS, encrypted creator sessions, and Content Posting API upload/status handling. The external-creator sandbox test completed for `@getfasti`: OAuth connected successfully and the Upload API returned a TikTok draft publish ID. Production credentials are restored and the revised app text is saved. Record that flow in the review demo, then submit the revised draft.
+> **Current status (October 5, 2026): production revision in review.** TikTok rejected the first submission on September 25 because the demonstrated integration was for personal/internal company use. The app details and review explanation were revised to describe the public creator flow, explicitly exclude owner-managed publishing, and document Login Kit plus Content Posting API. The revised production submission was sent for review on October 5. Until TikTok approves it, public direct posting remains unavailable; the worker keeps TikTok held rather than retrying rejected requests.
 
 ## App description
 

@@ -194,20 +194,30 @@ function currentAttribution(): Record<string, string> {
   const now = new Date().toISOString();
   const landing = currentUrlPath();
   const next = { ...stored };
+  if (!stored.firstTouchedAt) {
+    // Freeze the initial touch even when it is direct/organic and has no UTM
+    // params. Otherwise a later campaign click can be mistaken for acquisition.
+    next.firstTouchedAt = now;
+    next.firstLanding = landing;
+    try {
+      const firstReferrer = typeof document !== "undefined" && document.referrer
+        ? new URL(document.referrer).hostname.replace(/^www\./, "")
+        : "";
+      if (firstReferrer) next.firstReferrer = firstReferrer;
+    } catch {
+      /* ignore malformed referrer URLs */
+    }
+    for (const [key, value] of Object.entries(incoming)) next[`first_${key}`] = value;
+  }
   if (Object.keys(incoming).length) {
     const touch = {
       ...incoming,
       landing,
       touchedAt: now,
     };
-    if (!stored.firstTouchedAt) {
-      next.firstTouchedAt = now;
-      next.firstLanding = landing;
-      for (const [key, value] of Object.entries(incoming)) next[`first_${key}`] = value;
-    }
     for (const [key, value] of Object.entries(touch)) next[`last_${key}`] = value;
-    writeStoredJson(ATTRIBUTION_KEY, next);
   }
+  if (JSON.stringify(next) !== JSON.stringify(stored)) writeStoredJson(ATTRIBUTION_KEY, next);
   const merged: Record<string, string> = {};
   for (const [key, value] of Object.entries({ ...next, ...incoming })) {
     if (value) merged[key] = cleanText(value, 160);
