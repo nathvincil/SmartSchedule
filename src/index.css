@@ -1078,6 +1078,17 @@ input::-webkit-date-and-time-value {
   max-width: var(--app-content-home-max);
 }
 
+/* Foldables in their open posture get comfortable line lengths while the app
+   shell still follows the actual pane width reported by Android. */
+@media (min-width: 700px) {
+  .home-today-stack {
+    width: 100%;
+    max-width: 680px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+}
+
 .app-fixed-page {
   width: 100%;
   max-width: calc(var(--app-content-wide-max) + (2 * var(--app-page-inline)));

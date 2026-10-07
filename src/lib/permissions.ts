@@ -64,7 +64,7 @@ export async function checkNotifications(): Promise<PermState> {
   }
 }
 
-export async function requestNotifications(): Promise<PermState> {
+export async function requestNotifications(options: { requestExactAlarm?: boolean } = {}): Promise<PermState> {
   if (!native) {
     if (typeof Notification === "undefined") return "unavailable";
     if (Notification.permission === "default") return mapState(await Notification.requestPermission());
@@ -75,7 +75,7 @@ export async function requestNotifications(): Promise<PermState> {
     let p = await withTimeout(LocalNotifications.checkPermissions(), 5000, null);
     if (!p || p.display !== "granted") p = await withTimeout(LocalNotifications.requestPermissions(), 30000, p);
     if (!p) return "prompt";
-    if (p.display === "granted" && Capacitor.getPlatform() === "android") {
+    if (options.requestExactAlarm !== false && p.display === "granted" && Capacitor.getPlatform() === "android") {
       try {
         const exact = await LocalNotifications.checkExactNotificationSetting();
         if (exact.exact_alarm === "denied") await LocalNotifications.changeExactNotificationSetting();

@@ -3,8 +3,8 @@ import type { ImportJobStatus } from "./importJob";
 /** Version identifiers for the local/testing activation pass. Historical events
  * keep their original metadata; new events can be joined without guessing which
  * onboarding and paywall copy a person saw. */
-export const ONBOARDING_FLOW_VERSION = "import-first-preview-v1";
-export const ONBOARDING_PAYWALL_VERSION = "personalized-outcomes-v1";
+export const ONBOARDING_FLOW_VERSION = "guided-feature-tour-v2";
+export const ONBOARDING_PAYWALL_VERSION = "student-monthly-default-v2";
 
 export type OnboardingDraft = {
   version: 1;

@@ -32,6 +32,7 @@ import { useStore } from "../lib/store";
 import { ALL_ACCENTS, ACCENT_META, accentUnlocked, type Accent, type OwnedTheme, type Tier } from "../lib/tiers";
 import { haptics } from "../lib/haptics";
 import { useT } from "../lib/useT";
+import { checkNotifications, requestNotifications, type PermState } from "../lib/permissions";
 import { Tap, spring } from "./ui";
 
 type Props = {
@@ -60,6 +61,7 @@ export default function HomeWidgetSettings({ appAccent, tier, ownedThemes }: Pro
   const t = useT();
   const isAndroid = Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
   const [settings, setSettings] = useState<HomeWidgetSettingsValue>(() => loadHomeWidgetSettings());
+  const [lockScreenNotificationPermission, setLockScreenNotificationPermission] = useState<PermState | null>(null);
   const lockScreenWidgetsEnabled = useStore((state) => state.lockScreenWidgetsEnabled);
   const setLockScreenWidgets = useStore((state) => state.setLockScreenWidgetsEnabled);
   const eventLiveActivityEnabled = useStore((state) => state.eventLiveActivityEnabled);
@@ -82,6 +84,15 @@ export default function HomeWidgetSettings({ appAccent, tier, ownedThemes }: Pro
     window.addEventListener(HOME_WIDGET_SETTINGS_EVENT, onSettings);
     return () => window.removeEventListener(HOME_WIDGET_SETTINGS_EVENT, onSettings);
   }, []);
+
+  useEffect(() => {
+    if (!isAndroid) return;
+    let active = true;
+    void checkNotifications().then((permission) => {
+      if (active) setLockScreenNotificationPermission(permission);
+    });
+    return () => { active = false; };
+  }, [isAndroid]);
 
   useEffect(() => {
     if (settings.theme === "app") return;
@@ -168,7 +179,7 @@ export default function HomeWidgetSettings({ appAccent, tier, ownedThemes }: Pro
           <div className="text-[12px] font-semibold">Up Next Lock Screen card</div>
           <div className="text-[11px] mt-0.5 mb-2.5 leading-snug" style={{ color: "var(--text-dim)" }}>
             {isAndroid
-              ? "Show the current or next event, time remaining, location, and previous/next controls. Android shows this as a quiet notification; lock-screen widgets depend on your device."
+              ? "Show the current or next event, time remaining, location, and previous/next controls. Android shows this as a silent notification on your Lock Screen."
               : "Show your next class or event on the Lock Screen, and choose which days it can appear."}
           </div>
           <button
@@ -178,6 +189,19 @@ export default function HomeWidgetSettings({ appAccent, tier, ownedThemes }: Pro
             aria-checked={eventLiveActivityEnabled}
             disabled={!lockScreenWidgetsEnabled}
             onClick={() => {
+              if (isAndroid && !eventLiveActivityEnabled && lockScreenNotificationPermission !== "granted") {
+                void requestNotifications({ requestExactAlarm: false }).then((permission) => {
+                  setLockScreenNotificationPermission(permission);
+                  if (permission !== "granted") {
+                    haptics.warning();
+                    return;
+                  }
+                  setEventLiveActivityEnabled(true);
+                  void syncWidgetSnapshot(true);
+                  haptics.success();
+                });
+                return;
+              }
               setEventLiveActivityEnabled(!eventLiveActivityEnabled);
               void syncWidgetSnapshot(true);
               haptics.selection();
@@ -190,6 +214,30 @@ export default function HomeWidgetSettings({ appAccent, tier, ownedThemes }: Pro
               <motion.span className="block w-[15px] h-[15px] rounded-full bg-white" animate={{ x: eventLiveActivityEnabled ? 11 : 0 }} transition={spring} />
             </span>
           </button>
+          {isAndroid && lockScreenWidgetsEnabled && (eventLiveActivityEnabled || lockScreenNotificationPermission === "denied") && lockScreenNotificationPermission !== "granted" && (
+            <div className="mb-2 rounded-xl px-3 py-2.5 flex items-center justify-between gap-3" style={{ background: "color-mix(in srgb, var(--accent) 10%, var(--surface))", border: "1px solid var(--card-border)" }}>
+              <span className="min-w-0 text-[11px] leading-snug" style={{ color: "var(--text-dim)" }}>
+                Allow Fasti notifications to show this card on Android’s Lock Screen.
+              </span>
+              <button
+                type="button"
+                className="shrink-0 rounded-lg px-3 py-2 text-[11px] font-semibold"
+                style={{ background: "var(--grad)", color: "#fff" }}
+                onClick={() => {
+                  void requestNotifications({ requestExactAlarm: false }).then((permission) => {
+                    setLockScreenNotificationPermission(permission);
+                    if (permission === "granted") {
+                      setEventLiveActivityEnabled(true);
+                      void syncWidgetSnapshot(true);
+                      haptics.success();
+                    } else haptics.warning();
+                  });
+                }}
+              >
+                Allow
+              </button>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-2" style={{ opacity: eventLiveActivityEnabled ? 1 : 0.55 }}>
             {([
               { key: "weekdays" as const, label: "Weekdays", enabled: eventWeekdaysEnabled },

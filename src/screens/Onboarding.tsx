@@ -13,7 +13,7 @@ import { sanitizeEventDraft } from "../lib/eventSanitize";
 import { haptics } from "../lib/haptics";
 import { useT } from "../lib/useT";
 import { completeUpgradeIntent, startUpgradeIntent, unlockUpgradeIntent } from "../lib/upgradeOutcome";
-import { getOnboardingPaywallRecommendation, type OnboardingPaywallRecommendation } from "../lib/onboardingPaywall";
+import { getOnboardingBillingInterval, getOnboardingPaywallRecommendation, type OnboardingPaywallRecommendation } from "../lib/onboardingPaywall";
 import { isAndroidNative } from "../lib/platform";
 import { PrimaryButton, Sheet, Spinner, Tap, spring } from "../components/ui";
 import { TIERS } from "../lib/tiers";
@@ -1379,7 +1379,7 @@ export default function Onboarding({
               }}
               loading={startingImport}
             >
-              {discoveryPage < 3 ? t("common.continue")
+              {discoveryPage < 3 ? discoveryPage === 2 ? t("onboard.discover.seeSchedule") : t("common.continue")
                 : onboardingState === "preview" ? t("onboard.cta.unlockWeek")
                 : onboardingState === "processing" ? t("onboard.cta.waiting")
                   : onboardingState === "unselected" ? t("onboard.cta.selectEvents")
@@ -1451,6 +1451,7 @@ export default function Onboarding({
         open={trialOpen}
         onClose={finishAfterTrialOffer}
         source="onboarding"
+        initialInterval={getOnboardingBillingInterval({ role, areas })}
         onboardingStatus={firstImportJob?.status || "none"}
         intentId={onboardingUpgradeIntent}
         onboardingRecommendation={onboardingPaywallRecommendation}
@@ -2433,7 +2434,7 @@ function HubScreenPreview() {
   ];
   useEffect(() => {
     if (reduceMotion || manualTab) return;
-    const timer = window.setInterval(() => setActiveTab((tab) => tab === "study" ? "money" : tab === "money" ? "focus" : "study"), 2800);
+    const timer = window.setInterval(() => setActiveTab((tab) => tab === "study" ? "money" : tab === "money" ? "focus" : "study"), 2200);
     return () => window.clearInterval(timer);
   }, [reduceMotion, manualTab]);
   return (
@@ -2520,7 +2521,7 @@ function StudyWorkspacePreview() {
     : [["PHYS 240", "onboard.discover.preview.coursePhysics", "onboard.discover.preview.nextClass"], ["COMP 251", "onboard.discover.preview.courseAlgorithms", "onboard.discover.preview.examSoon"]];
   useEffect(() => {
     if (reduceMotion || manualBrowse) return;
-    const timer = window.setInterval(() => setSemester((term) => 1 - term), 3400);
+    const timer = window.setInterval(() => setSemester((term) => 1 - term), 2700);
     return () => window.clearInterval(timer);
   }, [reduceMotion, manualBrowse]);
   return (
@@ -2561,11 +2562,11 @@ function PeoplePlannerPreview() {
     const playConversation = () => {
       setPhase(0);
       timers = [
-        window.setTimeout(() => setPhase(1), 200),
-        window.setTimeout(() => setPhase(2), 950),
-        window.setTimeout(() => setPhase(3), 1700),
-        window.setTimeout(() => setPhase(4), 2600),
-        window.setTimeout(playConversation, 6000),
+        window.setTimeout(() => setPhase(1), 150),
+        window.setTimeout(() => setPhase(2), 700),
+        window.setTimeout(() => setPhase(3), 1250),
+        window.setTimeout(() => setPhase(4), 1850),
+        window.setTimeout(playConversation, 4800),
       ];
     };
     playConversation();

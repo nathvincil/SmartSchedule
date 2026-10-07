@@ -86,8 +86,8 @@ export default function Paywall({
   const cancelSubscription = useStore((s) => s.cancelSubscription);
   const changeInterval = useStore((s) => s.changeInterval);
   const [picked, setPicked] = useState<Tier>(effectiveHighlight && effectiveHighlight !== "free" ? effectiveHighlight : "plus");
-  // Default to yearly — the discounted per-month framing lifts annual take-rate,
-  // and annual lock-in is the single biggest fix for student-semester churn.
+  // Other upgrade surfaces keep their yearly default; onboarding can pass a
+  // student-aware monthly default without hiding the yearly option.
   // NB: setter is NOT named setInterval — that shadows the global timer and was the
   // historical cause of the toggle silently failing to update the price.
   const [interval, setBilling] = useState<BillingInterval>(initialInterval);

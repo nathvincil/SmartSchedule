@@ -3258,35 +3258,35 @@ const clarificationLabels: Record<Lang, Dict> = {
     "calsync.sharedPeopleCount": "{selected} of {total}",
     "calsync.sharedPeopleAll": "All friends",
     "calsync.sharedPeopleEmpty": "Shared friend events will appear here when someone shares a calendar with you.",
-    "home.upNextSwipeHint": "Scroll to see what's next",
+    "home.upNextSwipeHint": "Swipe sideways to browse · tap a card to open",
   },
   es: {
     "onboard.import.typeTitle": "¿Qué estás importando?",
     "onboard.import.typeHint": "Elige la opción más cercana antes de seleccionar un archivo. Fasti guardará este tipo con la importación.",
     "onboard.import.uploadCta": "Añade tu archivo de horario",
     "onboard.import.uploadHint": "Elige un tipo arriba y después sube una foto, PDF, texto pegado o CSV.",
-    "home.upNextSwipeHint": "Desliza para ver lo siguiente",
+    "home.upNextSwipeHint": "Desliza a los lados para ver · toca para abrir",
   },
   fr: {
     "onboard.import.typeTitle": "Qu’importes-tu ?",
     "onboard.import.typeHint": "Choisis la correspondance la plus proche avant de sélectionner un fichier. Fasti conservera ce type avec l’import.",
     "onboard.import.uploadCta": "Ajoute ton fichier d’horaire",
     "onboard.import.uploadHint": "Choisis d’abord un type ci-dessus, puis ajoute une photo, un PDF, du texte collé ou un CSV.",
-    "home.upNextSwipeHint": "Fais glisser pour voir la suite",
+    "home.upNextSwipeHint": "Balaye sur le côté · touche une carte pour l’ouvrir",
   },
   de: {
     "onboard.import.typeTitle": "Was importierst du?",
     "onboard.import.typeHint": "Wähle zuerst die passendste Option. Fasti speichert diesen Typ mit dem Import.",
     "onboard.import.uploadCta": "Zeitplandatei hinzufügen",
     "onboard.import.uploadHint": "Wähle oben zuerst einen Typ und lade dann Foto, PDF, Text oder CSV hoch.",
-    "home.upNextSwipeHint": "Wische, um mehr zu sehen",
+    "home.upNextSwipeHint": "Seitlich wischen · zum Öffnen antippen",
   },
   pt: {
     "onboard.import.typeTitle": "O que estás a importar?",
     "onboard.import.typeHint": "Escolhe a opção mais próxima antes de selecionar um ficheiro. O Fasti guarda este tipo com a importação.",
     "onboard.import.uploadCta": "Adicionar ficheiro de horário",
     "onboard.import.uploadHint": "Escolhe primeiro um tipo acima e depois carrega uma fotografia, PDF, texto ou CSV.",
-    "home.upNextSwipeHint": "Desliza para ver o próximo",
+    "home.upNextSwipeHint": "Desliza para os lados · toca num cartão para abrir",
   },
 };
 
@@ -3444,6 +3444,7 @@ const studyIntroLabels: Record<Lang, Dict> = {
 
 const onboardingDiscoveryLabels: Record<Lang, Dict> = {
  en: {
+  "onboard.discover.seeSchedule": "See my schedule",
   "onboard.discover.hub.eyebrow": "Your Fasti home base", "onboard.discover.hub.title": "The Hub puts your tools in one place", "onboard.discover.hub.body": "Open Study, Money, People, or Pomodoro from the Hub. Search also finds features, courses, plans, events, and settings.",
   "onboard.discover.study.eyebrow": "Study workspace", "onboard.discover.study.title": "Turn course materials into a study plan", "onboard.discover.study.body": "Add a syllabus, class notes, or exercise book to a course. Fasti can make focused flashcards, bring them back for review, prepare you for midterms and finals, and suggest study sessions around your schedule.",
   "onboard.discover.people.eyebrow": "People", "onboard.discover.people.title": "Coordinate with people you trust", "onboard.discover.people.body": "Connect with friends, share selected events, coordinate groups, and chat. You stay in control: shared calendar changes come to you for approval.",
@@ -3454,6 +3455,7 @@ const onboardingDiscoveryLabels: Record<Lang, Dict> = {
   "onboard.discover.preview.section.syllabus": "Key topics, assessments, and deadlines organized for the semester.", "onboard.discover.preview.section.lectures": "Lecture notes and concepts ready for focused review.", "onboard.discover.preview.section.exercises": "Practice questions drawn from your exercise book.", "onboard.discover.preview.section.notes": "Your class notes turned into active-recall prompts.",
  },
  es: {
+  "onboard.discover.seeSchedule": "Ver mi horario",
   "onboard.discover.hub.eyebrow": "Tu punto de partida", "onboard.discover.hub.title": "El Hub reúne tus herramientas", "onboard.discover.hub.body": "Abre Estudio, Dinero, Personas o Pomodoro desde el Hub. También puedes buscar funciones, asignaturas, planes, eventos y ajustes.",
   "onboard.discover.study.eyebrow": "Espacio de Estudio", "onboard.discover.study.title": "Convierte tus materiales en un plan de estudio", "onboard.discover.study.body": "Añade un programa, apuntes o un libro de ejercicios a una asignatura. Fasti puede crear tarjetas, proponerte repasos, prepararte para parciales y finales, y sugerir sesiones según tu horario.",
   "onboard.discover.people.eyebrow": "Personas", "onboard.discover.people.title": "Coordina tus planes con gente de confianza", "onboard.discover.people.body": "Conecta con amistades, comparte eventos concretos, coordina grupos y conversa. Tú mantienes el control: los cambios compartidos del calendario requieren tu aprobación.",
@@ -3464,6 +3466,7 @@ const onboardingDiscoveryLabels: Record<Lang, Dict> = {
   "onboard.discover.preview.section.syllabus": "Temas clave, evaluaciones y fechas organizados para el semestre.", "onboard.discover.preview.section.lectures": "Apuntes y conceptos de clase listos para repasar.", "onboard.discover.preview.section.exercises": "Preguntas prácticas basadas en tu libro de ejercicios.", "onboard.discover.preview.section.notes": "Tus apuntes convertidos en preguntas de recuerdo activo.",
  },
  fr: {
+  "onboard.discover.seeSchedule": "Voir mon emploi du temps",
   "onboard.discover.hub.eyebrow": "Ton point de départ", "onboard.discover.hub.title": "Le Hub réunit tes outils", "onboard.discover.hub.body": "Ouvre Études, Argent, Personnes ou Pomodoro depuis le Hub. La recherche trouve aussi les fonctions, cours, plans, événements et réglages.",
   "onboard.discover.study.eyebrow": "Espace Études", "onboard.discover.study.title": "Transforme tes supports en plan de révision", "onboard.discover.study.body": "Ajoute le syllabus, tes notes ou un cahier d’exercices à un cours. Fasti peut créer des cartes ciblées, les faire revenir pour révision, préparer les partiels et examens, et proposer des séances selon ton agenda.",
   "onboard.discover.people.eyebrow": "Personnes", "onboard.discover.people.title": "Coordonne tes plans avec des proches", "onboard.discover.people.body": "Connecte-toi avec tes amis, partage certains événements, organise des groupes et discute. Tu gardes le contrôle : les changements au calendrier partagé doivent être approuvés.",
@@ -3474,6 +3477,7 @@ const onboardingDiscoveryLabels: Record<Lang, Dict> = {
   "onboard.discover.preview.section.syllabus": "Sujets clés, évaluations et échéances organisés pour le semestre.", "onboard.discover.preview.section.lectures": "Notes et notions de cours prêtes à réviser.", "onboard.discover.preview.section.exercises": "Questions d’entraînement tirées de ton cahier d’exercices.", "onboard.discover.preview.section.notes": "Tes notes de cours transformées en questions de rappel actif.",
  },
  de: {
+  "onboard.discover.seeSchedule": "Meinen Stundenplan ansehen",
   "onboard.discover.hub.eyebrow": "Dein Fasti-Startpunkt", "onboard.discover.hub.title": "Der Hub bündelt deine Werkzeuge", "onboard.discover.hub.body": "Öffne Lernen, Geld, People oder Pomodoro im Hub. Die Suche findet außerdem Funktionen, Kurse, Pläne, Termine und Einstellungen.",
   "onboard.discover.study.eyebrow": "Lernbereich", "onboard.discover.study.title": "Mach aus Kursmaterial einen Lernplan", "onboard.discover.study.body": "Füge einem Kurs Lehrplan, Vorlesungsnotizen oder Übungsbuch hinzu. Fasti kann Karteikarten erstellen und zur Wiederholung zurückbringen, dich auf Prüfungen vorbereiten und Lernzeiten passend zu deinem Stundenplan vorschlagen.",
   "onboard.discover.people.eyebrow": "People", "onboard.discover.people.title": "Stimme Pläne mit vertrauten Menschen ab", "onboard.discover.people.body": "Verbinde dich mit Freunden, teile ausgewählte Termine, koordiniere Gruppen und chatte. Du behältst die Kontrolle: Änderungen am geteilten Kalender brauchen deine Zustimmung.",
@@ -3484,6 +3488,7 @@ const onboardingDiscoveryLabels: Record<Lang, Dict> = {
   "onboard.discover.preview.section.syllabus": "Wichtige Themen, Prüfungen und Fristen fürs Semester organisiert.", "onboard.discover.preview.section.lectures": "Vorlesungsnotizen und Konzepte bereit zum gezielten Wiederholen.", "onboard.discover.preview.section.exercises": "Übungsfragen aus deinem Übungsbuch.", "onboard.discover.preview.section.notes": "Deine Vorlesungsnotizen als Fragen zum aktiven Abrufen.",
  },
  pt: {
+  "onboard.discover.seeSchedule": "Ver o meu horário",
   "onboard.discover.hub.eyebrow": "O teu ponto de partida", "onboard.discover.hub.title": "O Hub reúne as tuas ferramentas", "onboard.discover.hub.body": "Abre Estudo, Dinheiro, Pessoas ou Pomodoro no Hub. A pesquisa também encontra funcionalidades, disciplinas, planos, eventos e definições.",
   "onboard.discover.study.eyebrow": "Espaço de Estudo", "onboard.discover.study.title": "Transforma materiais num plano de estudo", "onboard.discover.study.body": "Adiciona o programa, apontamentos ou livro de exercícios a uma disciplina. O Fasti pode criar cartões focados, trazê-los de volta para revisão, ajudar na preparação de exames e sugerir sessões de estudo conforme o teu horário.",
   "onboard.discover.people.eyebrow": "Pessoas", "onboard.discover.people.title": "Coordena planos com pessoas de confiança", "onboard.discover.people.body": "Liga-te a amigos, partilha eventos escolhidos, coordena grupos e conversa. Manténs o controlo: as alterações ao calendário partilhado precisam da tua aprovação.",

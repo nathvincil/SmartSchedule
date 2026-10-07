@@ -1,4 +1,4 @@
-import type { Category, Persona } from "./types";
+import type { BillingInterval, Category, Persona } from "./types";
 import type { Tier } from "./tiers";
 import type { PaywallContext } from "./paywallContext";
 
@@ -13,6 +13,13 @@ type Input = {
   challenge: string;
   importChoice: string;
 };
+
+/** Students can be here for one term, so lead with the lower-commitment option.
+ * Keep yearly available; use the school-area answer as a fallback when someone
+ * chose a general persona but still identified school as a priority. */
+export function getOnboardingBillingInterval({ role, areas }: Pick<Input, "role" | "areas">): BillingInterval {
+  return role === "student" || role === "studentJob" || areas.includes("school") ? "monthly" : "yearly";
+}
 
 /** Choose a value proposition from answers already collected during onboarding. */
 export function getOnboardingPaywallRecommendation({ role, areas, challenge, importChoice }: Input): OnboardingPaywallRecommendation {
