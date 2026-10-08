@@ -1,7 +1,7 @@
 {
   "name": "fasti",
   "private": true,
-  "version": "1.7.22",
+  "version": "1.7.23",
   "type": "module",
   "scripts": {
     "dev": "concurrently -n web,api -c cyan,magenta \"vite\" \"tsx watch server.ts\"",

@@ -1011,6 +1011,26 @@
         {
           "adHocOffers": [],
           "codeOffers": [],
+          "displayPrice": "34.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "30000005",
+          "localizations": [
+            {
+              "description": "Everything in Pro, with a semester plan.",
+              "displayName": "Fasti Pro (Quarterly)",
+              "locale": "en_CA"
+            }
+          ],
+          "productID": "fasti_pro_quarterly",
+          "recurringSubscriptionPeriod": "P3M",
+          "referenceName": "Fasti Pro Quarterly",
+          "subscriptionGroupID": "22129639",
+          "type": "RecurringSubscription"
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
           "displayPrice": "119.99",
           "familyShareable": false,
           "groupNumber": 1,

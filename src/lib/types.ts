@@ -850,7 +850,8 @@ export interface CheckIn {
   answers: CheckInAnswers;
 }
 
-export type BillingInterval = "monthly" | "yearly";
+/** Auto-renewing subscription period. Quarterly currently applies to Pro only. */
+export type BillingInterval = "monthly" | "quarterly" | "yearly";
 
 export interface Subscription {
   tier: "plus" | "pro";

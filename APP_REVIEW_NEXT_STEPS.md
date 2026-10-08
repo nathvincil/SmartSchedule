@@ -84,11 +84,12 @@ Before pressing submit, verify:
 
 ## 4. Subscriptions
 
-Before review, verify all four subscriptions exist and are attached correctly:
+Before review, verify all five subscriptions exist and are attached correctly:
 
 - `fasti_plus_monthly`
 - `fasti_plus_yearly`
 - `fasti_pro_monthly`
+- `fasti_pro_quarterly` (3 months, no free trial)
 - `fasti_pro_yearly`
 
 Also verify:

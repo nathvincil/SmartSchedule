@@ -778,7 +778,8 @@ type TrustedRequestContext = {
 function tierHasWebAccess(tier: ServerTier): boolean {
   return TIERS[tier].limits.cloudSync;
 }
-type FeedbackKind = "bug" | "improvement" | "idea" | "general" | "flashcard";
+type FeedbackKind = "bug" | "improvement" | "idea" | "general" | "flashcard" | "cancellation";
+type CancellationFeedbackReasonCode = "too_expensive" | "missing_features" | "not_what_expected" | "not_using_enough" | "switched_app" | "technical_issues" | "other";
 type FeedbackStatus = "new" | "reviewing" | "planned" | "implemented";
 type FeedbackReward = {
   feedbackId: string;
@@ -801,6 +802,7 @@ type FeedbackEntry = {
   platform: string;
   page: string;
   kind: FeedbackKind;
+  reasonCode?: CancellationFeedbackReasonCode;
   status: FeedbackStatus;
   userUid?: string;
   ideaKey?: string;
@@ -1373,7 +1375,7 @@ type AnalyticsGatedRate = { num: number; den: number; rate: number | null; insuf
 type AnalyticsDeltaMetric = { current: number; previous: number | null; deltaAbs: number | null; deltaPct: number | null };
 type AnalyticsRevenueSubRow = {
   tier: ServerTier;
-  interval: "monthly" | "yearly" | "unknown";
+  interval: "monthly" | "quarterly" | "yearly" | "unknown";
   store: string;
   environment: "production" | "sandbox";
   status: "active" | "cancelled_active" | "billing_grace" | "unknown_expiry" | "inactive";
@@ -1391,7 +1393,7 @@ type AnalyticsRevenueSummary = {
   unknownExpiry: number;
   unpriced: number;
   estMrr: number;
-  byTierInterval: { plusMonthly: number; plusYearly: number; proMonthly: number; proYearly: number };
+  byTierInterval: { plusMonthly: number; plusYearly: number; proMonthly: number; proQuarterly: number; proYearly: number };
   cancelledActive: AnalyticsRevenueSubRow[];
   subs: AnalyticsRevenueSubRow[];
   sandboxSubs: AnalyticsRevenueSubRow[];
@@ -3010,9 +3012,10 @@ function productTier(productId: string): ServerTier {
   return "free";
 }
 
-function productInterval(productId: string): "monthly" | "yearly" | "unknown" {
+function productInterval(productId: string): "monthly" | "quarterly" | "yearly" | "unknown" {
   const id = productId.toLowerCase();
   if (id.includes("year") || id.includes("annual")) return "yearly";
+  if (id.includes("quarter") || id.includes("3month")) return "quarterly";
   if (id.includes("month")) return "monthly";
   return "unknown";
 }
@@ -3020,6 +3023,7 @@ function productInterval(productId: string): "monthly" | "yearly" | "unknown" {
 function monthlyEquivalent(amount: number, productId: string): number {
   const interval = productInterval(productId);
   if (interval === "yearly") return roundMoney(amount / 12);
+  if (interval === "quarterly") return roundMoney(amount / 3);
   return roundMoney(amount);
 }
 
@@ -3576,6 +3580,7 @@ function isEntitlementClearingRevenueCatEvent(type: string): boolean {
 function fallbackExpirationForProduct(productId: string, purchasedAt: string): string {
   const interval = productInterval(productId);
   if (interval === "yearly") return addMonthsIso(purchasedAt, 12);
+  if (interval === "quarterly") return addMonthsIso(purchasedAt, 3);
   if (interval === "monthly") return addMonthsIso(purchasedAt, 1);
   return "";
 }
@@ -3845,7 +3850,14 @@ export async function ensureCofounderAccountReward(user: { uid: string; email?: 
 
 function feedbackKindFromRaw(value: unknown): FeedbackKind {
   const kind = cleanFeedbackText(value, 24).toLowerCase();
-  return kind === "bug" || kind === "improvement" || kind === "idea" || kind === "flashcard" ? kind : "general";
+  return kind === "bug" || kind === "improvement" || kind === "idea" || kind === "flashcard" || kind === "cancellation" ? kind : "general";
+}
+
+function cancellationFeedbackReasonFromRaw(value: unknown): CancellationFeedbackReasonCode | undefined {
+  const code = cleanFeedbackText(value, 40).toLowerCase();
+  return ["too_expensive", "missing_features", "not_what_expected", "not_using_enough", "switched_app", "technical_issues", "other"].includes(code)
+    ? code as CancellationFeedbackReasonCode
+    : undefined;
 }
 
 function flashcardFeedbackContextFromRaw(raw: any): FlashcardFeedbackContext | undefined {
@@ -3929,6 +3941,7 @@ function feedbackDocToEntry(id: string, raw: any): FeedbackEntry {
     page: cleanFeedbackText(raw?.page, 80),
     kind: feedbackKindFromRaw(raw?.kind),
     status: feedbackStatusFromRaw(raw?.status),
+    ...(cancellationFeedbackReasonFromRaw(raw?.reasonCode) ? { reasonCode: cancellationFeedbackReasonFromRaw(raw?.reasonCode) } : {}),
     ...(cleanFeedbackText(raw?.userUid, 160) ? { userUid: cleanFeedbackText(raw?.userUid, 160) } : {}),
     ...(cleanFeedbackText(raw?.ideaKey, 120) ? { ideaKey: cleanFeedbackText(raw?.ideaKey, 120) } : {}),
     ...(cleanFeedbackText(raw?.implementedAt, 64) ? { implementedAt: cleanFeedbackText(raw?.implementedAt, 64) } : {}),
@@ -14119,6 +14132,16 @@ export async function listFeedback(limit = 200): Promise<FeedbackEntry[]> {
   return snap.docs.map((doc) => feedbackDocToEntry(doc.id, doc.data()));
 }
 
+export function cancellationReasonCounts(entries: FeedbackEntry[]): Record<string, number> {
+  return entries.reduce<Record<string, number>>((counts, entry) => {
+    if (entry.kind === "cancellation") {
+      const reason = entry.reasonCode || "not_provided";
+      counts[reason] = (counts[reason] || 0) + 1;
+    }
+    return counts;
+  }, {});
+}
+
 function cleanFeedbackId(value: unknown): string {
   return String(value || "").trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 180);
 }
@@ -15183,27 +15206,44 @@ function distinctUsers(events: AnalyticsEventRecord[]): Set<string> {
 export const DISCOVERABLE_FEATURES = ["assistant", "import", "courses", "money", "people", "webapp"] as const;
 export type DiscoverableFeature = (typeof DISCOVERABLE_FEATURES)[number];
 
-/** All `feature`/`screen` values a specific signed-in user has ever triggered — a direct
- *  equality lookup on subjectHash (no composite index needed), so this stays cheap even
- *  as the analytics collection grows. Used to compute this one user's unused features. */
-async function userAnalyticsFeatures(subjectHash: string): Promise<Set<string>> {
+/** Feature visits for one signed-in user. The raw event count is a small-signal
+ * product-usage measure used only for discovery, never for billing or ranking. */
+async function userAnalyticsFeatureUsage(subjectHash: string): Promise<{ features: Set<string>; counts: Map<string, number> }> {
   const features = new Set<string>();
+  const counts = new Map<string, number>();
+  const record = (raw: unknown) => {
+    const value = String(raw || "").trim().toLowerCase();
+    if (!value) return;
+    const key = value === "workspace" || value === "study" ? "courses" : value;
+    features.add(key);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  };
   const col = analyticsCollection();
   if (!col) {
     for (const entry of analyticsMemory.values()) {
       if (entry.subjectHash !== subjectHash) continue;
-      if (entry.feature) features.add(entry.feature);
-      if (entry.screen) features.add(entry.screen);
+      record(entry.feature);
+      if (entry.screen && entry.screen !== entry.feature) record(entry.screen);
     }
-    return features;
+    return { features, counts };
   }
   const snap = await col.where("subjectHash", "==", subjectHash).limit(3000).get();
   for (const doc of snap.docs) {
     const data = doc.data() as { feature?: unknown; screen?: unknown };
-    if (data.feature) features.add(String(data.feature));
-    if (data.screen) features.add(String(data.screen));
+    record(data.feature);
+    if (data.screen && data.screen !== data.feature) record(data.screen);
   }
-  return features;
+  return { features, counts };
+}
+
+/** Areas with a little activity but no more than two recorded visits remain
+ * useful discovery candidates. Never include the web app here: its old client
+ * destination was Settings, which is not a meaningful feature invitation. */
+export function computeUnderusedFeatureNudges(counts: Map<string, number>): DiscoverableFeature[] {
+  const order = new Map(DISCOVERABLE_FEATURES.map((key, index) => [key, index]));
+  return DISCOVERABLE_FEATURES
+    .filter((key) => key !== "webapp" && (counts.get(key) || 0) > 0 && (counts.get(key) || 0) <= 2)
+    .sort((a, b) => (counts.get(a) || 0) - (counts.get(b) || 0) || (order.get(a) || 0) - (order.get(b) || 0));
 }
 
 export function computeFeatureNudges(usedFeatures: Set<string>): DiscoverableFeature[] {
@@ -15960,9 +16000,9 @@ function isoWeekStartKey(dayKey: string): string {
 
 // List-price CAD; keep in sync with src/lib/tiers.ts. Yearly is expressed as a
 // per-month equivalent for MRR (59.99/12, 119.99/12).
-const TIER_PRICE_CAD: Record<"plus" | "pro", { monthly: number; yearlyPerMonth: number; yearlyFull: number }> = {
+const TIER_PRICE_CAD: Record<"plus" | "pro", { monthly: number; quarterlyFull?: number; quarterlyPerMonth?: number; yearlyPerMonth: number; yearlyFull: number }> = {
   plus: { monthly: 6.99, yearlyPerMonth: 5.0, yearlyFull: 59.99 },
-  pro: { monthly: 13.99, yearlyPerMonth: 10.0, yearlyFull: 119.99 },
+  pro: { monthly: 13.99, quarterlyFull: 34.99, quarterlyPerMonth: 34.99 / 3, yearlyPerMonth: 10.0, yearlyFull: 119.99 },
 };
 
 const POSITIVE_SUB_STATUSES = new Set(["active", "cancelled_active", "billing_grace"]);
@@ -16058,7 +16098,7 @@ export function buildRevenueSummary(
       expiresAt: row.expiresAt || "",
       daysLeft: Number.isFinite(expiresMs) ? Math.max(0, Math.ceil((expiresMs - nowMs) / 86_400_000)) : null,
       monthlyValue: (tier === "plus" || tier === "pro") && interval !== "unknown"
-        ? (interval === "monthly" ? TIER_PRICE_CAD[tier].monthly : TIER_PRICE_CAD[tier].yearlyPerMonth)
+        ? (interval === "monthly" ? TIER_PRICE_CAD[tier].monthly : interval === "quarterly" ? TIER_PRICE_CAD[tier].quarterlyPerMonth ?? null : TIER_PRICE_CAD[tier].yearlyPerMonth)
         : null,
       updatedAt: row.updatedAt || "",
     });
@@ -16066,7 +16106,7 @@ export function buildRevenueSummary(
   const production = classified.filter((row) => row.environment === "production");
   const sandbox = classified.filter((row) => row.environment === "sandbox");
   const activeProd = production.filter((row) => POSITIVE_SUB_STATUSES.has(row.status));
-  const byTierInterval = { plusMonthly: 0, plusYearly: 0, proMonthly: 0, proYearly: 0 };
+  const byTierInterval = { plusMonthly: 0, plusYearly: 0, proMonthly: 0, proQuarterly: 0, proYearly: 0 };
   let estMrr = 0;
   let unpriced = 0;
   for (const row of activeProd) {
@@ -16075,6 +16115,7 @@ export function buildRevenueSummary(
     if (row.tier === "plus" && row.interval === "monthly") byTierInterval.plusMonthly += 1;
     if (row.tier === "plus" && row.interval === "yearly") byTierInterval.plusYearly += 1;
     if (row.tier === "pro" && row.interval === "monthly") byTierInterval.proMonthly += 1;
+    if (row.tier === "pro" && row.interval === "quarterly") byTierInterval.proQuarterly += 1;
     if (row.tier === "pro" && row.interval === "yearly") byTierInterval.proYearly += 1;
   }
   const inWindow = (iso: string) => !!iso && iso >= sinceIso;
@@ -16112,7 +16153,7 @@ export function buildRevenueSummary(
       ? {
           at: next.expiresAt,
           amount: next.tier === "plus" || next.tier === "pro"
-            ? (next.interval === "monthly" ? TIER_PRICE_CAD[next.tier].monthly : next.interval === "yearly" ? TIER_PRICE_CAD[next.tier].yearlyFull : null)
+            ? (next.interval === "monthly" ? TIER_PRICE_CAD[next.tier].monthly : next.interval === "quarterly" ? TIER_PRICE_CAD[next.tier].quarterlyFull ?? null : next.interval === "yearly" ? TIER_PRICE_CAD[next.tier].yearlyFull : null)
             : null,
           tier: next.tier,
         }
@@ -17985,8 +18026,12 @@ app.get("/api/me/feature-nudges", socialLimit, requireAppUser, async (req, res) 
   try {
     const user = currentAppUser(res);
     const subjectHash = hashId(`uid:${user.uid}`);
-    const used = await userAnalyticsFeatures(subjectHash);
-    return res.json({ ok: true, unused: computeFeatureNudges(used) });
+    const usage = await userAnalyticsFeatureUsage(subjectHash);
+    return res.json({
+      ok: true,
+      unused: computeFeatureNudges(usage.features),
+      underused: computeUnderusedFeatureNudges(usage.counts),
+    });
   } catch (e: any) {
     console.error("[analytics] feature-nudges error:", e?.message || e);
     return res.status(500).json({ ok: false, error: "feature_nudges_failed" });
@@ -19291,8 +19336,12 @@ app.post("/api/feedback", feedbackLimit, async (req, res) => {
     const page = cleanFeedbackText(req.body?.page, 80);
     const appVersion = cleanFeedbackText(req.get("x-ss-version") || req.body?.appVersion, 64);
     const kind = feedbackKindFromRaw(req.body?.kind);
-    if (message.length < (kind === "flashcard" ? 2 : 8)) {
+    const reasonCode = cancellationFeedbackReasonFromRaw(req.body?.reasonCode);
+    if (message.length < (kind === "flashcard" || kind === "cancellation" ? 2 : 8)) {
       return res.status(400).json({ error: "feedback_too_short", message: "Please share a bit more detail." });
+    }
+    if (kind === "cancellation" && req.body?.reasonCode && !reasonCode) {
+      return res.status(400).json({ error: "feedback_cancellation_reason_invalid", message: "Choose one of the listed cancellation reasons." });
     }
     if (suppliedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(suppliedEmail)) {
       return res.status(400).json({ error: "feedback_email_invalid", message: "Enter a valid reply email or leave it blank." });
@@ -19321,6 +19370,7 @@ app.post("/api/feedback", feedbackLimit, async (req, res) => {
       page,
       kind,
       status: "new",
+      ...(kind === "cancellation" && reasonCode ? { reasonCode } : {}),
       ...(identity?.uid ? { userUid: identity.uid } : {}),
       ...(flashcardContext ? { flashcardContext } : {}),
     });
@@ -19345,7 +19395,7 @@ app.get("/api/feedback/admin", requireFeedbackAdmin, async (req, res) => {
   try {
     const limit = Math.max(1, Math.min(Number(req.query.limit) || 100, 250));
     const entries = await listFeedback(limit);
-    return res.json({ ok: true, count: entries.length, entries });
+    return res.json({ ok: true, count: entries.length, entries, cancellationReasons: cancellationReasonCounts(entries) });
   } catch (e: any) {
     console.error("[feedback] list failed:", e?.message || e);
     return res.status(500).json({ error: "feedback_list_failed" });
@@ -19698,7 +19748,7 @@ app.get("/api/portal/admin/feedback", requirePortalAdmin, async (req, res) => {
   try {
     const limit = Math.max(1, Math.min(Number(req.query.limit) || 100, 250));
     const entries = await listFeedback(limit);
-    return res.json({ ok: true, count: entries.length, entries });
+    return res.json({ ok: true, count: entries.length, entries, cancellationReasons: cancellationReasonCounts(entries) });
   } catch (e: any) {
     console.error("[portal] feedback list failed:", e?.message || e);
     return res.status(500).json({ error: "portal_feedback_list_failed" });

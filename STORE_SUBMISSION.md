@@ -23,8 +23,8 @@ few **[PLACEHOLDERS]** before submitting. App display name: **Fasti**. Bundle ID
 | Contact email | getfasti.support@gmail.com |
 
 **Subscriptions (product IDs must match the app code exactly — see `BILLING_SETUP.md`):**
-Base-region prices: `fasti_plus_monthly` CA$6.99 · `fasti_plus_yearly` CA$59.99 · `fasti_pro_monthly` CA$13.99 · `fasti_pro_yearly` CA$119.99. PPP regional prices are configured per storefront; the app displays the store-returned localized amount before checkout.
-Entitlements: `Plus`, `Pro`. Single Current offering `default` with all 4 packages.
+Base-region prices: `fasti_plus_monthly` CA$6.99 · `fasti_plus_yearly` CA$59.99 · `fasti_pro_monthly` CA$13.99 · `fasti_pro_quarterly` CA$34.99 every 3 months (no trial) · `fasti_pro_yearly` CA$119.99. PPP regional prices are configured per storefront; the app displays the store-returned localized amount before checkout.
+Entitlements: `Plus`, `Pro`. Single Current offering `default` with all 5 packages.
 
 ---
 
@@ -271,7 +271,7 @@ Category: **Utility/Productivity**. Answer **Yes** to user-to-user communication
 - **News app:** No.
 
 ### Subscriptions
-Create subscription products with base plans using the exact IDs `fasti_plus_monthly`, `fasti_plus_yearly`, `fasti_pro_monthly`, `fasti_pro_yearly` (see `BILLING_SETUP.md`). Same display names/descriptions as the Apple list above.
+Create subscription products with base plans using the exact IDs `fasti_plus_monthly`, `fasti_plus_yearly`, `fasti_pro_monthly`, `fasti_pro_quarterly`, `fasti_pro_yearly` (see `BILLING_SETUP.md`). Quarterly renews every three months and has no free trial.
 
 ---
 
@@ -342,10 +342,10 @@ npm run ios:listing:verify-remote -- 1.7.7
 **Apple**
 - [ ] Business → Paid Apps agreement + Banking + **Quebec tax form** (GST/QST numbers) + US W-8BEN — all green
 - [ ] App record created (bundle `com.getfasti.app`)
-- [ ] 4 subscriptions created with exact IDs + prices + localized names + review screenshot
+- [ ] 5 subscriptions created with exact IDs + prices + localized names + review screenshot; quarterly has no trial
 - [ ] App description includes a functional Terms of Use (EULA) link; the app purchase flow shows Terms of Use (EULA) and Privacy Policy links before checkout
 - [ ] RevenueCat connected (In-App Purchase Key, Shared Secret, Server Notifications V2); `appl_` key in `.env`; rebuilt
-- [ ] Initial PPP pilot prices (BR/IN Plus only) entered and verified in the applicable store catalogs; Pro, themes, and the upload pack remain on the reference catalog until separately tested
+- [ ] PPP prices entered and verified: BR/IN Plus pilot plus Pro quarterly only; Pro monthly/yearly, themes, and upload pack remain at reference prices
 - [ ] App Privacy answers include social/safety data · messaging/UGC age-rating answers are accurate · Privacy URL set
 - [ ] Two working review accounts are pre-connected with a group, message, and planner card
 - [ ] Review notes include exact Report, Block, Community Rules, and Safety Support paths

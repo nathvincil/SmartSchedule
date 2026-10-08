@@ -1306,7 +1306,21 @@ async function loadFeedback() {
   const host = $("tab-feedback");
   host.innerHTML = `<div class="card"><div class="spinner"></div></div>`;
   try {
-    const { entries, count } = await api("/api/portal/admin/feedback?limit=150");
+    const { entries, count, cancellationReasons = {} } = await api("/api/portal/admin/feedback?limit=150");
+    const cancellationReasonLabels = {
+      too_expensive: "Too expensive",
+      missing_features: "Missing features",
+      not_what_expected: "Not what I expected",
+      not_using_enough: "Not using it enough",
+      switched_app: "Switched apps",
+      technical_issues: "Technical issues",
+      other: "Other",
+      not_provided: "No reason selected",
+    };
+    const cancellationReasonSummary = Object.entries(cancellationReasons)
+      .sort((a, b) => b[1] - a[1])
+      .map(([reason, n]) => `<span class="nbadge amber">${esc(cancellationReasonLabels[reason] || reason)} · ${num(n)}</span>`)
+      .join(" ");
     host.innerHTML = `
       <div class="card" style="margin-bottom:14px">
         <div class="row" style="justify-content:space-between">
@@ -1318,6 +1332,7 @@ async function loadFeedback() {
           </div>
         </div>
         <div id="f-ai" style="margin-top:12px"></div>
+        ${cancellationReasonSummary ? `<div style="margin-top:12px"><strong style="font-size:13px">Cancellation reasons</strong><div class="row" style="gap:7px;flex-wrap:wrap;margin-top:7px">${cancellationReasonSummary}</div></div>` : ""}
       </div>
       <div class="card" style="margin-bottom:14px">
         <div class="row" style="align-items:flex-end;gap:10px;flex-wrap:wrap">
@@ -1330,7 +1345,10 @@ async function loadFeedback() {
         <div id="f-action" style="margin-top:10px"></div>
       </div>
       <div class="card">${entries.map((e) => {
-        const selectable = e.status !== "implemented";
+        const selectable = e.status !== "implemented" && e.kind !== "cancellation";
+        const cancellationReason = e.kind === "cancellation" && e.reasonCode
+          ? `<span class="nbadge amber">Reason: ${esc(cancellationReasonLabels[e.reasonCode] || e.reasonCode)}</span>`
+          : "";
         const reward = e.reward ? ` · ${num(e.reward.xp)} XP${e.reward.themeId ? " · Co-founder theme" : ""}` : "";
         const fc = e.flashcardContext;
         const taxonomy = fc?.taxonomy ? [fc.taxonomy.subject, fc.taxonomy.subcategory, fc.taxonomy.specialization].filter(Boolean).join(" › ") : "";
@@ -1346,7 +1364,7 @@ async function loadFeedback() {
         return `<label class="feedback-item" style="display:flex;gap:12px;cursor:${selectable ? "pointer" : "default"};opacity:${selectable ? "1" : ".72"}">
           <input class="f-select" data-kind="${esc(e.kind || "general")}" type="checkbox" value="${esc(e.id)}" ${selectable ? "" : "disabled"} style="width:18px;height:18px;margin-top:3px;accent-color:var(--accent)" />
           <span style="min-width:0;flex:1">
-            <span style="display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin-bottom:4px"><strong>${esc(e.kind || "general")}</strong><span class="nbadge">${esc(e.status || "new")}</span>${e.userUid ? `<span class="nbadge good">Verified contributor</span>` : `<span class="nbadge amber">No reward account</span>`}</span>
+            <span style="display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin-bottom:4px"><strong>${esc(e.kind || "general")}</strong><span class="nbadge">${esc(e.status || "new")}</span>${cancellationReason}${e.userUid ? `<span class="nbadge good">Verified contributor</span>` : `<span class="nbadge amber">No reward account</span>`}</span>
             <span style="display:block">${esc(e.message || "")}</span>
             ${flashcardDetails}
             <span class="meta">${esc(e.email || "anonymous")} · ${esc(e.page || "")} · ${esc(e.platform || "")} · ${e.createdAt ? esc(new Date(e.createdAt).toLocaleString()) : ""}${e.ideaKey ? ` · ${esc(e.ideaKey)}` : ""}${reward}</span>

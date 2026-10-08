@@ -191,6 +191,7 @@ export function Sheet({
   title,
   headerAction,
   presentation = "default",
+  fullScreen = false,
   dragHandleOnly = false,
   themeMode,
   themeAccent,
@@ -201,6 +202,8 @@ export function Sheet({
   title?: string;
   headerAction?: ReactNode;
   presentation?: "default" | "deliberate";
+  /** Expand the dialog to the full viewport for long, high-intent flows. */
+  fullScreen?: boolean;
   /** Keep content gestures available for sheets with horizontal/vertical scrollers. */
   dragHandleOnly?: boolean;
   /** Optional local theme scope for previews; normal sheets inherit the app theme. */
@@ -309,19 +312,24 @@ export function Sheet({
             aria-labelledby={title ? titleId : undefined}
             aria-label={title ? undefined : "Dialog"}
             tabIndex={-1}
-            className="app-sheet fixed left-0 right-0 bottom-0 mx-auto glass-chrome rounded-t-[28px] overflow-hidden max-w-[100vw]"
+            className={`app-sheet fixed left-0 right-0 ${fullScreen ? "top-0" : "bottom-0"} mx-auto glass-chrome ${fullScreen ? "rounded-none" : "rounded-t-[28px]"} overflow-hidden max-w-[100vw]`}
+            data-sheet-fullscreen={fullScreen ? "true" : undefined}
             data-theme={themeMode}
             data-accent={themeAccent}
             data-theme-motion={scopedThemeMotion}
             data-theme-pattern={scopedThemePattern}
             style={{
               ...scopedThemeStyle,
-              maxWidth: "min(var(--sheet-max), calc(100vw - var(--safe-left) - var(--safe-right)))",
+              maxWidth: fullScreen ? "100vw" : "min(var(--sheet-max), calc(100vw - var(--safe-left) - var(--safe-right)))",
               width: "100%",
+              height: fullScreen ? "100dvh" : undefined,
+              display: fullScreen ? "flex" : undefined,
+              flexDirection: fullScreen ? "column" : undefined,
               zIndex: 80,
               boxSizing: "border-box",
               background: themeMode === "light" ? "rgba(248, 249, 255, 0.985)" : themeMode === "dark" ? "rgba(10, 10, 15, 0.985)" : undefined,
               color: themeMode ? "var(--text)" : undefined,
+              paddingTop: fullScreen ? "var(--safe-top)" : undefined,
               paddingBottom: "calc(var(--safe-bottom) + 16px)",
               touchAction: "pan-y",
               overscrollBehavior: "contain",
@@ -332,12 +340,12 @@ export function Sheet({
             transition={presentation === "deliberate"
               ? { type: "spring", stiffness: 145, damping: 24, mass: 1.15 }
               : { type: "spring", stiffness: 250, damping: 30, mass: 1.05 }}
-            drag={dragHandleOnly ? false : "y"}
+            drag={fullScreen || dragHandleOnly ? false : "y"}
             dragConstraints={{ top: 0, bottom: 0 }}
             dragElastic={{ top: 0, bottom: 0.4 }}
-            onDragEnd={dragHandleOnly ? undefined : handleDragEnd}
+            onDragEnd={fullScreen || dragHandleOnly ? undefined : handleDragEnd}
           >
-            {dragHandleOnly ? (
+            {fullScreen ? null : dragHandleOnly ? (
               <motion.div
                 className="flex justify-center pt-3 pb-1 cursor-grab active:cursor-grabbing"
                 drag="y"
@@ -364,6 +372,7 @@ export function Sheet({
               className="app-sheet-content px-4 sm:px-6 pt-2 overflow-y-auto overflow-x-hidden no-scrollbar min-w-0"
               style={{
                 maxHeight: "min(78dvh, calc(100dvh - var(--safe-top) - var(--safe-bottom) - 76px))",
+                ...(fullScreen ? { flex: "1 1 auto", minHeight: 0, maxHeight: "none" } : {}),
                 overscrollBehavior: "contain",
                 touchAction: "pan-y",
                 maxWidth: "100%",

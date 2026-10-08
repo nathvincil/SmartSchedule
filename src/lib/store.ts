@@ -4010,7 +4010,9 @@ export const useStore = create<State>()(
           }
           const product = entitlement.productIdentifier?.toLowerCase() || "";
           const interval: BillingInterval =
-            product.includes("year") || product.includes("annual") ? "yearly" : existingStoreSub?.interval || s.subscription?.interval || "monthly";
+            product.includes("year") || product.includes("annual") ? "yearly"
+              : product.includes("quarter") || product.includes("3month") ? "quarterly"
+                : product.includes("month") ? "monthly" : existingStoreSub?.interval || s.subscription?.interval || "monthly";
           // A customer-info listener may arrive independently of the account API.
           // Until that API is successfully rechecked, a lower store tier must not
           // erase a stronger signed-in account grant.
@@ -4030,7 +4032,7 @@ export const useStore = create<State>()(
             };
           }
           const startedAt = existingStoreSub?.tier === entitlement.tier ? existingStoreSub.startedAt : now;
-          const fallbackRenewsAt = dayjs(startedAt).add(1, interval === "yearly" ? "year" : "month").valueOf();
+          const fallbackRenewsAt = dayjs(startedAt).add(interval === "yearly" ? 1 : interval === "quarterly" ? 3 : 1, interval === "yearly" ? "year" : "month").valueOf();
           const renewsAt = entitlement.renewsAt && entitlement.renewsAt > now
             ? entitlement.renewsAt
             : existingStoreSub?.renewsAt && existingStoreSub.renewsAt > now ? existingStoreSub.renewsAt : fallbackRenewsAt;
@@ -4089,7 +4091,9 @@ export const useStore = create<State>()(
       },
       subscribe: (tier, interval) => {
         const startedAt = Date.now();
-        const renewsAt = dayjs(startedAt).add(7, "day").valueOf();
+        // Simulated monthly/yearly acquisition trials mirror the existing store
+        // setup; the quarterly offer intentionally charges from day one.
+        const renewsAt = interval === "quarterly" ? dayjs(startedAt).add(3, "month").valueOf() : dayjs(startedAt).add(7, "day").valueOf();
         set((s) => ({ tier, subscription: { tier, interval, startedAt, renewsAt, status: "active", source: "simulated" }, ...tierStatePatch(tier, s) }));
       },
       changeInterval: (interval) =>
@@ -4098,10 +4102,10 @@ export const useStore = create<State>()(
           // apply to an ACTIVE subscription. Never let it flip a cancelled sub back to
           // active (that would re-arm auto-renewal with no new purchase).
           if (!s.subscription || s.subscription.status !== "active") return s;
-          const trialEnd = dayjs(s.subscription.startedAt).add(7, "day").valueOf();
+          const trialEnd = s.subscription.interval === "quarterly" ? 0 : dayjs(s.subscription.startedAt).add(7, "day").valueOf();
           const renewsAt = s.subscription.renewsAt <= trialEnd && s.subscription.renewsAt > Date.now()
             ? trialEnd
-            : dayjs(s.subscription.startedAt).add(1, interval === "yearly" ? "year" : "month").valueOf();
+            : dayjs(s.subscription.startedAt).add(interval === "yearly" ? 1 : interval === "quarterly" ? 3 : 1, interval === "yearly" ? "year" : "month").valueOf();
           return { subscription: { ...s.subscription, interval, renewsAt, status: "active" } };
         }),
       cancelSubscription: (reason) =>
@@ -4142,8 +4146,9 @@ export const useStore = create<State>()(
             // simulate recurring charges: roll the renewal date forward past now
             let renewsAt = sub.renewsAt;
             const unit = sub.interval === "yearly" ? "year" : "month";
+            const step = sub.interval === "quarterly" ? 3 : 1;
             let guard = 0;
-            while (renewsAt <= now && guard++ < 60) renewsAt = dayjs(renewsAt).add(1, unit).valueOf();
+            while (renewsAt <= now && guard++ < 60) renewsAt = dayjs(renewsAt).add(step, unit).valueOf();
             return renewsAt !== sub.renewsAt ? { subscription: { ...sub, renewsAt } } : s;
           }
           // cancelled → downgrade once the paid period ends.

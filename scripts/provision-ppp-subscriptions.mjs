@@ -24,7 +24,7 @@ for (const file of [".env", ".env.local", ".env.production", ".env.production.lo
 const args = new Set(process.argv.slice(2));
 const apply = args.has("--apply");
 if (args.has("--help")) {
-  console.log("Use --check (default) or --apply to verify/provision the BR/IN Plus PPP pilot.");
+  console.log("Use --check (default) or --apply to verify/provision the BR/IN subscription PPP pilot.");
   process.exit(0);
 }
 if ([...args].some((arg) => !["--apply", "--check", "--help"].includes(arg))) {
@@ -43,8 +43,10 @@ const APPLE_START_DATE = process.env.FASTI_PPP_START_DATE || new Date(Date.now()
 const PILOT = [
   { productId: "fasti_plus_monthly", basePlanId: "fasti-plus-monthly", appleTerritory: "BRA", playRegion: "BR", currencyCode: "BRL", units: 19, nanos: 900_000_000 },
   { productId: "fasti_plus_yearly", basePlanId: "fasti-plus-yearly", appleTerritory: "BRA", playRegion: "BR", currencyCode: "BRL", units: 199, nanos: 900_000_000 },
+  { productId: "fasti_pro_quarterly", basePlanId: "fasti-pro-quarterly", appleTerritory: "BRA", playRegion: "BR", currencyCode: "BRL", units: 99, nanos: 900_000_000 },
   { productId: "fasti_plus_monthly", basePlanId: "fasti-plus-monthly", appleTerritory: "IND", playRegion: "IN", currencyCode: "INR", units: 299, nanos: 0 },
   { productId: "fasti_plus_yearly", basePlanId: "fasti-plus-yearly", appleTerritory: "IND", playRegion: "IN", currencyCode: "INR", units: 2_999, nanos: 0 },
+  { productId: "fasti_pro_quarterly", basePlanId: "fasti-pro-quarterly", appleTerritory: "IND", playRegion: "IN", currencyCode: "INR", units: 1_499, nanos: 0 },
 ];
 
 function asArray(value) { return Array.isArray(value) ? value : []; }

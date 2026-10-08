@@ -31,6 +31,7 @@ const subscriptions = [
   { tier: "plus", interval: "monthly", productId: "fasti_plus_monthly", cad: 6.99, period: "ONE_MONTH", appleTrial: "ONE_WEEK", androidBasePlan: "fasti-plus-monthly", androidOffer: "trial-7d", androidDays: 7 },
   { tier: "plus", interval: "yearly", productId: "fasti_plus_yearly", cad: 59.99, period: "ONE_YEAR", appleTrial: "TWO_WEEKS", androidBasePlan: "fasti-plus-yearly", androidOffer: "trial-14d", androidDays: 14 },
   { tier: "pro", interval: "monthly", productId: "fasti_pro_monthly", cad: 13.99, period: "ONE_MONTH", appleTrial: "ONE_WEEK", androidBasePlan: "fasti-pro-monthly", androidOffer: "trial-7d", androidDays: 7 },
+  { tier: "pro", interval: "quarterly", productId: "fasti_pro_quarterly", cad: 34.99, period: "THREE_MONTHS", appleTrial: null, androidBasePlan: "fasti-pro-quarterly", androidOffer: null, androidDays: null },
   { tier: "pro", interval: "yearly", productId: "fasti_pro_yearly", cad: 119.99, period: "ONE_YEAR", appleTrial: "TWO_WEEKS", androidBasePlan: "fasti-pro-yearly", androidOffer: "trial-14d", androidDays: 14 },
 ];
 
@@ -112,7 +113,13 @@ async function appleListAll(config, pathname) {
 
 async function verifyLocalTierPolicy() {
   const source = fs.readFileSync(path.join(root, "src", "lib", "tiers.ts"), "utf8");
+  const billing = fs.readFileSync(path.join(root, "src", "lib", "billing.ts"), "utf8");
+  const ppp = fs.readFileSync(path.join(root, "src", "lib", "pppPricing.ts"), "utf8");
   for (const plan of subscriptions) {
+    if (plan.interval === "quarterly") {
+      if (!billing.includes(plan.productId) || !ppp.includes('quarterly: "CA$34.99"')) fail("Local Pro quarterly product/price contract is missing or incorrect.");
+      continue;
+    }
     const start = source.indexOf(`  ${plan.tier}: {`);
     const end = source.indexOf("\n  },", start);
     if (start < 0 || end < 0) fail(`Local tier definition is missing ${plan.tier}.`);
@@ -133,26 +140,32 @@ async function verifyRevenueCatOfferings() {
     ["Web", clean(process.env.VITE_REVENUECAT_WEB_KEY), "web"],
   ];
   const expected = new Set(subscriptions.map((plan) => plan.productId));
+  const errors = [];
   for (const [label, key, platform] of platforms) {
-    if (!key) fail(`Missing production RevenueCat ${label} public key.`);
-    const userId = encodeURIComponent(`$RCAnonymousID:release-catalog-${platform}`);
-    const response = await fetch(`https://api.revenuecat.com/v1/subscribers/${userId}/offerings`, {
-      headers: { Authorization: `Bearer ${key}`, "X-Platform": platform },
-    });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) fail(`RevenueCat ${label} offerings request failed with ${response.status}.`);
-    if (body.current_offering_id !== "default") fail(`RevenueCat ${label} Current offering is ${body.current_offering_id || "missing"}, expected default.`);
-    const current = asArray(body.offerings).find((offering) => offering.identifier === "default");
-    const products = new Set(asArray(current?.packages).map((pkg) => pkg.platform_product_identifier).filter(Boolean));
-    const missing = [...expected].filter((productId) => !products.has(productId));
-    if (missing.length) fail(`RevenueCat ${label} default offering is missing: ${missing.join(", ")}.`);
-    const allowed = new Set([...expected, ...(platform === "web" ? ["fasti_upload_pack_2"] : [])]);
-    const unexpected = [...products].filter((productId) => !allowed.has(productId));
-    if (unexpected.length) fail(`RevenueCat ${label} default offering contains unexpected products: ${unexpected.join(", ")}.`);
-    if (platform === "web" && !products.has("fasti_upload_pack_2")) fail("RevenueCat Web default offering is missing fasti_upload_pack_2.");
-    if (products.size !== allowed.size) fail(`RevenueCat ${label} default offering has an unexpected product count.`);
-    console.log(`[subscriptions:revenuecat] ${label}: default offering exposes all ${expected.size} paid products${platform === "web" ? " plus the upload pack" : ""}.`);
+    try {
+      if (!key) fail(`Missing production RevenueCat ${label} public key.`);
+      const userId = encodeURIComponent(`$RCAnonymousID:release-catalog-${platform}`);
+      const response = await fetch(`https://api.revenuecat.com/v1/subscribers/${userId}/offerings`, {
+        headers: { Authorization: `Bearer ${key}`, "X-Platform": platform },
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) fail(`RevenueCat ${label} offerings request failed with ${response.status}.`);
+      if (body.current_offering_id !== "default") fail(`RevenueCat ${label} Current offering is ${body.current_offering_id || "missing"}, expected default.`);
+      const current = asArray(body.offerings).find((offering) => offering.identifier === "default");
+      const products = new Set(asArray(current?.packages).map((pkg) => pkg.platform_product_identifier).filter(Boolean));
+      const missing = [...expected].filter((productId) => !products.has(productId));
+      if (missing.length) fail(`RevenueCat ${label} default offering is missing: ${missing.join(", ")}.`);
+      const allowed = new Set([...expected, ...(platform === "web" ? ["fasti_upload_pack_2"] : [])]);
+      const unexpected = [...products].filter((productId) => !allowed.has(productId));
+      if (unexpected.length) fail(`RevenueCat ${label} default offering contains unexpected products: ${unexpected.join(", ")}.`);
+      if (platform === "web" && !products.has("fasti_upload_pack_2")) fail("RevenueCat Web default offering is missing fasti_upload_pack_2.");
+      if (products.size !== allowed.size) fail(`RevenueCat ${label} default offering has an unexpected product count.`);
+      console.log(`[subscriptions:revenuecat] ${label}: default offering exposes all ${expected.size} paid products${platform === "web" ? " plus the upload pack" : ""}.`);
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
+    }
   }
+  if (errors.length) throw new Error(errors.join("\n- "));
 }
 
 async function verifyApple() {
@@ -181,14 +194,18 @@ async function verifyApple() {
     }
 
     const offers = await appleListAll(config, `/v1/subscriptions/${row.id}/introductoryOffers?limit=200`);
-    const expectedOfferCount = plan.appleTrial === "ONE_WEEK" ? 7 : 14;
     const matchingOffers = offers.filter((offer) => offer.attributes?.offerMode === "FREE_TRIAL"
       && Number(offer.attributes?.numberOfPeriods) === 1
       && offer.attributes?.duration === plan.appleTrial);
-    if (matchingOffers.length < 100) fail(`App Store Connect ${plan.productId} has only ${matchingOffers.length} territories with the ${expectedOfferCount}-day free trial.`);
+    if (plan.appleTrial == null) {
+      if (offers.some((offer) => offer.attributes?.offerMode === "FREE_TRIAL")) fail(`App Store Connect ${plan.productId} has a free-trial introductory offer; quarterly must start billing immediately.`);
+    } else {
+      const expectedOfferCount = plan.appleTrial === "ONE_WEEK" ? 7 : 14;
+      if (matchingOffers.length < 100) fail(`App Store Connect ${plan.productId} has only ${matchingOffers.length} territories with the ${expectedOfferCount}-day free trial.`);
+    }
   }
   if (!(levels.pro < levels.plus)) fail("App Store Connect subscription group levels do not rank Pro above Plus.");
-  console.log("[subscriptions:apple] all 4 subscriptions are approved, correctly tiered, priced in Canada, and have broad trial coverage.");
+  console.log("[subscriptions:apple] all 5 subscriptions are approved and priced in Canada; existing plans have trial coverage and quarterly has no trial.");
 }
 
 async function playConfig() {
@@ -230,19 +247,35 @@ async function verifyGooglePlay() {
     if (!ca || !nearlyEqual(playMoney(ca.price), plan.cad)) fail(`Google Play ${plan.productId} Canadian price is ${JSON.stringify(ca?.price || null)}, expected ${plan.cad.toFixed(2)} CAD.`);
 
     const offers = await playRequest(config, `/subscriptions/${encodeURIComponent(plan.productId)}/basePlans/${encodeURIComponent(plan.androidBasePlan)}/offers`);
-    const offer = asArray(offers.subscriptionOffers).find((candidate) => candidate.offerId === plan.androidOffer && candidate.state === "ACTIVE");
-    const phase = offer?.phases?.find((candidate) => candidate.duration === `P${plan.androidDays}D` && Number(candidate.recurrenceCount) === 1 && asArray(candidate.regionalConfigs).length >= 100);
-    if (!phase || !offer?.targeting?.acquisitionRule?.scope?.anySubscriptionInApp) fail(`Google Play ${plan.productId} does not have the active ${plan.androidDays}-day acquisition trial configured across regions.`);
+    const activeOffers = asArray(offers.subscriptionOffers).filter((candidate) => candidate.state === "ACTIVE");
+    if (plan.androidOffer == null) {
+      const freeOffer = activeOffers.find((offer) => asArray(offer.phases).some((phase) => asArray(phase.regionalConfigs).some((config) => playMoney(config.price) === 0)));
+      if (freeOffer) fail(`Google Play ${plan.productId}/${plan.androidBasePlan} has an active free offer; quarterly must start billing immediately.`);
+    } else {
+      const offer = activeOffers.find((candidate) => candidate.offerId === plan.androidOffer);
+      const phase = offer?.phases?.find((candidate) => candidate.duration === `P${plan.androidDays}D` && Number(candidate.recurrenceCount) === 1 && asArray(candidate.regionalConfigs).length >= 100);
+      if (!phase || !offer?.targeting?.acquisitionRule?.scope?.anySubscriptionInApp) fail(`Google Play ${plan.productId} does not have the active ${plan.androidDays}-day acquisition trial configured across regions.`);
+    }
   }
-  console.log("[subscriptions:google] all 4 base plans are active, priced in Canada, regionally configured, and have acquisition trials.");
+  console.log("[subscriptions:google] all 5 base plans are active and priced in Canada; existing plans have acquisition trials and quarterly has no free offer.");
 }
 
 async function main() {
   console.log("[subscriptions] verifying production subscription catalogs (read-only)");
-  await verifyLocalTierPolicy();
-  await verifyRevenueCatOfferings();
-  await verifyApple();
-  await verifyGooglePlay();
+  const errors = [];
+  for (const [label, check] of [
+    ["local policy", verifyLocalTierPolicy],
+    ["RevenueCat", verifyRevenueCatOfferings],
+    ["App Store Connect", verifyApple],
+    ["Google Play", verifyGooglePlay],
+  ]) {
+    try {
+      await check();
+    } catch (error) {
+      errors.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (errors.length) throw new Error(`catalog gaps found:\n- ${errors.join("\n- ")}`);
   console.log("[subscriptions] verification passed");
 }
 

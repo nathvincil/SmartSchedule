@@ -26,6 +26,7 @@ Create matching product identifiers in App Store Connect, Google Play Console, a
 | Plus | Monthly | `fasti_plus_monthly` | CA$6.99/mo | Calendar edits from chat, check-in fixes, 60 imports/mo, 100 planner asks/mo, AI syllabus import |
 | Plus | Yearly | `fasti_plus_yearly` | CA$59.99/yr | Same as Plus monthly, about 28% less than monthly |
 | Pro | Monthly | `fasti_pro_monthly` | CA$13.99/mo | Study game plans, 200 imports/mo, 300 planner asks/mo |
+| Pro | Quarterly | `fasti_pro_quarterly` | CA$34.99/3 months | Same as Pro; recurring every 3 months, no free trial |
 | Pro | Yearly | `fasti_pro_yearly` | CA$119.99/yr | Same as Pro monthly, about 29% less than monthly |
 
 ## RevenueCat Setup
@@ -37,7 +38,7 @@ Create matching product identifiers in App Store Connect, Google Play Console, a
 | Android app package | `com.getfasti.app` |
 | Entitlement | `Plus` |
 | Entitlement | `Pro` |
-| Offering option A | One default/current offering containing all four products |
+| Offering option A | One default/current offering containing all five products |
 | Offering option B | Two offerings named `plus` and `pro`, each with monthly and yearly packages |
 | iOS public SDK key env | `VITE_REVENUECAT_IOS_KEY=appl_...` |
 | Android public SDK key env | `VITE_REVENUECAT_ANDROID_KEY=goog_...` |
@@ -46,7 +47,7 @@ Create matching product identifiers in App Store Connect, Google Play Console, a
 
 Recommended structure: create one default RevenueCat offering with four packages. The app code also supports tier-specific offerings named `plus` and `pro`, but the default offering is easier to manage for experiments later.
 
-Attach `fasti_plus_monthly` and `fasti_plus_yearly` to the `Plus` entitlement. Attach `fasti_pro_monthly` and `fasti_pro_yearly` to the `Pro` entitlement.
+Attach `fasti_plus_monthly` and `fasti_plus_yearly` to the `Plus` entitlement. Attach `fasti_pro_monthly`, `fasti_pro_quarterly`, and `fasti_pro_yearly` to the `Pro` entitlement. Quarterly must not have a free trial.
 
 For RevenueCat Test Store testing, use the Test Store API key in local `.env` and set `VITE_REVENUECAT_ALLOW_TEST_STORE=true`. Before App Store or Play submission, replace the key with the platform key (`appl_...` or `goog_...`) and remove/disable the test-store flag.
 

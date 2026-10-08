@@ -43,7 +43,6 @@ import MoneyCalendar from "../components/MoneyCalendar";
 import TodayCustomizer from "../components/TodayCustomizer";
 import PomodoroTimer, { PomodoroRingButton } from "../components/PomodoroTimer";
 import FeatureInfoPrompt from "../components/FeatureInfoPrompt";
-import FeatureDiscoveryNudge from "../components/FeatureDiscoveryNudge";
 import WeatherChip from "../components/WeatherChip";
 import SharedEventIndicator from "../components/SharedEventIndicator";
 import { useT } from "../lib/useT";
@@ -1183,9 +1182,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                       }}
                       onDismiss={() => dismissFeaturePrompt("smart-reminders-after-value")}
                     />
-                  ) : (
-                    <FeatureDiscoveryNudge onNavigate={onNavigate} />
-                  )}
+                  ) : null}
                   <MultiDaySpanBanner span={focusSpan} />
                   <AllDayReminderBar items={focusDayHeader} onOpen={setDetailEvent} />
                   {todayCards.filter((id) => id !== "launch" || !dismissedTodayCards.includes("launch")).map((id) => {

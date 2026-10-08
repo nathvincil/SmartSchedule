@@ -6,6 +6,10 @@ export const DISCOVERABLE_FEATURES = ["assistant", "import", "courses", "money",
 export type DiscoverableFeature = (typeof DISCOVERABLE_FEATURES)[number];
 export type FeatureNudgeTargetTab = Exclude<DiscoverableFeature, "webapp"> | "settings";
 export type FeatureNudgeAvailability = Partial<Record<DiscoverableFeature, boolean>>;
+export type FeatureNudgeSuggestions = {
+  unused: DiscoverableFeature[];
+  underused: DiscoverableFeature[];
+};
 
 export type FeatureNudgeCopy = { titleKey: string; bodyKey: string; tab: FeatureNudgeTargetTab };
 
@@ -45,9 +49,17 @@ export function markFeatureNudgesChecked(): void {
   try { localStorage.setItem(CHECK_KEY, String(Date.now())); } catch { /* storage unavailable */ }
 }
 
+export async function fetchFeatureSuggestions(): Promise<FeatureNudgeSuggestions> {
+  const res = await peopleHubApi<{ ok: true; unused?: unknown; underused?: unknown }>("/api/me/feature-nudges");
+  return {
+    unused: sanitizeUnusedFeatures(res.unused),
+    underused: sanitizeUnusedFeatures(res.underused),
+  };
+}
+
+/** Backwards-compatible helper for callers that only need never-opened areas. */
 export async function fetchUnusedFeatures(): Promise<DiscoverableFeature[]> {
-  const res = await peopleHubApi<{ ok: true; unused?: unknown }>("/api/me/feature-nudges");
-  return sanitizeUnusedFeatures(res.unused);
+  return (await fetchFeatureSuggestions()).unused;
 }
 
 /** First unused feature the user hasn't already dismissed a nudge for. One at a time —

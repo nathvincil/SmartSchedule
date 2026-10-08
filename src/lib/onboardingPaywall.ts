@@ -14,11 +14,28 @@ type Input = {
   importChoice: string;
 };
 
+export type PaywallComparisonAudience = "student" | "work" | "project" | "family" | "general";
+
+/** Map onboarding choices to price anchors that sound familiar to that user. */
+export function getPaywallComparisonAudience(role: Persona, areas: Category[], challenge?: string): PaywallComparisonAudience {
+  if (role === "student" || role === "studentJob" || areas.includes("school")) return "student";
+  if (role === "parent" || areas.includes("family")) return "family";
+  if (role === "freelancer" || areas.includes("project")) return "project";
+  // `work` appears in the default general profile, so it only personalizes the
+  // copy when the person chose a work identity or a money-focused challenge.
+  if (role === "professional" || challenge === "money") return "work";
+  return "general";
+}
+
 /** Students can be here for one term, so lead with the lower-commitment option.
  * Keep yearly available; use the school-area answer as a fallback when someone
  * chose a general persona but still identified school as a priority. */
-export function getOnboardingBillingInterval({ role, areas }: Pick<Input, "role" | "areas">): BillingInterval {
-  return role === "student" || role === "studentJob" || areas.includes("school") ? "monthly" : "yearly";
+export function getOnboardingBillingInterval(input: Input): BillingInterval {
+  const recommendation = getOnboardingPaywallRecommendation(input);
+  // Strong Pro intent gets the student-term billing option up front. Everyone
+  // still sees monthly and yearly alternatives; Plus remains the broad default.
+  if (recommendation.tier === "pro") return "quarterly";
+  return input.role === "student" || input.role === "studentJob" || input.areas.includes("school") ? "monthly" : "yearly";
 }
 
 /** Choose a value proposition from answers already collected during onboarding. */

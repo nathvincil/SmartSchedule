@@ -4,8 +4,20 @@ import type { Course, Flashcard } from "./types";
 
 const APP_VERSION = (import.meta as any).env?.VITE_APP_VERSION || "1.6.1";
 
-export type FeedbackKind = "bug" | "improvement" | "idea" | "general" | "flashcard";
+export type FeedbackKind = "bug" | "improvement" | "idea" | "general" | "flashcard" | "cancellation";
 export type FeedbackStatus = "new" | "reviewing" | "planned" | "implemented";
+export type CancellationFeedbackReasonCode =
+  | "too_expensive"
+  | "missing_features"
+  | "not_what_expected"
+  | "not_using_enough"
+  | "switched_app"
+  | "technical_issues"
+  | "other";
+
+export function cancellationReasonLabelKey(code: CancellationFeedbackReasonCode): string {
+  return `billing.cancelReason${code.split("_").map((part) => part[0].toUpperCase() + part.slice(1)).join("")}`;
+}
 
 export interface FeedbackEntry {
   id: string;
@@ -21,6 +33,7 @@ export interface FeedbackEntry {
   page: string;
   kind: FeedbackKind;
   status: FeedbackStatus;
+  reasonCode?: CancellationFeedbackReasonCode;
   userUid?: string;
   ideaKey?: string;
   implementedAt?: string;
@@ -77,6 +90,7 @@ export async function submitFeedback(input: {
   email?: string;
   page?: string;
   platform?: string;
+  reasonCode?: CancellationFeedbackReasonCode;
   flashcardContext?: FlashcardFeedbackContext;
 }): Promise<{ ok: boolean; id: string }> {
   const res = await fetchWithTimeout(`${API_BASE}/api/feedback`, {
@@ -91,11 +105,35 @@ export async function submitFeedback(input: {
       page: input.page || "settings",
       platform: input.platform || (typeof navigator !== "undefined" ? navigator.userAgent : "unknown"),
       appVersion: APP_VERSION,
+      ...(input.reasonCode ? { reasonCode: input.reasonCode } : {}),
       ...(input.flashcardContext ? { flashcardContext: input.flashcardContext } : {}),
     }),
   }, 20_000);
   if (!res.ok) throw await readError(res, "feedback");
   return res.json() as Promise<{ ok: boolean; id: string }>;
+}
+
+/** Sends a structured cancellation response into the same admin feedback inbox
+ * used by the in-app feedback form. No free-text explanation is required. */
+export async function submitCancellationFeedback(input: {
+  reasonCode?: CancellationFeedbackReasonCode;
+  reasonLabel?: string;
+  details?: string;
+}): Promise<{ ok: boolean; id: string } | null> {
+  const details = String(input.details || "").trim().slice(0, 3500);
+  if (!input.reasonCode && !details) return null;
+  const reasonCode = input.reasonCode || "other";
+  const reasonLabel = String(input.reasonLabel || "Other").trim().slice(0, 120);
+  const message = [
+    `Subscription cancellation reason: ${reasonLabel}`,
+    details ? `Additional details: ${details}` : "",
+  ].filter(Boolean).join("\n");
+  return submitFeedback({
+    kind: "cancellation",
+    page: "subscription/cancellation",
+    reasonCode,
+    message,
+  });
 }
 
 export async function submitFlashcardFeedback(input: {
@@ -154,12 +192,22 @@ function adminHeaders(adminKey: string, extra?: Record<string, string>) {
   });
 }
 
-export async function fetchFeedbackInbox(adminKey: string, limit = 100): Promise<{ ok: boolean; count: number; entries: FeedbackEntry[] }> {
+export async function fetchFeedbackInbox(adminKey: string, limit = 100): Promise<{
+  ok: boolean;
+  count: number;
+  entries: FeedbackEntry[];
+  cancellationReasons?: Partial<Record<CancellationFeedbackReasonCode | "not_provided", number>>;
+}> {
   const res = await fetchWithTimeout(`${API_BASE}/api/feedback/admin?limit=${encodeURIComponent(String(limit))}`, {
     headers: adminHeaders(adminKey),
   }, 20_000);
   if (!res.ok) throw await readError(res, "feedback inbox");
-  return res.json() as Promise<{ ok: boolean; count: number; entries: FeedbackEntry[] }>;
+  return res.json() as Promise<{
+    ok: boolean;
+    count: number;
+    entries: FeedbackEntry[];
+    cancellationReasons?: Partial<Record<CancellationFeedbackReasonCode | "not_provided", number>>;
+  }>;
 }
 
 export async function summarizeFeedback(adminKey: string): Promise<{

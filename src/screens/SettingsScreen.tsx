@@ -19,6 +19,7 @@ import LmsConnectionsSettings from "../components/LmsConnectionsSettings";
 import SocialProfileSettings from "../components/SocialProfileSettings";
 import ClassScheduleSettings from "../components/ClassScheduleSettings";
 import FeedbackSheet from "../components/FeedbackSheet";
+import CancellationFeedbackFields from "../components/CancellationFeedbackFields";
 import PomodoroSettings from "../components/PomodoroSettings";
 import HomeWidgetSettings from "../components/HomeWidgetSettings";
 import GuideCenter from "../components/tour/GuideCenter";
@@ -36,17 +37,19 @@ import { friendlyApiError } from "../lib/apiErrors";
 import { firebaseReady } from "../lib/firebase";
 import { defaultRegionFromLocale, detectRegionFromLocation, regionLabel } from "../lib/region";
 import type { PaywallContext } from "../lib/paywallContext";
+import type { BillingInterval } from "../lib/types";
 import { featuredThemesForShop } from "../lib/themeShop";
 import { fetchUploadAllowance, UPLOAD_ALLOWANCE_CHANGED_EVENT, type UploadAllowance } from "../lib/uploadCredits";
 import { startVisiblePolling } from "../lib/visiblePolling";
 import { balancePollDelay } from "../lib/shareRefreshPolicy";
 import { pppPriceFor, pppThemePriceFor, pppUploadPackPriceForRegion } from "../lib/pppPricing";
+import { cancellationReasonLabelKey, submitCancellationFeedback, type CancellationFeedbackReasonCode } from "../lib/feedback";
 
 // Debug tier switcher visibility: on in dev, or when VITE_DEBUG_TIERS=true in .env.local.
 // Leave it unset for App Store / Play release builds.
 const META_ENV = (import.meta as unknown as { env?: Record<string, string | undefined> & { DEV?: boolean } }).env || {};
 const DEBUG_TIERS = !!META_ENV.DEV || META_ENV.VITE_DEBUG_TIERS === "true";
-const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.7.22";
+const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.7.23";
 const SHOW_BILLING_DIAGNOSTICS = DEBUG_TIERS || META_ENV.VITE_DEBUG_BILLING === "true";
 const APPLE_SIGN_IN_AVAILABLE = Capacitor.getPlatform() === "ios" && META_ENV.VITE_ENABLE_APPLE_SIGN_IN !== "false";
 const VISIBLE_ACCENT_COUNT = 6;
@@ -91,8 +94,13 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
   const mode = billingMode();
   const [paywall, setPaywall] = useState(false);
   const [paywallContext, setPaywallContext] = useState<PaywallContext | undefined>(undefined);
+  const [paywallHighlight, setPaywallHighlight] = useState<Tier | undefined>(undefined);
+  const [paywallInterval, setPaywallInterval] = useState<BillingInterval>("yearly");
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
+  const [cancelReasonCode, setCancelReasonCode] = useState<CancellationFeedbackReasonCode>();
+  const [cancelFeedbackBusy, setCancelFeedbackBusy] = useState(false);
+  const [cancelFeedbackError, setCancelFeedbackError] = useState("");
   const [resetting, setResetting] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -112,6 +120,7 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
   const [themeAuthError, setThemeAuthError] = useState("");
   const [appearanceView, setAppearanceView] = useState<"app" | "widgets">("app");
   const [settingsQuery, setSettingsQuery] = useState("");
+  const [subscriptionPriceRevealed, setSubscriptionPriceRevealed] = useState(false);
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("account");
   const [uploadPackPrice, setUploadPackPrice] = useState(() => pppUploadPackPriceForRegion(pricingRegion));
   const [uploadAllowance, setUploadAllowance] = useState<UploadAllowance | null>(null);
@@ -272,13 +281,36 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
   };
 
   const fmtLimit = (n: number) => (n < 0 ? t("settings.unlimited") : String(n));
-  const confirmCancel = () => {
-    cancelSubscription(cancelReason);
+  const storeManagedSubscription = subscription?.source === "store" || mode === "revenuecat";
+  const confirmCancel = async (skipFeedback = false) => {
+    if (cancelFeedbackBusy) return;
+    setCancelFeedbackError("");
+    if (!skipFeedback && (cancelReasonCode || cancelReason.trim())) {
+      setCancelFeedbackBusy(true);
+      try {
+        await submitCancellationFeedback({
+          reasonCode: cancelReasonCode,
+          reasonLabel: cancelReasonCode ? t(cancellationReasonLabelKey(cancelReasonCode)) : undefined,
+          details: cancelReason,
+        });
+      } catch {
+        setCancelFeedbackError(t("billing.cancelFeedbackFailed"));
+        setCancelFeedbackBusy(false);
+        return;
+      }
+      setCancelFeedbackBusy(false);
+    }
     setCancelReason("");
+    setCancelReasonCode(undefined);
+    if (storeManagedSubscription) {
+      setCancelOpen(false);
+      void openSubscriptionManagement();
+      return;
+    }
+    cancelSubscription(cancelReason);
     setCancelOpen(false);
     haptics.warning();
   };
-  const storeManagedSubscription = subscription?.source === "store" || mode === "revenuecat";
   const individualThemePurchaseAvailable = mode === "simulated"
     || Object.keys(themePrices || {}).length > 0;
   const themeCanBePurchased = (): boolean =>
@@ -323,14 +355,13 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
       return;
     }
     if (!subscription) return;
-    changeInterval(subscription.interval === "yearly" ? "monthly" : "yearly");
+    changeInterval(subscription.interval === "yearly" || subscription.interval === "quarterly" ? "monthly" : "yearly");
     haptics.impact("light");
   };
   const beginCancel = () => {
-    if (storeManagedSubscription) {
-      void openSubscriptionManagement();
-      return;
-    }
+    setCancelReason("");
+    setCancelReasonCode(undefined);
+    setCancelFeedbackError("");
     setCancelOpen(true);
   };
   const resetAllData = async () => {
@@ -381,9 +412,17 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
     }
   };
 
-  const localizedPlanPrice = (targetTier: Exclude<Tier, "free">, interval: "monthly" | "yearly") =>
+  const localizedPlanPrice = (targetTier: Exclude<Tier, "free">, interval: BillingInterval) =>
     planPrices?.[targetTier]?.[interval]?.price || (mode === "revenuecat" ? "—" : pppPriceFor(targetTier, interval, pricingRegion));
-  const planPrice = tier === "free" ? null : localizedPlanPrice(tier, subscription?.interval === "yearly" ? "yearly" : "monthly");
+  const quarterlyPlanAvailable = mode !== "revenuecat" || !!planPrices?.pro?.quarterly?.price;
+  const cancellationAlternative = subscription?.tier === "pro"
+    ? { tier: "plus" as const, interval: "monthly" as const, body: t("billing.cancelAlternativeProBody") }
+    : subscription?.tier === "plus" && quarterlyPlanAvailable
+      ? { tier: "pro" as const, interval: "quarterly" as const, body: t("billing.cancelAlternativeQuarterlyBody", { price: localizedPlanPrice("pro", "quarterly") }) }
+      : null;
+  const currentPlanLabel = subscription?.interval === "quarterly"
+    ? t("billing.academicTerm")
+    : TIERS[tier].name;
   const settingsMatches = useMemo(() => {
     const needle = settingsQuery.trim().toLowerCase();
     if (!needle) return [];
@@ -487,8 +526,8 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
                 <div className="text-[11px] uppercase tracking-[0.14em] font-bold" style={{ color: "rgba(255,255,255,0.82)" }}>
                   {t("settings.currentPlan")}
                 </div>
-                <div className="text-[22px] font-bold text-white leading-tight">{TIERS[tier].name}</div>
-                {planPrice && <div className="text-[12.5px]" style={{ color: "rgba(255,255,255,0.85)" }}>{planPrice}{subscription?.interval === "yearly" ? t("settings.perYear") : t("settings.perMonth")}</div>}
+                <div className="text-[22px] font-bold text-white leading-tight">{currentPlanLabel}</div>
+                {subscription?.interval === "quarterly" && <div className="text-[12.5px]" style={{ color: "rgba(255,255,255,0.85)" }}>{TIERS[tier].name}</div>}
               </div>
             </div>
             <div className="relative mt-4 flex items-center justify-center gap-1.5 py-2.5 rounded-2xl text-[13px] font-bold text-white" style={{ background: "rgba(255,255,255,0.18)" }}>
@@ -524,22 +563,36 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
         {/* billing details */}
         {subscription && (
           <div className="glass rounded-3xl p-4 mt-3">
-            <div className="flex items-center justify-between">
-              <div>
+            <div>
+              <Tap
+                haptic="light"
+                onClick={() => setSubscriptionPriceRevealed((shown) => !shown)}
+                ariaExpanded={subscriptionPriceRevealed}
+                ariaLabel={t(subscriptionPriceRevealed ? "billing.hidePrice" : "billing.showPrice")}
+                className="w-full flex items-center justify-between text-left"
+              >
+                <div>
                 <div className="text-[13px] font-semibold">
-                  {t(subscription.interval === "yearly" ? "billing.billedYearly" : "billing.billedMonthly")}
+                  {t(subscription.interval === "yearly" ? "billing.billedYearly" : subscription.interval === "quarterly" ? "billing.academicTerm" : "billing.billedMonthly")}
                 </div>
                 <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>
                   {subscriptionStatusText}
                 </div>
-              </div>
-              <span className="text-[15px] font-bold">{localizedPlanPrice(subscription.tier, subscription.interval === "yearly" ? "yearly" : "monthly")}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {subscriptionPriceRevealed && <span className="text-[15px] font-bold">{localizedPlanPrice(subscription.tier, subscription.interval)}</span>}
+                  <ChevronDown size={15} className={`transition-transform ${subscriptionPriceRevealed ? "rotate-180" : ""}`} style={{ color: "var(--text-dim)" }} />
+                </div>
+              </Tap>
+              {subscriptionPriceRevealed && subscription.interval === "quarterly" && (
+                <div className="text-[11px] mt-1" style={{ color: "var(--text-dim)" }}>{t("billing.billedQuarterly")}</div>
+              )}
             </div>
             {subscription.status === "active" && (
               <div className="flex gap-2 mt-3">
                 <Tap haptic="light" onClick={changeBillingInterval}
                   className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-[12.5px] font-semibold" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
-                  <RefreshCw size={13} /> {t(subscription.interval === "yearly" ? "billing.switchMonthly" : "billing.switchYearly")}
+                  <RefreshCw size={13} /> {t(subscription.interval === "yearly" || subscription.interval === "quarterly" ? "billing.switchMonthly" : "billing.switchYearly")}
                 </Tap>
                 <Tap haptic="heavy" onClick={beginCancel}
                   className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-[12.5px] font-semibold" style={{ background: "rgba(255,80,80,0.1)", color: "#ff6b6b" }}>
@@ -936,7 +989,7 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
       </>
       )}
 
-      <Paywall open={paywall} onClose={() => { setPaywall(false); setPaywallContext(undefined); }} source="settings" context={paywallContext} />
+      <Paywall open={paywall} onClose={() => { setPaywall(false); setPaywallContext(undefined); setPaywallHighlight(undefined); }} source="settings" context={paywallContext} highlight={paywallHighlight} initialInterval={paywallInterval} />
       <ThemeShopSheet
         open={themeShopOpen}
         currentTheme={accent}
@@ -1012,25 +1065,45 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
       />
       <Sheet open={cancelOpen} onClose={() => setCancelOpen(false)} title={t("billing.cancelConfirmTitle")}>
         <div className="space-y-4 pb-2">
+          {cancellationAlternative && (
+            <div className="rounded-2xl p-3.5" style={{ background: "color-mix(in srgb, var(--accent) 12%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 35%, transparent)" }}>
+              <div className="text-[14px] font-bold">{t("billing.cancelAlternativeTitle")}</div>
+              <p className="text-[12.5px] mt-1 leading-snug" style={{ color: "var(--text-dim)" }}>{cancellationAlternative.body}</p>
+              <div className="mt-3">
+                <PrimaryButton onClick={() => {
+                  setPaywallHighlight(cancellationAlternative.tier);
+                  setPaywallInterval(cancellationAlternative.interval);
+                  setPaywallContext(undefined);
+                  setCancelOpen(false);
+                  setPaywall(true);
+                  haptics.selection();
+                }}>{t("billing.cancelAlternativeCta")}</PrimaryButton>
+              </div>
+            </div>
+          )}
           <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("billing.cancelConfirmBody")}</p>
-          <label className="block">
-            <div className="text-xs font-semibold mb-2 uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("billing.cancelReason")}</div>
-            <textarea
-              value={cancelReason}
-              onChange={(e) => setCancelReason(e.target.value)}
-              placeholder={t("billing.cancelReasonPh")}
-              rows={3}
-              className="w-full rounded-2xl p-3 text-[14px] outline-none resize-none"
-              style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }}
-            />
-          </label>
+          <CancellationFeedbackFields
+            reasonCode={cancelReasonCode}
+            onReasonCodeChange={setCancelReasonCode}
+            details={cancelReason}
+            onDetailsChange={setCancelReason}
+            disabled={cancelFeedbackBusy}
+          />
+          {cancelFeedbackError && (
+            <div className="space-y-2" role="alert">
+              <p className="text-[12px] leading-snug" style={{ color: "#ff6b6b" }}>{cancelFeedbackError}</p>
+              <Tap haptic="light" onClick={() => void confirmCancel(true)} className="text-[12px] font-semibold underline" style={{ color: "var(--text-dim)" }}>
+                {t("billing.cancelContinueWithoutFeedback")}
+              </Tap>
+            </div>
+          )}
           <div className="flex gap-3">
-            <Tap haptic="light" onClick={() => setCancelOpen(false)} className="flex-1 py-3.5 rounded-2xl text-[14px] font-semibold text-center glass">
+            <Tap haptic="light" disabled={cancelFeedbackBusy} onClick={() => setCancelOpen(false)} className="flex-1 py-3.5 rounded-2xl text-[14px] font-semibold text-center glass">
               {t("billing.keepPlan")}
             </Tap>
             <div className="flex-1">
-              <PrimaryButton onClick={confirmCancel}>
-                {t("billing.confirmCancel")}
+              <PrimaryButton loading={cancelFeedbackBusy} onClick={() => void confirmCancel()}>
+                {storeManagedSubscription ? t("billing.cancelContinueStore") : t("billing.confirmCancel")}
               </PrimaryButton>
             </div>
           </div>

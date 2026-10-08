@@ -782,12 +782,17 @@ assert.equal(markedTestTrafficDashboard.overview.users, 1, "explicitly marked au
 // GET /api/me/feature-nudges — a user who's never opened an area should be nudged
 // toward it, and never toward one they've already found on their own.
 {
-  const { computeFeatureNudges, DISCOVERABLE_FEATURES } = await import("../server.ts");
+  const { computeFeatureNudges, computeUnderusedFeatureNudges, DISCOVERABLE_FEATURES } = await import("../server.ts");
   const usedNone = computeFeatureNudges(new Set());
   assert.deepEqual([...usedNone].sort(), [...DISCOVERABLE_FEATURES].sort(), "a brand-new user gets nudged toward every discoverable area");
   const usedSome = computeFeatureNudges(new Set(["people", "money"]));
   assert.deepEqual(usedSome.sort(), ["assistant", "courses", "import", "webapp"], "already-visited areas are never re-nudged");
   assert.deepEqual(computeFeatureNudges(new Set(DISCOVERABLE_FEATURES)), [], "a user who's opened everything gets no nudges");
+  assert.deepEqual(
+    computeUnderusedFeatureNudges(new Map([["people", 1], ["money", 2], ["assistant", 3], ["webapp", 1]])),
+    ["people", "money"],
+    "barely-used concrete areas are suggested while the web destination is excluded",
+  );
 }
 
 // Dashboard's featureAdoption breakdown — the "who hasn't found this yet" view the

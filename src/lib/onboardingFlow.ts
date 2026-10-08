@@ -4,7 +4,7 @@ import type { ImportJobStatus } from "./importJob";
  * keep their original metadata; new events can be joined without guessing which
  * onboarding and paywall copy a person saw. */
 export const ONBOARDING_FLOW_VERSION = "guided-feature-tour-v2";
-export const ONBOARDING_PAYWALL_VERSION = "student-monthly-default-v2";
+export const ONBOARDING_PAYWALL_VERSION = "pro-intent-quarterly-no-trial-v3";
 
 export type OnboardingDraft = {
   version: 1;

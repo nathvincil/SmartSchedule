@@ -1,4 +1,13 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const localStoreKit = JSON.parse(fs.readFileSync(path.join(repoRoot, "ios/App/Fasti.storekit"), "utf8"));
+const quarterlyStoreKitProduct = localStoreKit.subscriptionGroups?.flatMap((group: any) => group.subscriptions ?? []).find((product: any) => product.productID === "fasti_pro_quarterly");
+assert.equal(quarterlyStoreKitProduct?.recurringSubscriptionPeriod, "P3M", "local iOS StoreKit product renews every three months");
+assert.equal(quarterlyStoreKitProduct?.introductoryOffer, undefined, "local iOS StoreKit quarterly product has no trial");
 
 const storage = new Map<string, string>();
 (globalThis as any).localStorage = {
@@ -16,6 +25,7 @@ const {
   packageForRevenueCatProduct,
   productFromRevenueCatPackage,
   pickGoogleTrialOption,
+  SUBSCRIPTION_PRODUCT_IDS,
   revenueCatAccountMatches,
   storeEntitlementFromCustomerInfo,
   trialDaysForPaywall,
@@ -74,6 +84,17 @@ const monthlyTrial = pickGoogleTrialOption(androidMonthlyPackage.product, "month
 assert.equal(monthlyTrial?.id, "fasti-plus-monthly:trial-7d", "Android monthly must select the exact seven-day Play offer");
 assert.equal(googleTrialDaysFromOption(monthlyTrial), 7, "Android freePhase should resolve to seven trial days");
 assert.equal(introPriceFromPackage(androidMonthlyPackage, "monthly")?.freeTrialDays, 7, "Android monthly pricing exposes the trial to the paywall");
+assert.equal(SUBSCRIPTION_PRODUCT_IDS.pro.quarterly, "fasti_pro_quarterly", "quarterly uses its canonical Pro product id");
+const quarterlyWithMisconfiguredTrial = {
+  product: {
+    identifier: "fasti_pro_quarterly",
+    subscriptionOptions: [googleFreeOption(7, "fasti-pro-quarterly:trial-7d")],
+    introPrice: { price: "Free", period: "P7D", periodUnit: "DAY", periodNumberOfUnits: 7, cycles: 1, freeTrialDays: 7 },
+  },
+};
+assert.equal(pickGoogleTrialOption(quarterlyWithMisconfiguredTrial.product, "quarterly"), null, "quarterly never selects Google Play trial options");
+assert.equal(introPriceFromPackage(quarterlyWithMisconfiguredTrial, "quarterly"), null, "quarterly suppresses trial metadata from any store");
+assert.equal(trialDaysForPaywall("android", "quarterly", 14), null, "quarterly cannot claim a free trial even when metadata incorrectly contains one");
 
 const androidYearlyPackage = {
   product: {

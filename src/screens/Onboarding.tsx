@@ -3,7 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Capacitor } from "@capacitor/core";
 import dayjs from "dayjs";
 import type { User } from "firebase/auth";
-import { Activity, AlertCircle, Bell, BellRing, BookOpen, Briefcase, CalendarDays, CalendarPlus, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Clock, Cloud, CloudSun, EyeOff, ExternalLink, FileCheck2, FileText, GraduationCap, GripVertical, Layers, ListChecks, MapPinned, Navigation, Plus, Route, ScanLine, ShieldCheck, SlidersHorizontal, Sparkles, Upload, Users2, WalletCards } from "lucide-react";
+import { Activity, AlertCircle, Bell, BellRing, BookOpen, Briefcase, CalendarDays, CalendarPlus, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Clock, Cloud, CloudSun, EyeOff, ExternalLink, FileCheck2, FileText, GraduationCap, GripVertical, Layers, ListChecks, MapPinned, Maximize2, Minimize2, Navigation, Plus, Route, ScanLine, ShieldCheck, SlidersHorizontal, Sparkles, Upload, Users2, WalletCards } from "lucide-react";
 import { useStore } from "../lib/store";
 import { LIFE_AREAS } from "../lib/theme";
 import type { Category, ExtractedEvent, Persona, Recurrence, UserProfile } from "../lib/types";
@@ -13,7 +13,7 @@ import { sanitizeEventDraft } from "../lib/eventSanitize";
 import { haptics } from "../lib/haptics";
 import { useT } from "../lib/useT";
 import { completeUpgradeIntent, startUpgradeIntent, unlockUpgradeIntent } from "../lib/upgradeOutcome";
-import { getOnboardingBillingInterval, getOnboardingPaywallRecommendation, type OnboardingPaywallRecommendation } from "../lib/onboardingPaywall";
+import { getOnboardingBillingInterval, getOnboardingPaywallRecommendation, getPaywallComparisonAudience, type OnboardingPaywallRecommendation } from "../lib/onboardingPaywall";
 import { isAndroidNative } from "../lib/platform";
 import { PrimaryButton, Sheet, Spinner, Tap, spring } from "../components/ui";
 import { TIERS } from "../lib/tiers";
@@ -286,6 +286,9 @@ export default function Onboarding({
   const [firstImportId, setFirstImportId] = useState<string | null>(savedDraft?.importJobId || null);
   const [showExample, setShowExample] = useState(false);
   const [showEventDetails, setShowEventDetails] = useState(false);
+  // Show the uploaded schedule as a real calendar on the result step. Users can
+  // still collapse it with the calendar control if they prefer the compact preview.
+  const [calendarExpanded, setCalendarExpanded] = useState(true);
   const [editingPreviewIndex, setEditingPreviewIndex] = useState<number | null>(null);
   const [startingImport, setStartingImport] = useState(false);
   const [importStartError, setImportStartError] = useState(false);
@@ -553,11 +556,10 @@ export default function Onboarding({
   }, [onboardingState, readyResults.length, selectedCount, firstImportId]);
 
   useEffect(() => {
-    // Keep the next step's heading and primary action in view after a footer
-    // action, especially on small phones where the ready screen is taller than
-    // the viewport.
+    // Reset on both step and discovery-page changes so each screen starts at
+    // its heading instead of inheriting scroll from the previous screen.
     window.requestAnimationFrame(() => onboardingShellRef.current?.scrollTo({ top: 0, behavior: "smooth" }));
-  }, [step]);
+  }, [step, discoveryPage]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setFactIndex((i) => (i + 1) % LOADING_FACTS.length), 2600);
@@ -656,7 +658,11 @@ export default function Onboarding({
   const tryApplyFirstImport = (): boolean => {
     const state = useStore.getState();
     const jb = firstImportId ? state.importJobs.find((j) => j.id === firstImportId) || null : firstImportJob;
-    if (!jb || jb.accepted || jb.dismissed || jb.status !== "ready" || !jb.results?.length) return false;
+    if (!jb) return false;
+    // The result can already have been accepted from another onboarding action.
+    // Syncing that accepted schedule should remain idempotent, not surface a false error.
+    if (jb.accepted) return true;
+    if (jb.dismissed || jb.status !== "ready" || !jb.results?.length) return false;
     try {
       const importLabel = jb.label;
       let chosen = jb.results
@@ -736,9 +742,11 @@ export default function Onboarding({
 
   const addPreviewToCalendar = async () => {
     if (calendarBusy) return;
-    if (tier === "free") {
+    const currentTier = useStore.getState().tier;
+    if (!TIERS[currentTier].limits.calendarSync) {
       haptics.warning();
       setCalendarUpgradeIntent(startUpgradeIntent("calendarSync"));
+      setCalendarError("");
       setCalendarPaywallOpen(true);
       return;
     }
@@ -748,30 +756,39 @@ export default function Onboarding({
     }
     setCalendarBusy(true);
     setCalendarError("");
-    // The calendar action is also the user's explicit import acceptance. Once the
-    // selected events exist in Fasti, the existing sync engine can write them to the
-    // native Apple/Google calendar and keep future changes in step.
-    const applied = tryApplyFirstImport();
-    if (!applied) {
-      setCalendarBusy(false);
-      setCalendarError(t("calsync.failed"));
-      return;
-    }
-    const ok = await enableFullCalendarSync("onboarding");
-    setCalendarBusy(false);
-    if (ok) haptics.success();
-    else {
+    try {
+      // The calendar action is also the user's explicit import acceptance. Once the
+      // selected events exist in Fasti, the sync engine can write them to the native
+      // calendar and keep future changes in step.
+      if (!tryApplyFirstImport()) {
+        setCalendarError(t("calsync.failed"));
+        return;
+      }
+      const ok = await enableFullCalendarSync("onboarding");
+      if (ok) {
+        haptics.success();
+      } else if (!TIERS[useStore.getState().tier].limits.calendarSync) {
+        setCalendarUpgradeIntent(startUpgradeIntent("calendarSync"));
+        setCalendarPaywallOpen(true);
+      } else {
+        haptics.error?.();
+        setCalendarError(t("calsync.denied"));
+      }
+    } catch (error) {
+      console.error("[onboarding] calendar sync failed", error);
       haptics.error?.();
-      setCalendarError(t("calsync.denied"));
+      setCalendarError(t("calsync.failed"));
+    } finally {
+      setCalendarBusy(false);
     }
   };
 
   const continueCalendarSetupAfterPurchase = () => {
     // Return to the original preview. A fresh tap on its calendar button is
     // required before accepting events, requesting permission, or syncing.
+    if (!TIERS[useStore.getState().tier].limits.calendarSync) return;
     setCalendarPaywallOpen(false);
     setCalendarError("");
-    if (!TIERS[useStore.getState().tier].limits.calendarSync) return;
     unlockUpgradeIntent(calendarUpgradeIntent);
     setCalendarResumeNotice(true);
   };
@@ -854,15 +871,26 @@ export default function Onboarding({
     setEditingPreviewIndex(null);
   };
 
+  const goBack = () => {
+    if (showExample && !firstImportJob) { setShowExample(false); setStep(STEP.welcome); }
+    else if (step === STEP.ready && discoveryPage > 0 && discoveryPage < 3) setDiscoveryPage((page) => page - 1);
+    else if (step === STEP.ready && discoveryPage === 3) setDiscoveryPage(2);
+    else setStep((current) => current - 1);
+  };
+
   return (
     <div
       ref={onboardingShellRef}
       className="onboarding-shell relative flex flex-col px-6 overflow-y-auto overflow-x-hidden no-scrollbar"
-      style={{ height: "100dvh", paddingTop: "calc(var(--safe-top) + 36px)", paddingBottom: "calc(var(--safe-bottom) + 20px)" }}
+      data-onboarding-step={step === STEP.ready ? "ready" : step === STEP.import ? "import" : step === STEP.personalize ? "personalize" : "other"}
+      data-onboarding-discovery-page={step === STEP.ready ? discoveryPage : undefined}
+      data-onboarding-result-state={step === STEP.ready ? onboardingState : undefined}
+      data-onboarding-calendar-expanded={calendarExpanded ? "true" : undefined}
+      style={{ height: "100dvh", paddingTop: "calc(var(--safe-top) + 24px)", paddingBottom: "calc(var(--safe-bottom) + 16px)" }}
     >
       {!(showExample && !firstImportJob) && <ScheduleBackdrop step={step} active={!!firstImportJob} />}
       <div
-        className="relative z-10 flex gap-2 mb-10"
+        className="onboarding-progress relative z-10 flex gap-2 mb-6"
         role="progressbar"
         aria-label={t("onboard.progressAria")}
         aria-valuemin={1}
@@ -882,22 +910,22 @@ export default function Onboarding({
 
       {/* Quiet reassurance that the background read is progressing while the user keeps
           moving through the post-import steps — never a blocking spinner. */}
-      {firstImportJob && (step === STEP.personalize || step === STEP.ready) && (
-        <div className="relative z-10 -mt-7 mb-7">
+      {firstImportJob && (step === STEP.personalize || (step === STEP.ready && discoveryPage >= 3 && onboardingState !== "preview")) && (
+        <div className="onboarding-import-status relative z-10 -mt-4 mb-4">
           <ImportStatusMini jobStatus={firstImportJob.status} />
         </div>
       )}
 
-      <div className="relative z-10">
+      <div className="onboarding-step-content relative z-10">
       <AnimatePresence mode="wait">
         {step === 0 && (
           <Step key="0">
-            <div className="flex flex-col items-center text-center mt-4">
+            <div className="onboarding-welcome-content flex flex-col items-center text-center mt-4">
               <motion.div
                 initial={{ scale: 0.6, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
                 transition={{ ...spring, delay: 0.05 }}
-                className="mb-7"
+                className="onboarding-welcome-mark mb-7"
               >
                 <motion.img
                   src="/favicon.svg"
@@ -913,7 +941,7 @@ export default function Onboarding({
                 Fasti
               </div>
               <h1 className="max-w-[20rem] text-[34px] font-bold leading-[1.06] tracking-tight text-balance break-words">{t("onboard.hero.title")}</h1>
-              <p className="mt-4 text-[15.5px] leading-relaxed max-w-[19rem]" style={{ color: "var(--text-dim)" }}>
+              <p className="sr-only">
                 {t("onboard.hero.body")}
               </p>
               {trustImportCount != null && (
@@ -932,11 +960,9 @@ export default function Onboarding({
           <Step key="personalize">
             <Headline
               title={t("onboard.personalize.title")}
-              sub={t("onboard.personalize.sub")}
             />
-            <div className="mt-6">
-              <div className="text-[11px] font-bold uppercase tracking-[0.14em] mb-2.5" style={{ color: "var(--text-dim)" }}>{t("onboard.personalize.role")}</div>
-              <div className="grid grid-cols-2 gap-2.5">
+            <div className="onboarding-personalize-section onboarding-personalize-roles mt-6">
+              <div className="onboarding-personalize-grid grid grid-cols-2 gap-2.5">
                 {ROLES.map((r, i) => (
                   <ChoiceCard key={r.key} emoji={r.emoji} label={t(r.labelKey)} active={role === r.key} delay={i * 0.025} onClick={() => applyRole(r.key)} />
                 ))}
@@ -948,9 +974,9 @@ export default function Onboarding({
                 <div className="min-w-0 flex-1"><div className="text-[13px] font-bold">{t("onboard.import.startFailedTitle")}</div><div className="text-[12px] mt-1" style={{ color: "var(--text-dim)" }}>{t("onboard.import.startFailedBody")}</div><Tap haptic="light" onClick={() => { setImportStartError(false); setStep(STEP.import); }} className="mt-2 min-h-11 font-bold text-[12.5px]" style={{ color: "var(--accent-soft)" }}>{t("onboard.import.retry")}</Tap></div>
               </div>
             )}
-            <div className="mt-7">
-              <div className="text-[11px] font-bold uppercase tracking-[0.14em] mb-2.5" style={{ color: "var(--text-dim)" }}>{t("onboard.personalize.balance")}</div>
-              <div className="grid grid-cols-2 gap-2.5">
+            <div className="onboarding-personalize-section onboarding-personalize-areas mt-7">
+              <div className="text-[11px] font-bold uppercase tracking-[0.14em] mb-2.5" style={{ color: "var(--text-dim)" }}>{t("onboard.personalize.focusLabel")}</div>
+              <div className="onboarding-personalize-grid grid grid-cols-2 gap-2.5">
                 {LIFE_AREAS.slice(0, 6).map((a, i) => {
                   const active = areas.includes(a.key);
                   return (
@@ -959,7 +985,7 @@ export default function Onboarding({
                         haptic="selection"
                         onClick={() => toggleArea(a.key)}
                         ariaPressed={active}
-                        className="w-full flex items-center gap-2.5 p-3 rounded-2xl text-left"
+                        className="onboarding-personalize-area w-full flex items-center gap-2.5 p-3 rounded-2xl text-left"
                         style={{
                           background: active ? "color-mix(in srgb, var(--accent) 13%, transparent)" : "var(--card)",
                           border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}`,
@@ -1104,7 +1130,7 @@ export default function Onboarding({
 
         {step === STEP.import && (
           <Step key="import">
-            <Headline title={t("onboard.import.title")} sub={t("onboard.import.sub")} />
+            <Headline title={t("onboard.import.title")} />
             <input
               ref={fileRef}
               type="file"
@@ -1115,47 +1141,39 @@ export default function Onboarding({
               style={{ width: 1, height: 1, left: -1, top: -1 }}
               onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])}
             />
-            <div className="mt-5">
+            <div className="onboarding-import-selection mt-5">
               <div className="mb-2 px-1">
-                <div className="text-[15px] font-bold">{t("onboard.import.typeTitle")}</div>
-                <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("onboard.import.typeHint")}</div>
+                <div className="text-[12px] font-bold uppercase tracking-[0.14em]" style={{ color: "var(--text-dim)" }}>{t("import.type")}</div>
               </div>
-              <div className="space-y-2.5">
+              <div className="onboarding-import-options space-y-2.5">
                 {IMPORT_OPTIONS.map((option, i) => {
                   const Icon = option.icon;
                   const active = importChoice === option.key;
                   return (
                     <motion.div key={option.key} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: i * 0.025 }}>
-                      <Tap haptic="selection" onClick={() => setImportChoice(option.key)} ariaPressed={active} className="w-full flex gap-3 p-3 rounded-2xl text-left items-center" style={{ background: active ? "color-mix(in srgb, var(--accent) 13%, transparent)" : "var(--card)", border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}` }}>
-                        <Icon size={17} color={active ? "var(--accent-soft)" : "var(--text-dim)"} />
-                        <span className="flex-1 min-w-0"><span className="block text-[13.5px] font-bold">{t(option.titleKey)}</span><span className="block text-[11.5px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t(option.subKey)}</span></span>
-                        {active && <Check size={15} color="var(--accent-soft)" />}
+                      <Tap haptic="selection" onClick={() => setImportChoice(option.key)} ariaPressed={active} ariaLabel={`${t(option.titleKey)}. ${t(option.subKey)}`} className="onboarding-import-option w-full flex gap-3 p-3 rounded-2xl text-left items-center" style={{ background: active ? "color-mix(in srgb, var(--accent) 13%, transparent)" : "var(--card)", border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}` }}>
+                        <span className="onboarding-import-icon"><Icon size={18} color={active ? "#fff" : "var(--accent-soft)"} /></span>
+                        <span className="onboarding-import-option-copy flex-1 min-w-0"><span className="block text-[13.5px] font-bold">{t(option.titleKey)}</span><span className="sr-only">{t(option.subKey)}</span></span>
+                        <span className={`onboarding-import-check ${active ? "is-selected" : ""}`}>{active && <Check size={12} color="#fff" strokeWidth={3} />}</span>
                       </Tap>
                     </motion.div>
                   );
                 })}
               </div>
             </div>
-            <div className="mt-4 rounded-3xl p-4" style={{ background: "color-mix(in srgb, var(--accent) 9%, var(--card))", border: "1px solid color-mix(in srgb, var(--accent) 22%, var(--card-border))" }}>
-              <div className="flex items-center gap-3">
-                <span className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--grad)" }}><Upload size={19} color="#fff" /></span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[15px] font-bold">{t("onboard.import.uploadCta")}</div>
-                  <div className="text-[12px] mt-0.5" style={{ color: "var(--text-dim)" }}>{t("onboard.import.uploadHint")}</div>
-                </div>
-              </div>
+            <div className="onboarding-upload-panel mt-4 rounded-3xl p-4" style={{ background: "color-mix(in srgb, var(--accent) 9%, var(--card))", border: "1px solid color-mix(in srgb, var(--accent) 22%, var(--card-border))" }}>
               <Tap haptic="medium" onClick={() => fileRef.current?.click()} disabled={startingImport} className="mt-4 w-full min-h-[48px] rounded-2xl text-[14px] font-bold disabled:opacity-50" style={{ background: "var(--grad)", color: "#fff" }}>
                 <span className="inline-flex items-center justify-center gap-2"><Upload size={17} /> {t("onboard.import.chooseFile")}</span>
               </Tap>
             </div>
-            <div className="mt-4">
+            <div className="onboarding-paste-section mt-4">
               <Tap
                 haptic="light"
                 disabled={!importChoice}
                 onClick={() => setPasteOpen((v) => !v)}
                 ariaExpanded={pasteOpen}
                 ariaControls="onboarding-paste-schedule"
-                className="w-full min-h-[46px] rounded-2xl text-[13.5px] font-bold flex items-center justify-center gap-2 disabled:opacity-45"
+                className="onboarding-paste-toggle w-full min-h-[46px] rounded-2xl text-[13.5px] font-bold flex items-center justify-center gap-2 disabled:opacity-45"
                 style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
               >
                 <Clipboard size={16} /> {t("onboard.import.paste")}
@@ -1211,8 +1229,7 @@ export default function Onboarding({
                       ? t("onboard.ready.set")
                       : t("onboard.ready.default")
               }
-              sub={
-                firstImportJob?.status === "uploading"
+              sub={onboardingState === "preview" ? undefined : firstImportJob?.status === "uploading"
                   ? t("onboard.ready.uploading")
                   : firstImportJob?.status === "error"
                     ? t("onboard.ready.error")
@@ -1229,18 +1246,24 @@ export default function Onboarding({
                 calendarBusy={calendarBusy}
                 calendarError={calendarError}
                 onAddToCalendar={() => void addPreviewToCalendar()}
+                showEventDetails={showEventDetails}
+                calendarExpanded={calendarExpanded}
+                onToggleCalendar={() => setCalendarExpanded((value) => !value)}
+                onToggleEvent={toggleResult}
+                onEditEvent={setEditingPreviewIndex}
+                onToggleEventDetails={() => setShowEventDetails((value) => !value)}
               />
-              : <SevenDayLoopPreview />}
+              : <SevenDayLoopPreview compact={onboardingState !== "preview"} />}
             {calendarResumeNotice && <p className="growth-secondary mt-3" role="status">{t("growth.resumeImport")}</p>}
-            <div className="mt-6">
+            <div className={onboardingState === "preview" ? "onboarding-ready-secondary mt-3" : "mt-6"}>
               {!firstImportJob && (
                 <div className="space-y-3">
-                  <div className="rounded-3xl p-5 text-center" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
+                  <div className="onboarding-no-import-card rounded-3xl p-5 text-center" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
                     <CalendarDays className="mx-auto mb-3" size={30} color="var(--accent-soft)" />
                     <div className="text-[15px] font-bold">{t("onboard.import.noneTitle")}</div>
                     <p className="text-[13px] mt-2" style={{ color: "var(--text-dim)" }}>{t("onboard.import.noneBody")}</p>
                   </div>
-                  <Tap haptic="light" onClick={() => setShowExample((value) => !value)} ariaExpanded={showExample} className="w-full rounded-2xl px-4 py-3 text-[13.5px] font-bold" style={{ background: "color-mix(in srgb, var(--accent) 12%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 30%, transparent)", color: "var(--accent-soft)" }}>
+                  <Tap haptic="light" onClick={() => setShowExample((value) => !value)} ariaExpanded={showExample} className="onboarding-example-button w-full rounded-2xl px-4 py-3 text-[13.5px] font-bold" style={{ background: "color-mix(in srgb, var(--accent) 12%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 30%, transparent)", color: "var(--accent-soft)" }}>
                     {t("onboard.value.exampleCta")}
                   </Tap>
                   {showExample && <ExampleWeekPreview />}
@@ -1265,7 +1288,7 @@ export default function Onboarding({
                   </div>
                 </div>
               )}
-              {firstImportJob?.status === "ready" && (
+              {firstImportJob?.status === "ready" && onboardingState !== "preview" && (
                 <div className="space-y-4">
                   <div className="grid grid-cols-2 gap-3">
                     <Metric label={t("onboard.import.found")} value={`${readyResults.length}`} />
@@ -1327,7 +1350,7 @@ export default function Onboarding({
               )}
             </div>
             {onboardingState === "skipped" && <TrialOfferCard hasResult={false} />}
-            <TransparencyCard />
+            <CompactTransparency />
           </Step>
         )}
       </AnimatePresence>
@@ -1339,7 +1362,7 @@ export default function Onboarding({
         onSave={(patch) => editingPreviewIndex != null && updatePreviewResult(editingPreviewIndex, patch)}
       />
 
-      <div className="relative z-10 mt-auto pt-8">
+      <div className="onboarding-footer relative z-10 mt-auto pt-8">
         {authSuccessNotice && (
           <motion.div
             initial={{ opacity: 0, y: 8 }}
@@ -1386,11 +1409,6 @@ export default function Onboarding({
                     : onboardingState === "error" || onboardingState === "empty" ? t("onboard.cta.tryAnother")
                       : showExample ? t("growth.tryMySchedule") : t("onboard.cta.plus")}
             </PrimaryButton>
-            {discoveryPage < 3 && (
-              <Tap haptic="light" onClick={() => { trackAnalyticsEvent({ name: "onboarding_feature_pages_skipped", feature: "onboarding", target: ["hub", "study_workspace", "people"][discoveryPage] }); setDiscoveryPage(3); }} className="w-full text-center py-2.5 text-[12px] mt-1" style={{ color: "var(--text-dim)" }}>
-                {t("onboard.cta.skip")}
-              </Tap>
-            )}
           </>
         ) : step === STEP.permission ? (
           // The permission screen owns its own native-prompt flow.
@@ -1415,15 +1433,16 @@ export default function Onboarding({
             {t("onboard.cta.skip")}
           </Tap>
         )}
-        {step > STEP.welcome && step !== STEP.import && step !== STEP.permission && (
-          <Tap haptic="light" onClick={() => {
-            if (showExample && !firstImportJob) { setShowExample(false); setStep(STEP.welcome); }
-            else if (step === STEP.ready && discoveryPage > 0 && discoveryPage < 3) setDiscoveryPage((page) => page - 1);
-            else if (step === STEP.ready && discoveryPage === 3) setDiscoveryPage(2);
-            else setStep((s) => s - 1);
-          }} className="w-full text-center py-3 text-sm mt-1" style={{ color: "var(--text-dim)" }}>
+        {step > STEP.welcome && step !== STEP.import && step !== STEP.permission && !(step === STEP.ready && discoveryPage < 3) && (
+          <Tap haptic="light" onClick={goBack} className="w-full text-center py-3 text-sm mt-1" style={{ color: "var(--text-dim)" }}>
             {t("common.back")}
           </Tap>
+        )}
+        {step === STEP.ready && discoveryPage < 3 && (
+          <div className="onboarding-discovery-links">
+            <Tap haptic="light" onClick={goBack} className="text-center py-2.5 text-[12px]" style={{ color: "var(--text-dim)" }}>{t("common.back")}</Tap>
+            <Tap haptic="light" onClick={() => { trackAnalyticsEvent({ name: "onboarding_feature_pages_skipped", feature: "onboarding", target: ["hub", "study_workspace", "people"][discoveryPage] }); setDiscoveryPage(3); }} className="text-center py-2.5 text-[12px]" style={{ color: "var(--text-dim)" }}>{t("onboard.cta.skip")}</Tap>
+          </div>
         )}
       </div>
       <AuthSheet
@@ -1451,10 +1470,11 @@ export default function Onboarding({
         open={trialOpen}
         onClose={finishAfterTrialOffer}
         source="onboarding"
-        initialInterval={getOnboardingBillingInterval({ role, areas })}
+        initialInterval={getOnboardingBillingInterval({ role, areas, challenge, importChoice })}
         onboardingStatus={firstImportJob?.status || "none"}
         intentId={onboardingUpgradeIntent}
         onboardingRecommendation={onboardingPaywallRecommendation}
+        comparisonAudience={getPaywallComparisonAudience(role, areas, challenge)}
         onSuccess={() => unlockUpgradeIntent(onboardingUpgradeIntent)}
       />
       <Paywall open={calendarPaywallOpen} onClose={() => setCalendarPaywallOpen(false)} onSuccess={continueCalendarSetupAfterPurchase} intentId={calendarUpgradeIntent} highlight="plus" source="onboarding_calendar_preview" context="calendarSync" />
@@ -1569,7 +1589,7 @@ function RegionSelector({ value, source, onDetect }: { value: string; source: Re
 function TrialOfferCard({ hasResult }: { hasResult: boolean }) {
   const t = useT();
   return (
-    <div className="mt-6 rounded-3xl p-5" style={{ background: "color-mix(in srgb, var(--accent) 10%, var(--card))", border: "1px solid color-mix(in srgb, var(--accent) 34%, transparent)" }}>
+    <div className="onboarding-trial-offer mt-6 rounded-3xl p-5" style={{ background: "color-mix(in srgb, var(--accent) 10%, var(--card))", border: "1px solid color-mix(in srgb, var(--accent) 34%, transparent)" }}>
       <div className="flex items-start gap-3">
         <span className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--grad)" }}>
           <ShieldCheck size={20} color="#fff" />
@@ -1739,7 +1759,7 @@ function PreviewDeck() {
     { icon: Bell, title: t("onboard.visual.act"), sub: t("onboard.visual.actSub") },
   ];
   return (
-    <div className="mt-8 w-full max-w-[18.5rem] grid grid-cols-3 gap-2">
+    <div className="onboarding-preview-deck mt-8 w-full max-w-[18.5rem] grid grid-cols-3 gap-2">
       {cards.map((card, i) => {
         const Icon = card.icon;
         return (
@@ -1773,6 +1793,12 @@ function ImportValueCard({
   calendarBusy,
   calendarError,
   onAddToCalendar,
+  showEventDetails,
+  calendarExpanded,
+  onToggleCalendar,
+  onToggleEvent,
+  onEditEvent,
+  onToggleEventDetails,
 }: {
   results: PreviewEvent[];
   selectedCount: number;
@@ -1780,39 +1806,51 @@ function ImportValueCard({
   calendarBusy: boolean;
   calendarError: string;
   onAddToCalendar: () => void;
+  showEventDetails: boolean;
+  calendarExpanded: boolean;
+  onToggleCalendar: () => void;
+  onToggleEvent: (index: number) => void;
+  onEditEvent: (index: number) => void;
+  onToggleEventDetails: () => void;
 }) {
   const t = useT();
   const first = results[0];
   return (
-    <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="mt-5 rounded-3xl p-4" style={{ background: "linear-gradient(145deg, color-mix(in srgb, var(--accent) 17%, var(--card)), var(--card))", border: "1px solid color-mix(in srgb, var(--accent) 35%, var(--card-border))" }}>
-      <div className="flex items-start gap-3">
-        <span className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "var(--grad)" }}><CheckCircle2 size={21} color="#fff" /></span>
-        <div className="min-w-0">
-          <div className="text-[15px] font-bold leading-tight">{t("onboard.value.title")}</div>
-          <div className="text-[12.5px] leading-snug mt-1" style={{ color: "var(--text-dim)" }}>{t("onboard.value.body")}</div>
+    <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="onboarding-ready-card mt-4 rounded-3xl p-3" style={{ background: "linear-gradient(145deg, color-mix(in srgb, var(--accent) 17%, var(--card)), var(--card))", border: "1px solid color-mix(in srgb, var(--accent) 35%, var(--card-border))" }}>
+      <div className="onboarding-ready-calendar">
+        <PreviewCalendar results={results} initialView="week" compact={!calendarExpanded} expanded={calendarExpanded} onToggleExpanded={onToggleCalendar} />
+      </div>
+      <div className="onboarding-ready-events">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold" style={{ color: "var(--text-dim)" }}>{selectedCount} {t("onboard.value.events")}</span>
+          <Tap haptic="light" onClick={onToggleEventDetails} ariaExpanded={showEventDetails} className="min-h-10 px-2 text-[11px] font-semibold" style={{ color: "var(--accent-soft)" }}>
+            {t(showEventDetails ? "onboard.value.collapse" : "onboard.value.expand")}
+          </Tap>
         </div>
-      </div>
-      <div className="mt-4 rounded-2xl p-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
-        <div className="text-[10px] uppercase tracking-[0.14em] font-bold" style={{ color: "var(--accent-soft)" }}>{t("onboard.value.next")}</div>
-        <div className="text-[14px] font-bold mt-1 truncate">{first?.title || t("onboard.value.events")}</div>
-        <div className="text-[12px] mt-1" style={{ color: "var(--text-dim)" }}>{[first?.date, first?.start && first?.end ? `${first.start} – ${first.end}` : first?.start].filter(Boolean).join(" · ")}</div>
-      </div>
-      <PreviewCalendar results={results} />
-      <div className="flex items-center justify-between gap-3 mt-3 text-[11px]" style={{ color: "var(--text-dim)" }}>
-        <span>{selectedCount} {t("onboard.value.events")}</span>
-        <span className="text-right">{t("onboard.value.review")}</span>
+        <div className={`onboarding-ready-event-list ${showEventDetails ? "is-expanded" : ""}`}>
+          {(showEventDetails ? results : results.slice(0, 2)).map((item, index) => {
+            const selected = item._selected !== false;
+            return <div key={`${item.title}-${item.date}-${index}`} className="onboarding-ready-event-row">
+              <Tap haptic="selection" onClick={() => onToggleEvent(index)} ariaPressed={selected} ariaLabel={`${selected ? t("onboard.import.selected") : t("common.select")}: ${item.title}`} className="onboarding-ready-event-toggle">
+                <span className={`onboarding-ready-check ${selected ? "is-selected" : ""}`}>{selected && <Check size={12} color="#fff" strokeWidth={3} />}</span>
+                <span className="min-w-0"><span className="block truncate text-[11px] font-bold">{item.title}</span><span className="block truncate text-[10px]" style={{ color: "var(--text-dim)" }}>{item.date} · {item.start}{item.end ? `–${item.end}` : ""}</span></span>
+              </Tap>
+              <Tap haptic="light" onClick={() => onEditEvent(index)} ariaLabel={t("editor.edit")} className="onboarding-ready-edit"><SlidersHorizontal size={14} /></Tap>
+            </div>;
+          })}
+        </div>
       </div>
       <Tap
         haptic="medium"
         onClick={onAddToCalendar}
         disabled={calendarBusy}
-        className="w-full mt-4 rounded-2xl py-3 px-3 text-[13px] font-bold flex items-center justify-center gap-2 disabled:opacity-60"
+        className="onboarding-ready-sync w-full mt-2 rounded-2xl py-2.5 px-3 text-[12px] font-bold flex items-center justify-center gap-2 disabled:opacity-60"
         style={{ background: "var(--grad)", color: "#fff" }}
       >
         {calendarBusy ? <Spinner size={16} /> : <CalendarPlus size={16} />}
         {calendarBusy ? t("calsync.syncingWith", { calendar: calendarName }) : t("calsync.addToCalendar", { calendar: calendarName })}
       </Tap>
-      {calendarError && <div className="text-[11.5px] text-center mt-2" style={{ color: "#ff9b9b" }}>{calendarError}</div>}
+      {calendarError && <div className="text-[11px] text-center mt-1" style={{ color: "#ff9b9b" }}>{calendarError}</div>}
     </motion.div>
   );
 }
@@ -1897,7 +1935,7 @@ function ExampleWeekPreview() {
   );
 }
 
-function PreviewCalendar({ results, initialView = "week" }: { results: PreviewEvent[]; initialView?: PreviewView }) {
+function PreviewCalendar({ results, initialView = "week", compact = false, expanded = false, onToggleExpanded }: { results: PreviewEvent[]; initialView?: PreviewView; compact?: boolean; expanded?: boolean; onToggleExpanded?: () => void }) {
   const t = useT();
   const selectedResults = useMemo(() => results.filter((event) => event._selected !== false), [results]);
   const occurrences = useMemo(() => expandPreviewEvents(selectedResults), [selectedResults]);
@@ -1961,12 +1999,45 @@ function PreviewCalendar({ results, initialView = "week" }: { results: PreviewEv
     move(info.offset.x < 0 ? 1 : -1);
   };
 
+  if (compact) {
+    const selectedEvents = eventByDate(selectedDate);
+    return (
+      <div className="onboarding-compact-calendar" aria-label={t("cal.week")}>
+        <div className="onboarding-compact-calendar-heading">
+          <Tap ariaLabel={t("common.back")} haptic="light" onClick={() => move(-1)} className="onboarding-calendar-arrow"><ChevronLeft size={16} /></Tap>
+          <span className="flex-1 min-w-0 text-center">{weekStart.format("MMM D")} – {weekStart.add(6, "day").format("MMM D")}</span>
+          <Tap ariaLabel={t("common.continue")} haptic="light" onClick={() => move(1)} className="onboarding-calendar-arrow"><ChevronRight size={16} /></Tap>
+          {onToggleExpanded && <Tap ariaLabel={t("onboard.value.expandCalendar")} haptic="light" onClick={onToggleExpanded} className="onboarding-calendar-arrow onboarding-calendar-expand"><Maximize2 size={15} /></Tap>}
+        </div>
+        <div className="onboarding-calendar-days">
+          {weekDays.map((day) => {
+            const date = day.format("YYYY-MM-DD");
+            const dayEvents = eventByDate(date);
+            const active = date === selectedDate;
+            return <Tap key={date} haptic="selection" ariaPressed={active} onClick={() => selectDate(date)} className={`onboarding-calendar-day ${active ? "is-active" : ""}`}>
+              <span>{day.format("dd")}</span><strong>{day.format("D")}</strong><i className={dayEvents.length ? "has-events" : ""} />
+            </Tap>;
+          })}
+        </div>
+        <div className="onboarding-calendar-events" aria-live="polite">
+          {selectedEvents.length ? selectedEvents.slice(0, 2).map((event) => <div key={`${event.title}-${event.start}`} className="onboarding-calendar-event">
+            <span className="onboarding-calendar-event-mark" />
+            <span className="truncate">{event.title}</span>
+            <span className="shrink-0" style={{ color: "var(--text-dim)" }}>{event.start}</span>
+          </div>) : <span>{t("onboard.value.events")}: 0</span>}
+          {selectedEvents.length > 2 && <span className="onboarding-calendar-more">+{selectedEvents.length - 2} {t("onboard.value.events")}</span>}
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="mt-4 rounded-2xl overflow-hidden" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+    <div className={`onboarding-preview-calendar ${expanded ? "is-expanded" : ""} mt-4 rounded-2xl overflow-hidden`} style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
       <div className="flex items-center justify-between gap-2 px-3 py-2.5" style={{ borderBottom: "1px solid var(--card-border)" }}>
         <Tap ariaLabel={t("common.back")} haptic="light" onClick={() => move(-1)} className="min-w-11 min-h-11 rounded-full flex items-center justify-center" style={{ background: "var(--card)" }}><ChevronLeft size={17} /></Tap>
-        <div className="text-[12px] font-bold text-center">{view === "month" ? selectedDay.format("MMMM YYYY") : view === "week" ? `${weekStart.format("MMM D")} – ${weekStart.add(6, "day").format("MMM D")}` : selectedDay.format("ddd, MMM D")}</div>
+        <div className="flex-1 min-w-0 text-[12px] font-bold text-center">{view === "month" ? selectedDay.format("MMMM YYYY") : view === "week" ? `${weekStart.format("MMM D")} – ${weekStart.add(6, "day").format("MMM D")}` : selectedDay.format("ddd, MMM D")}</div>
         <Tap ariaLabel={t("common.continue")} haptic="light" onClick={() => move(1)} className="min-w-11 min-h-11 rounded-full flex items-center justify-center" style={{ background: "var(--card)" }}><ChevronRight size={17} /></Tap>
+        {onToggleExpanded && <Tap ariaLabel={t("onboard.value.collapseCalendar")} haptic="light" onClick={onToggleExpanded} className="onboarding-calendar-expand min-w-9 min-h-9 rounded-full flex items-center justify-center" style={{ background: "var(--card)" }}><Minimize2 size={15} /></Tap>}
       </div>
       <div className="grid grid-cols-3 gap-1 p-1.5" style={{ background: "var(--card)" }}>
         {(["day", "week", "month"] as PreviewView[]).map((option) => (
@@ -1975,7 +2046,7 @@ function PreviewCalendar({ results, initialView = "week" }: { results: PreviewEv
           </Tap>
         ))}
       </div>
-      <motion.div drag="x" dragConstraints={{ left: 0, right: 0 }} dragElastic={0.16} dragMomentum={false} onDragEnd={onSwipe} className="p-2" style={{ touchAction: "pan-y" }}>
+      <motion.div drag="x" dragConstraints={{ left: 0, right: 0 }} dragElastic={0.16} dragMomentum={false} onDragEnd={onSwipe} className="onboarding-preview-calendar-content p-2" style={{ touchAction: "pan-y" }}>
         {view === "day" && <PreviewDay selectedDay={selectedDay} weekDays={weekDays} eventByDate={eventByDate} selectedDate={selectedDate} onSelect={selectDate} />}
         {view === "week" && <PreviewWeek days={weekDays} eventByDate={eventByDate} selectedDate={selectedDate} onSelect={selectDate} onOpenDate={openEventDate} timelineRange={weekTimelineRange} />}
         {view === "month" && <PreviewMonth days={monthDays} selectedDay={selectedDay} eventByDate={eventByDate} selectedDate={selectedDate} onSelect={selectDate} />}
@@ -2164,7 +2235,7 @@ function SevenDayLoopPreview({ compact = false }: { compact?: boolean }) {
     { icon: CheckCircle2, label: t("onboard.visual.oneTapFix") },
   ];
   return (
-    <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.08 }} className={compact ? "mt-5" : "mt-5"}>
+    <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.08 }} className={`onboarding-week-loop mt-5 ${compact ? "is-compact" : ""}`}>
       <div className="flex items-center gap-2 mb-2 px-1">
         <ListChecks size={14} color="var(--accent-soft)" />
         <span className="text-[11px] uppercase tracking-[0.16em] font-bold" style={{ color: "var(--accent-soft)" }}>{t("onboard.visual.loop")}</span>
@@ -2241,6 +2312,23 @@ function TransparencyCard() {
   );
 }
 
+function CompactTransparency() {
+  const t = useT();
+  return <details className="onboarding-compact-transparency">
+    <summary>{t("onboard.trust.title")}</summary>
+    <div className="onboarding-compact-transparency-body">
+      <p>{t("onboard.trust.termsBody")} {" "}
+        <a href="https://getfasti.com/terms" target="_blank" rel="noreferrer">{t("onboard.trust.terms")}</a>{" "}
+        {t("onboard.trust.and")} {" "}
+        <a href="https://getfasti.com/privacy" target="_blank" rel="noreferrer">{t("onboard.trust.privacy")}</a>.
+      </p>
+      <p>{t("onboard.trust.imports")}: {t("onboard.trust.importsBody")}</p>
+      <p>{t("onboard.trust.location")}: {t("onboard.trust.locationBody")}</p>
+      <p>{t("onboard.trust.sync")}: {t("onboard.trust.syncBody")}</p>
+    </div>
+  </details>;
+}
+
 function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-2xl p-4 text-center" style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}>
@@ -2251,14 +2339,15 @@ function Metric({ label, value }: { label: string; value: string }) {
 }
 
 function ChoiceCard({ emoji, label, active, delay, onClick }: { emoji: string; label: string; active: boolean; delay: number; onClick: () => void }) {
+  const reduceMotion = useReducedMotion();
   return (
-    <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay }}>
-      <Tap haptic="none" onClick={onClick} ariaPressed={active} className="w-full flex items-center gap-3 p-4 rounded-2xl text-left"
-        style={{ background: active ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "var(--card)", border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}` }}>
-        <span className="text-2xl shrink-0">{emoji}</span>
-        <span className="flex-1 text-[15px] font-semibold">{label}</span>
-        <span className="w-6 h-6 rounded-full flex items-center justify-center shrink-0" style={{ background: active ? "var(--grad)" : "var(--fill-2)" }}>
-          {active && <Check size={14} color="#fff" strokeWidth={3} />}
+    <motion.div initial={reduceMotion ? false : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={reduceMotion ? { duration: 0 } : { ...spring, delay }}>
+      <Tap haptic="selection" onClick={onClick} ariaPressed={active} className={`onboarding-choice-card w-full flex items-center gap-3 p-4 rounded-2xl text-left ${active ? "is-selected" : ""}`}
+        style={{ background: active ? "linear-gradient(140deg, color-mix(in srgb, var(--accent) 18%, var(--card)), color-mix(in srgb, var(--accent-soft) 8%, var(--card)))" : "var(--card)", border: `1px solid ${active ? "color-mix(in srgb, var(--accent) 56%, var(--card-border))" : "var(--card-border)"}` }}>
+        <span className="onboarding-choice-icon">{emoji}</span>
+        <span className="flex-1 text-[14px] font-semibold leading-tight">{label}</span>
+        <span className={`onboarding-choice-check ${active ? "is-selected" : ""}`}>
+          {active && <Check size={13} color="#fff" strokeWidth={3} />}
         </span>
       </Tap>
     </motion.div>
@@ -2279,13 +2368,11 @@ function Step({ children }: { children: React.ReactNode }) {
   );
 }
 
-function Headline({ title, sub }: { title: string; sub: string }) {
+function Headline({ title, sub }: { title: string; sub?: string }) {
   return (
     <div>
       <h1 className="text-[28px] font-bold leading-[1.15] tracking-tight">{title}</h1>
-      <p className="mt-3 text-[15px] leading-relaxed" style={{ color: "var(--text-dim)" }}>
-        {sub}
-      </p>
+      {sub && <p className="mt-3 text-[15px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{sub}</p>}
     </div>
   );
 }
@@ -2294,13 +2381,13 @@ function Headline({ title, sub }: { title: string; sub: string }) {
  *  Visual-first, copy-light — the page should read in a glance. */
 function StoryPage({ eyebrow, title, body, children }: { eyebrow: string; title: string; body: string; children: React.ReactNode }) {
   return (
-    <div className="flex flex-col items-center text-center pt-1">
-      <motion.div initial={{ opacity: 0, scale: 0.97, y: 10 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={{ ...spring, delay: 0.04 }} className="w-full">
+    <div className="onboarding-story-page flex flex-col items-center text-center pt-1">
+      <motion.div initial={{ opacity: 0, scale: 0.97, y: 10 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={{ ...spring, delay: 0.04 }} className="onboarding-story-visual w-full">
         {children}
       </motion.div>
-      <div className="text-[11px] font-bold uppercase tracking-[0.18em] mt-6 mb-3" style={{ color: "var(--accent-soft)" }}>{eyebrow}</div>
+      <div className="sr-only">{eyebrow}</div>
       <h1 className="text-[27px] font-bold leading-[1.1] tracking-tight max-w-[18.5rem] text-balance break-words">{title}</h1>
-      <p className="mt-3.5 text-[15px] leading-relaxed max-w-[20rem]" style={{ color: "var(--text-dim)" }}>{body}</p>
+      <p className="sr-only">{body}</p>
     </div>
   );
 }
@@ -2438,8 +2525,8 @@ function HubScreenPreview() {
     return () => window.clearInterval(timer);
   }, [reduceMotion, manualTab]);
   return (
-    <div className="w-full max-w-[24rem] mx-auto rounded-[30px] p-3 shadow-xl" style={{ background: "color-mix(in srgb, var(--card) 90%, #000)", border: "1px solid var(--card-border)", boxShadow: "0 24px 64px -36px color-mix(in srgb, var(--accent) 70%, transparent)" }}>
-      <div className="rounded-[23px] p-4 min-h-[390px] overflow-hidden" style={{ background: "var(--bg)" }}>
+    <div className="onboarding-demo-frame w-full max-w-[24rem] mx-auto rounded-[30px] p-3 shadow-xl" style={{ background: "color-mix(in srgb, var(--card) 90%, #000)", border: "1px solid var(--card-border)", boxShadow: "0 24px 64px -36px color-mix(in srgb, var(--accent) 70%, transparent)" }}>
+      <div className="onboarding-demo-screen rounded-[23px] p-4 min-h-[390px] overflow-hidden" style={{ background: "var(--bg)" }}>
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2"><span className="w-6 h-6 rounded-lg flex items-center justify-center" style={{ background: "var(--grad)" }}><span className="text-[10px] font-black text-white">F</span></span><span className="text-[13px] font-bold">Fasti <span className="font-normal" style={{ color: "var(--text-dim)" }}>· Hub</span></span></div>
           <div className="flex gap-1"><i className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--text-dim)" }} /><i className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--text-dim)" }} /><i className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--accent-soft)" }} /></div>
@@ -2452,7 +2539,7 @@ function HubScreenPreview() {
           ))}
           <span className="shrink-0 rounded-full px-2.5 py-2 flex items-center gap-1.5 text-[10px] font-semibold" style={{ background: "var(--card)", color: "var(--text-dim)", border: "1px solid var(--card-border)" }}><Users2 size={13} />{t("onboard.discover.hubPeople")}</span>
         </div>
-        <div className="min-h-[275px] flex items-center">
+        <div className="onboarding-demo-panel min-h-[275px] flex items-center">
           <AnimatePresence mode="wait" initial={false}>
             <motion.div key={activeTab} className="w-full" initial={reduceMotion ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={reduceMotion ? undefined : { opacity: 0, y: -5 }} transition={{ duration: 0.28, ease: "easeInOut" }}>
               {activeTab === "study" ? <HubStudyPreview /> : activeTab === "money" ? <HubMoneyPreview /> : <HubFocusPreview />}
@@ -2525,8 +2612,8 @@ function StudyWorkspacePreview() {
     return () => window.clearInterval(timer);
   }, [reduceMotion, manualBrowse]);
   return (
-    <div className="w-full max-w-[24rem] mx-auto rounded-[30px] p-3 shadow-xl" style={{ background: "color-mix(in srgb, var(--card) 90%, #000)", border: "1px solid var(--card-border)", boxShadow: "0 24px 64px -36px color-mix(in srgb, #8b7cff 75%, transparent)" }}>
-      <div className="rounded-[23px] p-4 min-h-[385px] overflow-hidden" style={{ background: "var(--bg)" }}>
+    <div className="onboarding-demo-frame w-full max-w-[24rem] mx-auto rounded-[30px] p-3 shadow-xl" style={{ background: "color-mix(in srgb, var(--card) 90%, #000)", border: "1px solid var(--card-border)", boxShadow: "0 24px 64px -36px color-mix(in srgb, #8b7cff 75%, transparent)" }}>
+      <div className="onboarding-demo-screen rounded-[23px] p-4 min-h-[385px] overflow-hidden" style={{ background: "var(--bg)" }}>
         <div className="flex items-center justify-between mb-4"><div className="flex items-center gap-2.5"><span className="w-9 h-9 rounded-xl flex items-center justify-center" style={{ background: "color-mix(in srgb, #8b7cff 20%, var(--fill))" }}><GraduationCap size={18} color="#9e91ff" /></span><span className="text-[15px] font-bold">{t("workspace.studyTitle")}</span></div><span className="text-[10px] font-semibold px-2.5 py-1.5 rounded-full" style={{ background: "var(--fill-2)", color: "var(--text-dim)" }}>{t("workspace.term.label")}</span></div>
         <div className="flex gap-2 mb-4">
           {terms.map((term, index) => <button type="button" key={term} onClick={() => { setManualBrowse(true); setSelectedCourse(null); setSemester(index); }} aria-pressed={semester === index} className="flex-1 rounded-xl px-2.5 py-2.5 text-[11px] font-bold transition-colors active:scale-[0.98]" style={{ background: semester === index ? "color-mix(in srgb, #8b7cff 21%, var(--card))" : "var(--card)", color: semester === index ? "#b4aaff" : "var(--text-dim)", border: `1px solid ${semester === index ? "#8b7cff" : "var(--card-border)"}` }}>{term}</button>)}
@@ -2577,8 +2664,8 @@ function PeoplePlannerPreview() {
     setPhase(4);
   };
   return (
-    <div className="w-full max-w-[24rem] mx-auto rounded-[30px] p-3 shadow-xl" style={{ background: "color-mix(in srgb, var(--card) 90%, #000)", border: "1px solid var(--card-border)", boxShadow: "0 24px 64px -36px color-mix(in srgb, #fb7185 65%, transparent)" }}>
-      <div className="rounded-[23px] p-4 min-h-[440px] overflow-hidden" style={{ background: "var(--bg)" }}>
+    <div className="onboarding-demo-frame w-full max-w-[24rem] mx-auto rounded-[30px] p-3 shadow-xl" style={{ background: "color-mix(in srgb, var(--card) 90%, #000)", border: "1px solid var(--card-border)", boxShadow: "0 24px 64px -36px color-mix(in srgb, #fb7185 65%, transparent)" }}>
+      <div className="onboarding-demo-screen rounded-[23px] p-4 min-h-[440px] overflow-hidden" style={{ background: "var(--bg)" }}>
         <div className="flex items-center gap-3 pb-4 border-b" style={{ borderColor: "var(--card-border)" }}><span className="w-10 h-10 rounded-full flex items-center justify-center" style={{ background: "color-mix(in srgb, #fb7185 18%, var(--fill))" }}><Users2 size={18} color="#fb7185" /></span><div className="min-w-0 flex-1"><div className="text-[13px] font-bold">{t("onboard.discover.preview.studyGroup")}</div><div className="text-[10px]" style={{ color: "var(--text-dim)" }}>{t("onboard.discover.preview.peopleCount")}</div></div><span className="rounded-full px-2.5 py-1.5 text-[9px] font-bold" style={{ background: "color-mix(in srgb, #c084fc 17%, var(--fill))", color: "#d8b4fe" }}>{t("people.plannerChat.toggle")}</span></div>
         <div className="space-y-3 pt-5">
           <AnimatePresence initial={false} mode="popLayout">

@@ -75,6 +75,7 @@ import { notifyUploadAllowanceChanged } from "./lib/uploadCredits";
 import { WHATS_NEW_ITEMS, cofounderThemeWhatsNewItem, dailyThemeWhatsNewItem, shouldShowWhatsNewToday, whatsNewDayKey, whatsNewItemsSince, whatsNewPreviewEnabled, type WhatsNewDestination, type WhatsNewItem } from "./lib/whatsNew";
 import { fetchRemoteWhatsNew } from "./lib/whatsNewRemote";
 import { getWeatherDay, type WeatherDay } from "./lib/weather";
+import { FEATURE_NUDGE_META, featureNudgeDismissKey, fetchFeatureSuggestions, pickNudgeCandidate, type DiscoverableFeature } from "./lib/featureNudges";
 import { applyThemeIcon } from "./lib/themeIcon";
 import { applyNativeThemeIcon } from "./lib/nativeThemeIcon";
 import { ThemeBackdrop, ThemeBrandMark } from "./components/ThemeVisuals";
@@ -258,6 +259,8 @@ export default function App() {
   const activeTourStepIndex = useTour((s) => s.stepIndex);
   const setTourSeen = useStore((s) => s.setTourSeen);
   const whatsNewEnabled = useStore((s) => s.whatsNewEnabled);
+  const featurePrompts = useStore((s) => s.featurePrompts);
+  const dismissFeaturePrompt = useStore((s) => s.dismissFeaturePrompt);
   const whatsNewLastShownDate = useStore((s) => s.whatsNewLastShownDate);
   const markWhatsNewShown = useStore((s) => s.markWhatsNewShown);
   const cofounderThemeGrantedAt = useStore((s) => s.cofounderThemeGrantedAt);
@@ -269,6 +272,7 @@ export default function App() {
   const activePriorityPanelKind = useActivePriorityPanelKind();
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const [whatsNewItems, setWhatsNewItems] = useState<WhatsNewItem[]>([]);
+  const [whatsNewFeatureSuggestion, setWhatsNewFeatureSuggestion] = useState<DiscoverableFeature | null>(null);
   // The catalog is remote so announcements and scheduled theme promotions can
   // change for everyone without an app release. A failed request deliberately
   // falls back to the bundled catalog below.
@@ -324,6 +328,7 @@ export default function App() {
   const previousAppOpenedAtRef = useRef<number | null | undefined>(undefined);
   const whatsNewShownThisSessionRef = useRef(false);
   const whatsNewDismissedDayRef = useRef<string | null>(null);
+  const whatsNewFeatureFetchKeyRef = useRef<string | null>(null);
   const whatsNewDay = whatsNewDayKey();
   const preTourFocusRef = useRef<HTMLElement | null>(null);
   const lastWidgetPomodoroOpenAtRef = useRef(0);
@@ -683,6 +688,31 @@ export default function App() {
     trackAnalyticsEvent({ name: "whats_new_shown", category: "growth", feature: "whats_new" });
   }, [storeHydrated, onboarded, remoteWhatsNewResolved, remoteWhatsNewItems, launchOpen, tourPromptOpen, activeTourFlowId, tourSeen, whatsNewEnabled, whatsNewOpen, whatsNewLastShownDate, markWhatsNewShown, cloudUser?.uid, cofounderThemeAccountUid, cofounderThemeVerifiedUid, cofounderThemeGrantedAt, cofounderThemeAnnouncedAt, markCofounderThemeAnnounced, userProfile?.region, featuredThemeWeather, ownedThemes]);
 
+  // What’s New doubles as a useful discovery surface. Ask the server for one
+  // meaningful area this account has never opened or barely tried, then keep the
+  // suggestion beside the release notes instead of showing a second prompt on Home.
+  useEffect(() => {
+    if (!whatsNewOpen || !cloudUser?.uid) return;
+    const fetchKey = `${cloudUser.uid}:${whatsNewDay}`;
+    if (whatsNewFeatureFetchKeyRef.current === fetchKey) return;
+    whatsNewFeatureFetchKeyRef.current = fetchKey;
+    let cancelled = false;
+    void fetchFeatureSuggestions().then(({ unused, underused }) => {
+      if (cancelled) return;
+      const candidate = pickNudgeCandidate(
+        [...unused, ...underused],
+        featurePrompts,
+        // The old web-app candidate navigated to Settings. Keep this surface
+        // focused on concrete product areas with an actionable destination.
+        { people: sharingEnabled, webapp: false },
+      );
+      setWhatsNewFeatureSuggestion(candidate);
+    }).catch(() => {
+      // Discovery is optional; a slow/offline analytics request must not block What's New.
+    });
+    return () => { cancelled = true; };
+  }, [whatsNewOpen, cloudUser?.uid, whatsNewDay, featurePrompts, sharingEnabled]);
+
   useEffect(() => {
     if (whatsNewEnabled) return;
     setWhatsNewOpen(false);
@@ -712,6 +742,21 @@ export default function App() {
     setActionMenuOpen(false);
     navigateToDestination(item.destination);
   }, [navigateToDestination]);
+
+  const navigateFromWhatsNewFeature = useCallback((feature: DiscoverableFeature) => {
+    const meta = FEATURE_NUDGE_META[feature];
+    dismissFeaturePrompt(featureNudgeDismissKey(feature));
+    setWhatsNewFeatureSuggestion(null);
+    whatsNewDismissedDayRef.current = whatsNewDayKey();
+    setWhatsNewOpen(false);
+    setActionMenuOpen(false);
+    navigateToDestination({ tab: meta.tab });
+  }, [dismissFeaturePrompt, navigateToDestination]);
+
+  const dismissWhatsNewFeature = useCallback((feature: DiscoverableFeature) => {
+    dismissFeaturePrompt(featureNudgeDismissKey(feature));
+    setWhatsNewFeatureSuggestion(null);
+  }, [dismissFeaturePrompt]);
 
   const openFeedbackFromWhatsNew = useCallback(() => {
     trackAnalyticsEvent({ name: "whats_new_feedback_action", category: "growth", feature: "whats_new", target: "feedback" });
@@ -1768,7 +1813,16 @@ export default function App() {
                 <GoalEditor open={goalOpen} onClose={() => setGoalOpen(false)} />
                 <Paywall key={`${paywallSource}:${paywallInitialInterval}:${paywallContext || "general"}`} open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" source={paywallSource} context={paywallContext} initialInterval={paywallInitialInterval} />
               </Suspense>
-              <WhatsNewCard open={whatsNewOpen && visibleWhatsNewItems.length > 0} items={visibleWhatsNewItems} onClose={() => { whatsNewDismissedDayRef.current = whatsNewDayKey(); setWhatsNewOpen(false); }} onNavigate={navigateFromWhatsNew} onOpenFeedback={openFeedbackFromWhatsNew} />
+              <WhatsNewCard
+                open={whatsNewOpen && visibleWhatsNewItems.length > 0}
+                items={visibleWhatsNewItems}
+                featureSuggestion={whatsNewFeatureSuggestion}
+                onClose={() => { whatsNewDismissedDayRef.current = whatsNewDayKey(); setWhatsNewOpen(false); }}
+                onNavigate={navigateFromWhatsNew}
+                onFeatureNavigate={navigateFromWhatsNewFeature}
+                onFeatureDismiss={dismissWhatsNewFeature}
+                onOpenFeedback={openFeedbackFromWhatsNew}
+              />
               <TourOverlay />
               <TourImportWatcher />
               <Sheet open={presentedTourPromptOpen} onClose={() => { setTourPromptOpen(false); setTourSeen(true); }} title={t("tour.prompt.title")}>

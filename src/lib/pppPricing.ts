@@ -15,6 +15,7 @@ export type PppBand = "base" | "standard" | "access" | "deepAccess";
 
 export interface PppPrice {
   monthly: string;
+  quarterly?: string;
   yearly: string;
 }
 
@@ -28,7 +29,7 @@ export interface PppProfile {
 
 const BASE_PRICES: Record<Exclude<Tier, "free">, PppPrice> = {
   plus: { monthly: TIERS.plus.priceMonthly, yearly: TIERS.plus.priceYearly },
-  pro: { monthly: TIERS.pro.priceMonthly, yearly: TIERS.pro.priceYearly },
+  pro: { monthly: TIERS.pro.priceMonthly, quarterly: "CA$34.99", yearly: TIERS.pro.priceYearly },
 };
 
 // PPP is deliberately limited to the two pilot markets where the purchasing-
@@ -43,7 +44,7 @@ const BAND_BY_REGION: Record<string, PppBand> = {
 /** The only storefronts included in the initial PPP subscription pilot. */
 export const PPP_PILOT_REGIONS = ["BR", "IN"] as const;
 
-/** Keep Pro at the reference price while we measure Plus price elasticity. */
+/** Keep Pro monthly/yearly at reference price; the quarterly Pro offer is a separate PPP test. */
 const PPP_PILOT_TIERS = new Set<Exclude<Tier, "free">>(["plus"]);
 
 const BAND_MULTIPLIER: Record<PppBand, number> = {
@@ -62,11 +63,11 @@ const BAND_PRICES: Record<Exclude<PppBand, "base">, Record<Exclude<Tier, "free">
   },
   access: {
     plus: { monthly: "R$19.90", yearly: "R$199.90" },
-    pro: { monthly: "CA$7.99", yearly: "CA$71.99" },
+    pro: { monthly: "CA$7.99", quarterly: "R$99.90", yearly: "CA$71.99" },
   },
   deepAccess: {
     plus: { monthly: "₹299", yearly: "₹2,999" },
-    pro: { monthly: "CA$4.99", yearly: "CA$44.99" },
+    pro: { monthly: "CA$4.99", quarterly: "₹1,499", yearly: "CA$44.99" },
   },
 };
 
@@ -89,6 +90,10 @@ export function pppProfileForRegion(region?: string | null): PppProfile {
     adjusted: band !== "base",
     prices: {
       ...BASE_PRICES,
+      pro: {
+        ...BASE_PRICES.pro,
+        ...(band !== "base" ? { quarterly: BAND_PRICES[band].pro.quarterly } : {}),
+      },
       ...Object.fromEntries(
         [...PPP_PILOT_TIERS].map((tier) => [tier, regionalPrices[tier]]),
       ),
@@ -101,7 +106,16 @@ export function pppPriceFor(
   interval: BillingInterval,
   region?: string | null,
 ): string {
-  return pppProfileForRegion(region).prices[tier][interval];
+  const price = pppProfileForRegion(region).prices[tier][interval];
+  // Quarterly is deliberately a Pro-only product.
+  return price || "—";
+}
+
+export function pppQuarterlyMonthlyEquivalent(region?: string | null): string {
+  const quarterly = pppPriceFor("pro", "quarterly", region);
+  const currency = quarterly.replace(/[\d.,\s]/g, "") || "CA$";
+  const amount = Number(quarterly.replace(/[^0-9.]/g, ""));
+  return Number.isFinite(amount) ? `${currency}${(amount / 3).toFixed(2)}` : "—";
 }
 
 export function pppMonthlyEquivalent(

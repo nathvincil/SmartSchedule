@@ -4,7 +4,7 @@ import { holidayKey, type HolidayKey } from "./launchGreeting";
 import type { WeatherDay } from "./weather";
 
 export type WhatsNewDestination = {
-  tab: "home" | "calendar" | "assistant" | "settings" | "courses" | "money" | "people";
+  tab: "home" | "calendar" | "assistant" | "import" | "settings" | "courses" | "money" | "people";
   settingsSection?: string;
   settingsFocus?: "themes" | "widgets";
   settingsTheme?: Accent;

@@ -16,13 +16,22 @@ import { getTrustStats, visibleScheduleImportCount } from "../lib/trustStats";
 import { usePriorityPanel } from "../lib/panelPriority";
 import { notifyUploadAllowanceChanged } from "../lib/uploadCredits";
 import { defaultRegionFromLocale } from "../lib/region";
-import { pppMonthlyEquivalent, pppPriceFor, pppProfileForRegion, pppUploadPackPriceForRegion } from "../lib/pppPricing";
+import { pppMonthlyEquivalent, pppPriceFor, pppProfileForRegion, pppQuarterlyMonthlyEquivalent, pppUploadPackPriceForRegion } from "../lib/pppPricing";
 import { ONBOARDING_PAYWALL_VERSION } from "../lib/onboardingFlow";
+import { getPaywallComparisonAudience, type PaywallComparisonAudience } from "../lib/onboardingPaywall";
+import CancellationFeedbackFields from "./CancellationFeedbackFields";
+import { cancellationReasonLabelKey, submitCancellationFeedback, type CancellationFeedbackReasonCode } from "../lib/feedback";
 
 const ORDER: Tier[] = ["plus", "pro"];
 type CatalogState = "idle" | "loading" | "ready" | "error";
 // Shuffling "it's cheaper than…" anchors — reframe the price against trivial daily spends.
-const COMPARISONS = ["paywall.cmpCoffee", "paywall.cmpSnack", "paywall.cmpDrink", "paywall.cmpRide", "paywall.cmpMovie"];
+const COMPARISONS: Record<PaywallComparisonAudience, string[]> = {
+  student: ["paywall.cmpStudentValue", "paywall.cmpCoffee", "paywall.cmpSnack", "paywall.cmpRide", "paywall.cmpMovie"],
+  work: ["paywall.cmpWorkValue", "paywall.cmpCoffeeDay", "paywall.cmpRide", "paywall.cmpDrink", "paywall.cmpSnack"],
+  project: ["paywall.cmpProjectValue", "paywall.cmpCoffee", "paywall.cmpMovie", "paywall.cmpSnack", "paywall.cmpDrink"],
+  family: ["paywall.cmpFamilyValue", "paywall.cmpCoffeeDay", "paywall.cmpSnack", "paywall.cmpRide", "paywall.cmpMovie"],
+  general: ["paywall.cmpCoffeeDay", "paywall.cmpCoffee", "paywall.cmpSnack", "paywall.cmpDrink", "paywall.cmpRide", "paywall.cmpMovie"],
+};
 const TERMS_URL = "https://getfasti.com/terms";
 const PRIVACY_URL = "https://getfasti.com/privacy";
 const paywallStagger = {
@@ -45,6 +54,7 @@ export default function Paywall({
   onSuccess,
   intentId,
   onboardingRecommendation,
+  comparisonAudience,
 }: {
   open: boolean;
   onClose: () => void;
@@ -65,10 +75,15 @@ export default function Paywall({
     tier: Exclude<Tier, "free">;
     context: PaywallContext;
   };
+  /** Explicit during onboarding, before profile answers have been saved. */
+  comparisonAudience?: PaywallComparisonAudience;
 }) {
   const t = useT();
   const presentedOpen = usePriorityPanel(open, "paywall");
   const onboardingOffer = source === "onboarding";
+  const savedPersona = useStore((s) => s.persona);
+  const savedAreas = useStore((s) => s.areas);
+  const comparisonKeys = COMPARISONS[comparisonAudience || getPaywallComparisonAudience(savedPersona, savedAreas)];
   // Only a feature-specific calendar-sync prompt is intentionally single-plan.
   // The first onboarding offer must show the user's choice between Plus and Pro.
   const focusedPlusOffer = context === "calendarSync";
@@ -93,6 +108,9 @@ export default function Paywall({
   const [interval, setBilling] = useState<BillingInterval>(initialInterval);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
+  const [cancelReasonCode, setCancelReasonCode] = useState<CancellationFeedbackReasonCode>();
+  const [cancelFeedbackBusy, setCancelFeedbackBusy] = useState(false);
+  const [cancelFeedbackError, setCancelFeedbackError] = useState("");
   const [buying, setBuying] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [billMsg, setBillMsg] = useState("");
@@ -144,14 +162,13 @@ export default function Paywall({
     wasOpenRef.current = presentedOpen;
   }, [presentedOpen, highlight, picked, tier, interval, mode, source]);
 
-  // Price-comparison anchors are intentionally absent from the onboarding offer:
-  // the first upgrade should explain the product, not make the price feel abstract.
+  // Rotate familiar price anchors, with onboarding answers choosing the audience set.
   useEffect(() => {
     if (!presentedOpen || focusedPlusOffer) return;
-    setCmpIdx(Math.floor(Math.random() * COMPARISONS.length));
-    const id = window.setInterval(() => setCmpIdx((i) => (i + 1) % COMPARISONS.length), 5500);
+    setCmpIdx(0);
+    const id = window.setInterval(() => setCmpIdx((i) => (i + 1) % comparisonKeys.length), 5500);
     return () => window.clearInterval(id);
-  }, [focusedPlusOffer, presentedOpen]);
+  }, [focusedPlusOffer, presentedOpen, comparisonKeys]);
 
   useEffect(() => {
     if (presentedOpen && effectiveHighlight && effectiveHighlight !== "free") setPicked(effectiveHighlight);
@@ -178,12 +195,17 @@ export default function Paywall({
         if (prices) {
           setStorePrices(prices);
           setCatalogState("ready");
+          if (initialInterval === "quarterly" && !prices.pro?.quarterly?.price) setBilling("monthly");
         } else {
+          if (initialInterval === "quarterly") setBilling("monthly");
           setCatalogState("error");
         }
       })
       .catch(() => {
-        if (!cancelled) setCatalogState("error");
+        if (!cancelled) {
+          if (initialInterval === "quarterly") setBilling("monthly");
+          setCatalogState("error");
+        }
       });
     return () => { cancelled = true; };
   }, [catalogAttempt, presentedOpen]);
@@ -237,11 +259,10 @@ export default function Paywall({
   };
 
   const beginCancel = async () => {
-    if (storeManagedSubscription) {
-      await openSubscriptionManagement();
-      return;
-    }
     trackPaywall("paywall_navigate", "cancel_open", { action: "cancel_open" });
+    setCancelReason("");
+    setCancelReasonCode(undefined);
+    setCancelFeedbackError("");
     setCancelOpen(true);
   };
 
@@ -359,10 +380,12 @@ export default function Paywall({
       ? TIERS[key].priceMonthly
       : mode === "revenuecat" ? "—" : pppPriceFor(key, iv, pricingRegion));
   const cardPriceFor = (key: Tier) =>
-    interval === "yearly"
+    interval === "quarterly"
+      ? storePriceFor(key, "quarterly")?.pricePerMonth || (mode === "revenuecat" ? "—" : pppQuarterlyMonthlyEquivalent(pricingRegion))
+      : interval === "yearly"
       ? storePriceFor(key, "yearly")?.pricePerMonth || (key === "free" ? yearlyPerMonth(key) : mode === "revenuecat" ? "—" : pppMonthlyEquivalent(key, pricingRegion))
       : fullPriceFor(key, "monthly");
-  const subscribePrice = `${fullPriceFor(picked)}${interval === "yearly" ? t("paywall.perYear") : t("paywall.perMonth")}`;
+  const subscribePrice = `${fullPriceFor(picked)}${interval === "yearly" ? t("paywall.perYear") : interval === "quarterly" ? t("paywall.perQuarter") : t("paywall.perMonth")}`;
   const selectedPlan = storePriceFor(picked);
   const subscribeUnavailable = mode === "revenuecat" && picked !== "free" && !selectedPlan?.price;
   const catalogLoading = mode === "revenuecat" && catalogState === "loading";
@@ -396,10 +419,43 @@ export default function Paywall({
     }
     void activate();
   };
-  const confirmCancel = () => {
+  const quarterlyAvailable = mode !== "revenuecat" || !!storePrices?.pro?.quarterly?.price;
+  const cancellationAlternative = subscription?.tier === "pro"
+    ? { tier: "plus" as const, interval: "monthly" as const, body: t("billing.cancelAlternativeProBody") }
+    : subscription?.tier === "plus" && quarterlyAvailable
+      ? { tier: "pro" as const, interval: "quarterly" as const, body: t("billing.cancelAlternativeQuarterlyBody", { price: fullPriceFor("pro", "quarterly") }) }
+      : null;
+  const changePickedTier = (next: Tier) => {
+    if (next === "plus" && interval === "quarterly") setBilling("monthly");
+    setPicked(next);
+  };
+  const confirmCancel = async (skipFeedback = false) => {
+    if (cancelFeedbackBusy) return;
+    setCancelFeedbackError("");
+    if (!skipFeedback && (cancelReasonCode || cancelReason.trim())) {
+      setCancelFeedbackBusy(true);
+      try {
+        await submitCancellationFeedback({
+          reasonCode: cancelReasonCode,
+          reasonLabel: cancelReasonCode ? t(cancellationReasonLabelKey(cancelReasonCode)) : undefined,
+          details: cancelReason,
+        });
+      } catch {
+        setCancelFeedbackError(t("billing.cancelFeedbackFailed"));
+        setCancelFeedbackBusy(false);
+        return;
+      }
+      setCancelFeedbackBusy(false);
+    }
     trackPaywall("paywall_navigate", "cancel_confirm", { action: "cancel_confirm", hasReason: !!cancelReason.trim() });
-    cancelSubscription(cancelReason);
     setCancelReason("");
+    setCancelReasonCode(undefined);
+    if (storeManagedSubscription) {
+      setCancelOpen(false);
+      void openSubscriptionManagement();
+      return;
+    }
+    cancelSubscription(cancelReason);
     setCancelOpen(false);
     haptics.warning();
     skipTrackedRef.current = true;
@@ -423,6 +479,7 @@ export default function Paywall({
       onClose={() => closePaywall("sheet_close")}
       title={onboardingOffer ? t("billing.onboardingTitle") : t("paywall.title")}
       presentation="deliberate"
+      fullScreen={onboardingOffer}
       headerAction={<Tap ariaLabel={t("common.close")} haptic="light" onClick={() => closePaywall("close_button")} className="w-11 h-11 -mt-2 rounded-full flex items-center justify-center" style={{ background: "var(--fill)" }}><X size={18} /></Tap>}
     >
       <motion.div
@@ -500,7 +557,7 @@ export default function Paywall({
         </motion.div>
       )}
 
-      {pppProfile.adjusted && picked === "plus" && mode === "simulated" && (
+      {pppProfile.adjusted && (picked === "plus" || interval === "quarterly") && mode === "simulated" && (
         <motion.div variants={paywallItem} transition={playfulSpring} className="mb-4 rounded-xl px-3 py-2 text-center text-[12px] font-semibold" style={{ background: "color-mix(in srgb, var(--accent) 10%, transparent)", color: "var(--accent-soft)", border: "1px solid color-mix(in srgb, var(--accent) 22%, transparent)" }}>
           {t("billing.pppApplied", { region: pppProfile.region })}
         </motion.div>
@@ -522,14 +579,15 @@ export default function Paywall({
         </motion.div>
       )}
 
-      {/* monthly / yearly toggle */}
+      {/* Quarterly is a Pro-only, no-trial option. Never offer it if the platform
+          catalog has not actually returned a priced product. */}
       <motion.div variants={paywallItem} transition={playfulSpring} className="flex gap-2 p-1 rounded-2xl mb-4" style={{ background: "var(--fill)" }}>
-        {(["monthly", "yearly"] as const).map((iv) => {
+        {(["monthly", ...(!focusedPlusOffer && quarterlyAvailable ? ["quarterly" as const] : []), "yearly"] as BillingInterval[]).map((iv) => {
           const active = interval === iv;
           return (
-	            <Tap key={iv} haptic="selection" onClick={() => { if (iv !== interval) trackPaywall("paywall_navigate", `billing_${iv}`, { action: "billing_interval", value: iv }); setBilling(iv); }} className="flex-1 relative py-2.5 rounded-xl text-[13px] font-semibold flex items-center justify-center gap-1.5">
+	            <Tap key={iv} haptic="selection" onClick={() => { if (iv !== interval) trackPaywall("paywall_navigate", `billing_${iv}`, { action: "billing_interval", value: iv }); if (iv === "quarterly") setPicked("pro"); setBilling(iv); }} className="flex-1 relative py-2.5 rounded-xl text-[13px] font-semibold flex items-center justify-center gap-1.5">
               {active && <motion.div layoutId="bill-pill" className="absolute inset-0 rounded-xl" style={{ background: "var(--grad)" }} transition={spring} />}
-              <span className="relative z-10" style={{ color: active ? "#fff" : "var(--text-dim)" }}>{t(`billing.${iv}`)}</span>
+              <span className="relative z-10" style={{ color: active ? "#fff" : "var(--text-dim)" }}>{iv === "quarterly" && onboardingOffer ? t("billing.academicTerm") : t(`billing.${iv}`)}</span>
               {iv === "yearly" && yearlySavingsPct("plus") > 0 && (
                 <span className="relative z-10 text-[10px] px-1.5 py-0.5 rounded-full" style={{ background: active ? "rgba(255,255,255,0.22)" : "color-mix(in srgb, var(--accent) 18%, transparent)", color: active ? "#fff" : "var(--accent-soft)" }}>
                   −{yearlySavingsPct("plus")}%
@@ -556,7 +614,7 @@ export default function Paywall({
       )}
 
       <div className="space-y-3 pb-2">
-        {(focusedPlusOffer ? (["plus"] as Tier[]) : ORDER).map((key) => {
+        {(focusedPlusOffer ? (["plus"] as Tier[]) : interval === "quarterly" ? (["pro"] as Tier[]) : ORDER).map((key) => {
           const info = TIERS[key];
           const active = picked === key;
           const isCurrent = tier === key;
@@ -571,8 +629,8 @@ export default function Paywall({
               <div
                 role="button"
                 tabIndex={0}
-                onClick={() => { if (key !== picked) trackPaywall("paywall_navigate", `plan_${key}`, { action: "plan_select", value: key }); setPicked(key); }}
-                onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (key !== picked) trackPaywall("paywall_navigate", `plan_${key}`, { action: "plan_select", value: key }); setPicked(key); } }}
+                onClick={() => { if (key !== picked) trackPaywall("paywall_navigate", `plan_${key}`, { action: "plan_select", value: key }); changePickedTier(key); }}
+                onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (key !== picked) trackPaywall("paywall_navigate", `plan_${key}`, { action: "plan_select", value: key }); changePickedTier(key); } }}
                 className="w-full text-left rounded-3xl p-4 relative overflow-hidden block"
                 style={{ background: active ? "color-mix(in srgb, var(--accent) 12%, transparent)" : "var(--fill)", border: `1.5px solid ${active ? "var(--accent)" : "var(--card-border)"}` }}>
                 {popular && <div className="absolute top-3 right-3 text-[10px] font-bold px-2 py-1 rounded-full inline-flex items-center gap-1" style={{ background: "var(--grad)", color: "#fff" }}><BadgeCheck size={10} /> {t("paywall.recommended")}</div>}
@@ -588,6 +646,11 @@ export default function Paywall({
                       <span className="text-2xl font-bold">{fullPriceFor(key, "yearly")}</span>
                       <span className="text-[12px]" style={{ color: "var(--text-dim)" }}>{t("paywall.perYear")}</span>
                     </>
+                  ) : interval === "quarterly" && key === "pro" ? (
+                    <>
+                      <span className="text-2xl font-bold">{fullPriceFor(key, "quarterly")}</span>
+                      <span className="text-[12px]" style={{ color: "var(--text-dim)" }}>{t("paywall.perQuarter")}</span>
+                    </>
                   ) : (
                     <>
                       <span className="text-2xl font-bold">{key === "free" ? info.priceMonthly : cardPriceFor(key)}</span>
@@ -598,6 +661,11 @@ export default function Paywall({
                 {key !== "free" && interval === "yearly" && (
                   <div className="text-[11.5px] mt-0.5 font-medium" style={{ color: "var(--text-dim)" }}>
                     {t("paywall.monthlyEquivalent", { price: cardPriceFor(key) })} · −{yearlySavingsPct(key)}%
+                  </div>
+                )}
+                {key === "pro" && interval === "quarterly" && (
+                  <div className="text-[11.5px] mt-0.5 font-medium" style={{ color: "var(--text-dim)" }}>
+                    {t("billing.quarterlyMonthlyEquivalent", { price: cardPriceFor(key) })}
                   </div>
                 )}
                 {planTrialDays && (
@@ -640,12 +708,12 @@ export default function Paywall({
         className="sticky bottom-0 z-10 -mx-6 px-6 pt-3 pb-1"
         style={{ background: "var(--bg)", boxShadow: "0 -12px 24px color-mix(in srgb, var(--bg) 94%, transparent)" }}
       >
-        {!focusedPlusOffer && !onboardingOffer && picked !== "free" && picked !== tier && (
+        {!focusedPlusOffer && picked !== "free" && picked !== tier && (
           <div className="h-4 mb-1.5 flex items-center justify-center overflow-hidden">
             <AnimatePresence mode="wait">
               <motion.span key={cmpIdx} initial={{ opacity: 0, y: 7 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -7 }} transition={{ duration: 0.3 }}
                 className="text-[12px] font-medium" style={{ color: "var(--accent-soft)" }}>
-                {t(COMPARISONS[cmpIdx])}
+                {t(comparisonKeys[cmpIdx % comparisonKeys.length])}
               </motion.span>
             </AnimatePresence>
           </div>
@@ -713,6 +781,22 @@ export default function Paywall({
     </Sheet>
     <Sheet open={cancelOpen} onClose={() => setCancelOpen(false)} title={t("billing.cancelConfirmTitle")}>
         <div className="space-y-4 pb-2">
+          {cancellationAlternative && (
+            <div className="rounded-2xl p-3.5" style={{ background: "color-mix(in srgb, var(--accent) 12%, transparent)", border: "1px solid color-mix(in srgb, var(--accent) 35%, transparent)" }}>
+              <div className="text-[14px] font-bold">{t("billing.cancelAlternativeTitle")}</div>
+              <p className="text-[12.5px] mt-1 leading-snug" style={{ color: "var(--text-dim)" }}>{cancellationAlternative.body}</p>
+              <div className="mt-3">
+                <PrimaryButton onClick={() => {
+                  trackPaywall("paywall_navigate", "cancel_alternative", { action: "cancel_alternative", targetTier: cancellationAlternative.tier, interval: cancellationAlternative.interval });
+                  setPicked(cancellationAlternative.tier);
+                  setBilling(cancellationAlternative.interval);
+                  setCancelOpen(false);
+                }}>
+                  {t("billing.cancelAlternativeCta")}
+                </PrimaryButton>
+              </div>
+            </div>
+          )}
           {/* Save offer: a monthly subscriber about to cancel is offered the cheaper yearly
               plan instead — recovers voluntary churn using existing billing capability. */}
           {subscription?.status === "active" && subscription.interval === "monthly" && yearlySavingsPct(subscription.tier) > 0 && (
@@ -729,23 +813,27 @@ export default function Paywall({
             </div>
           )}
           <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-dim)" }}>{t("billing.cancelConfirmBody")}</p>
-          <label className="block">
-            <div className="text-xs font-semibold mb-2 uppercase tracking-wide" style={{ color: "var(--text-dim)" }}>{t("billing.cancelReason")}</div>
-            <textarea
-              value={cancelReason}
-              onChange={(e) => setCancelReason(e.target.value)}
-              placeholder={t("billing.cancelReasonPh")}
-              rows={3}
-              className="w-full rounded-2xl p-3 text-[14px] outline-none resize-none"
-              style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--text)" }}
-            />
-          </label>
+          <CancellationFeedbackFields
+            reasonCode={cancelReasonCode}
+            onReasonCodeChange={setCancelReasonCode}
+            details={cancelReason}
+            onDetailsChange={setCancelReason}
+            disabled={cancelFeedbackBusy}
+          />
+          {cancelFeedbackError && (
+            <div className="space-y-2" role="alert">
+              <p className="text-[12px] leading-snug" style={{ color: "#ff6b6b" }}>{cancelFeedbackError}</p>
+              <Tap haptic="light" onClick={() => void confirmCancel(true)} className="text-[12px] font-semibold underline" style={{ color: "var(--text-dim)" }}>
+                {t("billing.cancelContinueWithoutFeedback")}
+              </Tap>
+            </div>
+          )}
           <div className="flex gap-3">
-            <Tap haptic="light" onClick={() => setCancelOpen(false)} className="flex-1 py-3.5 rounded-2xl text-[14px] font-semibold text-center glass">
+            <Tap haptic="light" disabled={cancelFeedbackBusy} onClick={() => setCancelOpen(false)} className="flex-1 py-3.5 rounded-2xl text-[14px] font-semibold text-center glass">
               {t("billing.keepPlan")}
             </Tap>
             <div className="flex-1">
-              <PrimaryButton onClick={confirmCancel}>{t("billing.confirmCancel")}</PrimaryButton>
+              <PrimaryButton loading={cancelFeedbackBusy} onClick={() => void confirmCancel()}>{storeManagedSubscription ? t("billing.cancelContinueStore") : t("billing.confirmCancel")}</PrimaryButton>
             </div>
           </div>
         </div>

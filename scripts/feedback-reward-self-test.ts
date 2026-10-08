@@ -12,6 +12,7 @@ const {
   ensureCofounderAccountReward,
   listFeedbackRewardsForAccount,
   buildWeeklyFlashcardFeedbackPrompt,
+  cancellationReasonCounts,
 } = await import("../server.ts");
 
 const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -147,6 +148,33 @@ const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   assert.ok(entries.some((entry) => entry.kind === "idea" && entry.status === "implemented"), "implemented feedback remains visible to admins");
 }
 
+// Subscription exit reasons are stored as structured feedback so the admin inbox
+// can display each response and aggregate counts without parsing free text.
+{
+  const saved = await saveFeedback({
+    message: "Subscription cancellation reason: Too expensive",
+    email: "student@example.com",
+    createdAt: new Date().toISOString(),
+    installId: `cancel-install-${suffix}`,
+    installHash: "cancel-install-hash",
+    tier: "pro",
+    persona: "student",
+    appVersion: "test",
+    platform: "self-test",
+    page: "subscription/cancellation",
+    kind: "cancellation",
+    status: "new",
+    reasonCode: "too_expensive",
+    userUid: `cancel-user-${suffix}`,
+  });
+  const entries = await listFeedback(500);
+  const listed = entries.find((entry) => entry.id === saved.id);
+  assert.equal(listed?.kind, "cancellation");
+  assert.equal(listed?.reasonCode, "too_expensive");
+  assert.equal(listed?.page, "subscription/cancellation");
+  assert.equal(cancellationReasonCounts(entries).too_expensive, 1, "admin summary aggregates cancellation reason codes");
+}
+
 // A direct account grant is keyed to a verified Firebase uid, not to an email
 // submitted in the feedback form. This is the same entitlement that lets the
 // owner preview the Founding Contributor theme before a community reward ships.
@@ -166,16 +194,24 @@ const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 // Guard the two client surfaces too: the app creates an authenticated feedback
 // request, and the dashboard calls the server-only implementation endpoint.
 {
-  const [settings, sheet, portal, app, feedbackClient] = await Promise.all([
+  const [settings, paywall, cancellationFields, sheet, portal, app, feedbackClient, server] = await Promise.all([
     readFile(new URL("../src/screens/SettingsScreen.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/Paywall.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/CancellationFeedbackFields.tsx", import.meta.url), "utf8"),
     readFile(new URL("../src/components/FeedbackSheet.tsx", import.meta.url), "utf8"),
     readFile(new URL("../web/portal.js", import.meta.url), "utf8"),
     readFile(new URL("../src/App.tsx", import.meta.url), "utf8"),
     readFile(new URL("../src/lib/feedback.ts", import.meta.url), "utf8"),
+    readFile(new URL("../server.ts", import.meta.url), "utf8"),
   ]);
-  assert.match(settings, /<FeedbackSheet/);
+  assert.match(settings, /<CancellationFeedbackFields/);
+  assert.match(settings, /submitCancellationFeedback\(/);
+  assert.match(paywall, /submitCancellationFeedback\(/);
+  assert.match(cancellationFields, /billing\.cancelReasonTooExpensive/);
   assert.match(sheet, /submitFeedback\(/);
   assert.match(portal, /\/api\/portal\/admin\/feedback\/implement/);
+  assert.match(portal, /Cancellation reasons/);
+  assert.match(server, /cancellationReasons: cancellationReasonCounts\(entries\)/);
   assert.match(feedbackClient, /fetchFeedbackRewards/);
   assert.match(app, /cofounderThemeWhatsNewItem/);
 }

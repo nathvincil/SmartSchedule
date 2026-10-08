@@ -1,4 +1,4 @@
-import { ArrowRight, BadgePercent, Megaphone, Palette, UsersRound, X } from "lucide-react";
+import { ArrowRight, BadgePercent, BookOpen, ClipboardList, GraduationCap, Megaphone, Palette, Upload, UsersRound, WalletCards, X, type LucideIcon } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { Sheet, Tap } from "./ui";
 import { haptics } from "../lib/haptics";
@@ -7,6 +7,17 @@ import type { WhatsNewItem } from "../lib/whatsNew";
 import { ACCENT_META, themeCssVariables } from "../lib/tiers";
 import { ThemeTile } from "./ThemePreviewSheet";
 import { usePriorityPanel } from "../lib/panelPriority";
+import { FEATURE_NUDGE_META, type DiscoverableFeature } from "../lib/featureNudges";
+import { useT } from "../lib/useT";
+
+const FEATURE_ICON: Record<DiscoverableFeature, LucideIcon> = {
+  assistant: ClipboardList,
+  import: Upload,
+  courses: GraduationCap,
+  money: WalletCards,
+  people: UsersRound,
+  webapp: BookOpen,
+};
 
 function itemIcon(kind: WhatsNewItem["kind"]) {
   if (kind === "theme") return Palette;
@@ -26,13 +37,20 @@ export default function WhatsNewCard({
   onNavigate,
   onOpenFeedback,
   items,
+  featureSuggestion,
+  onFeatureNavigate,
+  onFeatureDismiss,
 }: {
   open: boolean;
   onClose: () => void;
   onNavigate: (item: WhatsNewItem) => void;
   onOpenFeedback: () => void;
   items: readonly WhatsNewItem[];
+  featureSuggestion: DiscoverableFeature | null;
+  onFeatureNavigate: (feature: DiscoverableFeature) => void;
+  onFeatureDismiss: (feature: DiscoverableFeature) => void;
 }) {
+  const t = useT();
   const reduceMotion = useReducedMotion();
   const presentedOpen = usePriorityPanel(open, "whats-new");
   const dailyTheme = items.some((item) => item.isDailyTheme);
@@ -84,6 +102,43 @@ export default function WhatsNewCard({
             </div>
           </div>
         </motion.div>
+
+        {featureSuggestion && (() => {
+          const meta = FEATURE_NUDGE_META[featureSuggestion];
+          const Icon = FEATURE_ICON[featureSuggestion];
+          return (
+            <div className="rounded-2xl p-3.5 mb-4" style={{ background: "var(--fill)", border: "1px solid color-mix(in srgb, var(--accent) 42%, var(--card-border))" }}>
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)", color: "var(--accent-soft)" }}>
+                  <Icon size={18} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[10px] uppercase tracking-[0.14em] font-bold" style={{ color: "var(--accent-soft)" }}>TRY THIS NEXT</div>
+                  <div className="text-[14px] font-bold mt-0.5">{t(meta.titleKey)}</div>
+                  <div className="text-[12px] leading-snug mt-0.5" style={{ color: "var(--text-dim)" }}>{t(meta.bodyKey)}</div>
+                  <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                    <Tap
+                      haptic="selection"
+                      onClick={() => onFeatureNavigate(featureSuggestion)}
+                      className="min-h-10 px-3.5 py-2 rounded-[10px] text-[12.5px] leading-tight font-semibold text-white"
+                      style={{ background: "var(--accent)" }}
+                    >
+                      {t("nudge.cta")}
+                    </Tap>
+                    <Tap
+                      haptic="light"
+                      onClick={() => onFeatureDismiss(featureSuggestion)}
+                      className="min-h-10 px-3 py-2 rounded-[10px] text-[12.5px] leading-tight font-medium"
+                      style={{ color: "var(--text-dim)" }}
+                    >
+                      {t("nudge.notNow")}
+                    </Tap>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         <div className="space-y-2.5">
           {items.map((item) => {

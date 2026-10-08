@@ -14,7 +14,7 @@ import { pppThemePriceFor, pppUploadPackPriceForRegion } from "./pppPricing";
  *
  * Store products expected in RevenueCat (entitlements "Plus" and "Pro"):
  *   fasti_plus_monthly, fasti_plus_yearly,
- *   fasti_pro_monthly,  fasti_pro_yearly
+ *   fasti_pro_monthly, fasti_pro_quarterly, fasti_pro_yearly
  */
 const native = Capacitor?.isNativePlatform?.() ?? false;
 const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env || {};
@@ -194,15 +194,20 @@ export type RevenueCatIdentitySyncResult = "synced" | "unavailable" | "failed";
 const ENT_PRO = env.VITE_RC_ENTITLEMENT_PRO || "Pro";
 const ENT_PLUS = env.VITE_RC_ENTITLEMENT_PLUS || "Plus";
 
-const productId = (tier: "plus" | "pro", interval: BillingInterval) =>
-  `fasti_${tier}_${interval === "yearly" ? "yearly" : "monthly"}`;
+export const SUBSCRIPTION_PRODUCT_IDS = {
+  plus: { monthly: "fasti_plus_monthly", yearly: "fasti_plus_yearly" },
+  pro: { monthly: "fasti_pro_monthly", quarterly: "fasti_pro_quarterly", yearly: "fasti_pro_yearly" },
+} as const;
 
-export const ANDROID_TRIAL_DAYS: Record<BillingInterval, number> = {
+const productId = (tier: "plus" | "pro", interval: BillingInterval) =>
+  SUBSCRIPTION_PRODUCT_IDS[tier][interval as keyof typeof SUBSCRIPTION_PRODUCT_IDS[typeof tier]];
+
+export const ANDROID_TRIAL_DAYS: Partial<Record<BillingInterval, number>> = {
   monthly: 7,
   yearly: 14,
 };
 
-/** Android acquisition trials are configured in Play for every paid plan. Google
+/** Android acquisition trials are configured in Play for monthly/yearly paid plans. Google
  * only returns the offer token when the current Play account is eligible, but the
  * paywall should still explain the offer to prospective new subscribers. Purchase
  * copy remains eligibility-aware and is driven by the actual returned offer. */
@@ -211,9 +216,11 @@ export function trialDaysForPaywall(
   interval: BillingInterval,
   eligibleTrialDays?: number | null,
 ): number | null {
+  // Quarterly is intentionally a paid-immediately alternative, never a trial offer.
+  if (interval === "quarterly") return null;
   const actual = Number(eligibleTrialDays);
   if (Number.isFinite(actual) && actual > 0) return actual;
-  return platform === "android" ? ANDROID_TRIAL_DAYS[interval] : null;
+  return platform === "android" ? ANDROID_TRIAL_DAYS[interval] ?? null : null;
 }
 
 /** Post-expiry offers may only mention a trial the store says this account can use. */
@@ -344,6 +351,7 @@ export function googleTrialDaysFromOption(option: any): number | null {
  * subscribers normally receive no eligible free option and safely fall back to the
  * package/base plan instead of being promised a trial they cannot redeem. */
 export function pickGoogleTrialOption(product: any, interval: BillingInterval): any | null {
+  if (interval === "quarterly") return null;
   const expectedDays = ANDROID_TRIAL_DAYS[interval];
   const options = [
     ...(Array.isArray(product?.subscriptionOptions) ? product.subscriptionOptions : []),
@@ -359,6 +367,7 @@ export function pickGoogleTrialOption(product: any, interval: BillingInterval): 
 }
 
 export function introPriceFromPackage(pkg: any, interval: BillingInterval): StoreIntroPrice | null {
+  if (interval === "quarterly") return null;
   const product = productFromRevenueCatPackage(pkg);
   const option = pickGoogleTrialOption(product, interval);
   const free = option?.freePhase;
@@ -403,7 +412,7 @@ function offeringForTier(offerings: any, tier: "plus" | "pro"): any | null {
 }
 
 function packageMentions(pkg: any, tier: "plus" | "pro", interval: BillingInterval): boolean {
-  const intRe = interval === "yearly" ? /(annual|year)/ : /month/;
+  const intRe = interval === "yearly" ? /(annual|year)/ : interval === "quarterly" ? /(quarter|3\s?month|three.month)/ : /month/;
   const product = productFromRevenueCatPackage(pkg);
   const haystack = [
     pkg?.identifier,
@@ -416,17 +425,18 @@ function packageMentions(pkg: any, tier: "plus" | "pro", interval: BillingInterv
 }
 
 function packageIntervalMatches(pkg: any, interval: BillingInterval): boolean {
-  const wantType = interval === "yearly" ? "ANNUAL" : "MONTHLY";
+  const wantType = interval === "yearly" ? "ANNUAL" : interval === "quarterly" ? "THREE_MONTH" : "MONTHLY";
   const id = String(pkg?.identifier || "").toLowerCase();
   const product = String(productFromRevenueCatPackage(pkg)?.identifier || "").toLowerCase();
   return (
     String(pkg?.packageType || "").toUpperCase() === wantType ||
-    (interval === "yearly" ? /(annual|year)/ : /month/).test(id) ||
-    (interval === "yearly" ? /(annual|year)/ : /month/).test(product)
+    (interval === "yearly" ? /(annual|year)/ : interval === "quarterly" ? /(quarter|3\s?month|three.month)/ : /month/).test(id) ||
+    (interval === "yearly" ? /(annual|year)/ : interval === "quarterly" ? /(quarter|3\s?month|three.month)/ : /month/).test(product)
   );
 }
 
 function pickPackage(offerings: any, tier: "plus" | "pro", interval: BillingInterval): any | null {
+  if (interval === "quarterly" && tier !== "pro") return null;
   const exactId = productId(tier, interval);
   const tierOffering = offeringForTier(offerings, tier);
   const currentPackages: any[] = offerings?.current?.availablePackages || [];
@@ -513,7 +523,7 @@ const DAY_MS = 86_400_000;
 
 function pendingStoreUpgradeUntil(renewsAt: number | null | undefined, interval: BillingInterval): number {
   const now = Date.now();
-  const fallbackDays = interval === "yearly" ? 370 : 45;
+  const fallbackDays = interval === "yearly" ? 370 : interval === "quarterly" ? 100 : 45;
   const base = renewsAt && renewsAt > now ? renewsAt : now + fallbackDays * DAY_MS;
   return base + 3 * DAY_MS;
 }
@@ -1329,7 +1339,8 @@ export async function getStorePlanPrices(): Promise<StorePlanPrices | null> {
     }
     const prices: StorePlanPrices = {};
     for (const tier of ["plus", "pro"] as const) {
-      for (const interval of ["monthly", "yearly"] as const) {
+      for (const interval of ["monthly", "quarterly", "yearly"] as const) {
+        if (interval === "quarterly" && tier !== "pro") continue;
         const pkg = pickPackage(offerings, tier, interval);
         const product = productFromRevenueCatPackage(pkg);
         const price = formattedProductPrice(product);
@@ -1632,10 +1643,8 @@ export async function getBillingDiagnostics(): Promise<BillingDiagnostics> {
       withTimeout<{ products: any[] }>(
         Purchases.getProducts({
           productIdentifiers: [
-            "fasti_plus_monthly",
-            "fasti_plus_yearly",
-            "fasti_pro_monthly",
-            "fasti_pro_yearly",
+            ...Object.values(SUBSCRIPTION_PRODUCT_IDS.plus),
+            ...Object.values(SUBSCRIPTION_PRODUCT_IDS.pro),
           ],
         }),
         12000,
