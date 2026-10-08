@@ -20481,6 +20481,7 @@ async function detectAcademicBlocks(
   events: any[],
   timeAxisStart?: unknown,
   providedAnalysis?: AcademicImageAnalysis | null,
+  todayISO = new Date().toISOString().slice(0, 10),
 ): Promise<AcademicBlock[] | null> {
   if (!mimetype.startsWith("image/") || events.length < 5 || !events.some(eventLooksAcademic)) return null;
   const analysis = providedAnalysis || await analyzeAcademicGridImage(buf, mimetype);
@@ -20491,7 +20492,7 @@ async function detectAcademicBlocks(
   if (cols.length < 4 || cols.length > 7) return null;
   // Equal TOTAL counts cannot prove column identity. Geometry may correct a
   // clock reading, but must never move a course to another day to make it fit.
-  const monday = academicWeekMonday(events, new Date().toISOString().slice(0, 10));
+  const monday = academicWeekMonday(events, todayISO);
   if (cols.some((x, col) => blocks.filter(block => block.x1 === x).length
     !== events.filter(event => event.date === isoAddDays(monday, col)).length)) return null;
   const starts = events.map((e) => normalizeTime(e.start)).filter(Boolean) as string[];
@@ -20684,7 +20685,7 @@ export async function repairAcademicGridFromImage(
   timeAxisStart?: unknown,
   analysis?: AcademicImageAnalysis | null,
 ): Promise<any[]> {
-  const blocks = await detectAcademicBlocks(buf, mimetype, events, timeAxisStart, analysis);
+  const blocks = await detectAcademicBlocks(buf, mimetype, events, timeAxisStart, analysis, todayISO);
   if (!blocks) return events;
   const rankedBlocks = [...blocks].sort((a, b) => a.col - b.col || toMin(a.start) - toMin(b.start) || a.y - b.y);
   const rankedEvents = events.map((event, i) => ({ event, i })).sort((a, b) =>
@@ -23571,6 +23572,7 @@ For this app, university blocks usually have titles like ENGR 213 TUT, ENGR 213 
         events,
         timeAxisStart,
         academicImageAnalysis,
+        todayISO,
       ));
     const imageNeedsVerify = likelyAcademicGrid
       ? !academicGeometryMatches
