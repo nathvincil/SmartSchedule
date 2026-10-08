@@ -23,6 +23,7 @@ const {
   googleTrialDaysFromOption,
   introPriceFromPackage,
   packageForRevenueCatProduct,
+  pickSubscriptionPackage,
   productFromRevenueCatPackage,
   pickGoogleTrialOption,
   SUBSCRIPTION_PRODUCT_IDS,
@@ -141,6 +142,36 @@ assert.equal(productFromRevenueCatPackage(webMonthlyPackage)?.identifier, "fasti
 assert.equal(introPriceFromPackage(webMonthlyPackage, "monthly")?.freeTrialDays, 7, "browser trial periods are rendered from RevenueCat Billing product data");
 assert.equal(packageForRevenueCatProduct(webOfferings, "fasti_plus_monthly"), webMonthlyPackage, "web subscriptions exact-match the canonical product ID");
 assert.equal(packageForRevenueCatProduct(webOfferings, "fasti_theme_sunset"), webThemePackage, "web theme products may live in a dedicated RevenueCat offering");
+
+const canonicalPlanIds = [
+  "fasti_pro_monthly", "fasti_pro_yearly", "fasti_pro_quarterly",
+  "fasti_plus_monthly", "fasti_plus_yearly",
+];
+const canonicalPlanPackages = canonicalPlanIds.map((identifier) => ({
+  identifier: `misleading-package-name-${identifier.includes("yearly") ? "monthly" : "yearly"}`,
+  packageType: identifier.includes("yearly") ? "MONTHLY" : "ANNUAL",
+  product: { identifier, priceString: `price-for-${identifier}` },
+}));
+const deliberatelyMisnamedOfferings = { current: { availablePackages: canonicalPlanPackages }, all: {} };
+for (const [tier, interval, identifier] of [
+  ["pro", "monthly", "fasti_pro_monthly"],
+  ["pro", "yearly", "fasti_pro_yearly"],
+  ["pro", "quarterly", "fasti_pro_quarterly"],
+  ["plus", "monthly", "fasti_plus_monthly"],
+  ["plus", "yearly", "fasti_plus_yearly"],
+] as const) {
+  assert.equal(
+    pickSubscriptionPackage(deliberatelyMisnamedOfferings, tier, interval)?.product.identifier,
+    identifier,
+    `${tier}/${interval} resolves only to its own canonical SKU despite misleading package names/types`,
+  );
+}
+assert.equal(
+  pickSubscriptionPackage({ current: { availablePackages: canonicalPlanPackages.filter((pkg) => pkg.product.identifier !== "fasti_pro_yearly") }, all: {} }, "pro", "yearly"),
+  null,
+  "missing annual SKU fails closed instead of falling back to another Pro plan",
+);
+assert.equal(pickSubscriptionPackage(deliberatelyMisnamedOfferings, "plus", "quarterly"), null, "Plus cannot resolve a Pro-only quarterly product");
 
 assert.equal(shouldFailClosedForAccountBilling("revenuecat", "synced"), false, "confirmed RevenueCat identity can read account entitlements");
 assert.equal(shouldFailClosedForAccountBilling("revenuecat", "failed"), false, "native RevenueCat identity failure must not destructively downgrade local store access");

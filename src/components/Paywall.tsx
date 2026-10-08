@@ -43,6 +43,16 @@ const paywallItem = {
   show: { opacity: 1, y: 0, scale: 1 },
 };
 
+function scheduleSubscriptionReviewPrompt() {
+  // Give StoreKit/Play's purchase sheet and this paywall time to dismiss first.
+  // review.ts applies install-age, repeat-use, positive-outcome and frequency caps.
+  if (Capacitor.isNativePlatform()) {
+    window.setTimeout(() => {
+      void import("../lib/review").then((review) => review.maybeRequestReviewAfterPositiveOutcome("subscription_started"));
+    }, 1800);
+  }
+}
+
 export default function Paywall({
   open,
   onClose,
@@ -306,6 +316,7 @@ export default function Paywall({
         else subscribe(res.tier as "plus" | "pro", interval); // fallback for non-store purchase providers
         haptics.success();
         trackPaywall("paywall_purchase_success", picked, { resultTier: res.tier });
+        scheduleSubscriptionReviewPrompt();
         skipTrackedRef.current = true;
         onSuccess?.();
         onClose();

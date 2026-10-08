@@ -405,54 +405,17 @@ function allOfferings(offerings: any): any[] {
   return offerings?.current && !values.includes(offerings.current) ? [offerings.current, ...values] : values;
 }
 
-function offeringForTier(offerings: any, tier: "plus" | "pro"): any | null {
-  const all = offerings?.all || {};
-  const entry = Object.entries(all).find(([key]) => key.toLowerCase() === tier);
-  return (entry?.[1] as any) || null;
-}
-
-function packageMentions(pkg: any, tier: "plus" | "pro", interval: BillingInterval): boolean {
-  const intRe = interval === "yearly" ? /(annual|year)/ : interval === "quarterly" ? /(quarter|3\s?month|three.month)/ : /month/;
-  const product = productFromRevenueCatPackage(pkg);
-  const haystack = [
-    pkg?.identifier,
-    pkg?.packageType,
-    product?.identifier,
-    product?.title,
-    product?.description,
-  ].map((s) => String(s || "").toLowerCase());
-  return haystack.some((s) => s.includes(tier) && intRe.test(s));
-}
-
-function packageIntervalMatches(pkg: any, interval: BillingInterval): boolean {
-  const wantType = interval === "yearly" ? "ANNUAL" : interval === "quarterly" ? "THREE_MONTH" : "MONTHLY";
-  const id = String(pkg?.identifier || "").toLowerCase();
-  const product = String(productFromRevenueCatPackage(pkg)?.identifier || "").toLowerCase();
-  return (
-    String(pkg?.packageType || "").toUpperCase() === wantType ||
-    (interval === "yearly" ? /(annual|year)/ : interval === "quarterly" ? /(quarter|3\s?month|three.month)/ : /month/).test(id) ||
-    (interval === "yearly" ? /(annual|year)/ : interval === "quarterly" ? /(quarter|3\s?month|three.month)/ : /month/).test(product)
-  );
-}
-
-function pickPackage(offerings: any, tier: "plus" | "pro", interval: BillingInterval): any | null {
+/** Resolve a purchase only by its canonical store product ID.
+ * RevenueCat package names/types are presentation metadata and may be customized;
+ * fuzzy tier/cadence matching can otherwise display one plan's price and purchase
+ * another plan. A missing SKU must fail closed instead of falling back. */
+export function pickSubscriptionPackage(offerings: any, tier: "plus" | "pro", interval: BillingInterval): any | null {
   if (interval === "quarterly" && tier !== "pro") return null;
-  const exactId = productId(tier, interval);
-  const tierOffering = offeringForTier(offerings, tier);
-  const currentPackages: any[] = offerings?.current?.availablePackages || [];
-  const tierPackages: any[] = tierOffering?.availablePackages || [];
-  const packages = tierPackages.length ? tierPackages : currentPackages;
+  const exactId = productId(tier, interval).toLowerCase();
   const everyPackage = allOfferings(offerings).flatMap((offering) => offering?.availablePackages || []);
-  const unique = Array.from(new Map(everyPackage.map((pkg: any) => [`${pkg?.identifier}:${productFromRevenueCatPackage(pkg)?.identifier}`, pkg])).values());
-
-  return (
-    packages.find((p) => productFromRevenueCatPackage(p)?.identifier === exactId) ||
-    packages.find((p) => packageMentions(p, tier, interval)) ||
-    unique.find((p) => productFromRevenueCatPackage(p)?.identifier === exactId) ||
-    unique.find((p) => packageMentions(p, tier, interval)) ||
-    (tierPackages.length ? tierPackages.find((p) => packageIntervalMatches(p, interval)) : null) ||
-    null
-  );
+  return everyPackage.find((pkg: any) =>
+    String(productFromRevenueCatPackage(pkg)?.identifier || "").trim().toLowerCase() === exactId,
+  ) || null;
 }
 
 export function packageForRevenueCatProduct(offerings: any, productIdentifier: string): any | null {
@@ -1341,7 +1304,7 @@ export async function getStorePlanPrices(): Promise<StorePlanPrices | null> {
     for (const tier of ["plus", "pro"] as const) {
       for (const interval of ["monthly", "quarterly", "yearly"] as const) {
         if (interval === "quarterly" && tier !== "pro") continue;
-        const pkg = pickPackage(offerings, tier, interval);
+        const pkg = pickSubscriptionPackage(offerings, tier, interval);
         const product = productFromRevenueCatPackage(pkg);
         const price = formattedProductPrice(product);
         if (!price) continue;
@@ -1683,7 +1646,7 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
     let purchaseAttempted = false;
     try {
       const offerings = await withTimeout<any>(identity.Purchases.getOfferings(), 12000, "getOfferings");
-      const pkg = pickPackage(offerings, tier, interval);
+      const pkg = pickSubscriptionPackage(offerings, tier, interval);
       const product = productFromRevenueCatPackage(pkg);
       if (!pkg) return { tier: null, error: noMatchingPlanMessage(), errorCode: "no_matching_plan" };
       if (!product || !formattedProductPrice(product)) {
@@ -1743,7 +1706,7 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
     let purchaseAttempted = false;
     try {
       const offerings: any = await withTimeout(Purchases.getOfferings(), 12000, "getOfferings");
-      const pkg = pickPackage(offerings, tier, interval);
+      const pkg = pickSubscriptionPackage(offerings, tier, interval);
       if (!pkg) {
         // Surface what RevenueCat actually returned so the dashboard can be fixed fast.
         const offeringIds = Object.keys(offerings?.all || {});

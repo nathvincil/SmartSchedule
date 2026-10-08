@@ -38,6 +38,8 @@ for (const locale of ["en_US", "es_ES", "fr_FR", "de_DE", "pt_PT"]) {
 }
 
 const paywall = await read("src/components/Paywall.tsx");
+assert.match(paywall, /scheduleSubscriptionReviewPrompt\(\);/, "a successful native store subscription/trial should enter the existing guarded review flow");
+assert.match(paywall, /function scheduleSubscriptionReviewPrompt[\s\S]*?isNativePlatform\(\)[\s\S]*?maybeRequestReviewAfterPositiveOutcome\("subscription_started"\)/, "subscription rating prompt must be native-only and use the frequency/eligibility-guarded review system");
 const billedAmountIndex = paywall.indexOf('fullPriceFor(key, "yearly")');
 const equivalentIndex = paywall.indexOf('t("paywall.monthlyEquivalent"');
 assert.ok(billedAmountIndex >= 0, "Yearly card must display the full billed amount");
