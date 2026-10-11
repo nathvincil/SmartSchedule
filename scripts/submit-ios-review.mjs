@@ -437,6 +437,21 @@ async function addInAppPurchaseVersionToReviewSubmission(submissionId, versionId
   });
 }
 
+async function addSubscriptionVersionToReviewSubmission(submissionId, versionId) {
+  return asc("/v1/reviewSubmissionItems", {
+    method: "POST",
+    body: JSON.stringify({
+      data: {
+        type: "reviewSubmissionItems",
+        relationships: {
+          reviewSubmission: { data: { type: "reviewSubmissions", id: submissionId } },
+          subscriptionVersion: { data: { type: "subscriptionVersions", id: versionId } },
+        },
+      },
+    }),
+  });
+}
+
 function reviewItemResourceId(reviewItemId) {
   const decoded = Buffer.from(String(reviewItemId), "base64").toString("utf8");
   const parts = decoded.split("|");
@@ -469,6 +484,18 @@ async function inAppPurchaseReviewVersions(appId) {
   return versions;
 }
 
+async function subscriptionReviewVersions(appId) {
+  const products = await asc(`/v1/apps/${appId}/subscriptions?limit=200`);
+  const versions = [];
+  for (const product of products.data || []) {
+    const response = await asc(`/v1/subscriptions/${product.id}/versions?limit=50`);
+    versions.push(...(response.data || [])
+      .filter((version) => version.attributes?.state === "PREPARE_FOR_SUBMISSION")
+      .map((version) => ({ ...version, productId: product.attributes?.productId })));
+  }
+  return versions;
+}
+
 async function submitReviewSubmission(submissionId) {
   return asc(`/v1/reviewSubmissions/${submissionId}`, {
     method: "PATCH",
@@ -482,7 +509,7 @@ async function submitReviewSubmission(submissionId) {
   });
 }
 
-async function submitVersion(appId, versionId, iapVersions) {
+async function submitVersion(appId, versionId, iapVersions, subscriptionVersions) {
   const existing = await readyReviewSubmission(appId);
   let submissionId = existing?.submission?.id;
   const existingItemIds = new Set((existing?.items || []).map((item) => reviewItemResourceId(item.id)));
@@ -497,6 +524,10 @@ async function submitVersion(appId, versionId, iapVersions) {
   for (const iapVersion of iapVersions) {
     if (existingItemIds.has(iapVersion.id)) continue;
     await addInAppPurchaseVersionToReviewSubmission(submissionId, iapVersion.id);
+  }
+  for (const subscriptionVersion of subscriptionVersions) {
+    if (existingItemIds.has(subscriptionVersion.id)) continue;
+    await addSubscriptionVersionToReviewSubmission(submissionId, subscriptionVersion.id);
   }
   return submitReviewSubmission(submissionId);
 }
@@ -578,7 +609,9 @@ async function main() {
   console.log(`[submit:ios] submitting version ${versionString} for App Review`);
   const iapVersions = await inAppPurchaseReviewVersions(app.id);
   console.log(`[submit:ios] including ${iapVersions.length} consumable/non-consumable IAP review versions`);
-  const created = await submitVersion(app.id, version.id, iapVersions);
+  const subscriptionVersions = await subscriptionReviewVersions(app.id);
+  console.log(`[submit:ios] including ${subscriptionVersions.length} subscription review versions${subscriptionVersions.length ? `: ${subscriptionVersions.map((item) => item.productId || item.id).join(", ")}` : ""}`);
+  const created = await submitVersion(app.id, version.id, iapVersions, subscriptionVersions);
   console.log(`[submit:ios] submitted: ${created.data?.id || "ok"} state=${created.data?.attributes?.state || "unknown"}`);
 }
 
