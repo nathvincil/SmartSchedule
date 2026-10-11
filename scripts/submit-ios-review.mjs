@@ -485,13 +485,16 @@ async function inAppPurchaseReviewVersions(appId) {
 }
 
 async function subscriptionReviewVersions(appId) {
-  const products = await asc(`/v1/apps/${appId}/subscriptions?limit=200`);
+  const groups = await asc(`/v1/apps/${appId}/subscriptionGroups?limit=200`);
   const versions = [];
-  for (const product of products.data || []) {
-    const response = await asc(`/v1/subscriptions/${product.id}/versions?limit=50`);
-    versions.push(...(response.data || [])
-      .filter((version) => version.attributes?.state === "PREPARE_FOR_SUBMISSION")
-      .map((version) => ({ ...version, productId: product.attributes?.productId })));
+  for (const group of groups.data || []) {
+    const products = await asc(`/v1/subscriptionGroups/${group.id}/subscriptions?limit=200`);
+    for (const product of products.data || []) {
+      const response = await asc(`/v1/subscriptions/${product.id}/versions?limit=50`);
+      versions.push(...(response.data || [])
+        .filter((version) => version.attributes?.state === "PREPARE_FOR_SUBMISSION")
+        .map((version) => ({ ...version, productId: product.attributes?.productId })));
+    }
   }
   return versions;
 }
