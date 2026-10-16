@@ -2,6 +2,7 @@ import { openAsBlob } from 'node:fs';
 import path from 'node:path';
 
 import { ProviderError } from './provider.mjs';
+import { FirebaseMediaHost } from './media-host.mjs';
 
 /**
  * Free first-party publishing adapter.
@@ -18,6 +19,8 @@ export class DirectSocialProvider {
     tiktokAccessToken,
     tiktokOpenId,
     publicBaseUrl,
+    instagramMediaBucket = '',
+    publicMediaHost = null,
     instagramApiMode = 'facebook',
     instagramGraphVersion = 'v25.0',
     fetchImpl = fetch,
@@ -30,6 +33,7 @@ export class DirectSocialProvider {
     this.instagramApiMode = instagramApiMode === 'instagram' ? 'instagram' : 'facebook';
     this.instagramGraphVersion = instagramGraphVersion;
     this.fetch = fetchImpl;
+    this.publicMediaHost = publicMediaHost || (instagramMediaBucket ? new FirebaseMediaHost({ bucket: instagramMediaBucket, fetchImpl }) : null);
   }
 
   async json(url, { method = 'GET', headers = {}, body } = {}) {
@@ -124,10 +128,10 @@ export class DirectSocialProvider {
     const params = { media_type: 'REELS', caption: post.caption, share_to_feed: 'true', access_token: this.instagramAccessToken };
     if (this.instagramApiMode === 'facebook') params.upload_type = 'resumable';
     else {
-      if (!this.publicBaseUrl) throw new ProviderError('Instagram Login mode needs FASTI_PUBLIC_MEDIA_BASE_URL.');
+      if (!this.publicMediaHost && !this.publicBaseUrl) throw new ProviderError('Instagram Login mode needs public media storage or FASTI_PUBLIC_MEDIA_BASE_URL.');
       // Instagram Login fetches media from the public hosting layer, so the
       // worker publishes a stable static mirror of each queued asset there.
-      params.video_url = `${this.publicBaseUrl}/social-media/${encodeURIComponent(asset.id)}.mp4`;
+      params.video_url = this.publicMediaHost ? await this.publicMediaHost.ensure(asset) : `${this.publicBaseUrl}/social-media/${encodeURIComponent(asset.id)}.mp4`;
     }
     url.search = new URLSearchParams(params);
     const result = await this.json(url, { method: 'POST' });

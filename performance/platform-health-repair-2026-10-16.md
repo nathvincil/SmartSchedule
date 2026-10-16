@@ -12,6 +12,7 @@ This repair changes:
 - publishing to persist the platform request ID immediately after creating a container, before an upload can fail.
 - Instagram status reconciliation for PUBLISHED and EXPIRED containers, with caption/time matching and no duplicate publish for an already-published container.
 - Firebase Hosting /api/** routing to the existing smartschedule-api Cloud Run service.
+- immutable, content-hashed public promotional video hosting in the existing Firebase Storage bucket before Instagram creates a container; future generated clips no longer require a Firebase Hosting deploy. The worker uses existing Google ADC; storage ACLs and account permissions are unchanged.
 - live Instagram media insights reads, preserving unavailable counters rather than converting them to zero.
 - regression tests for interrupted uploads, invalid local request IDs, and already-published container recovery.
 
