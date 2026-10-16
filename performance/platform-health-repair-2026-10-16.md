@@ -15,7 +15,7 @@ This repair changes:
 - live Instagram media insights reads, preserving unavailable counters rather than converting them to zero.
 - regression tests for interrupted uploads, invalid local request IDs, and already-published container recovery.
 
-The Hosting artifact is a clone of the current production version with only the rewrite inserted. Its existing 327 file hashes and all other configuration must remain identical. No native app or web client bundle is rebuilt or submitted; app version/build remain unchanged. The backend revision remains unchanged.
+The Hosting artifact is a clone of the current production version with the rewrite inserted and one new validated audio-bearing MP4 added at /social-media/5c9cb9155bcc8b624c43a631.mp4 (SHA-256 3e63b885aeea3aa3b4dc2023651708f660e03547827e6a130cd016c3ceaf5efa). Its existing 327 file hashes and all other configuration must remain identical; the resulting manifest has 328 files. This new clip is needed by the repaired Instagram queue and would otherwise return HTTP 404. No native app or web client bundle is rebuilt or submitted; app version/build remain unchanged. The backend revision remains unchanged.
 
 Existing unrelated work in the primary checkout is intentionally excluded and preserved: ios/App/App.xcodeproj/project.pbxproj; scripts/hub-attention-self-test.ts; src/lib/i18n.ts; src/lib/store.ts; src/screens/HomeScreen.tsx; performance/runtime-performance-ab-2026-10-16.{json,md}; scripts/fixtures/runtime-performance.{html,tsx}; scripts/performance-selector-differential.ts; scripts/performance-storage-self-test.ts; scripts/performance-visual-contract-test.mjs; scripts/runtime-data-performance-benchmark.ts; scripts/runtime-performance-benchmark.mjs; src/lib/persistStorage.ts. No native release or unrelated application change is included.
 
@@ -28,3 +28,5 @@ The Google Play credential file was restricted from 0644 to 0600. The exposed Ro
 APP_API_KEY was verified to be the active production key embedded in released clients by scripts/build-capacitor-app.mjs and used by src/lib/ai.ts. It is a public client identifier/abuse filter, not a private server authentication credential. Immediate replacement would reject existing released clients. It must not be rotated independently of a compatible client migration. Existing identity, rate limiting, and entitlement controls remain necessary.
 
 TikTok is independently gated on current developer approval and creator OAuth. Missing owner-worker tokens must not be filled from an external creator's encrypted session or bypass the submitted external-creator use case.
+
+Current TikTok portal evidence: signed-in Chrome, app 7688324793464064018, production Not approved, October 9 rejection for missing full website URL in demo. The old local-dashboard demo is unsuitable for the external-creator application; TIKTOK_REVIEW.md now specifies the genuine sandbox flow and scope alignment required.

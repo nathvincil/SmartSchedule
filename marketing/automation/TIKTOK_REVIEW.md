@@ -1,6 +1,6 @@
 # TikTok Content Posting API review draft
 
-> **Current status (October 5, 2026): production revision in review.** TikTok rejected the first submission on September 25 because the demonstrated integration was for personal/internal company use. The app details and review explanation were revised to describe the public creator flow, explicitly exclude owner-managed publishing, and document Login Kit plus Content Posting API. The revised production submission was sent for review on October 5. Until TikTok approves it, public direct posting remains unavailable; the worker keeps TikTok held rather than retrying rejected requests.
+> **Current status (verified October 16, 2026): production revision rejected October 9.** The signed-in developer account is essoussena@gmail.com (confirmed by the account-verification email). The portal reviewer says the full website URL is not shown in the demo video. The production app is not approved; no owner-worker token should be added to bypass that state. The previous October 5 in-review status is historical.
 
 ## App description
 
@@ -12,12 +12,17 @@ Fasti provides a public creator connection page rather than assuming an owner-ma
 
 ## Demo recording checklist
 
-The local review draft is at `marketing/automation/data/tiktok-review-demo.mp4` (30 seconds, under 50 MB). It shows the queue, library, and direct API connection screen. For the final review submission, record one continuous flow that also shows:
+The existing `marketing/automation/data/tiktok-review-demo.mp4` is obsolete: it shows the local owner dashboard, not the public creator integration. Do not resubmit it or label that footage as https://getfasti.com/.
 
-1. Open https://getfasti.com/ and the local Growth Studio dashboard.
-2. Open the publishing queue and show a Fasti video and caption.
-3. Open Connections and show the connected TikTok account without exposing the access token or client secret.
-4. Approve a queue item and start the publish flow.
-5. Show the resulting TikTok draft or publish-status result. Until audit approval, use the Upload API draft flow; direct public posting is unavailable to unaudited clients.
+Record one continuous real sandbox flow with the full browser address bar visible at a readable size throughout:
+
+1. Open https://getfasti.com/ and navigate to https://getfasti.com/tiktok-connect.
+2. Show the creator connection page and start TikTok Login Kit using an explicitly configured sandbox environment; keep production credentials separate.
+3. Show the creator's consent and return to the real public creator page, with the connected creator identity visible and tokens hidden.
+4. Select the actual video and review its caption; demonstrate only the products/scopes actually implemented in that UI.
+5. With the creator's explicit permission, send a test draft and show the real returned publish status. A successful local test, overlaid URL, or simulated connected state is not evidence of this flow.
+6. Submit the corrected demo for review. Production use remains blocked until TikTok approves it.
+
+The current public UI implements draft upload. The review application also selects Direct Post/video.publish; either demonstrate a real, compliant Direct Post UI in sandbox or remove that unused scope/product configuration before submission. Do not claim that a draft-only demonstration exercises public Direct Post.
 
 Do not include passwords, access tokens, client secrets, private comments, or unrelated account data.

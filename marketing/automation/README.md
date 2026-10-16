@@ -70,7 +70,7 @@ Settings are in `config.json`; restart the worker after changing them. The curre
 
 `data/credentials.json` is mode 0600; the data directory is mode 0700. `data/generated` contains new reels and their manifest; `data/thumbnails` contains previews. All runtime data is ignored by Git. Back up the data directory **while the service is stopped**, including the database and generated manifest. Losing the database loses publishing history and duplicate protection; do not reset it while live.
 
-Logs for the background service are `data/service.log` and `data/service-error.log`. Check the dashboard's activity log and connection status first. Permission/authentication errors pause the worker. Rate-limit/read errors are logged and throttled; failures never count as successful posts or measurements. SQLite observations and logs are retained locally; manage retention/backups if running long term.
+Logs for the background service are `~/Library/Logs/FastiGrowthStudio/service.log` and `~/Library/Logs/FastiGrowthStudio/service-error.log`. Check the dashboard's activity log and connection status first. Permission/authentication errors pause the worker. Rate-limit/read errors are logged and throttled; failures never count as successful posts or measurements. SQLite observations and logs are retained locally; manage retention/backups if running long term.
 
 The HTTP dashboard validates Host, rejects foreign-origin writes, uses an in-memory request token, forbids framing, and escapes displayed comments. It has no internet-facing login and must not be exposed directly to a network. A pause is respected before new public writes; it does not undo remote work already accepted.
 
