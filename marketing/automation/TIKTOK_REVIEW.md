@@ -8,7 +8,7 @@ Fasti helps students plan classes, work shifts, deadlines, study time, and money
 
 ## Usage description
 
-Fasti provides a public creator connection page rather than assuming an owner-managed account. Each creator signs in with TikTok, reviews the selected Fasti video and caption, and explicitly starts the upload. The server keeps OAuth state and access tokens off the browser, and uses the official creator information, video initialization, file upload, and publish-status endpoints. It does not post to other creators, send unsolicited messages, automate follows, or purchase engagement. The website shown in the demo is https://getfasti.com/.
+Fasti provides a public creator connection page rather than assuming an owner-managed account. Each creator signs in with TikTok, sees their TikTok nickname, previews a selected Fasti video, and edits its caption. Draft mode uses `video.upload` and sends the video to the creator's TikTok inbox for editing. Direct Post uses `video.publish`, requests the latest creator settings, requires the creator to choose visibility and interaction settings, discloses commercial content when applicable, and requires explicit consent before posting. Both modes pull the selected video from Fasti's verified `getfasti.com` media domain. Direct Post checks video duration and polls TikTok for the result. Until TikTok audits the client, Direct Post is limited to private creator accounts and `Only me` visibility. OAuth state is one-time; access and refresh tokens are encrypted and kept off the browser. The website shown in the demo is https://getfasti.com/.
 
 ## Demo recording checklist
 
@@ -19,10 +19,10 @@ Record one continuous real sandbox flow with the full browser address bar visibl
 1. Open https://getfasti.com/ and navigate to https://getfasti.com/tiktok-connect.
 2. Show the creator connection page and start TikTok Login Kit using an explicitly configured sandbox environment; keep production credentials separate.
 3. Show the creator's consent and return to the real public creator page, with the connected creator identity visible and tokens hidden.
-4. Select the actual video and review its caption; demonstrate only the products/scopes actually implemented in that UI.
-5. With the creator's explicit permission, send a test draft and show the real returned publish status. A successful local test, overlaid URL, or simulated connected state is not evidence of this flow.
-6. Submit the corrected demo for review. Production use remains blocked until TikTok approves it.
+4. Select the actual video, preview it, and review its editable caption. Show the Direct Post settings and consent controls; while the client is unaudited, explain the private-account and `Only me` restriction.
+5. With the creator's explicit permission, send one sandbox draft and show TikTok's returned status. This demonstrates `video.upload`; it does not demonstrate a successful Direct Post API submission for `video.publish`. Do not claim otherwise. A successful local test, overlaid URL, or simulated connected state is not evidence of the live flow.
+6. Submit the corrected demo for review. TikTok may require an additional compliant Direct Post demonstration before it approves `video.publish`; production use remains blocked until approval.
 
-The current public UI implements draft upload. The review application also selects Direct Post/video.publish; either demonstrate a real, compliant Direct Post UI in sandbox or remove that unused scope/product configuration before submission. Do not claim that a draft-only demonstration exercises public Direct Post.
+The public UI implements both draft upload and Direct Post. The demo must show the Direct Post creator settings and controls, and a draft-only result must not be presented as exercising the Direct Post API.
 
 Do not include passwords, access tokens, client secrets, private comments, or unrelated account data.

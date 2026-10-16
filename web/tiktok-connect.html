@@ -6,23 +6,46 @@
 <title>Connect TikTok to Fasti</title>
 <meta name="description" content="Connect your TikTok account to upload an approved Fasti video from the creator studio." />
 <link rel="stylesheet" href="/styles.css" />
-<style>
-  main{max-width:720px;margin:0 auto;padding:10vh 24px 15vh}.card{color:#214f3b;background:rgba(255,255,255,.88);border:1px solid #dfe6d7;border-radius:24px;padding:30px;box-shadow:0 18px 50px #214f3b12}.eyebrow{letter-spacing:.12em;text-transform:uppercase;font-size:12px;font-weight:800;color:#6b7969}.muted{color:#667466}.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:22px}.field{display:grid;gap:7px;margin-top:18px}.field label{font-weight:700;font-size:14px}.field select,.field textarea{font:inherit;border:1px solid #ccd8c6;border-radius:12px;padding:11px;background:#fff;color:#214f3b}.field textarea{min-height:110px;resize:vertical}.status{margin-top:18px;padding:12px 14px;border-radius:12px;background:#eff6ec;color:#214f3b}.status.error{background:#fff0eb;color:#8d2d17}.hidden{display:none!important}.btn{border:0;cursor:pointer}.card h1,.card .field label,.card .fine,.card .row a{color:#214f3b}.card .muted,.card p{color:#667466}.card .btn-primary{color:#fff}.fine{font-size:13px;line-height:1.5}
+  <style>
+  main{max-width:720px;margin:0 auto;padding:10vh 24px 15vh}.card{color:#214f3b;background:rgba(255,255,255,.88);border:1px solid #dfe6d7;border-radius:24px;padding:30px;box-shadow:0 18px 50px #214f3b12}.eyebrow{letter-spacing:.12em;text-transform:uppercase;font-size:12px;font-weight:800;color:#6b7969}.muted{color:#667466}.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:22px}.field{display:grid;gap:7px;margin-top:18px}.field label{font-weight:700;font-size:14px}.field select,.field textarea{font:inherit;border:1px solid #ccd8c6;border-radius:12px;padding:11px;background:#fff;color:#214f3b}.field textarea{min-height:110px;resize:vertical}.status{margin-top:18px;padding:12px 14px;border-radius:12px;background:#eff6ec;color:#214f3b}.status.error{background:#fff0eb;color:#8d2d17}.hidden{display:none!important}.btn{border:0;cursor:pointer}.card h1,.card h2,.card .field label,.card .fine,.card .row a{color:#214f3b}.card .muted,.card p{color:#667466}.card .btn-primary{color:#fff}.fine{font-size:13px;line-height:1.5}.direct-settings{margin-top:22px;padding:18px;border:1px solid #ccd8c6;border-radius:14px;background:#f7faf5}.direct-settings h2{margin:0;font-size:18px}.direct-settings fieldset{display:grid;gap:10px;margin:18px 0 0;padding:12px;border:1px solid #ccd8c6;border-radius:10px}.direct-settings legend{font-weight:700}.direct-settings fieldset label,.direct-settings .consent{display:flex;gap:8px;align-items:center}.direct-settings .consent{margin-top:12px;font-weight:600}
 </style>
 </head>
 <body>
 <main><article class="card">
   <p class="eyebrow">Fasti creator studio</p>
+  <p class="fine muted">Fasti website: <a href="https://getfasti.com/">https://getfasti.com/</a></p>
   <h1>Upload your approved Fasti video to TikTok.</h1>
   <p class="muted">Connect your own TikTok account, review the caption, and send the video to TikTok as a draft. Fasti never asks for your TikTok password.</p>
   <div id="status" class="status">Checking your connection…</div>
   <div id="connect-panel" class="row"><a class="btn btn-primary" href="https://smartschedule-api-896231089376.us-central1.run.app/api/tiktok/oauth/start">Connect with TikTok</a></div>
   <form id="publish-form" class="hidden">
-    <div class="field"><label for="video">Video</label><select id="video" name="sourceUrl"></select></div>
+    <div class="field"><label for="video">Video</label><select id="video" name="sourceUrl"></select><video id="video-preview" controls playsinline preload="metadata"></video></div>
+    <div class="field"><label for="publish-mode">How do you want to share?</label><select id="publish-mode" name="mode"><option value="draft">Send as a draft for editing in TikTok</option><option value="direct">Post directly to TikTok</option></select></div>
+    <section id="direct-settings" class="direct-settings hidden" aria-labelledby="direct-heading">
+      <h2 id="direct-heading">Direct post settings</h2>
+      <p id="direct-status" class="muted">Load the latest settings from TikTok.</p>
+      <div class="field"><label for="privacy-level">Who can watch?</label><select id="privacy-level" name="privacyLevel" required disabled><option value="">Choose a visibility setting</option></select></div>
+      <fieldset><legend>Allow interactions</legend>
+        <label><input id="allow-comments" type="checkbox"> Comments</label>
+        <label><input id="allow-duet" type="checkbox"> Duet</label>
+        <label><input id="allow-stitch" type="checkbox"> Stitch</label>
+      </fieldset>
+      <fieldset><legend>Commercial content disclosure</legend>
+        <label><input id="commercial-disclosure" type="checkbox"> This video promotes a business, product, or service</label>
+        <div id="commercial-options" class="hidden">
+          <label><input id="promote-own-business" type="checkbox"> My brand (Fasti or my own business)</label>
+          <label><input id="promote-third-party" type="checkbox"> A third-party brand or paid partnership</label>
+        </div>
+        <p id="commercial-label" class="fine muted"></p>
+      </fieldset>
+      <label class="consent"><input id="direct-consent" type="checkbox"><span id="direct-consent-copy">I authorize this video to be sent to TikTok. By posting, I agree to TikTok's Music Usage Confirmation.</span></label>
+      <p class="fine muted">TikTok restricts posts from unaudited apps to private visibility. Public posting requires TikTok approval.</p>
+    </section>
     <div class="field"><label for="caption">Caption</label><textarea id="caption" name="caption" maxlength="2200">Classes, deadlines, and the rest of your week in one place. Explore Fasti at getfasti.com. #studentplanner #collegeplanner</textarea></div>
-    <div class="row"><button class="btn btn-primary" type="submit">Upload draft to TikTok</button><a class="btn btn-ghost" href="/creators">Creator program</a></div>
+    <label id="draft-consent-label" class="consent"><input id="draft-consent" type="checkbox"> I authorize this video to be sent to TikTok for editing as a draft.</label>
+    <div class="row"><button id="submit-post" class="btn btn-primary" type="submit">Upload draft to TikTok</button><a class="btn btn-ghost" href="/creators">Creator program</a></div>
   </form>
-  <p class="fine muted">Until TikTok audits the app, the video is uploaded to your TikTok drafts for you to review and finish. Direct public posting becomes available after approval.</p>
+  <p class="fine muted">TikTok may take a few minutes to process a video. Until TikTok audits the app, direct posts are private. Draft uploads arrive in TikTok for you to review and finish.</p>
 </article></main>
 <script src="/tiktok-connect.js" defer></script>
 </body>
