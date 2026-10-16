@@ -29,6 +29,7 @@ import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, 
 import dayjs from "dayjs";
 import { AiResultCache, aiSignal, runAiCall, stableAiKey, throwIfAiAborted, withAiContext, withAiDeadline, withAiStage, configureAiTelemetry, recordAiEvent } from "./src/server/aiExecution";
 import { aiRemainingMs, withAiSignal } from "./src/server/aiExecution";
+import { buildTikTokDirectPostPayload, mp4DurationSeconds, normalizeTikTokCreatorInfo } from "./src/server/tiktokDirectPost";
 import { withModelFallback, type AiFallbackOptions } from "./src/server/aiFallback";
 import { AnalyticsEventCache } from "./src/server/analyticsEventCache";
 import { eventLiveActivityService } from "./src/server/eventLiveActivity";
@@ -113,6 +114,7 @@ const FLASHCARD_DECK_TIMEOUT_MS = Math.max(90_000, Math.min(240_000, Number(proc
 const FLASHCARD_STAGE_TIMEOUT_MS = Math.max(45_000, Math.min(120_000, Number(process.env.FLASHCARD_STAGE_TIMEOUT_MS || 80_000)));
 const GOOGLE_FETCH_TIMEOUT_MS = Math.max(3_000, Number(process.env.GOOGLE_FETCH_TIMEOUT_MS || 9_000));
 const TIKTOK_CLIENT_KEY = (process.env.FASTI_TIKTOK_CLIENT_KEY || "").trim();
+const TIKTOK_CLIENT_AUDITED = process.env.FASTI_TIKTOK_CLIENT_AUDITED === "true";
 const TIKTOK_CLIENT_SECRET = (process.env.FASTI_TIKTOK_CLIENT_SECRET || "").trim();
 const TIKTOK_REDIRECT_URI = (process.env.FASTI_TIKTOK_REDIRECT_URI || "https://getfasti.com/oauth/tiktok/callback").trim();
 const TIKTOK_TOKEN_ENCRYPTION_KEY = (process.env.FASTI_TIKTOK_TOKEN_ENCRYPTION_KEY || "").trim();
@@ -325,6 +327,7 @@ const PUBLIC_API_PATHS = new Set([
   "/api/tiktok/oauth/start",
   "/api/tiktok/oauth/callback",
   "/api/tiktok/connection",
+  "/api/tiktok/creator-info",
   "/api/tiktok/publish",
   "/api/tiktok/publish/status",
 ]);
@@ -553,6 +556,23 @@ async function handleTikTokCreatorConnection(req: Request, res: Response): Promi
   res.json({ ok: true, connected: true, username: ready.session.username, openId: ready.session.openId, expiresAt: ready.session.expiresAt });
 }
 
+async function queryTikTokCreatorInfo(accessToken: string) {
+  const payload = await tiktokJson("https://open.tiktokapis.com/v2/post/publish/creator_info/query/", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: "{}",
+  });
+  return normalizeTikTokCreatorInfo(payload.data);
+}
+
+async function handleTikTokCreatorInfo(req: Request, res: Response): Promise<void> {
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  const ready = await loadReadyTikTokCreatorSession(req);
+  if (!ready) { res.status(401).json({ ok: false, error: "connect_tiktok_first" }); return; }
+  const creator = await queryTikTokCreatorInfo(ready.session.accessToken);
+  res.json({ ok: true, creator, audited: TIKTOK_CLIENT_AUDITED });
+}
+
 function validTikTokCreatorAsset(raw: unknown): string | null {
   try {
     const url = new URL(String(raw || ""));
@@ -568,39 +588,52 @@ async function handleTikTokCreatorPublish(req: Request, res: Response): Promise<
   const sourceUrl = validTikTokCreatorAsset(req.body?.sourceUrl);
   const caption = cleanPortalText(req.body?.caption, 2_200);
   if (!sourceUrl || !caption) { res.status(400).json({ ok: false, error: "valid_fasti_video_and_caption_required" }); return; }
-  const media = await fetch(sourceUrl, { redirect: "error", signal: AbortSignal.timeout(60_000) });
-  if (!media.ok) { res.status(502).json({ ok: false, error: "video_unavailable" }); return; }
-  const bytes = Buffer.from(await media.arrayBuffer());
-  if (!bytes.length || bytes.length > 50 * 1024 * 1024) { res.status(400).json({ ok: false, error: "video_size_not_supported" }); return; }
-  // TikTok requires files under 5 MB to be sent as one whole-file chunk.
-  // Larger files use sequential 10 MB chunks (with the final chunk carrying
-  // any remainder).
-  const chunkSize = bytes.length < 5_000_000 ? bytes.length : 10_000_000;
-  const totalChunkCount = Math.ceil(bytes.length / chunkSize);
-  // Until TikTok approves the client, use the Upload API so the creator can
-  // finish editing and publish from TikTok. Unaudited clients cannot make a
-  // public Direct Post.
-  const init = await tiktokJson("https://open.tiktokapis.com/v2/post/publish/inbox/video/init/", {
+  const mode = req.body?.mode === "direct" ? "direct" : "draft";
+  const direct = mode === "direct";
+  if (mode === "draft" && req.body?.draftConsent !== true) { res.status(400).json({ ok: false, error: "draft_upload_consent_required" }); return; }
+  const creatorInfo = await queryTikTokCreatorInfo(ready.session.accessToken);
+  if (!creatorInfo.canPost) { res.status(403).json({ ok: false, error: "TikTok says this account cannot post right now. Try again later." }); return; }
+  if (direct && !TIKTOK_CLIENT_AUDITED && creatorInfo.privacyLevelOptions.includes("PUBLIC_TO_EVERYONE")) {
+    res.status(403).json({ ok: false, error: "TikTok requires this account to be private while Fasti's Direct Post review is pending." }); return;
+  }
+  let videoDurationSec: number | null = null;
+  if (direct) {
+    const media = await fetch(sourceUrl, { redirect: "error", signal: AbortSignal.timeout(60_000) });
+    if (!media.ok) { res.status(502).json({ ok: false, error: "video_unavailable" }); return; }
+    const bytes = Buffer.from(await media.arrayBuffer());
+    if (!bytes.length || bytes.length > 50 * 1024 * 1024) { res.status(400).json({ ok: false, error: "video_size_not_supported" }); return; }
+    videoDurationSec = mp4DurationSeconds(bytes);
+    if (videoDurationSec === null) { res.status(400).json({ ok: false, error: "video_duration_unavailable" }); return; }
+  }
+  const endpoint = direct
+    ? "https://open.tiktokapis.com/v2/post/publish/video/init/"
+    : "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/";
+  const body = direct
+    ? buildTikTokDirectPostPayload({
+      caption,
+      privacyLevel: String(req.body?.privacyLevel || ""),
+      creatorInfo: creatorInfo!,
+      allowComments: req.body?.allowComments === true,
+      allowDuet: req.body?.allowDuet === true,
+      allowStitch: req.body?.allowStitch === true,
+      promoteOwnBusiness: req.body?.promoteOwnBusiness === true,
+      promoteThirdParty: req.body?.promoteThirdParty === true,
+      consent: req.body?.directConsent === true,
+      videoDurationSec: videoDurationSec!,
+      sourceUrl,
+    })
+    : { source_info: { source: "PULL_FROM_URL", video_url: sourceUrl } };
+  if (direct && !TIKTOK_CLIENT_AUDITED && String(req.body?.privacyLevel || "") !== "SELF_ONLY") {
+    res.status(400).json({ ok: false, error: "TikTok requires unaudited Direct Posts to use Only me visibility." }); return;
+  }
+  const init = await tiktokJson(endpoint, {
     method: "POST",
     headers: { Authorization: `Bearer ${ready.session.accessToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ source_info: { source: "FILE_UPLOAD", video_size: bytes.length, chunk_size: chunkSize, total_chunk_count: totalChunkCount } }),
+    body: JSON.stringify(body),
   });
   const publishId = String(init.data?.publish_id || "");
-  const uploadUrl = String(init.data?.upload_url || "");
-  if (!publishId || !uploadUrl) throw new Error("TikTok did not return an upload session.");
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    const end = Math.min(offset + chunkSize, bytes.length);
-    const chunk = bytes.subarray(offset, end);
-    const upload = await fetch(uploadUrl, {
-      method: "PUT",
-      headers: { "Content-Type": "video/mp4", "Content-Length": String(chunk.length), "Content-Range": `bytes ${offset}-${end - 1}/${bytes.length}` },
-      body: chunk,
-      redirect: "error",
-      signal: AbortSignal.timeout(120_000),
-    });
-    if (!upload.ok) throw new Error(`TikTok upload failed (${upload.status}).`);
-  }
-  res.json({ ok: true, publishId, username: ready.session.username, status: "submitted" });
+  if (!publishId) throw new Error("TikTok did not return a publish ID.");
+  res.json({ ok: true, publishId, username: ready.session.username, mode, status: "submitted" });
 }
 
 async function handleTikTokCreatorStatus(req: Request, res: Response): Promise<void> {
@@ -647,6 +680,10 @@ app.get("/api/tiktok/oauth/callback", async (req, res) => {
 app.get("/api/tiktok/connection", async (req, res) => {
   try { await handleTikTokCreatorConnection(req, res); }
   catch { res.status(500).json({ ok: false, error: "tiktok_connection_failed" }); }
+});
+app.get("/api/tiktok/creator-info", async (req, res) => {
+  try { await handleTikTokCreatorInfo(req, res); }
+  catch (error: any) { res.status(502).json({ ok: false, error: String(error?.message || "tiktok_creator_info_failed").slice(0, 240) }); }
 });
 app.post("/api/tiktok/publish", async (req, res) => {
   try { await handleTikTokCreatorPublish(req, res); }
