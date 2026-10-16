@@ -31,3 +31,9 @@ APP_API_KEY was verified to be the active production key embedded in released cl
 TikTok is independently gated on current developer approval and creator OAuth. Missing owner-worker tokens must not be filled from an external creator's encrypted session or bypass the submitted external-creator use case.
 
 Current TikTok portal evidence: signed-in Chrome, app 7688324793464064018, production Not approved, October 9 rejection for missing full website URL in demo. The old local-dashboard demo is unsuitable for the external-creator application; TIKTOK_REVIEW.md now specifies the genuine sandbox flow and scope alignment required.
+
+## Authorized sandbox draft verification
+
+The user explicitly approved one existing assignment-tracker video as a sandbox draft to the existing @getfasti sandbox target account. No public TikTok post is authorized. The existing sandbox app and target account were verified in the signed-in developer portal; no target user or permission is added.
+
+The test temporarily substitutes only FASTI_TIKTOK_CLIENT_KEY and FASTI_TIKTOK_CLIENT_SECRET on the existing API service, using the already-deployed image and preserving all other environment variables and secret references. The two original secret references must be restored immediately after the single draft test, including on failure. Any resulting Cloud Run configuration revisions must be recorded separately from the unchanged backend source image. Production app approval is still required; a successful sandbox draft is not production approval. The corrected review video requires a separate final review/submission decision.
