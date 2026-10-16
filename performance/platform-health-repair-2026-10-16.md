@@ -12,6 +12,7 @@ This repair changes:
 - publishing to persist the platform request ID immediately after creating a container, before an upload can fail.
 - Instagram status reconciliation for PUBLISHED and EXPIRED containers, with caption/time matching and no duplicate publish for an already-published container.
 - Firebase Hosting /api/** routing to the existing smartschedule-api Cloud Run service.
+- live Instagram media insights reads, preserving unavailable counters rather than converting them to zero.
 - regression tests for interrupted uploads, invalid local request IDs, and already-published container recovery.
 
 The Hosting artifact is a clone of the current production version with only the rewrite inserted. Its existing 327 file hashes and all other configuration must remain identical. No native app or web client bundle is rebuilt or submitted; app version/build remain unchanged. The backend revision remains unchanged.

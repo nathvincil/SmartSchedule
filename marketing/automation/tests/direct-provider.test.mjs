@@ -38,3 +38,11 @@ test('expired containers fail and ambiguous published history stays for review',
   const missing=new DirectSocialProvider({fetchImpl:async url=>json(String(url).includes('/media?')?{data:[]}:{status_code:'PUBLISHED'})});
   await assert.rejects(missing.status('1234',{caption:'x',submitted_at:'2026-10-01T16:00:00Z'}), /no unique media match/);
 });
+
+test('Instagram insights preserve missing counters and real zero values', async () => {
+  const p=new DirectSocialProvider({fetchImpl:async()=>json({data:[{name:'views',values:[{value:28}]},{name:'comments',values:[{value:0}]},{name:'shares',values:[]}]})});
+  const result=await p.metrics({platform:'instagram',remote_id:'123'});
+  assert.deepEqual(result.platforms.instagram.post_metrics,{views:28,comments:0});
+  const empty=new DirectSocialProvider({fetchImpl:async()=>json({data:[]})});
+  await assert.rejects(empty.metrics({platform:'instagram',remote_id:'123'}), /no media insights/);
+});

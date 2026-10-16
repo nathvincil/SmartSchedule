@@ -188,7 +188,22 @@ export class DirectSocialProvider {
     return { status: 'completed', results: [{ platform: 'instagram', success: true, post_id: published.id }] };
   }
 
-  async metrics() { throw new ProviderError('Direct metrics are not configured yet.'); }
+  async metrics(post) {
+    if (post.platform !== 'instagram') throw new ProviderError('Direct TikTok metrics are not configured yet.');
+    if (!/^\d+$/.test(String(post.remote_id))) throw new ProviderError('A confirmed Instagram media ID is required for insights.');
+    const graphHost = this.instagramApiMode === 'facebook' ? 'https://graph.facebook.com' : 'https://graph.instagram.com';
+    const url = new URL(`${graphHost}/${this.instagramGraphVersion}/${post.remote_id}/insights`);
+    url.search = new URLSearchParams({ metric: 'views,likes,comments,shares,saved', access_token: this.instagramAccessToken });
+    const result = await this.json(url);
+    if (!Array.isArray(result.data) || !result.data.length) throw new ProviderError('Instagram returned no media insights. Existing evidence retained.');
+    const post_metrics = {};
+    for (const metric of result.data) {
+      const value = metric.total_value?.value ?? metric.values?.[0]?.value;
+      if (['views', 'likes', 'comments', 'shares', 'saved'].includes(metric.name) && typeof value === 'number' && Number.isFinite(value) && value >= 0) post_metrics[metric.name] = value;
+    }
+    if (!Object.keys(post_metrics).length) throw new ProviderError('Instagram returned no numeric insights. Existing evidence retained.');
+    return { platforms: { instagram: { post_metrics } } };
+  }
   async comments() { return { comments: [], pagination: { has_next: false } }; }
   async reply() { throw new ProviderError('Direct comment replies are not configured yet.'); }
 }
