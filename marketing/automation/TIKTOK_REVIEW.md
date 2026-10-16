@@ -26,3 +26,9 @@ Record one continuous real sandbox flow with the full browser address bar visibl
 The current public UI implements draft upload. The review application also selects Direct Post/video.publish; either demonstrate a real, compliant Direct Post UI in sandbox or remove that unused scope/product configuration before submission. Do not claim that a draft-only demonstration exercises public Direct Post.
 
 Do not include passwords, access tokens, client secrets, private comments, or unrelated account data.
+
+## October 16, 2026 follow-up
+
+The reviewer comment is confirmed in the signed-in portal: “The full Website URL is not shown in the demo video, please ensure that the complete Website URL is clearly visible in the video.” The production app is still Not approved. A 30-second screenshot-based preview now exists at `marketing/automation/data/repair-2026-10-16/tiktok-demo/fasti-tiktok-sandbox-review-2026-10-16.mp4`; it displays both `https://getfasti.com/` and the creator route. It is a visual preview only and does not satisfy the continuous browser-address-bar recording checklist above, so do not upload it as review evidence.
+
+One sandbox draft was authorized and submitted for @getfasti; TikTok accepted it with publish ID `v_inbox_file~v2.7697297727793596424`. No second sandbox upload or public post is authorized. The production review still selects Direct Post / `video.publish`, while the current creator page only demonstrates draft upload / `video.upload`; resolve that scope gap before resubmitting. Production remains blocked pending compliant evidence and approval.
