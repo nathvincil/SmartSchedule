@@ -53,7 +53,7 @@ export class Engine {
       for (const post of s.all("SELECT * FROM posts WHERE state IN ('submitting','submitted') ORDER BY scheduled_at LIMIT 6")) {
         if (!accounts[post.platform]?.verified) continue;
         try {
-          this.applyOutcome(post, await provider.status(post.request_id), now);
+          this.applyOutcome(post, await provider.status(post.request_id, post), now);
           const updated = s.get('SELECT state FROM posts WHERE id=?', post.id);
           if (updated.state === 'submitted' && now - Date.parse(post.submitted_at) > 2 * 3600_000) s.run("UPDATE posts SET state='review',error='Provider has not confirmed a public post after two hours. Check its history.' WHERE id=?", post.id);
         } catch (error) {
@@ -79,7 +79,9 @@ export class Engine {
         if (claimed.changes !== 1) continue;
         try {
           const uploadAsset = this.prepareAsset ? await this.prepareAsset(asset, post) : asset;
-          const result = await provider.publish(post, uploadAsset);
+          const result = await provider.publish(post, uploadAsset, requestId => {
+            s.run('UPDATE posts SET request_id=? WHERE id=?', String(requestId), post.id);
+          });
           if (result.request_id) s.run('UPDATE posts SET request_id=? WHERE id=?', String(result.request_id), post.id);
           this.applyOutcome(post, result, now);
         } catch (error) {

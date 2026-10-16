@@ -10,6 +10,7 @@
     "cleanUrls": true,
     "trailingSlash": false,
     "rewrites": [
+      { "source": "/api/**", "run": { "serviceId": "smartschedule-api", "region": "us-central1" } },
       { "source": "/s/**", "destination": "/s.html" },
       { "source": "/g/**", "destination": "/g.html" },
       { "source": "/p/**", "destination": "/p.html" },

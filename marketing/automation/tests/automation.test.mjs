@@ -133,7 +133,7 @@ test('publish uses a durable request ID and a timeout is reconciled without reup
   const s=setup(); s.set('mode','live'); const dir=mkdtempSync(path.join(os.tmpdir(),'fasti-publish-')); const file=path.join(dir,'video.mp4'); writeFileSync(file,'fixture'); const hash=await fileHash(file);
   s.run('UPDATE assets SET file=?,hash=? WHERE id=?',file,hash,'study-planner-0'); insertPost(s);
   let uploads=0;let polls=0;
-  const provider=fake({publish:async(p)=>{uploads++;assert.ok(p.request_id);assert.equal(s.get('SELECT state FROM posts WHERE id=?',p.id).state,'submitting');throw new ProviderError('timeout');},status:async()=>{polls++;return {status:'completed',results:[{platform:'instagram',success:true,post_id:'live1'}]};}});
+  const provider=fake({publish:async(p,asset,persistRequestId)=>{uploads++;assert.ok(p.request_id);assert.equal(s.get('SELECT state FROM posts WHERE id=?',p.id).state,'submitting');persistRequestId('18000000000001');throw new ProviderError('timeout');},status:async(requestId)=>{assert.equal(requestId,'18000000000001');polls++;return {status:'completed',results:[{platform:'instagram',success:true,post_id:'live1'}]};}});
   const e=new Engine(s,config,()=>provider); await e.tick(now); assert.equal(s.get("SELECT state FROM posts WHERE id='p1'").state,'submitted');
   await e.tick(new Date(+now+60_000)); assert.equal(uploads,1); assert.equal(polls,1);assert.equal(s.get("SELECT state FROM posts WHERE id='p1'").state,'published');
   s.close();rmSync(dir,{recursive:true});

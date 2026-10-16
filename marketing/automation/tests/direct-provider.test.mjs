@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DirectSocialProvider } from '../direct-provider.mjs';
+
+const json = data => new Response(JSON.stringify(data));
+test('Instagram saves remote container before an interrupted resumable upload', async () => {
+  let durableId;
+  const p = new DirectSocialProvider({ instagramAccessToken: 'test-token', instagramUserId: '123', fetchImpl: async (url) => {
+    if (String(url).includes('/media?')) return json({id:'987654'});
+    assert.equal(durableId, '987654');
+    throw new Error('connection lost');
+  }});
+  await assert.rejects(p.publishInstagram({caption:'test'}, {file:import.meta.filename}, id => { durableId=id; }), /interrupted/);
+  assert.equal(durableId,'987654');
+});
+test('a local UUID never becomes an Instagram status lookup', async () => {
+  let calls=0;
+  const p=new DirectSocialProvider({fetchImpl:async()=>{calls++;throw new Error('unexpected network');}});
+  await assert.rejects(p.status('afde91ef-63b6-4736-b2b2-1da4429d8b73'), /No remote Instagram container/);
+  assert.equal(calls,0);
+});
+test('already-published containers recover media without publishing twice', async () => {
+  const calls=[];
+  const p=new DirectSocialProvider({instagramAccessToken:'test-token',instagramUserId:'123',fetchImpl:async(url, opts)=>{
+    calls.push(opts.method);
+    return String(url).includes('/123/media?') ? json({data:[
+      {id:'old',caption:'same caption',timestamp:'2026-09-25T00:00:00Z'},
+      {id:'new',caption:'same caption',timestamp:'2026-10-01T16:19:09Z',permalink:'https://www.instagram.com/reel/test/'}
+    ]}) : json({status_code:'PUBLISHED'});
+  }});
+  const result=await p.status('123456',{caption:'same caption',submitted_at:'2026-10-01T16:08:13Z'});
+  assert.equal(result.results[0].post_id,'new');
+  assert.deepEqual(calls,['GET','GET']);
+});
+test('expired containers fail and ambiguous published history stays for review', async () => {
+  const expired=new DirectSocialProvider({fetchImpl:async()=>json({status_code:'EXPIRED'})});
+  assert.equal((await expired.status('1234')).status,'failed');
+  const missing=new DirectSocialProvider({fetchImpl:async url=>json(String(url).includes('/media?')?{data:[]}:{status_code:'PUBLISHED'})});
+  await assert.rejects(missing.status('1234',{caption:'x',submitted_at:'2026-10-01T16:00:00Z'}), /no unique media match/);
+});

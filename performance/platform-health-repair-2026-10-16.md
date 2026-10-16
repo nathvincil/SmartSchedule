@@ -1,0 +1,29 @@
+# Platform health repair — October 16, 2026
+
+## Scope and release inventory
+
+Base source commit: 4f74a58f4b526b705019737c317954ddc8067939 (Fasti 1.7.23).
+Production API: smartschedule-api-00305-gcg, 100% traffic, us-central1.
+Production Hosting baseline: sites/ai-studio-applet-webapp-b5618/versions/30abac3c17e4563a,
+released October 11, 2026, 327 files.
+
+This repair changes:
+- launchd logs to ~/Library/Logs/FastiGrowthStudio, outside the macOS-protected Desktop; the installer persists an explicitly selected MARKETING_DATA_DIR.
+- publishing to persist the platform request ID immediately after creating a container, before an upload can fail.
+- Instagram status reconciliation for PUBLISHED and EXPIRED containers, with caption/time matching and no duplicate publish for an already-published container.
+- Firebase Hosting /api/** routing to the existing smartschedule-api Cloud Run service.
+- regression tests for interrupted uploads, invalid local request IDs, and already-published container recovery.
+
+The Hosting artifact is a clone of the current production version with only the rewrite inserted. Its existing 327 file hashes and all other configuration must remain identical. No native app or web client bundle is rebuilt or submitted; app version/build remain unchanged. The backend revision remains unchanged.
+
+Existing unrelated work in the primary checkout is intentionally excluded and preserved: ios/App/App.xcodeproj/project.pbxproj; scripts/hub-attention-self-test.ts; src/lib/i18n.ts; src/lib/store.ts; src/screens/HomeScreen.tsx; performance/runtime-performance-ab-2026-10-16.{json,md}; scripts/fixtures/runtime-performance.{html,tsx}; scripts/performance-selector-differential.ts; scripts/performance-storage-self-test.ts; scripts/performance-visual-contract-test.mjs; scripts/runtime-data-performance-benchmark.ts; scripts/runtime-performance-benchmark.mjs; src/lib/persistStorage.ts. No native release or unrelated application change is included.
+
+## Runtime repairs and safety
+
+The SQLite database was backed up before pausing publishing. Seven Instagram review records were checked against live media history and remote container status: two confirmed published records recovered their real media IDs, URLs, and timestamps; three confirmed ERROR containers were cancelled; two attempts without a persisted remote ID were quarantined as cancelled with an explicit uncertainty reason. Those assets remain held and are never automatically retried. Failed/uncertain records were retained, not deleted.
+
+The Google Play credential file was restricted from 0644 to 0600. The exposed Routes API key was replaced with a new key with the same routes.googleapis.com restriction; matching local env files were updated and the old Google key was deleted (recoverable under Google's key deletion window). No key value is included in this record.
+
+APP_API_KEY was verified to be the active production key embedded in released clients by scripts/build-capacitor-app.mjs and used by src/lib/ai.ts. It is a public client identifier/abuse filter, not a private server authentication credential. Immediate replacement would reject existing released clients. It must not be rotated independently of a compatible client migration. Existing identity, rate limiting, and entitlement controls remain necessary.
+
+TikTok is independently gated on current developer approval and creator OAuth. Missing owner-worker tokens must not be filled from an external creator's encrypted session or bypass the submitted external-creator use case.

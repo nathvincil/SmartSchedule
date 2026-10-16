@@ -86,13 +86,13 @@ export class DirectSocialProvider {
     return out;
   }
 
-  async publish(post, asset) {
-    if (post.platform === 'tiktok') return this.publishTikTok(post, asset);
-    if (post.platform === 'instagram') return this.publishInstagram(post, asset);
+  async publish(post, asset, persistRequestId = () => {}) {
+    if (post.platform === 'tiktok') return this.publishTikTok(post, asset, persistRequestId);
+    if (post.platform === 'instagram') return this.publishInstagram(post, asset, persistRequestId);
     throw new ProviderError(`Unsupported direct platform: ${post.platform}`);
   }
 
-  async publishTikTok(post, asset) {
+  async publishTikTok(post, asset, persistRequestId = () => {}) {
     const size = (await openAsBlob(asset.file, { type: 'video/mp4' })).size;
     const totalChunkCount = Math.ceil(size / 10_000_000);
     const init = await this.json('https://open.tiktokapis.com/v2/post/publish/video/init/', {
@@ -107,6 +107,7 @@ export class DirectSocialProvider {
     const uploadUrl = init.data?.upload_url;
     if (!publishId || !uploadUrl) throw new ProviderError('TikTok did not return an upload session.');
     const blob = await openAsBlob(asset.file, { type: 'video/mp4' });
+    await persistRequestId(String(publishId));
     const upload = await this.fetch(uploadUrl, {
       method: 'PUT',
       headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(size), 'Content-Range': `bytes 0-${size - 1}/${size}` },
@@ -117,7 +118,7 @@ export class DirectSocialProvider {
     return { request_id: String(publishId), status: 'submitted' };
   }
 
-  async publishInstagram(post, asset) {
+  async publishInstagram(post, asset, persistRequestId = () => {}) {
     const graphHost = this.instagramApiMode === 'facebook' ? 'https://graph.facebook.com' : 'https://graph.instagram.com';
     const url = new URL(`${graphHost}/${this.instagramGraphVersion}/${this.instagramUserId}/media`);
     const params = { media_type: 'REELS', caption: post.caption, share_to_feed: 'true', access_token: this.instagramAccessToken };
@@ -131,6 +132,8 @@ export class DirectSocialProvider {
     url.search = new URLSearchParams(params);
     const result = await this.json(url, { method: 'POST' });
     if (!result.id) throw new ProviderError('Instagram did not return a media container.');
+    // Persist the remote ID before the next request can fail or time out.
+    await persistRequestId(String(result.id));
     if (this.instagramApiMode === 'facebook') {
       const blob = await openAsBlob(asset.file, { type: 'video/mp4' });
       const uploadUrl = `https://rupload.facebook.com/ig-api-upload/${this.instagramGraphVersion}/${result.id}`;
@@ -152,7 +155,7 @@ export class DirectSocialProvider {
     return { request_id: String(result.id), status: 'submitted' };
   }
 
-  async status(requestId) {
+  async status(requestId, post = null) {
     if (String(requestId).startsWith('v_pub_')) {
       const result = await this.json('https://open.tiktokapis.com/v2/post/publish/status/fetch/', {
         method: 'POST', headers: { Authorization: `Bearer ${this.tiktokAccessToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ publish_id: requestId }),
@@ -162,11 +165,22 @@ export class DirectSocialProvider {
       if (['FAILED', 'PUBLISH_FAILED'].includes(status)) return { status: 'failed', results: [{ platform: 'tiktok', success: false }] };
       return { status: 'processing' };
     }
+    if (!/^\d+$/.test(String(requestId))) throw new ProviderError('No remote Instagram container ID was saved. Reconcile account history before retrying.', 422);
     const graphHost = this.instagramApiMode === 'facebook' ? 'https://graph.facebook.com' : 'https://graph.instagram.com';
     const url = new URL(`${graphHost}/${this.instagramGraphVersion}/${requestId}`);
     url.search = new URLSearchParams({ fields: 'status_code,status', access_token: this.instagramAccessToken });
     const state = await this.json(url);
-    if (state.status_code === 'ERROR') return { status: 'failed' };
+    if (['ERROR', 'EXPIRED'].includes(state.status_code)) return { status: 'failed' };
+    if (state.status_code === 'PUBLISHED') {
+      if (!post?.caption || !post?.submitted_at) throw new ProviderError('Container is published. Reconcile account history to recover its media ID.', 422);
+      const historyUrl = new URL(`${graphHost}/${this.instagramGraphVersion}/${this.instagramUserId}/media`);
+      historyUrl.search = new URLSearchParams({ fields: 'id,caption,timestamp,permalink', limit: '100', access_token: this.instagramAccessToken });
+      const history = await this.json(historyUrl);
+      const submitted = Date.parse(post.submitted_at);
+      const matches = (history.data || []).filter(media => media.caption?.trim() === post.caption.trim() && Date.parse(media.timestamp) >= submitted - 60_000 && Date.parse(media.timestamp) <= submitted + 24 * 3600_000);
+      if (matches.length !== 1) throw new ProviderError('Container is published, but no unique media match was found. Check account history.', 422);
+      return { status: 'completed', results: [{ platform: 'instagram', success: true, post_id: matches[0].id, post_url: matches[0].permalink }] };
+    }
     if (state.status_code !== 'FINISHED') return { status: 'processing' };
     const publishUrl = new URL(`${graphHost}/${this.instagramGraphVersion}/${this.instagramUserId}/media_publish`);
     publishUrl.search = new URLSearchParams({ creation_id: requestId, access_token: this.instagramAccessToken });
