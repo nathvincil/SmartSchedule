@@ -1,7 +1,7 @@
 {
   "name": "fasti",
   "private": true,
-  "version": "1.7.23",
+  "version": "1.7.24",
   "type": "module",
   "scripts": {
     "dev": "concurrently -n web,api -c cyan,magenta \"vite\" \"tsx watch server.ts\"",
@@ -161,7 +161,7 @@
     "synthetic-xp:test": "node --import tsx scripts/synthetic-xp-self-test.ts",
     "xp:topup": "node scripts/seed-leaderboard-demo.mjs --top-up",
     "xp:backfill": "node scripts/seed-leaderboard-demo.mjs",
-    "pretest": "npm run event-room:test && npm run rotation:test && npm run pomodoro:test && npm run android-performance:test && npm run widget-snapshot:test && npm run schedule-safety:test && npm run checkin-plan:test",
+    "pretest": "npm run performance-storage:test && npm run event-room:test && npm run rotation:test && npm run pomodoro:test && npm run android-performance:test && npm run widget-snapshot:test && npm run schedule-safety:test && npm run checkin-plan:test",
     "test": "npm run hub-attention:test && npm run i18n:test && npm run money:test && npm run domain-release-gaps:test && npm run billing:test && npm run theme-whats-new:test && npm run account-hydration:test && npm run social:test && npm run moderation:test && npm run server-moderation:test && npm run account-deletion:test && npm run contact-invite:test && npm run contact-directory:test && npm run social-invite:test && npm run people-sharing-matrix:test && npm run people-activity:test && npm run people-auth-retry:test && npm run auth-error:test && npm run android-beta-form:test && npm run share-projection:test && npm run share-grant:test && npm run share-mutate:test && npm run share-store:test && npm run share-hub:test && npm run chat:test && npm run chat-cross-platform:test && npm run share-proposal:test && npm run chat-planner:test && npm run planner-sharing-edge-stress:test && npm run sharing-production-stress:test && npm run client-error:test && npm run feedback-reward:test && npm run push-notify:test && npm run share-group:test && npm run share-link:test && npm run sharing-simulation:test && npm run planner:test && npm run planner-v3:test && npm run planner-money-matrix:test && npm run planner-workspace-matrix:test && npm run goal-workspace-depth:test && npm run goal-workspace-adversarial:test && npm run system-integration-adversarial:test && npm run planner-cross-domain:test && npm run planner-budget:test && npm run planner-date:test && npm run planner-schedule:test && npm run planner-preview:test && npm run planner-vision:test && npm run notify:test && npm run nickname:test && npm run shared-event-local-color:test && npm run share-indicator:test && npm run event-appearance:test && npm run retention-card:test && npm run native-controller:test && npm run calendar:test && npm run multi-day:test && npm run recurrence:test && npm run event-recurrence-ui:test && npm run cloud:test && npm run course:test && npm run lms:test && npm run grades:test && npm run academic-plan:test && npm run course-category:test && npm run xp:test && npm run milestones:test && npm run leaderboard:test && npm run challenge:test && npm run flashcards:test && npm run study-companion:test && npm run performance-analytics:test && npm run tier-gating:test && npm run weekly-review:test && npm run analytics:test && npm run onboarding-tour:test && npm run trust-stats:test && npm run referral-prompt:test && npm run referral:test && npm run referral-security:test && npm run cors-headers:test && npm run terms:test && npm run synthetic-xp:test && npm run ai:model-migration:test && npm run ai:test",
     "verify": "npm run lint && npm run ppp-pricing:test && npm run test && npm run up-next-filter:test && npm run whole-app-release:gate",
     "clean:generated": "node scripts/clean-capacitor-generated.mjs",
@@ -212,7 +212,8 @@
     "store:locales:publish:android": "node scripts/publish-android-listing.mjs --localized-only --write --replace-images",
     "store:locales:verify:android": "node scripts/publish-android-listing.mjs --localized-only --verify-remote",
     "android:submit:production": "node scripts/upload-android-play.mjs --track production --skip-upload",
-    "android": "npm run android:build && cap open android"
+    "android": "npm run android:build && cap open android",
+    "performance-storage:test": "node --import tsx scripts/performance-storage-self-test.ts"
   },
   "dependencies": {
     "@capacitor-community/contacts": "^7.2.0",

@@ -8,7 +8,7 @@
     "ios": "1.7.23 build84 READY_FOR_SALE",
     "android": "1.7.23 code82 production100%",
     "hosting": "8eb5e39ce9fc708f overlay release",
-    "api": "smartschedule-api-00307-bzq, original image"
+    "api": "Observed fresh smartschedule-api-00309-bzb/image f24989d471067a7f6de662321d014dce7ec8a0bcbd16df359d5785ac380c0764; another authorized TikTok review task is active"
   },
   "alreadyCommittedSinceMobileAnchor": [
     "9b5a395a6e6f1b11ae3f569d8af299c1df37e777 Document final platform repairs and TikTok review blockers",
@@ -468,5 +468,21 @@
       "sha256": "bd04ac2c0ab7156df8fc6c01cbf1d300eae3eeac838d1a169486e2e0937cb5fb"
     }
   ],
-  "scopeDecision": "User explicitly authorized committing all current project work and deploying/submitting all app platforms. Include code, fixtures, ASO metadata, reports and workbook; no external credential files or ignored runtime artifacts. No social posts or third-party API permission review submission implied."
+  "scopeDecision": "User explicitly authorized committing all current project work and deploying/submitting all app platforms. Include code, fixtures, ASO metadata, reports and workbook; no external credential files or ignored runtime artifacts. No social posts or third-party API permission review submission implied.",
+  "additionalReconciledProductionCommit": "8d00b6e422467dfb0749390f285d3f56ff007341",
+  "plannedRelease": {
+    "version": "1.7.24",
+    "iosBuild": 85,
+    "androidVersionCode": 85,
+    "apiTarget": "https://smartschedule-api-896231089376.us-central1.run.app",
+    "platforms": [
+      "iOS",
+      "Android",
+      "Firebase Hosting web",
+      "Cloud Run API"
+    ],
+    "include": "Every initial uncommitted file plus reconciled committed backend/creator changes, new release version/config, localized release notes and fresh generated release assets.",
+    "signingDecision": "Normalize widget Release signing to the existing App Store manual profile during archive preparation; preserve development configuration.",
+    "coordination": "Do not replace temporary sandbox credentials or race another active deployment; verify production bindings restored before unified API deployment."
+  }
 }
