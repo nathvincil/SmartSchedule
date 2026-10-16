@@ -461,14 +461,18 @@ function reviewItemResourceId(reviewItemId) {
 async function readyReviewSubmission(appId) {
   const result = await asc(`/v1/apps/${appId}/reviewSubmissions?filter[state]=READY_FOR_REVIEW&limit=50`);
   const candidates = [];
+  const emptyDrafts = [];
   for (const submission of result.data || []) {
     const items = await asc(`/v1/reviewSubmissions/${submission.id}/items?limit=100`);
     if (items.data?.length) candidates.push({ submission, items: items.data });
+    else emptyDrafts.push({ submission, items: [] });
   }
   if (candidates.length > 1) {
     throw new Error("More than one non-empty READY_FOR_REVIEW submission exists. Resolve the existing App Store state before retrying.");
   }
-  return candidates[0] || null;
+  // Empty drafts still count toward Apple's five concurrent submissions.
+  // Reuse one rather than creating another and exhausting that allowance.
+  return candidates[0] || emptyDrafts[0] || null;
 }
 
 async function inAppPurchaseReviewVersions(appId) {
@@ -522,8 +526,8 @@ async function submitVersion(appId, versionId, iapVersions, subscriptionVersions
     const created = await createReviewSubmission(appId);
     if (!created.data?.id) throw new Error("Review submission was created without an id.");
     submissionId = created.data.id;
-    await addVersionToReviewSubmission(submissionId, versionId);
   }
+  if (!existingItemIds.has(versionId)) await addVersionToReviewSubmission(submissionId, versionId);
   for (const iapVersion of iapVersions) {
     if (existingItemIds.has(iapVersion.id)) continue;
     await addInAppPurchaseVersionToReviewSubmission(submissionId, iapVersion.id);
