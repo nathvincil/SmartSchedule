@@ -1,0 +1,310 @@
+{
+  "version": "1.7.24",
+  "iosBuild": 85,
+  "androidVersionCode": 85,
+  "checkedAt": "2026-10-16T18:47:38.481896+00:00",
+  "inventoryReconciliation": {
+    "initialPendingFilesPreserved": 44,
+    "preservationCommit": "7bd8794",
+    "mergedDeployedCreatorCommit": "8d00b6e",
+    "allIncluded": true
+  },
+  "artifacts": {
+    "ios": {
+      "artifact": "/Users/nathvincil/Desktop/SmartSchedule/ios/build/export-1.7.24-build85/App.ipa",
+      "sha256": "0b7e737e2c8f9326bb5241255443453a5a770d914e633d028d4c268abc43b97d",
+      "matchedSourcePayloadFiles": 197,
+      "metadata": {
+        "CFBundleIdentifier": "com.getfasti.app",
+        "CFBundleShortVersionString": "1.7.24",
+        "CFBundleVersion": "85",
+        "MinimumOSVersion": "15.0"
+      },
+      "releaseCommit": "b69b83d5d0bda3a307f0bd3ada4826268d6af205"
+    },
+    "android": {
+      "artifact": "/Users/nathvincil/Desktop/SmartSchedule/android/app/build/outputs/bundle/release/app-release.aab",
+      "sha256": "fc12ebb076dc74da9d5933e9f7593598f3b052cce461d4d2abeb3c542173f43f",
+      "matchedSourcePayloadFiles": 197,
+      "numberedConflictFiles": 0,
+      "releaseCommit": "b69b83d5d0bda3a307f0bd3ada4826268d6af205"
+    }
+  },
+  "hosting": {
+    "name": "projects/ai-studio-applet-webapp-b5618/sites/ai-studio-applet-webapp-b5618/channels/live/releases/1792178668546000",
+    "releaseTime": "2026-10-16T19:24:28.546Z",
+    "version": {
+      "name": "projects/ai-studio-applet-webapp-b5618/sites/ai-studio-applet-webapp-b5618/versions/f4bde625eba15607",
+      "status": "FINALIZED",
+      "fileCount": null,
+      "versionBytes": null
+    }
+  },
+  "webVerification": {
+    "host": "https://getfasti.com/app",
+    "verifiedFileCount": 197,
+    "allHashesMatch": true,
+    "ignoredGeneratedConflictCopies": 71,
+    "releaseCommit": "b69b83d5d0bda3a307f0bd3ada4826268d6af205"
+  },
+  "backend": {
+    "revision": "smartschedule-api-00312-2qw",
+    "image": "us-central1-docker.pkg.dev/ai-studio-applet-webapp-b5618/cloud-run-source-deploy/smartschedule-api@sha256:19bc46858b0b53199f1c233136c56f6d6a0eb6e668da64be7bbeaf01d21bce37",
+    "traffic": [
+      {
+        "revisionName": "smartschedule-api-00276-ned",
+        "tag": "widget-boundary-qa",
+        "url": "https://widget-boundary-qa---smartschedule-api-xnufiedzpa-uc.a.run.app"
+      },
+      {
+        "latestRevision": true,
+        "percent": 100,
+        "revisionName": "smartschedule-api-00312-2qw"
+      }
+    ],
+    "productionTikTokBindingsPreserved": {
+      "TIKTOK_CLIENT_KEY": true,
+      "TIKTOK_CLIENT_SECRET": true
+    },
+    "checks": [
+      {
+        "url": "https://getfasti.com/api/health",
+        "status": 200,
+        "body": "{\"ok\":true}"
+      },
+      {
+        "url": "https://smartschedule-api-896231089376.us-central1.run.app/api/health",
+        "status": 200,
+        "body": "{\"ok\":true}"
+      },
+      {
+        "url": "https://getfasti.com/api/tiktok/connection",
+        "status": 200,
+        "body": "{\"ok\":true,\"connected\":false}"
+      }
+    ]
+  },
+  "releaseLogs": {
+    "release-gate": {
+      "path": "/tmp/fasti-release-2026-10-16/release-gate.log",
+      "sha256": "2fd5a41fc5c33d676a4ecb80e2eacec13e5756067c96455f71f7ab14493759c3"
+    },
+    "ios-platform-gate": {
+      "path": "/tmp/fasti-release-2026-10-16/ios-platform-gate.log",
+      "sha256": "bf8aa9e6cbe75346a448ebeaa0ba958b9388fc2fe6ad74e148c71fe8455f465d"
+    },
+    "native-sync": {
+      "path": "/tmp/fasti-release-2026-10-16/native-sync.log",
+      "sha256": "1d9382394879fcbc2cf80d375b6a82aa9aee775d2cae38b7ad70f00966f214a8"
+    },
+    "exact-commit-build": {
+      "path": "/tmp/fasti-release-2026-10-16/exact-commit-build.log",
+      "sha256": "58e593d15dc48e0d4a7738dd0a311cf6a0d5d64f99c4e5333d27fddaec5ae3b0"
+    },
+    "ios-archive": {
+      "path": "/tmp/fasti-release-2026-10-16/ios-archive.log",
+      "sha256": "c8d21cd69009ff0418c3cd0a24b5f3afc7030553b6055c1126b84d07c7d186e5"
+    },
+    "android-build": {
+      "path": "/tmp/fasti-release-2026-10-16/android-build.log",
+      "sha256": "919d42732274427b96d55b458f26c585d0971a19f124883562e61e6e607ad60f"
+    },
+    "android-signature": {
+      "path": "/tmp/fasti-release-2026-10-16/android-signature.log",
+      "sha256": "5b9c2db28afa0cbfa3b937b6bd039a1b4fdc643a13366a6983a21770032feb06"
+    },
+    "ios-metadata": {
+      "path": "/tmp/fasti-release-2026-10-16/ios-metadata.log",
+      "sha256": "76acb404fcb24f57a45c357911cc9e27c9181b1f609f1b63e156fdf95dbd7570"
+    },
+    "ios-upload": {
+      "path": "/tmp/fasti-release-2026-10-16/ios-upload.log",
+      "sha256": "972f2cca7f06742e2ef92ba61c6fdc8a57b39d84f1ebfee15ce36ac5fa781248"
+    },
+    "android-upload": {
+      "path": "/tmp/fasti-release-2026-10-16/android-upload.log",
+      "sha256": "2486df01ef5e511f56bb8e4342079aa7083993900b0fa27b29fe73796ad38af6"
+    },
+    "api-deploy": {
+      "path": "/tmp/fasti-release-2026-10-16/api-deploy.log",
+      "sha256": "67463fef3284fd3d61f4559ffc6042e5b8332f09973894c167cb0cd0678d44d1"
+    },
+    "firebase-deploy": {
+      "path": "/tmp/fasti-release-2026-10-16/firebase-deploy.log",
+      "sha256": "adb123dcc6faa7034ad58c9b857da3a72694dd0fdc4d54c3af749e6d2166ba08"
+    },
+    "deletion-fix-full-verify": {
+      "path": "/tmp/fasti-release-2026-10-16/deletion-fix-full-verify.log",
+      "sha256": "a97cc57174de12d02ddc79410df15b69a1194827cfab3ac225d58571b84903ce"
+    },
+    "api-deploy-deletion-fix": {
+      "path": "/tmp/fasti-release-2026-10-16/api-deploy-deletion-fix.log",
+      "sha256": "dcae6940a99192f58de32c13218f944aaa3d381d230347b456fc2fa3b0689924"
+    },
+    "production-smoke-fixed": {
+      "path": "/tmp/fasti-release-2026-10-16/production-smoke-fixed.log",
+      "sha256": "f34c317bf822b489784966446061b0946c40bdbac6b993e5eab687719f8c3a27"
+    },
+    "ios-submit-retry": {
+      "path": "/tmp/fasti-release-2026-10-16/ios-submit-retry.log",
+      "sha256": "a5c410cca4873588e5dd1c76e5b04d6d16c7e41be3ae2cdee8911cc2a3efa69d"
+    },
+    "firebase-deploy-final": {
+      "path": "/tmp/fasti-release-2026-10-16/firebase-deploy-final.log",
+      "sha256": "c16535f0331cf0af4df9eba6d940b8a218fbfc3641061a62f0f8c97d1a4eadd1"
+    }
+  },
+  "clientReleaseCommit": "b69b83d5d0bda3a307f0bd3ada4826268d6af205",
+  "backendReleaseCommit": "ff4525ddb1fceefaac802b22e3597953e4b04859",
+  "storeSubmissions": {
+    "ios": {
+      "capturedAt": "2026-10-16T18:55:13.656Z",
+      "version": "1.7.24",
+      "state": "WAITING_FOR_REVIEW",
+      "releaseType": "AFTER_APPROVAL",
+      "build": {
+        "id": "5a8fc8d9-793b-434a-87be-9dcbcbfeee2a",
+        "number": "85",
+        "state": "VALID"
+      },
+      "submission": {
+        "id": "53edbbe5-ce8b-4f57-95fa-fe67a778d645",
+        "platform": "IOS",
+        "submittedDate": "2026-10-16T18:52:31.903Z",
+        "state": "WAITING_FOR_REVIEW"
+      },
+      "locales": [
+        {
+          "locale": "pt-PT",
+          "keywords": "notas,gpa,cart\u00f5es,estudo,pomodoro,programa,turnos,calend\u00e1rio,escolar,flashcards",
+          "releaseNotes": "Percorre os pr\u00f3ximos eventos com gestos verticais, escolhe Plus ou Pro ao configurar a sincroniza\u00e7\u00e3o e desfruta de listas mais fluidas e de uma grava\u00e7\u00e3o mais eficiente.",
+          "allFieldsMatch": true
+        },
+        {
+          "locale": "en-CA",
+          "keywords": "student,study,syllabus,grades,gpa,tracker,calculator,flashcards,homework,assignment,scanner,calendar",
+          "releaseNotes": "Browse upcoming events with vertical swipes, choose Plus or Pro during calendar-sync setup, and enjoy smoother schedule browsing and more efficient saved-state updates.",
+          "allFieldsMatch": true
+        },
+        {
+          "locale": "es-ES",
+          "keywords": "notas,gpa,tarjetas,estudio,pomodoro,temario,turnos,calendario,agenda,escolar,tareas,ex\u00e1menes",
+          "releaseNotes": "Consulta los pr\u00f3ximos eventos deslizando en vertical, elige Plus o Pro al configurar la sincronizaci\u00f3n y disfruta de listas m\u00e1s fluidas y un guardado m\u00e1s eficiente.",
+          "allFieldsMatch": true
+        },
+        {
+          "locale": "de-DE",
+          "keywords": "gpa,karteikarten,pomodoro,lehrplan,pr\u00fcfung,schichten,organisation,uni,lernplan,scanner",
+          "releaseNotes": "Bl\u00e4ttere mit vertikalen Wischgesten durch kommende Termine, w\u00e4hle Plus oder Pro bei der Einrichtung der Kalendersynchronisierung und nutze fl\u00fcssigere Listen sowie effizienteres Speichern.",
+          "allFieldsMatch": true
+        },
+        {
+          "locale": "fr-FR",
+          "keywords": "horaire,notes,gpa,r\u00e9visions,cartes m\u00e9moire,pomodoro,cours,travail,fiches,scolaire,scanner",
+          "releaseNotes": "Parcours les \u00e9v\u00e9nements \u00e0 venir par balayage vertical, choisis Plus ou Pro pendant la configuration de la synchronisation et profite de listes plus fluides et d\u2019un enregistrement plus efficace.",
+          "allFieldsMatch": true
+        },
+        {
+          "locale": "en-US",
+          "keywords": "timetable,syllabus,gpa,grades,flashcards,pomodoro,shifts,calendar,tracker,calculator,scanner",
+          "releaseNotes": "Browse upcoming events with vertical swipes, choose Plus or Pro during calendar-sync setup, and enjoy smoother schedule browsing and more efficient saved-state updates.",
+          "allFieldsMatch": true
+        }
+      ]
+    },
+    "android": {
+      "version": "1.7.24",
+      "versionCode": 85,
+      "track": "production",
+      "commitEditId": "07730944417714996941",
+      "state": "IN_REVIEW",
+      "autoPublishAfterApproval": true,
+      "managedPublishing": false,
+      "uploadedSha256MatchesLocal": true,
+      "consoleEvidence": "Production shows Release 1.7.24 (85) en cours d\u2019examen; publishing overview shows Modifications en cours d\u2019examen and Publication g\u00e9r\u00e9e d\u00e9sactiv\u00e9e."
+    }
+  },
+  "nativeEmbeddedConfiguration": {
+    "productionApiURLVerified": true,
+    "versionVerified": "1.7.24",
+    "serverUrlOverride": null,
+    "configAppId": "com.getfasti.app",
+    "signedAppleSignInArtifact": "PASS",
+    "androidAppSigningAuthPreflight": "PASS"
+  },
+  "backendFix": {
+    "commit": "ff4525ddb1fceefaac802b22e3597953e4b04859",
+    "initialProductionSmoke": "Feature checks passed, but all four disposable-account cleanup requests exceeded the 120-second test timeout. Sample server completion times were 182 and 201 seconds.",
+    "cause": "Full scans of 535889 XP grant records and 119883 analytics records per deletion.",
+    "change": "Paginated exact identity queries for XP and analytics; empty identities skipped and overlapping matches counted once.",
+    "regressionChecks": "Lint, account-deletion safety/pagination/isolation/idempotence checks, server bundle, full npm run verify, and release preflight passed.",
+    "liveIndexQueries": "All five required single-field queries passed without changing indexes.",
+    "productionRetest": {
+      "result": "PASS",
+      "revision": "smartschedule-api-00312-2qw",
+      "cleanupRequests": 8,
+      "allStatus200": true,
+      "maxCleanupSeconds": 2.011135551,
+      "nativeTimeoutSeconds": 60,
+      "repeatedDeletionVerified": true,
+      "allDisposableUsersAndDataCleaned": true
+    }
+  },
+  "reviewAutomationFix": {
+    "commit": "5b3d422",
+    "change": "Reuse an empty App Store review submission and attach the selected version instead of exceeding the five concurrent draft/review limit.",
+    "validation": "Actual review submission accepted and WAITING_FOR_REVIEW; existing separate product review preserved."
+  },
+  "limitations": [
+    "Store approval/public availability are pending.",
+    "No fresh physical-device install or interactive native smoke was performed; signed native artifacts and embedded assets/config were verified.",
+    "No Git remote is configured; commits are local and deployment/uploads used the clean committed checkout.",
+    "Credentials, caches, ignored runtime data and generated iCloud conflict copies are not source changes. Firebase rewrote its generated upload cache; the original cache was restored after successful deployment.",
+    "Android/web SEO research alternatives remain proposals; only existing source changes and the six saved iOS ASO listings were released.",
+    "TikTok production Login Kit/Content Posting API review is pending from the separate authorized review task; the deployed connection endpoint responds successfully but is disconnected."
+  ],
+  "recordedAt": "2026-10-16T19:26:43.017015+00:00",
+  "hostingReleaseCommit": "0eb486f0b0d4abcffb6a09cbb0daedaa3e2bc944",
+  "tiktokHostingVerification": {
+    "web/tiktok-connect.html": {
+      "remoteHashMatches": true,
+      "sha256": "f63773f8ad0b19b0c10545f3e5cb2a292f7aef7601fda4c3cd34adb433f29b60"
+    },
+    "web/tiktok-connect.js": {
+      "remoteHashMatches": true,
+      "sha256": "d064b552c27b58de1485965f2a32c305789db3fc78aac295e55ae49c4b0761e0"
+    }
+  },
+  "concurrentDeploymentReconciliation": {
+    "mergedCodeCommits": [
+      "8d00b6e",
+      "3d8cba7"
+    ],
+    "preservedCreatorCacheBust": true,
+    "productionTikTokCredentialBindingsPreserved": true
+  },
+  "webRuntimeVerification": "Production web app booted and opened Settings through Chrome; no user records were edited.",
+  "remainingServiceConfiguration": {
+    "marketingWorkerError": null,
+    "instagramVerified": true,
+    "tiktokMarketingVerified": false,
+    "tiktokReason": "Set FASTI_TIKTOK_ACCESS_TOKEN.",
+    "feedbackAdminKeyConfigured": false,
+    "nextActions": [
+      "After TikTok approves the Production app, authorize the marketing worker account and configure FASTI_TIKTOK_ACCESS_TOKEN securely.",
+      "Provision the intended feedback-admin key and configure its service binding securely; the admin feedback inbox is disabled."
+    ]
+  },
+  "checks": {
+    "originalReleaseGate": "PASS including live catalog, lint, i18n, and application regressions",
+    "backendFollowUp": "PASS npm run verify, release preflight, account-deletion safety/pagination/isolation/idempotence and server bundle",
+    "wholeAppScenarios": 18428,
+    "wholeAppAssertions": 406608,
+    "marketingTests": "33/33 PASS",
+    "tiktokDirectPost": "13 assertions PASS",
+    "iosReviewUI": "PASS",
+    "performanceDifferential": "500 mixed fixtures PASS",
+    "nativeArtifacts": "PASS payload hashes, metadata, production API and signing",
+    "productionSmoke": "PASS Firebase auth, sharing, moderation, chat, live AI Planner, ICS and disposable-account deletion"
+  }
+}
