@@ -94,9 +94,9 @@ export default function Paywall({
   const savedPersona = useStore((s) => s.persona);
   const savedAreas = useStore((s) => s.areas);
   const comparisonKeys = COMPARISONS[comparisonAudience || getPaywallComparisonAudience(savedPersona, savedAreas)];
-  // Only a feature-specific calendar-sync prompt is intentionally single-plan.
-  // The first onboarding offer must show the user's choice between Plus and Pro.
-  const focusedPlusOffer = context === "calendarSync";
+  // Onboarding calendar sync must also offer Pro's three-month plan. Other
+  // calendar-sync prompts keep their focused Plus offer.
+  const focusedPlusOffer = context === "calendarSync" && source !== "onboarding_calendar_preview";
   // When a feature context is given, the tier that unlocks it takes precedence so the
   // right plan is highlighted/pre-selected even if the call site didn't pass `highlight`.
   const contextTier: Tier | undefined = context ? PAYWALL_CONTEXT_TIER[context] : undefined;

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { referenceDeduplicatedStorage } from "./persistStorage";
 import dayjs from "dayjs";
 import { revisionFingerprint, revisionSourceFingerprint, scheduleFields, SCHEDULE_FIELDS, type ScheduleRevisionPlan } from "./scheduleRevision";
 import { sanitizeEventDraft, sanitizeEventEndDate, sanitizeEventTasks, repairEventCollection, type EventRepairResult } from "./eventSanitize";
@@ -113,6 +114,17 @@ function sanitizeChatMessages(messages: ChatMessage[]): ChatMessage[] {
       text: "That previous Planner reply did not include a confirmed app update, so I did not keep it as completed. Send it again and I will only confirm after the app creates the revert card.",
     };
   });
+}
+
+let persistedChatCache: { input: ChatMessage[]; result: ChatMessage[] } | null = null;
+function persistedChatMessages(messages: ChatMessage[]): ChatMessage[] {
+  if (persistedChatCache?.input === messages) return persistedChatCache.result;
+  const sanitized = sanitizeChatMessages(messages);
+  const previous = persistedChatCache?.result;
+  const result = previous && previous.length === sanitized.length && previous.every((message, index) => message === sanitized[index])
+    ? previous : sanitized;
+  persistedChatCache = { input: messages, result };
+  return result;
 }
 
 function uid() {
@@ -536,12 +548,24 @@ export function hubAttentionSourceKeys(state: HubAttentionSources): string[] {
   return Array.from(new Set(keys));
 }
 
+let unseenHubCountCache: { inputs: unknown[]; keys: string[]; counts: Map<string, number> } | null = null;
 export function hubUnseenSourceCount(state: HubAttentionState, prefixes?: readonly string[]): number {
-  const seenKeys = new Set(state.hubSeenNotificationKeys || []);
-  return hubAttentionSourceKeys(state).filter((key) => {
-    if (seenKeys.has(key)) return false;
-    return !prefixes?.length || prefixes.some((prefix) => key.startsWith(prefix));
-  }).length;
+  const inputs = [state.importJobs, state.courseImports, state.flashcardGenerationJobs, state.pendingCalMatches,
+    state.retentionLaunchActionId, state.hubSeenNotificationKeys];
+  let cache = unseenHubCountCache;
+  if (!cache || !inputs.every((input, index) => input === cache!.inputs[index])) {
+    const seenKeys = new Set(state.hubSeenNotificationKeys || []);
+    cache = { inputs, keys: hubAttentionSourceKeys(state).filter((key) => !seenKeys.has(key)), counts: new Map() };
+    unseenHubCountCache = cache;
+  }
+  if (!prefixes?.length) return cache.keys.length;
+  const key = JSON.stringify(prefixes);
+  const previous = cache.counts.get(key);
+  if (previous !== undefined) return previous;
+  const count = cache.keys.filter((source) => prefixes.some((prefix) => source.startsWith(prefix))).length;
+  if (cache.counts.size >= 100) cache.counts.clear();
+  cache.counts.set(key, count);
+  return count;
 }
 
 export function hubUnseenPeopleActivityCount(state: Pick<State, "peopleActivityCount"> & Partial<Pick<State, "hubSeenPeopleActivityCount">>): number {
@@ -1060,14 +1084,26 @@ function visibleEventQuality(event: SchedEvent, index: number): number {
  * isHighConfidenceDuplicate. */
 function coalesceVisibleDuplicates(events: SchedEvent[]): SchedEvent[] {
   const groups: SchedEvent[][] = [];
-  for (const event of events) {
-    const group = groups.find((candidate) => candidate.every((existing) => isHighConfidenceDuplicate(existing, event)));
+  // Duplicate confidence requires the same date and reminder kind. Keep global
+  // insertion order and the full predicate, but avoid unrelated candidate groups.
+  const buckets = new Map<string, SchedEvent[][]>();
+  const firstIndex = new Map<SchedEvent, number>();
+  for (const [index, event] of events.entries()) {
+    if (!firstIndex.has(event)) firstIndex.set(event, index);
+    const key = JSON.stringify([event.date, !!event.reminder]);
+    const candidates = buckets.get(key) || [];
+    const group = candidates.find((candidate) => candidate.every((existing) => isHighConfidenceDuplicate(existing, event)));
     if (group) group.push(event);
-    else groups.push([event]);
+    else {
+      const next = [event];
+      groups.push(next);
+      candidates.push(next);
+      buckets.set(key, candidates);
+    }
   }
   return groups.map((group) => group.length === 1
     ? group[0]
-    : [...group].sort((a, b) => visibleEventQuality(b, events.indexOf(b)) - visibleEventQuality(a, events.indexOf(a)))[0]);
+    : [...group].sort((a, b) => visibleEventQuality(b, firstIndex.get(b)!) - visibleEventQuality(a, firstIndex.get(a)!))[0]);
 }
 
 export function selectCombinedOwnEvents(state: { events: SchedEvent[]; eventCombinations?: EventCombination[] }): SchedEvent[] {
@@ -4762,6 +4798,7 @@ export const useStore = create<State>()(
     }),
     {
       name: "smartschedule-v1",
+      storage: referenceDeduplicatedStorage<State>(),
       // never persist transient UI state
       partialize: (s) => {
         // Background course reads and flashcard generation are progress, not data —
@@ -4772,7 +4809,7 @@ export const useStore = create<State>()(
         // the same pair gets re-flagged as a duplicate to fix again on the next launch.
         const { mapsSheetLocation, retentionLaunchActionId, courseImports, flashcardGenerationJobs, pendingCalMatches, calendarMatchUndo, peopleActivityCount, peopleHubData, ...rest } = s;
         // only persist settled assistant turns (drop in-flight/empty bubbles, cap length)
-        const chatMessages = sanitizeChatMessages(rest.chatMessages);
+        const chatMessages = persistedChatMessages(rest.chatMessages);
         return { ...rest, chatMessages } as State;
       },
       // sanitize on load too, so a stream interrupted by app-close never restores a stuck bubble

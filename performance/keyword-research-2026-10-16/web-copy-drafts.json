@@ -1,0 +1,37 @@
+{
+  "status": "RESEARCH DRAFT — source files and deployed pages unchanged",
+  "pages": [
+    {
+      "url": "https://getfasti.com/syllabus-to-calendar",
+      "sourceFile": "web/syllabus-to-calendar.html",
+      "title": "Syllabus to Calendar: Import PDFs & Deadlines | Fasti",
+      "h1": "Turn your syllabus into a class and deadline calendar.",
+      "contentWork": [
+        "Show an anonymized syllabus with recurring classes and separate assignment/exam deadlines.",
+        "Show review and correction before saving; explain Plus/Pro syllabus and calendar-sync gates.",
+        "Add tested device-specific calendar steps and unsupported-input troubleshooting."
+      ]
+    },
+    {
+      "url": "https://getfasti.com/import-class-schedule",
+      "sourceFile": "web/import-class-schedule.html",
+      "title": "Import a Class Schedule from a Screenshot or PDF | Fasti",
+      "h1": "Import your class timetable from a screenshot or PDF.",
+      "contentWork": [
+        "Show screenshot/PDF input, extracted preview and accepted timetable.",
+        "Explain alternating weeks, ambiguous dates and how to review errors.",
+        "Keep free limits and paid sync requirements accurate."
+      ]
+    },
+    {
+      "url": "https://getfasti.com/class-timetable-app",
+      "sourceFile": "web/class-timetable-app.html",
+      "title": "Class Timetable App for Students | Fasti",
+      "h1": "A class timetable app for recurring and alternating weeks.",
+      "contentWork": [
+        "Demonstrate recurring and A/B-week support.",
+        "Explain device support and link to import workflow without duplicating the syllabus article."
+      ]
+    }
+  ]
+}

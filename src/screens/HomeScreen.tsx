@@ -1,5 +1,5 @@
 import EventRoom from "../components/EventRoom";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { AnimatePresence, motion, useDragControls, useMotionValue, animate as animateValue } from "motion/react";
 import dayjs from "dayjs";
 import {
@@ -1001,7 +1001,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       case "upnext": {
         const nextCard = upcoming.length > 0 ? (
           upNextTaskEvent ? (
-            <UpNextTaskAgenda
+            <MemoizedUpNextTaskAgenda
               event={upNextTaskEvent}
               events={upcoming}
               activeIndex={upNextIndex}
@@ -1012,7 +1012,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
               onBoundary={refreshHomeClock}
             />
           ) : (
-            <UpNextCarousel events={upcoming} activeIndex={upNextIndex} onActiveIndexChange={setUpNextIndex} onEdit={setDetailEvent} onBoundary={refreshHomeClock} />
+            <MemoizedUpNextCarousel events={upcoming} activeIndex={upNextIndex} onActiveIndexChange={setUpNextIndex} onEdit={setDetailEvent} onBoundary={refreshHomeClock} />
           )
         ) : (
           <UpNextFilterEmpty onOpen={() => setUpNextFilterOpen(true)} />
@@ -2699,6 +2699,13 @@ function NextEventCard({ ev, onEdit, live = false, onBoundary }: { ev: SchedEven
   );
 }
 
+function sameUpNextEvents(previous: SchedEvent[], next: SchedEvent[]) {
+  return previous === next || (previous.length === next.length && previous.every((event, index) => {
+    const candidate = next[index];
+    return event === candidate || JSON.stringify(event) === JSON.stringify(candidate);
+  }));
+}
+
 const UP_NEXT_TASK_LIMIT = 4;
 function UpNextTaskAgenda({ event, events = [event], activeIndex = 0, onActiveIndexChange, onOpen, onToggleTask, onSetProgress, onBoundary }: {
   event: SchedEvent;
@@ -2715,7 +2722,7 @@ function UpNextTaskAgenda({ event, events = [event], activeIndex = 0, onActiveIn
   const activeEvent = events[eventIndex] || event;
   const multi = events.length > 1;
   const nudge = useMotionValue(0);
-  const swipe = useRef<{ x: number } | null>(null);
+  const swipe = useRef<{ y: number } | null>(null);
   const [draftProgress, setDraftProgress] = useState<Record<string, number>>({});
   const draftProgressRef = useRef<Record<string, number>>({});
   const activeProgressGestures = useRef<Set<string>>(new Set());
@@ -2806,23 +2813,23 @@ function UpNextTaskAgenda({ event, events = [event], activeIndex = 0, onActiveIn
     if (!multi) return;
     const target = pointer.target instanceof Element ? pointer.target : null;
     if (target?.closest("button, input, textarea, a")) return;
-    swipe.current = { x: pointer.clientX };
+    swipe.current = { y: pointer.clientY };
     try { pointer.currentTarget.setPointerCapture(pointer.pointerId); } catch { /* unsupported */ }
   };
   const onSwipeMove = (pointer: ReactPointerEvent<HTMLElement>) => {
     if (!swipe.current) return;
-    const dx = pointer.clientX - swipe.current.x;
-    nudge.set(Math.max(-12, Math.min(12, dx * 0.3)));
+    const dy = pointer.clientY - swipe.current.y;
+    nudge.set(Math.max(-12, Math.min(12, dy * 0.3)));
   };
   const onSwipeEnd = (pointer: ReactPointerEvent<HTMLElement>) => {
     if (!swipe.current) return;
-    const start = swipe.current.x;
+    const start = swipe.current.y;
     swipe.current = null;
     try { pointer.currentTarget.releasePointerCapture(pointer.pointerId); } catch { /* unsupported */ }
-    const dx = pointer.clientX - start;
+    const dy = pointer.clientY - start;
     animateValue(nudge, 0, { type: "spring", stiffness: 520, damping: 34 });
-    if (dx < -38) go(1);
-    else if (dx > 38) go(-1);
+    if (dy < -38) go(1);
+    else if (dy > 38) go(-1);
   };
   const onSwipeCancel = () => {
     if (!swipe.current) return;
@@ -2841,9 +2848,9 @@ function UpNextTaskAgenda({ event, events = [event], activeIndex = 0, onActiveIn
         background: `color-mix(in srgb, ${color} 12%, var(--bg-soft))`,
         border: `1px solid color-mix(in srgb, ${color} 42%, var(--card-border))`,
         boxShadow: "0 12px 28px -24px color-mix(in srgb, var(--bg) 75%, transparent)",
-        x: nudge,
+        y: nudge,
         isolation: "isolate",
-        touchAction: "pan-y",
+        touchAction: multi ? "none" : "pan-y",
       }}
       onPointerDown={onSwipeStart}
       onPointerMove={onSwipeMove}
@@ -2998,8 +3005,18 @@ function UpNextTaskAgenda({ event, events = [event], activeIndex = 0, onActiveIn
   );
 }
 
-/** Up Next card deck. Horizontal paging keeps vertical page scroll and card taps
- *  reliable on Android touchscreens, including Fold inner and cover displays. */
+const MemoizedUpNextTaskAgenda = memo(UpNextTaskAgenda, (previous, next) =>
+  previous.activeIndex === next.activeIndex
+  && sameUpNextEvents([previous.event], [next.event])
+  && sameUpNextEvents(previous.events || [previous.event], next.events || [next.event])
+  && previous.onActiveIndexChange === next.onActiveIndexChange
+  && previous.onOpen === next.onOpen
+  && previous.onToggleTask === next.onToggleTask
+  && previous.onSetProgress === next.onSetProgress
+  && previous.onBoundary === next.onBoundary
+);
+
+/** Up Next card deck. Vertical paging keeps stacked upcoming events quick to scan. */
 const UP_NEXT_PEEK = 22;
 function UpNextCarousel({
   events,
@@ -3057,11 +3074,11 @@ function UpNextCarousel({
     if (ni !== safe) { setSelectedIndex(ni); haptics.selection(); }
   };
 
-  // Manual, hard-clamped horizontal scrub; vertical gestures remain page scroll.
+  // Manual, hard-clamped vertical scrub through the stacked upcoming events.
   const NUDGE_MAX = 12;
   const SWIPE_TRIGGER = 38;
   const nudge = useMotionValue(0);
-  const swipe = useRef<{ x: number; moved: boolean } | null>(null);
+  const swipe = useRef<{ y: number; moved: boolean } | null>(null);
   const suppressClick = useRef(false);
   const onScrubStart = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!multi) return;
@@ -3070,30 +3087,30 @@ function UpNextCarousel({
     // Hide the instructional copy imperatively so the first drag does not
     // re-render the full card stack while the pointer is already moving.
     setSwipeHintVisible(false);
-    swipe.current = { x: e.clientX, moved: false };
+    swipe.current = { y: e.clientY, moved: false };
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* unsupported */ }
     showRail();
   };
   const onScrubMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const sw = swipe.current;
     if (!sw) return;
-    const dx = e.clientX - sw.x;
-    if (Math.abs(dx) > 6) sw.moved = true;
-    nudge.set(Math.max(-NUDGE_MAX, Math.min(NUDGE_MAX, dx * 0.3)));
+    const dy = e.clientY - sw.y;
+    if (Math.abs(dy) > 6) sw.moved = true;
+    nudge.set(Math.max(-NUDGE_MAX, Math.min(NUDGE_MAX, dy * 0.3)));
   };
   const onScrubEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
     const sw = swipe.current;
     if (!sw) return;
     swipe.current = null;
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* noop */ }
-    const dx = e.clientX - sw.x;
+    const dy = e.clientY - sw.y;
     animateValue(nudge, 0, { type: "spring", stiffness: 520, damping: 34 });
-    // We capture the pointer for horizontal paging, so drive clean tap-to-edit
+    // We capture the pointer for vertical paging, so drive clean tap-to-edit
     // here and suppress the browser's synthesized click after the pointer ends.
     suppressClick.current = true;
     window.setTimeout(() => { suppressClick.current = false; }, 320);
-    if (dx < -SWIPE_TRIGGER) go(1);
-    else if (dx > SWIPE_TRIGGER) go(-1);
+    if (dy < -SWIPE_TRIGGER) go(1);
+    else if (dy > SWIPE_TRIGGER) go(-1);
     else if (!sw.moved) {
       haptics.impact("light");
       onEdit?.(current);
@@ -3115,26 +3132,26 @@ function UpNextCarousel({
   for (let r = -1; r <= 1; r++) { const i = safe + r; if (i >= 0 && i < events.length) win.push({ ev: events[i], rel: r }); }
   const slot = (rel: number) =>
     rel === 0
-      ? { scale: 1, opacity: 1, z: 20 }
-      : { scale: 0.965, opacity: 0.5, z: 10 };
+      ? { y: 0, scale: 1, opacity: 1, z: 20 }
+      : { y: rel < 0 ? -UP_NEXT_PEEK : UP_NEXT_PEEK, scale: 0.965, opacity: 1, z: 10 };
 
   return (
     <div
       className="relative select-none"
       data-home-swipe-lock="true"
       style={{
-        // Keep the horizontal deck inside its own box. pan-y lets Android users
-        // continue scrolling the Today page while a vertical gesture cancels the
-        // carousel cleanly; only a horizontal swipe pages events.
+        // Keep the vertical deck inside its own box so a gesture pages events
+        // without moving the Today page or bleeding into adjacent content.
+        paddingTop: UP_NEXT_PEEK,
         paddingBottom: UP_NEXT_PEEK + 14,
         overflow: "hidden",
         overscrollBehavior: "contain",
-        touchAction: "pan-y",
+        touchAction: multi ? "none" : "pan-y",
       }}
     >
       {/* invisible spacer sizes the stack to the current card */}
       <div style={{ visibility: "hidden" }} aria-hidden><NextEventCard ev={current} /></div>
-      <div className="absolute inset-x-0 top-0 bottom-[22px]">
+      <div className="absolute inset-x-0" style={{ top: UP_NEXT_PEEK, bottom: UP_NEXT_PEEK }}>
         <AnimatePresence initial={false}>
           {win.map(({ ev, rel }) => {
             const s = slot(rel);
@@ -3142,17 +3159,17 @@ function UpNextCarousel({
               <motion.div
                 key={ev.id}
                 className="absolute inset-x-0 top-0"
-                initial={{ opacity: 0, scale: 0.9, x: rel * UP_NEXT_PEEK * 2 }}
+                initial={{ opacity: 0, scale: 0.9, y: rel * UP_NEXT_PEEK * 2 }}
                 animate={{
                   opacity: s.opacity,
                   scale: s.scale,
                   // Keep the card's layout motion independent from the live
                   // pointer-follow value below.
-                  x: rel === 0 ? 0 : rel * UP_NEXT_PEEK,
+                  y: s.y,
                 }}
                 exit={{ opacity: 0, scale: 0.88 }}
                 transition={spring}
-                style={{ zIndex: s.z, pointerEvents: rel === 0 ? "auto" : "none", borderRadius: 24, touchAction: "pan-y", overscrollBehavior: "contain" }}
+                style={{ zIndex: s.z, pointerEvents: rel === 0 ? "auto" : "none", borderRadius: 24, touchAction: rel === 0 && multi ? "none" : "auto", overscrollBehavior: "contain" }}
                 onPointerDown={rel === 0 ? onScrubStart : undefined}
                 onPointerMove={rel === 0 ? onScrubMove : undefined}
                 onPointerUp={rel === 0 ? onScrubEnd : undefined}
@@ -3161,7 +3178,7 @@ function UpNextCarousel({
                 {/* clamped follow-the-finger layer (current card only) */}
                 <motion.div
                   style={{
-                    x: rel === 0 ? nudge : 0,
+                    y: rel === 0 ? nudge : 0,
                     background: "transparent",
                     borderRadius: 24,
                     boxShadow: rel === 0 ? "0 8px 20px -18px color-mix(in srgb, var(--bg) 50%, transparent)" : "none",
@@ -3175,16 +3192,16 @@ function UpNextCarousel({
         </AnimatePresence>
       </div>
 
-      {/* horizontal position rail — appears only while the carousel is in use */}
+      {/* vertical position rail — appears only while the carousel is in use */}
       {multi && (
         <div
           ref={railRef}
-          className="absolute right-2 top-2 flex items-center gap-1.5"
-          style={{ zIndex: 30, opacity: 0, transition: "opacity 120ms ease-out", pointerEvents: "none" }}
+          className="absolute right-1 flex flex-col items-center gap-1.5"
+          style={{ top: "50%", transform: "translateY(-50%)", zIndex: 30, opacity: 0, transition: "opacity 120ms ease-out", pointerEvents: "none" }}
         >
           {events.slice(0, 8).map((e, i) => (
             <span key={e.id} className="rounded-full transition-all duration-200"
-              style={{ width: i === safe ? 12 : 4, height: 4, background: i === safe ? "var(--accent)" : "var(--card-border)" }} />
+              style={{ width: 4, height: i === safe ? 14 : 4, background: i === safe ? "var(--accent)" : "var(--card-border)" }} />
           ))}
         </div>
       )}
@@ -3209,6 +3226,14 @@ function UpNextCarousel({
     </div>
   );
 }
+
+const MemoizedUpNextCarousel = memo(UpNextCarousel, (previous, next) =>
+  previous.activeIndex === next.activeIndex
+  && sameUpNextEvents(previous.events, next.events)
+  && previous.onActiveIndexChange === next.onActiveIndexChange
+  && previous.onEdit === next.onEdit
+  && previous.onBoundary === next.onBoundary
+);
 
 /** Names the multi-day span the shown day falls inside (a trip, a conference) — the
  *  Today tab's counterpart to the day/week/month tinting in CalendarScreen, since a

@@ -1,0 +1,472 @@
+{
+  "capturedAt": "2026-10-16T17:52:36.192814+00:00",
+  "branch": "claude/calendar-sync-and-features",
+  "initialHead": "9b5a395a6e6f1b11ae3f569d8af299c1df37e777",
+  "lastMobileReleaseSourceAnchor": "0e33623",
+  "anchorCaveat": "Version bump/release source anchor for 1.7.23; exact shipped artifact commit requires reconciliation with retained native bundles/store records.",
+  "productionKnownBefore": {
+    "ios": "1.7.23 build84 READY_FOR_SALE",
+    "android": "1.7.23 code82 production100%",
+    "hosting": "8eb5e39ce9fc708f overlay release",
+    "api": "smartschedule-api-00307-bzq, original image"
+  },
+  "alreadyCommittedSinceMobileAnchor": [
+    "9b5a395a6e6f1b11ae3f569d8af299c1df37e777 Document final platform repairs and TikTok review blockers",
+    "fbebe482607d3a2974684c618f951569540f9d21 Fix TikTok creator form contrast on dark backgrounds",
+    "501ec5bc1f6632797222bc6c12e440cab164da5f Keep the TikTok creator form readable in dark mode",
+    "11a584633aec61c1e2ce01d635b70409824a29a1 Record authorized TikTok sandbox draft verification plan",
+    "1402fa2166944bda42ec4215c932d3bfeea7423d Host generated Instagram videos before creating publish containers",
+    "1544018f0de374efeac2ab2a6b0356887ec768f2 Prepare recovered Instagram media and record current TikTok rejection",
+    "50540e77dea91b1a2692ad0500b28a1d4d306426 Read Instagram media insights through the direct provider",
+    "6b626026a2de4cbeb489d25c07ce1ae6497cc1ad Repair publishing recovery and platform health routing",
+    "4f74a58f4b526b705019737c317954ddc8067939 Discover subscription versions through groups",
+    "01949a018a889b01d1ff336bb436624460fdaa6c Include subscriptions in iOS review submission",
+    "762bbad458c52f4b01332c8ccd785ac275046081 Fail closed on subscription SKU mismatches",
+    "e8cc50ffbfcf4c8ca45937c5f7aadfc95dcad47f Use supplied date for academic grid repair"
+  ],
+  "committedFileDeltaSinceAnchor": [
+    "M\tfirebase.json",
+    "M\tmarketing/automation/README.md",
+    "M\tmarketing/automation/TIKTOK_REVIEW.md",
+    "M\tmarketing/automation/direct-provider.mjs",
+    "M\tmarketing/automation/engine.mjs",
+    "A\tmarketing/automation/media-host.mjs",
+    "M\tmarketing/automation/service.mjs",
+    "M\tmarketing/automation/tests/automation.test.mjs",
+    "A\tmarketing/automation/tests/direct-provider.test.mjs",
+    "A\tmarketing/automation/tests/media-host.test.mjs",
+    "A\tmarketing/ios-subscription-review/fasti-pro-quarterly-iphone.png",
+    "A\tperformance/platform-health-repair-2026-10-16.md",
+    "M\tscripts/app-review-ui-self-test.mjs",
+    "M\tscripts/billing-self-test.ts",
+    "M\tscripts/submit-ios-review.mjs",
+    "M\tserver.ts",
+    "M\tsrc/components/Paywall.tsx",
+    "M\tsrc/lib/billing.ts",
+    "R097\tweb/app/assets/chunk-XD3ETTEY.js\tweb/app/assets/chunk-26JTTUZE.js",
+    "R090\tweb/app/assets/chunk-BHTIRTLQ.js\tweb/app/assets/chunk-27JJ47X2.js",
+    "A\tweb/app/assets/chunk-2GUI4NVP.js",
+    "R087\tweb/app/assets/chunk-HWZAKT43.js\tweb/app/assets/chunk-2SW5H2DD.js",
+    "R080\tweb/app/assets/chunk-WMAH4KJZ.js\tweb/app/assets/chunk-32U7KOBX.js",
+    "R096\tweb/app/assets/chunk-KGU32BDZ.js\tweb/app/assets/chunk-3CQAMO6J.js",
+    "R095\tweb/app/assets/chunk-B3JWYRT5.js\tweb/app/assets/chunk-3DCFWUZM.js",
+    "R086\tweb/app/assets/chunk-E2UBK57T.js\tweb/app/assets/chunk-3PS6KBNS.js",
+    "A\tweb/app/assets/chunk-3T7FSRDV.js",
+    "R092\tweb/app/assets/chunk-X3742PVZ.js\tweb/app/assets/chunk-4QX2GBQT.js",
+    "A\tweb/app/assets/chunk-4VRI3BQE.js",
+    "R073\tweb/app/assets/chunk-73NV6BYZ.js\tweb/app/assets/chunk-5BSZVL2B.js",
+    "R092\tweb/app/assets/chunk-4YLWMLDI.js\tweb/app/assets/chunk-5MU5XZLO.js",
+    "R087\tweb/app/assets/chunk-KSYVP7LH.js\tweb/app/assets/chunk-5NJTA5JB.js",
+    "R090\tweb/app/assets/chunk-PMNKW3YI.js\tweb/app/assets/chunk-5P6IQHOQ.js",
+    "R082\tweb/app/assets/chunk-XA5ZKWKU.js\tweb/app/assets/chunk-5PGLMPWE.js",
+    "D\tweb/app/assets/chunk-5ZRPXOJT.js",
+    "R072\tweb/app/assets/chunk-KS4BLJ5D.js\tweb/app/assets/chunk-6DZ5URXO.js",
+    "R099\tweb/app/assets/chunk-NHBVNGIS.js\tweb/app/assets/chunk-6MNY5V4Y.js",
+    "A\tweb/app/assets/chunk-6QQLSCHL.js",
+    "R065\tweb/app/assets/chunk-7VAU6PAL.js\tweb/app/assets/chunk-7BVZTCEA.js",
+    "A\tweb/app/assets/chunk-7EZFZIO2.js",
+    "D\tweb/app/assets/chunk-7LMLA5C5.js",
+    "R096\tweb/app/assets/chunk-VGUCKY6H.js\tweb/app/assets/chunk-7RPCNJZR.js",
+    "R096\tweb/app/assets/chunk-Q2LB7KU5.js\tweb/app/assets/chunk-7TOVQORJ.js",
+    "D\tweb/app/assets/chunk-7WVCF6M6.js",
+    "R087\tweb/app/assets/chunk-WCXXCMJD.js\tweb/app/assets/chunk-7YWSLP3W.js",
+    "R099\tweb/app/assets/chunk-6EUXF4WV.js\tweb/app/assets/chunk-7ZGKOBSD.js",
+    "R077\tweb/app/assets/chunk-UO56EA5C.js\tweb/app/assets/chunk-A56Q2WXP.js",
+    "R095\tweb/app/assets/chunk-BTSDJUIQ.js\tweb/app/assets/chunk-AF34ZC65.js",
+    "R091\tweb/app/assets/chunk-CIMHZWYD.js\tweb/app/assets/chunk-AIL3EUBG.js",
+    "A\tweb/app/assets/chunk-ANW2DPVE.js",
+    "R097\tweb/app/assets/chunk-CO34CB7V.js\tweb/app/assets/chunk-AYH5TLIX.js",
+    "A\tweb/app/assets/chunk-BXI2ZPNI.js",
+    "A\tweb/app/assets/chunk-BXJI7LQI.js",
+    "R095\tweb/app/assets/chunk-OYA6WC4H.js\tweb/app/assets/chunk-CAR6ZT65.js",
+    "R095\tweb/app/assets/chunk-D2XBA365.js\tweb/app/assets/chunk-CQEZP3M5.js",
+    "R078\tweb/app/assets/chunk-CROCGYBS.js\tweb/app/assets/chunk-DGHT6CAG.js",
+    "A\tweb/app/assets/chunk-DILNJH5X.js",
+    "R093\tweb/app/assets/chunk-4K5K47AD.js\tweb/app/assets/chunk-DU3HRO2L.js",
+    "D\tweb/app/assets/chunk-DU7JUMZ7.js",
+    "R096\tweb/app/assets/chunk-FYN3XHSM.js\tweb/app/assets/chunk-DW7C66BO.js",
+    "A\tweb/app/assets/chunk-EZXNLHOI.js",
+    "R098\tweb/app/assets/chunk-QG5T32ZT.js\tweb/app/assets/chunk-FQOIHWVU.js",
+    "R054\tweb/app/assets/chunk-CGQYYO6U.js\tweb/app/assets/chunk-G3PITJ7S.js",
+    "R097\tweb/app/assets/chunk-WVD3JH5G.js\tweb/app/assets/chunk-GNNO2BNI.js",
+    "A\tweb/app/assets/chunk-GVZVL2ZP.js",
+    "R086\tweb/app/assets/chunk-U64EKXCR.js\tweb/app/assets/chunk-GWWPCTN6.js",
+    "D\tweb/app/assets/chunk-HEMVTP4M.js",
+    "R099\tweb/app/assets/chunk-RDI37BDY.js\tweb/app/assets/chunk-HNFAFEEG.js",
+    "R092\tweb/app/assets/chunk-IA7JZMZK.js\tweb/app/assets/chunk-HOQZ2BKH.js",
+    "R092\tweb/app/assets/chunk-ET5ZQCOY.js\tweb/app/assets/chunk-HRXDXDG4.js",
+    "R097\tweb/app/assets/chunk-KMWM74BY.js\tweb/app/assets/chunk-I5SCR2F4.js",
+    "D\tweb/app/assets/chunk-ID2BGYTI.js",
+    "R053\tweb/app/assets/chunk-5BTRPOR7.js\tweb/app/assets/chunk-IJTZHGTL.js",
+    "R096\tweb/app/assets/chunk-IEEJAJQE.js\tweb/app/assets/chunk-IRJFLL5Z.js",
+    "A\tweb/app/assets/chunk-IS23XNO7.js",
+    "R094\tweb/app/assets/chunk-ZUSVMIS6.js\tweb/app/assets/chunk-JHOURIJZ.js",
+    "R097\tweb/app/assets/chunk-OQYQLX4N.js\tweb/app/assets/chunk-JHWU7OF7.js",
+    "R092\tweb/app/assets/chunk-UZTI6Y6A.js\tweb/app/assets/chunk-JPHQGIQW.js",
+    "R098\tweb/app/assets/chunk-3UCVBSIY.js\tweb/app/assets/chunk-JVBAHNIR.js",
+    "D\tweb/app/assets/chunk-JYPJZFN5.js",
+    "R097\tweb/app/assets/chunk-4KNXODMU.js\tweb/app/assets/chunk-K6T56EGB.js",
+    "D\tweb/app/assets/chunk-KGOBZCQM.js",
+    "R097\tweb/app/assets/chunk-S4MAB35V.js\tweb/app/assets/chunk-KPZPCCVZ.js",
+    "R098\tweb/app/assets/chunk-CRMFQKCP.js\tweb/app/assets/chunk-LHW2OPWP.js",
+    "R088\tweb/app/assets/chunk-LL2GRVN4.js\tweb/app/assets/chunk-LLDGHOB7.js",
+    "A\tweb/app/assets/chunk-LNQVPF36.js",
+    "D\tweb/app/assets/chunk-LPXUIWCR.js",
+    "R093\tweb/app/assets/chunk-IZRQWYYT.js\tweb/app/assets/chunk-LTRNCKLX.js",
+    "D\tweb/app/assets/chunk-LV63OKTV.js",
+    "R094\tweb/app/assets/chunk-J4JHMLV7.js\tweb/app/assets/chunk-LWEKQ2AE.js",
+    "A\tweb/app/assets/chunk-MHPLOPGR.js",
+    "A\tweb/app/assets/chunk-MKRA7VPR.js",
+    "A\tweb/app/assets/chunk-MTLMZQH7.js",
+    "D\tweb/app/assets/chunk-MVIA65N6.js",
+    "R099\tweb/app/assets/chunk-BAOVRJJE.js\tweb/app/assets/chunk-N2A5NAGW.js",
+    "D\tweb/app/assets/chunk-NAMBBJFI.js",
+    "A\tweb/app/assets/chunk-NCVFKHDF.js",
+    "R053\tweb/app/assets/chunk-MU7LVBHQ.js\tweb/app/assets/chunk-NICG6TMK.js",
+    "R075\tweb/app/assets/chunk-AMDKEAUX.js\tweb/app/assets/chunk-NOY6EXDG.js",
+    "R096\tweb/app/assets/chunk-RBINIHJ3.js\tweb/app/assets/chunk-O4ZCYATE.js",
+    "R092\tweb/app/assets/chunk-2UWLXV6O.js\tweb/app/assets/chunk-O7PODZRW.js",
+    "A\tweb/app/assets/chunk-OFEGAG6I.js",
+    "R097\tweb/app/assets/chunk-32QNE77D.js\tweb/app/assets/chunk-OJQNVZKP.js",
+    "R099\tweb/app/assets/chunk-TRFPESIW.js\tweb/app/assets/chunk-OPSJEOAX.js",
+    "R051\tweb/app/assets/chunk-X53DYR7W.js\tweb/app/assets/chunk-OVILDLU7.js",
+    "R065\tweb/app/assets/chunk-ATSYAODF.js\tweb/app/assets/chunk-PJQ72FVC.js",
+    "R098\tweb/app/assets/chunk-6R4MD4X4.js\tweb/app/assets/chunk-PK3267YB.js",
+    "R097\tweb/app/assets/chunk-J5YPZZZK.js\tweb/app/assets/chunk-PWDAEKAA.js",
+    "D\tweb/app/assets/chunk-PZRGGE3U.js",
+    "R084\tweb/app/assets/chunk-DNOC6PJP.js\tweb/app/assets/chunk-QC2ZLTHV.js",
+    "R087\tweb/app/assets/chunk-LZ6OZTAI.js\tweb/app/assets/chunk-QO6HWPJ3.js",
+    "R099\tweb/app/assets/chunk-BFMALF23.js\tweb/app/assets/chunk-QQE4ZB2W.js",
+    "R096\tweb/app/assets/chunk-HR3MNG3G.js\tweb/app/assets/chunk-QTQQQJFD.js",
+    "A\tweb/app/assets/chunk-QY6ORYEQ.js",
+    "A\tweb/app/assets/chunk-QYQ3WRI2.js",
+    "R094\tweb/app/assets/chunk-JUY2SQLM.js\tweb/app/assets/chunk-RF5SHIKP.js",
+    "R070\tweb/app/assets/chunk-WLPQ7A5J.js\tweb/app/assets/chunk-RKICWJUN.js",
+    "R095\tweb/app/assets/chunk-HOAMUA5O.js\tweb/app/assets/chunk-RUX3MKRY.js",
+    "R074\tweb/app/assets/chunk-B4JHESP5.js\tweb/app/assets/chunk-RYAPMGRY.js",
+    "D\tweb/app/assets/chunk-SDE6YYIU.js",
+    "R099\tweb/app/assets/chunk-HLP3GBET.js\tweb/app/assets/chunk-SDKWURTE.js",
+    "A\tweb/app/assets/chunk-SK2MTUNA.js",
+    "R059\tweb/app/assets/chunk-AUSDHSJ2.js\tweb/app/assets/chunk-SKFZJK24.js",
+    "D\tweb/app/assets/chunk-SLCMKASI.js",
+    "D\tweb/app/assets/chunk-SR3ZLLZ3.js",
+    "D\tweb/app/assets/chunk-SUV46CEH.js",
+    "R096\tweb/app/assets/chunk-6DOGI2D5.js\tweb/app/assets/chunk-TG6ZRP6K.js",
+    "R080\tweb/app/assets/chunk-5IJVDSKU.js\tweb/app/assets/chunk-TM7YTGJF.js",
+    "A\tweb/app/assets/chunk-TODN3BEP.js",
+    "R093\tweb/app/assets/chunk-PTAWDO4M.js\tweb/app/assets/chunk-TR7TC76V.js",
+    "R097\tweb/app/assets/chunk-6QQ22ANC.js\tweb/app/assets/chunk-TWW2TFVD.js",
+    "R080\tweb/app/assets/chunk-SJXGTS6X.js\tweb/app/assets/chunk-UFBAVDWC.js",
+    "R064\tweb/app/assets/chunk-OOSOQPRL.js\tweb/app/assets/chunk-UFX4Y57R.js",
+    "R098\tweb/app/assets/chunk-7RCCUFYK.js\tweb/app/assets/chunk-UKGI2U6N.js",
+    "D\tweb/app/assets/chunk-ULTBA6OU.js",
+    "R099\tweb/app/assets/chunk-M3MCLGB6.js\tweb/app/assets/chunk-UOQZLIFI.js",
+    "A\tweb/app/assets/chunk-USKB3WXH.js",
+    "D\tweb/app/assets/chunk-UV5WLEY4.js",
+    "R053\tweb/app/assets/chunk-JTEXXFCY.js\tweb/app/assets/chunk-UY2MTRZ4.js",
+    "A\tweb/app/assets/chunk-VD6NUIGS.js",
+    "D\tweb/app/assets/chunk-VJIEYXW3.js",
+    "R099\tweb/app/assets/chunk-7B33F5OX.js\tweb/app/assets/chunk-VLCPFO4W.js",
+    "R057\tweb/app/assets/chunk-ZASJOCVM.js\tweb/app/assets/chunk-VMDSLJ5Y.js",
+    "R099\tweb/app/assets/chunk-LLGQJXW3.js\tweb/app/assets/chunk-VN542C67.js",
+    "D\tweb/app/assets/chunk-VSSGHDD4.js",
+    "R071\tweb/app/assets/chunk-4LKLY42F.js\tweb/app/assets/chunk-WB5B64TG.js",
+    "R094\tweb/app/assets/chunk-MEMBY7HV.js\tweb/app/assets/chunk-WHOB32JR.js",
+    "R088\tweb/app/assets/chunk-M6C5YD7H.js\tweb/app/assets/chunk-WI6PJZJI.js",
+    "R098\tweb/app/assets/chunk-AJIS5ZEO.js\tweb/app/assets/chunk-WNL4SEKF.js",
+    "R067\tweb/app/assets/chunk-XWFQNJNA.js\tweb/app/assets/chunk-WOMP5FHC.js",
+    "R084\tweb/app/assets/chunk-MH7BZMRI.js\tweb/app/assets/chunk-WZ4KQSEK.js",
+    "R054\tweb/app/assets/chunk-KGGFAGUO.js\tweb/app/assets/chunk-XA72N7EH.js",
+    "D\tweb/app/assets/chunk-XF5YOKJV.js",
+    "R098\tweb/app/assets/chunk-AZ2POCBE.js\tweb/app/assets/chunk-XGLLH4CF.js",
+    "D\tweb/app/assets/chunk-XGYHIZSH.js",
+    "R096\tweb/app/assets/chunk-EH7CLPVQ.js\tweb/app/assets/chunk-XN3RDEBC.js",
+    "R095\tweb/app/assets/chunk-MHMT5WJL.js\tweb/app/assets/chunk-XWDLY4YU.js",
+    "R090\tweb/app/assets/chunk-GXJQWLWB.js\tweb/app/assets/chunk-Y2C2DQHJ.js",
+    "D\tweb/app/assets/chunk-Y4F7KFED.js",
+    "R083\tweb/app/assets/chunk-DPHVTDV5.js\tweb/app/assets/chunk-Y5AOJVCK.js",
+    "D\tweb/app/assets/chunk-Y7M6DSKV.js",
+    "R079\tweb/app/assets/chunk-R2B37S3X.js\tweb/app/assets/chunk-YOSKJ2DY.js",
+    "A\tweb/app/assets/chunk-YVWJPQA4.js",
+    "R085\tweb/app/assets/chunk-BO5OH7FU.js\tweb/app/assets/chunk-ZAFTQEJ6.js",
+    "R096\tweb/app/assets/chunk-2VFF3WPH.js\tweb/app/assets/chunk-ZAILRXTN.js",
+    "R093\tweb/app/assets/chunk-NGK4HWAI.js\tweb/app/assets/chunk-ZNVZI5IU.js",
+    "A\tweb/app/assets/chunk-ZPLJMKMB.js",
+    "D\tweb/app/assets/chunk-ZPVPQWNW.js",
+    "D\tweb/app/assets/chunk-ZS4T3O7E.js",
+    "A\tweb/app/assets/index-463b8e9d.css",
+    "D\tweb/app/assets/index-YT5ICW7A.js",
+    "A\tweb/app/assets/index-ZQSKUQND.js",
+    "D\tweb/app/assets/index-ce55387e.css",
+    "M\tweb/app/index.html",
+    "A\tweb/social-media/5c9cb9155bcc8b624c43a631.mp4",
+    "M\tweb/tiktok-connect.html"
+  ],
+  "initialUncommittedInventory": [
+    {
+      "status": " M",
+      "path": "ios/App/App.xcodeproj/project.pbxproj",
+      "bytes": 32593,
+      "sha256": "2865fa5574494d348640e396d918909c8732eef5a0f401034abd57625b3e2d0e"
+    },
+    {
+      "status": " M",
+      "path": "marketing/appstore-listing.de-DE.json",
+      "bytes": 2563,
+      "sha256": "b6366dda980ea1108f09e9cfb8f177b8d7d1477db3f1cc6b00fe05bb6c8a37e8"
+    },
+    {
+      "status": " M",
+      "path": "marketing/appstore-listing.en-US.json",
+      "bytes": 2498,
+      "sha256": "77de5293d022ae80eb2b38b0d32e17865d6c63ecf3f20916cda24e2fdf6642e1"
+    },
+    {
+      "status": " M",
+      "path": "marketing/appstore-listing.es-ES.json",
+      "bytes": 2554,
+      "sha256": "1c6c8824ffa932bcdcfb2a1a34eb09cf1c477bdb2480a1200caed702bf43b729"
+    },
+    {
+      "status": " M",
+      "path": "marketing/appstore-listing.fr-FR.json",
+      "bytes": 2753,
+      "sha256": "7b50291d5deac98782dfc1cf8d82af745720484b8fb343c84ff8420a4c96bbbd"
+    },
+    {
+      "status": " M",
+      "path": "marketing/appstore-listing.pt-PT.json",
+      "bytes": 2530,
+      "sha256": "045e8ba6425c7fd86818eafada0f4ab52b77ecff73bd0cab58003dd382041944"
+    },
+    {
+      "status": " M",
+      "path": "performance/fasti-performance-tracker.xlsx",
+      "bytes": 23715,
+      "sha256": "7a539c06a50c555aabe4e8b15a77002bfd68cd50b3032e160962c96e10da6b64"
+    },
+    {
+      "status": " M",
+      "path": "scripts/hub-attention-self-test.ts",
+      "bytes": 4290,
+      "sha256": "6fc0c47bc60849fcda987f3c2df477726037a691b3fd9b7c677bd04a31d74363"
+    },
+    {
+      "status": " M",
+      "path": "src/components/Paywall.tsx",
+      "bytes": 46307,
+      "sha256": "37a1e1012b4cf4e038947520d0437185c2449a3fae41a02977599a960074bc4a"
+    },
+    {
+      "status": " M",
+      "path": "src/lib/i18n.ts",
+      "bytes": 852137,
+      "sha256": "2078e17f5dacda0a566b2805a2322b29389092c1625dfdb96b90d8f7395b8173"
+    },
+    {
+      "status": " M",
+      "path": "src/lib/store.ts",
+      "bytes": 271846,
+      "sha256": "6346e51540071af4f2633199ffde60853cc01626b2e9a85a92c2f7283dbe1df9"
+    },
+    {
+      "status": " M",
+      "path": "src/screens/HomeScreen.tsx",
+      "bytes": 183987,
+      "sha256": "a0c1f59aa7832840e88857d55d6fce0406c783901f2200f91a8377178e77bdb4"
+    },
+    {
+      "status": "??",
+      "path": "marketing/appstore-keywords.json",
+      "bytes": 1807,
+      "sha256": "808b94a24e1613f684a866d1e09cef3627dcf5dc5a10e0e54737b85f09cf010e"
+    },
+    {
+      "status": "??",
+      "path": "performance/2026-10-16-aso-keywords-saved.md",
+      "bytes": 4296,
+      "sha256": "ef4bd51d08be800d40ff657fa74167aea47c89034211f7b2649428bd304a43b6"
+    },
+    {
+      "status": "??",
+      "path": "performance/2026-10-16-keyword-research.md",
+      "bytes": 29745,
+      "sha256": "8c2a6ffc98297c66ece633bd3e83de64b752c0534f317722b34be474a5e8c2b5"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/apple-ads-keywords-window.json",
+      "bytes": 338,
+      "sha256": "cadf5321605a229270f326cd001ccbd7d3880bfd5d56aeb67b43bcbb24ecdcdd"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/apple-ads-keywords.csv",
+      "bytes": 10400,
+      "sha256": "5c0bd256082bacf70b984debd0b3b7e4e4ac4f27b0e8d42110ec6894aed13973"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/apple-ads-search-terms-window.json",
+      "bytes": 350,
+      "sha256": "d5c932d26057c240c40f27d5a49bebd3e0b2f22b9e9afba49eb489c1f6c16960"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/apple-ads-search-terms.csv",
+      "bytes": 8086,
+      "sha256": "9f71003fca25e889f9eca8fd61c19540268c945b7870562e5b615a690810c42c"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/console-observations.json",
+      "bytes": 2532,
+      "sha256": "cfbc236251081943998ffb7d04ad8fc5445cba2865fa9ceba4032137440a04da"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/experiment-tracker.csv",
+      "bytes": 2440,
+      "sha256": "171f67935fe44707c3e67934bab862db690daddb0bb611e77e463684f7b545cb"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/gsc-countries-comparison.csv",
+      "bytes": 3315,
+      "sha256": "080f2453d46227ee718e8207a8e391eb46cfa6db82dc8529232f64d6b88e40c2"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/gsc-pages-comparison.csv",
+      "bytes": 1854,
+      "sha256": "de9de0c08a8a817a7dad8cd21f6ae94b997cab5f775e2cfaff391bf17125ca52"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/gsc-queries-comparison.csv",
+      "bytes": 1719,
+      "sha256": "6cad55cf5ee007b055deeedf1bf15051c28f9c57aa6438177082ba176ca3a9b5"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/ios-live-metadata.json",
+      "bytes": 12230,
+      "sha256": "1e8810477516309d3c608276139dbfdd41cb31ff2b57079f1865d398effc9103"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/keyword-application.json",
+      "bytes": 13917,
+      "sha256": "23139b40a140e962d78d462d1de8c7825c2ef9f14acaf5c4ad329cb2b0229d69"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/metadata-drafts.json",
+      "bytes": 4805,
+      "sha256": "1078d7b294e60ca4e7bc1b1672b1b865043bc676babb769ae27f03c606f50f51"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/respectaso-keywords.csv",
+      "bytes": 13966,
+      "sha256": "6938b542e8e7ac14336cfccd3ef320153946c7adc373340a0fd49b0051499acf"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/respectaso-portuguese-followup.csv",
+      "bytes": 48162,
+      "sha256": "899a36e1d0e7318412b0a98140e94e47d767f24ce3cd3bd0cd9c9bbad0e89acd"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/respectaso-top-10-competitors.csv",
+      "bytes": 280610,
+      "sha256": "45c12b97d6c3205e85b8e6e6e6f939a8819c84e572413c6f0b55edac115345de"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/source-ledger.json",
+      "bytes": 4242,
+      "sha256": "e6397531738e78b484ada36e635f406ff00f6280cfafa5f96c9282e479f0ad4d"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/web-copy-drafts.json",
+      "bytes": 1659,
+      "sha256": "b274e974d60f64a78d7783e7092746e72a791f5959c57c6fb77aff51e0f21c4a"
+    },
+    {
+      "status": "??",
+      "path": "performance/keyword-research-2026-10-16/web-live-audit.json",
+      "bytes": 6389,
+      "sha256": "563cd88469e227bd323a210635f4821e8098a15849d88415ce47d540132ab16b"
+    },
+    {
+      "status": "??",
+      "path": "performance/platform-services-health-2026-10-16.md",
+      "bytes": 5810,
+      "sha256": "a14eb2911f9425bdf568a037b96e7fd59abc3564c367358afd32dee3106a163f"
+    },
+    {
+      "status": "??",
+      "path": "performance/runtime-performance-ab-2026-10-16.json",
+      "bytes": 53227,
+      "sha256": "e42604357eff1a5707e622071070b0c59f3fe406c35a50d7267c3fed2ff1ca53"
+    },
+    {
+      "status": "??",
+      "path": "performance/runtime-performance-ab-2026-10-16.md",
+      "bytes": 8457,
+      "sha256": "a89eec7ec359ba25a4b00ffbec66b29729462c591c3f6b4dd79dc37fc5550a26"
+    },
+    {
+      "status": "??",
+      "path": "scripts/fixtures/runtime-performance.html",
+      "bytes": 284,
+      "sha256": "3565d9ae383e41ef1faaaa5e3cb3228a8b51b4267586b0bfdda57b405cba41d4"
+    },
+    {
+      "status": "??",
+      "path": "scripts/fixtures/runtime-performance.tsx",
+      "bytes": 14727,
+      "sha256": "0ac1975cb7d8d894b51c86a663d695d6ffff2fd1a5357ddf49f3a8672483e391"
+    },
+    {
+      "status": "??",
+      "path": "scripts/performance-selector-differential.ts",
+      "bytes": 2910,
+      "sha256": "35f8e8270575befda68c75f9a1a5a1b4cd4481e06b8d197eb6ff62b07797012f"
+    },
+    {
+      "status": "??",
+      "path": "scripts/performance-storage-self-test.ts",
+      "bytes": 3104,
+      "sha256": "8e28017c7433a0b0740d8e9701ec521f28a273cdd9bfa5d92f79406f77570d9e"
+    },
+    {
+      "status": "??",
+      "path": "scripts/performance-visual-contract-test.mjs",
+      "bytes": 1761,
+      "sha256": "4a35654f7461f98c2734c11069bbdd134491e552d4d005fcd15dc6ff9909d273"
+    },
+    {
+      "status": "??",
+      "path": "scripts/runtime-data-performance-benchmark.ts",
+      "bytes": 6211,
+      "sha256": "9b07604988d3116fcd67e744d1ac50656f43299c2e1eae0c0d7a9d2073069c16"
+    },
+    {
+      "status": "??",
+      "path": "scripts/runtime-performance-benchmark.mjs",
+      "bytes": 11168,
+      "sha256": "e11d136fb8e2c769d3ae3036678d3b3e20afba8b56314ae3aadc04a8e210a7c5"
+    },
+    {
+      "status": "??",
+      "path": "src/lib/persistStorage.ts",
+      "bytes": 2575,
+      "sha256": "bd04ac2c0ab7156df8fc6c01cbf1d300eae3eeac838d1a169486e2e0937cb5fb"
+    }
+  ],
+  "scopeDecision": "User explicitly authorized committing all current project work and deploying/submitting all app platforms. Include code, fixtures, ASO metadata, reports and workbook; no external credential files or ignored runtime artifacts. No social posts or third-party API permission review submission implied."
+}

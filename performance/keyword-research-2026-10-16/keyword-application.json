@@ -1,0 +1,106 @@
+{
+  "startedAt": "2026-10-16T17:06:41.043Z",
+  "firstStartedAt": "2026-10-16T17:00:57.480Z",
+  "appId": "6775917727",
+  "liveVersion": "1.7.23",
+  "targetVersion": "1.7.24",
+  "createdDraft": true,
+  "submitted": false,
+  "buildUploaded": false,
+  "status": "SAVED_AND_VERIFIED_IN_DRAFT",
+  "changes": [
+    {
+      "locale": "en-US",
+      "before": "timetable,syllabus,GPA,grades,flashcards,pomodoro,student,study,shifts,calendar",
+      "after": "timetable,syllabus,gpa,grades,flashcards,pomodoro,shifts,calendar,tracker,calculator,scanner",
+      "utf8Bytes": 92
+    },
+    {
+      "locale": "en-CA",
+      "before": "student,study,course,college,university,semester,weekly,calendar,syllabus,lecture,labs,import",
+      "after": "student,study,syllabus,grades,gpa,tracker,calculator,flashcards,homework,assignment,scanner,calendar",
+      "utf8Bytes": 100
+    },
+    {
+      "locale": "fr-FR",
+      "before": "horaire,étudiant,notes,GPA,révisions,cartes mémoire,pomodoro,cours,agenda,travail",
+      "after": "horaire,notes,gpa,révisions,cartes mémoire,pomodoro,cours,travail,fiches,scolaire,scanner",
+      "utf8Bytes": 91
+    },
+    {
+      "locale": "de-DE",
+      "before": "studium,noten,GPA,lernkarten,pomodoro,lehrplan,prüfung,schichten,organisation,uni",
+      "after": "gpa,karteikarten,pomodoro,lehrplan,prüfung,schichten,organisation,uni,lernplan,scanner",
+      "utf8Bytes": 87
+    },
+    {
+      "locale": "es-ES",
+      "before": "horario,estudiantes,notas,GPA,tarjetas,estudio,pomodoro,temario,turnos,calendario",
+      "after": "notas,gpa,tarjetas,estudio,pomodoro,temario,turnos,calendario,agenda,escolar,tareas,exámenes",
+      "utf8Bytes": 93
+    },
+    {
+      "locale": "pt-PT",
+      "before": "horário,estudantes,notas,GPA,cartões,estudo,pomodoro,programa,turnos,calendário",
+      "after": "notas,gpa,cartões,estudo,pomodoro,programa,turnos,calendário,escolar,flashcards",
+      "utf8Bytes": 81
+    }
+  ],
+  "inheritedMetadata": [
+    {
+      "locale": "pt-PT",
+      "description": "O teu semestre, finalmente organizado.\n\nFotografa um horário, programa ou lista, ou importa um PDF: a Fasti transforma tudo em eventos reais sem teres de escrever cada detalhe. Depois, cada disciplina torna-se um espaço de estudo completo com notas, cartões de IA e classificação com amigos.\n\nIMPORTA UM HORÁRIO\n• Transforma capturas, PDF e texto colado em eventos\n• Deteta aulas, prazos, exames e horários recorrentes\n• Revê cada importação antes de a adicionares\n\nESTUDA MELHOR\n• Acompanha trabalhos ponderados, a nota atual e o GPA\n• Descobre a nota de que precisas no exame final\n• Gera cartões a partir do teu programa e material\n• Ganha XP por estudar e sobe na classificação\n• Usa sessões Pomodoro com pausas integradas\n\nPLANEIA A SEMANA\n• Vistas de dia, semana e mês fáceis de ler\n• Eventos recorrentes, lembretes, tarefas, notas, locais e prioridades\n• Pede ao Planeador para criar ou mover planos e revê o antes e depois\n\nTRABALHO, DINHEIRO E PESSOAS\n• Acompanha turnos, salários, comissões, despesas e dias de pagamento\n• Partilha apenas os horários ou categorias que escolheres\n• Conversa, propõe outra hora e aceita ou recusa alterações\n• Mantém sincronizadas as alterações aceites\n\nA cópia na nuvem e a sincronização com o calendário do dispositivo são opcionais. A partilha é voluntária e escolhes o que os outros veem.\n\nComeça gratuitamente. Plus e Pro oferecem mais importações, ajuda do Planeador, sincronização e ferramentas de estudo. As subscrições renovam automaticamente e podem ser geridas na tua conta da App Store.\\n\\nTermos de utilização (EULA): https://getfasti.com/terms\\nPolítica de privacidade: https://getfasti.com/privacy",
+      "promotionalText": null,
+      "marketingUrl": "https://getfasti.com",
+      "supportUrl": "https://getfasti.com/support",
+      "whatsNew": null
+    },
+    {
+      "locale": "en-CA",
+      "description": "Your schedule, finally sorted — in one snap.\n\nTake a photo of your class timetable, work roster, or syllabus and Fasti turns it into a clean, organized week: classes, study time, shifts, pay, and the commute in between.\n\nFasti is the planner for students who do more than study. It's the only one that connects your school schedule to your job, your money, and your commute — so you see your whole week, not just your homework.\n\nSNAP & IMPORT\n• Turn a screenshot, PDF, or pasted text into real events — to the minute\n• Read a full syllabus into deadlines, exams, and class times automatically\n\nPLAN SMARTER\n• A weekly review that catches overload, conflicts, and missed study time\n• Recurring + alternating (A/B week) schedules, reminders, and a focused Today view\n• A planner you can just talk to: \"Am I overbooked?\" · \"Make a study plan for my midterm.\"\n\nWORK & MONEY\n• Track shifts, wages, and expenses — see what each shift pays and where your time goes\n\nSTAY IN SYNC\n• Two-way sync with your device calendar · optional cloud backup across devices\n\nFree to start. Upgrade to Plus or Pro for unlimited imports, the AI planner, and study game plans.\n\nSubscriptions auto-renew unless cancelled at least 24h before the period ends; manage in App Store settings.\nTerms of Use (EULA): https://getfasti.com/terms · Privacy: https://getfasti.com/privacy",
+      "promotionalText": null,
+      "marketingUrl": "https://www.getfasti.com",
+      "supportUrl": "https://www.getfasti.com/support",
+      "whatsNew": null
+    },
+    {
+      "locale": "es-ES",
+      "description": "Tu semestre, por fin organizado.\n\nFotografía un horario, programa o lista, o importa un PDF: Fasti lo convierte en eventos reales sin tener que escribirlo todo. Después, tus asignaturas se transforman en un espacio de estudio completo con notas, tarjetas de IA y una clasificación con amigos.\n\nIMPORTA UN HORARIO\n• Convierte capturas, PDF y texto pegado en eventos\n• Detecta clases, entregas, exámenes y horarios recurrentes\n• Revisa cada importación antes de añadirla\n\nESTUDIA MEJOR\n• Controla tareas ponderadas, tu nota actual y el GPA\n• Descubre qué nota necesitas en el examen final\n• Genera tarjetas desde tu propio temario y material\n• Gana XP por estudiar y sube en la clasificación\n• Usa sesiones Pomodoro con descansos integrados\n\nPLANIFICA TU SEMANA\n• Vistas de día, semana y mes fáciles de leer\n• Eventos recurrentes, recordatorios, tareas, notas, lugares y prioridades\n• Pide al Planificador que cree o mueva planes y revisa el antes y el después\n\nTRABAJO, DINERO Y PERSONAS\n• Controla turnos, salarios, comisiones, gastos y días de pago\n• Comparte únicamente los horarios o categorías que elijas\n• Chatea, propón otra hora y acepta o rechaza cambios\n• Mantén sincronizados los cambios aceptados\n\nLa copia en la nube y la sincronización con el calendario del dispositivo son opcionales. Compartir es voluntario y tú decides qué ven los demás.\n\nEmpieza gratis. Plus y Pro ofrecen más importaciones, ayuda del Planificador, sincronización y herramientas de estudio. Las suscripciones se renuevan automáticamente y se gestionan en tu cuenta del App Store.\\n\\nTérminos de uso (EULA): https://getfasti.com/terms\\nPolítica de privacidad: https://getfasti.com/privacy",
+      "promotionalText": null,
+      "marketingUrl": "https://getfasti.com",
+      "supportUrl": "https://getfasti.com/support",
+      "whatsNew": null
+    },
+    {
+      "locale": "de-DE",
+      "description": "Dein Semester, endlich organisiert.\n\nFotografiere einen Stundenplan, Lehrplan oder eine Liste oder importiere ein PDF: Fasti erstellt daraus echte Kalendereinträge, ohne dass du alles abtippen musst. Danach wird jeder Kurs zum Lernbereich mit Notenübersicht, KI-Lernkarten und Rangliste.\n\nPLAN IMPORTIEREN\n• Verwandle Screenshots, PDFs und eingefügten Text in Termine\n• Erkenne Kurse, Abgaben, Prüfungen und wiederkehrende Pläne\n• Prüfe jeden Import vor dem Hinzufügen\n\nEFFEKTIVER LERNEN\n• Verfolge gewichtete Leistungen, aktuelle Noten und GPA\n• Erfahre, welche Note du in der Abschlussprüfung brauchst\n• Erstelle Lernkarten aus Lehrplan und Kursmaterial\n• Verdiene XP fürs Lernen und steig in der Rangliste auf\n• Nutze Pomodoro-Sitzungen mit integrierten Pausen\n\nDEINE WOCHE PLANEN\n• Übersichtliche Tages-, Wochen- und Monatsansichten\n• Wiederkehrende Termine, Erinnerungen, Aufgaben, Notizen, Orte und Prioritäten\n• Lass den Planer Termine erstellen oder verschieben und prüfe die Vorher-Nachher-Ansicht\n\nARBEIT, GELD UND MENSCHEN\n• Verfolge Schichten, Lohn, Provisionen, Ausgaben und Zahltage\n• Teile nur ausgewählte Pläne oder Kategorien\n• Chatte, schlage eine andere Zeit vor und nimm Änderungen an oder lehne sie ab\n• Halte angenommene Änderungen synchron\n\nCloud-Sicherung und Gerätekalender-Synchronisierung sind optional. Freigaben sind freiwillig und du bestimmst, was andere sehen.\n\nKostenlos starten. Plus und Pro bieten mehr Importe, Planer-Hilfe, Synchronisierung und Lernwerkzeuge. Abonnements verlängern sich automatisch und können in deinem App-Store-Account verwaltet werden.\\n\\nNutzungsbedingungen (EULA): https://getfasti.com/terms\\nDatenschutzerklärung: https://getfasti.com/privacy",
+      "promotionalText": null,
+      "marketingUrl": "https://getfasti.com",
+      "supportUrl": "https://getfasti.com/support",
+      "whatsNew": null
+    },
+    {
+      "locale": "fr-FR",
+      "description": "Ton semestre, enfin organisé.\n\nPhotographie un emploi du temps, un plan de cours ou une liste, ou importe un PDF : Fasti les transforme en vrais évènements sans tout saisir à la main. Tes cours deviennent ensuite un espace de travail complet avec suivi des notes, cartes mémoire par IA et classement entre amis.\n\nIMPORTE TON HORAIRE\n• Transforme captures d’écran, PDF et texte en évènements\n• Détecte cours, échéances, examens et horaires récurrents\n• Vérifie chaque import avant de l’ajouter\n\nÉTUDIE PLUS EFFICACEMENT\n• Suis les travaux pondérés, ta note actuelle et ton GPA\n• Découvre la note nécessaire à l’examen final\n• Génère des cartes mémoire depuis ton propre plan de cours\n• Gagne de l’XP en étudiant et progresse au classement\n• Lance des sessions Pomodoro avec pauses intégrées\n\nPLANIFIE TA SEMAINE\n• Vues jour, semaine et mois faciles à lire\n• Évènements récurrents, rappels, tâches, notes, lieux et priorités\n• Demande au Planificateur de créer ou déplacer un évènement, puis vérifie l’aperçu avant/après\n\nTRAVAIL, BUDGET ET PROCHES\n• Suis tes quarts, salaires, commissions, dépenses et jours de paie\n• Partage uniquement les horaires ou catégories de ton choix\n• Discute, propose un autre horaire et accepte ou refuse les changements\n• Garde les modifications acceptées synchronisées\n\nLa sauvegarde cloud et la synchronisation avec le calendrier du téléphone sont facultatives. Le partage est volontaire et tu choisis ce que les autres voient.\n\nCommence gratuitement. Plus et Pro offrent davantage d’imports, d’aide du Planificateur, de synchronisation et d’outils d’étude. Les abonnements se renouvellent automatiquement et se gèrent dans ton compte App Store.\\n\\nConditions d’utilisation (EULA) : https://getfasti.com/terms\\nPolitique de confidentialité : https://getfasti.com/privacy",
+      "promotionalText": null,
+      "marketingUrl": "https://getfasti.com",
+      "supportUrl": "https://getfasti.com/support",
+      "whatsNew": null
+    },
+    {
+      "locale": "en-US",
+      "description": "Your semester, finally sorted.\n\nSnap a timetable, syllabus, roster, or schedule and turn it into real calendar events without typing everything one by one. Then Fasti turns your courses into a full study workspace with grades, AI flashcards, and a leaderboard that makes studying feel like less of a grind.\n\nIMPORT A SCHEDULE\n• Turn screenshots, PDFs, and pasted text into events\n• Pull class times, deadlines, exams, and recurring schedules into your calendar\n• Review each import before it is added\n\nSTUDY SMARTER\n• Track weighted assignments and see your live grade and GPA\n• Learn what you need on the final\n• Generate AI flashcards from your own syllabus and course content\n• Earn XP for real study work and climb a leaderboard with friends\n• Run Pomodoro sessions with built-in breaks\n\nPLAN YOUR WEEK\n• Clear day, week, and month views\n• Recurring events, reminders, tasks, notes, locations, colors, and priorities\n• Ask Planner to create or move plans, then review the before-and-after preview\n\nWORK, MONEY, AND PEOPLE\n• Track shifts, wages, commissions, expenses, paydays, and expected pay\n• Share only the schedules or categories you choose\n• Chat, propose a different time, and accept or decline changes\n• Keep accepted changes in sync\n\nOptional cloud backup and device-calendar sync keep your schedule available across devices. Sharing is opt-in and you choose what others can see.\n\nFree to start. Plus and Pro unlock more imports, planner help, sync, and deeper study tools. Subscriptions renew automatically and can be managed in your App Store account.\n\nTerms of Use (EULA): https://getfasti.com/terms\nPrivacy Policy: https://getfasti.com/privacy",
+      "promotionalText": null,
+      "marketingUrl": "https://getfasti.com",
+      "supportUrl": "https://getfasti.com/support",
+      "whatsNew": null
+    }
+  ],
+  "verifiedAt": "2026-10-16T17:06:42.848Z",
+  "targetVersionId": "81c8c6f6-b0e7-4b03-bfd4-f0f25b0b46dc",
+  "targetState": "PREPARE_FOR_SUBMISSION",
+  "releaseType": "MANUAL",
+  "liveKeywordsUnchanged": true,
+  "otherInheritedVersionMetadataUnchanged": true,
+  "buildAttached": false
+}

@@ -1,0 +1,99 @@
+{
+  "ios": {
+    "window": "2026-09-16/2026-10-15 UTC",
+    "firstTimeDownloads": 91,
+    "bySource": {
+      "App Store Search": 53,
+      "App Referrer": 21,
+      "Web Referrer": 11,
+      "App Store Browse": 5,
+      "Unavailable": 1
+    },
+    "productPageViews": 254,
+    "byTerritory": {
+      "United States": 16,
+      "Spain": 8,
+      "France": 7,
+      "Germany": 7,
+      "Belgium": 6,
+      "Brazil": 4,
+      "India": 4,
+      "Colombia": 3,
+      "Malaysia": 3,
+      "Poland": 3,
+      "Canada": 2,
+      "Mexico": 2,
+      "Nigeria": 2,
+      "Saudi Arabia": 2,
+      "Switzerland": 2,
+      "Türkiye": 2,
+      "Vietnam": 2,
+      "Austria": 1,
+      "Chile": 1,
+      "Côte d’Ivoire": 1,
+      "Croatia": 1,
+      "Finland": 1,
+      "Italy": 1,
+      "Korea, Republic of": 1,
+      "Malta": 1,
+      "Netherlands": 1,
+      "Niger": 1,
+      "Philippines": 1,
+      "Romania": 1,
+      "Serbia": 1,
+      "Trinidad and Tobago": 1,
+      "United Arab Emirates": 1,
+      "United Kingdom": 1
+    }
+  },
+  "android": {
+    "productionVersion": "1.7.23",
+    "versionCode": 82,
+    "productionRollout": "100%",
+    "overviewWindow": "2026-09-15/2026-10-12",
+    "overviewVisitors": 138,
+    "overviewUniqueUserInstallButtonClicks": 48,
+    "overviewClickRateDisplayed": "35%",
+    "defaultListingVisitors": 149,
+    "defaultListingConversionDisplayed": "26.8%",
+    "defaultListingLastUpdated": "2026-08-31",
+    "query28Days": {
+      "Other": 109
+    },
+    "query90Days": {
+      "Other": 198
+    },
+    "trafficSourcesOverviewVisitors": {
+      "Google Play exploration": 106,
+      "Ads and referrers": 32
+    },
+    "warnings": [
+      "Android 15 edge-to-edge compatibility recommendations",
+      "Deprecated edge-to-edge APIs/parameters",
+      "R8 optimization recommendation"
+    ],
+    "note": "Recommendations, not evidence of a current crash. Release stability metrics were unavailable."
+  },
+  "web": {
+    "currentWindow": "2026-09-17/2026-10-14",
+    "previousWindow": "2026-08-20/2026-09-16",
+    "current": {
+      "clicks": 14,
+      "impressions": 578,
+      "ctrPercent": 2.42,
+      "averagePosition": 6.2
+    },
+    "previous": {
+      "clicks": 21,
+      "impressions": 363,
+      "ctrPercent": 5.79,
+      "averagePosition": 16.7
+    },
+    "namedQueryClicksVisible": 1,
+    "indexationOverview": {
+      "indexed": 17,
+      "notIndexed": 22
+    },
+    "indexationCaveat": "Reasons not audited; private/app surfaces intentionally use noindex. Do not classify all 22 as faults."
+  }
+}

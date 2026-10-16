@@ -1,0 +1,122 @@
+[
+  {
+    "url": "https://getfasti.com/",
+    "status": 200,
+    "title": [
+      "Fasti: AI Student Planner for Classes, Shifts &amp; Money"
+    ],
+    "h1": [
+      "The AI student planner that turns school chaos into a <span>clear week.</span>"
+    ],
+    "canonical": [
+      "<link rel=\"canonical\" href=\"https://getfasti.com/\" />"
+    ],
+    "robots": [
+      "<meta name=\"robots\" content=\"index, follow, max-image-preview:large\" />"
+    ],
+    "raw": null
+  },
+  {
+    "url": "https://getfasti.com/syllabus-to-calendar",
+    "status": 200,
+    "title": [
+      "Turn a Syllabus into a Calendar with AI | Fasti"
+    ],
+    "h1": [
+      "Turn course documents into dates you can review and use."
+    ],
+    "canonical": [
+      "<link rel=\"canonical\" href=\"https://getfasti.com/syllabus-to-calendar\" />"
+    ],
+    "robots": [
+      "<meta name=\"robots\" content=\"index, follow, max-image-preview:large\" />"
+    ],
+    "raw": null
+  },
+  {
+    "url": "https://getfasti.com/import-class-schedule",
+    "status": 200,
+    "title": [
+      "Import Your Class Schedule | Fasti"
+    ],
+    "h1": [
+      "Stop typing your timetable into a calendar one class at a time."
+    ],
+    "canonical": [
+      "<link rel=\"canonical\" href=\"https://getfasti.com/import-class-schedule\" />"
+    ],
+    "robots": [
+      "<meta name=\"robots\" content=\"index, follow, max-image-preview:large\" />"
+    ],
+    "raw": null
+  },
+  {
+    "url": "https://getfasti.com/class-timetable-app",
+    "status": 200,
+    "title": [
+      "Class Timetable App for Students | Fasti"
+    ],
+    "h1": [
+      "Keep your timetable accurate when the semester gets complicated."
+    ],
+    "canonical": [
+      "<link rel=\"canonical\" href=\"https://getfasti.com/class-timetable-app\" />"
+    ],
+    "robots": [
+      "<meta name=\"robots\" content=\"index, follow, max-image-preview:large\" />"
+    ],
+    "raw": null
+  },
+  {
+    "url": "https://getfasti.com/student-planner",
+    "status": 200,
+    "title": [
+      "AI Student Planner for Classes, Shifts &amp; Exams | Fasti"
+    ],
+    "h1": [
+      "Plan the whole student week, not just the due dates."
+    ],
+    "canonical": [
+      "<link rel=\"canonical\" href=\"https://getfasti.com/student-planner\" />"
+    ],
+    "robots": [
+      "<meta name=\"robots\" content=\"index, follow, max-image-preview:large\" />"
+    ],
+    "raw": null
+  },
+  {
+    "url": "https://getfasti.com/study-planner",
+    "status": 200,
+    "title": [
+      "Study Planner for Exams, Assignments &amp; Busy Weeks | Fasti"
+    ],
+    "h1": [
+      "Make a study plan that fits the week you already have."
+    ],
+    "canonical": [
+      "<link rel=\"canonical\" href=\"https://getfasti.com/study-planner\" />"
+    ],
+    "robots": [
+      "<meta name=\"robots\" content=\"index, follow, max-image-preview:large\" />"
+    ],
+    "raw": null
+  },
+  {
+    "url": "https://getfasti.com/sitemap.xml",
+    "status": 200,
+    "title": [],
+    "h1": [],
+    "canonical": [],
+    "robots": [],
+    "raw": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n  <url><loc>https://getfasti.com/</loc><lastmod>2026-09-09</lastmod><changefreq>weekly</changefreq><priority>1.0</priority></url>\n  <url><loc>https://getfasti.com/guides</loc><lastmod>2026-09-09</lastmod><changefreq>weekly</changefreq><priority>0.9</priority></url>\n  <url><loc>https://getfasti.com/student-planner</loc><lastmod>2026-08-18</lastmod><changefreq>weekly</changefreq><priority>0.9</priority></url>\n  <url><loc>https://getfasti.com/how-to-stay-organized-in-college</loc><lastmod>2026-09-09</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>\n  <url><loc>https://getfasti.com/back-to-school-checklist</loc><lastmod>2026-09-09</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>\n  <url><loc>https://getfasti.com/how-to-plan-your-semester</loc><lastmod>2026-09-09</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>\n  <url><loc>https://getfasti.com/time-management-for-students</loc><lastmod>2026-09-09</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>\n  <url><loc>https://getfasti.com/class-schedule-planner</loc><lastmod>2026-08-18</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>\n  <url><loc>https://getfasti.com/class-timetable-app</loc><lastmod>2026-08-18</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>\n  <url><loc>https://getfasti.com/student-schedule-planner</loc><lastmod>2026-08-18</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>\n  <url><loc>https://getfasti.com/import-class-schedule</loc><lastmod>2026-08-18</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>\n  <url><loc>https://getfasti.com/syllabus-to-calendar</loc><lastmod>2026-08-18</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>\n  <url><loc>https://getfasti.com/study-planner</loc><lastmod>2026-08-04</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>\n  <url><loc>https://getfasti.com/student-budget-planner</loc><lastmod>2026-08-04</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>\n  <url><loc>https://getfasti.com/shared-student-calendar</loc><lastmod>2026-08-04</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>\n  <url><loc>https://getfasti.com/import-accuracy</loc><lastmod>2026-08-04</lastmod><changefreq>monthly</changefreq><priority>0.7</priority></url>\n  <url><loc>https://getfasti.com/android-beta</loc><lastmod>2026-08-21</lastmod><changefreq>weekly</changefreq><priority>0.9</priority></url>\n</urlset>\n"
+  },
+  {
+    "url": "https://getfasti.com/robots.txt",
+    "status": 200,
+    "title": [],
+    "h1": [],
+    "canonical": [],
+    "robots": [],
+    "raw": "# Fasti is a public product site. Keep the important discovery crawlers\n# explicit so search and answer engines do not inherit an ambiguous policy.\n# Private/product surfaces remain crawlable so their noindex directives can be\n# observed and removed from existing indexes instead of becoming stale URLs.\nUser-agent: Googlebot\nAllow: /\n\nUser-agent: Bingbot\nAllow: /\n\nUser-agent: OAI-SearchBot\nAllow: /\n\nUser-agent: OAI-AdsBot\nAllow: /\n\nUser-agent: *\nAllow: /\n\nSitemap: https://getfasti.com/sitemap.xml\n"
+  }
+]

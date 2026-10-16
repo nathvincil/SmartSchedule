@@ -1,0 +1,9 @@
+{
+  "exportHeader": [
+    "\"Start Date: Jul 20, 2026\"",
+    "\"End Date: Oct 11, 2026\"",
+    "Currency: CAD",
+    "Time Zone: UTC"
+  ],
+  "note": "Official TOTAL row retained; do not sum it again. Keyword and query exports have different windows/timezones and coverage. Spend is CAD; installs are Apple-attributed, not subscribers."
+}

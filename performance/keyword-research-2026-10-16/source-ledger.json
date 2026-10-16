@@ -1,0 +1,83 @@
+{
+  "reviewDate": "2026-10-16",
+  "scope": "Organic App Store Connect ASO, Android store optimization and web SEO research. No paid advertising actions requested. Historical Apple Ads evidence retained only as an appendix; no billing dependency for organic work.",
+  "sources": [
+    {
+      "source": "App Store Connect Analytics",
+      "window": "2026-09-16 through 2026-10-15 inclusive",
+      "timezone": "UTC",
+      "platform": "iOS",
+      "metric": "First-time downloads by source and territory; product-page views separately",
+      "freshness": "30 complete days",
+      "caveats": "App Store Search includes Apple Ads. Downloads are not payers. No keyword-level organic downloads."
+    },
+    {
+      "source": "App Store Connect API GET",
+      "capturedAt": "2026-10-16T16:10:20.559Z",
+      "platform": "iOS",
+      "metric": "Ready-for-sale 1.7.23/build84 metadata",
+      "caveats": "createdDate is version-record creation, not public release date. Analytics API denied 403; authenticated browser analytics read instead."
+    },
+    {
+      "source": "Google Play Console",
+      "window": "2026-09-15 through 2026-10-12 inclusive",
+      "platform": "Android",
+      "metric": "Store visitors, unique-user install-button clicks; default-listing conversion reported separately",
+      "freshness": "Three-day reporting lag",
+      "caveats": "138 overview visitors and 149 default-listing visitors are distinct console populations; 48 button clicks are not confirmed installs. Search terms all Other (109 visitors)."
+    },
+    {
+      "source": "Google Play Console expanded search-term report",
+      "window": "2026-07-18 through 2026-10-12 inclusive",
+      "platform": "Android",
+      "metric": "Search-term dimension, visitors",
+      "caveats": "All 198 in Other; no named winning keyword available."
+    },
+    {
+      "source": "Apple Ads keyword CSV",
+      "window": "2026-07-20 through 2026-10-11 inclusive",
+      "timezone": "UTC",
+      "platform": "iOS US paid",
+      "currency": "CAD",
+      "caveats": "Historical attributed new downloads, not paid subscribers. Keyword totals exclude Search Match; CSV window differs from query export."
+    },
+    {
+      "source": "Apple Ads search-term CSV",
+      "window": "2026-07-19 through 2026-10-10 inclusive",
+      "timezone": "America/Toronto",
+      "platform": "iOS US paid",
+      "currency": "CAD",
+      "caveats": "Different timezone/window from keyword file. LOW_VOLUME groups hide queries; do not infer exact broad-match queries from keyword labels."
+    },
+    {
+      "source": "Apple Ads live account",
+      "window": "Last 30 days preset as viewed 2026-10-16",
+      "platform": "iOS US paid",
+      "metric": "All-zero delivery; account hold: Credit card declined",
+      "caveats": "Current zero delivery cannot diagnose keyword demand; no billing edits made."
+    },
+    {
+      "source": "Google Search Console domain getfasti.com",
+      "window": "2026-09-17 through 2026-10-14 inclusive",
+      "comparison": "2026-08-20 through 2026-09-16 inclusive",
+      "timezone": "Pacific daily reporting",
+      "platform": "Public marketing site organic web search",
+      "metric": "Search clicks, impressions, CTR and average position",
+      "caveats": "Only one of 14 current clicks appears in named query rows. Page clicks, site sessions, app opens and installs are different populations."
+    },
+    {
+      "source": "RespectASO installed v2.21.1",
+      "window": "Fresh 2026-10-16 research and rank refresh",
+      "platform": "iOS storefronts only",
+      "metric": "Estimated popularity, estimated difficulty/opportunity; iTunes search results/ranks",
+      "caveats": "Active source RespectASO estimate; Apple Ads popularity blank. Not measured query volumes, actual downloads, Android ranks, Google rankings or forecasts. Blank rank is reported unavailable/not found in this tool, not proof of no App Store visibility."
+    },
+    {
+      "source": "Public getfasti.com HTML",
+      "window": "Read live 2026-10-16",
+      "platform": "Marketing site",
+      "metric": "HTTP status, titles, H1, canonical, robots, sitemap",
+      "caveats": "No deployment performed; sitemap dates alone do not prove stale page content."
+    }
+  ]
+}

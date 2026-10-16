@@ -1,0 +1,50 @@
+{
+  "appId": "6775917727",
+  "bundleId": "com.getfasti.app",
+  "purpose": "Organic ASO keywords; no advertising changes",
+  "researchDate": "2026-10-16",
+  "locales": {
+    "en-US": {
+      "name": "Fasti: Class Schedule",
+      "subtitle": "Student Planner & Study AI",
+      "keywords": "timetable,syllabus,gpa,grades,flashcards,pomodoro,shifts,calendar,tracker,calculator,scanner",
+      "characters": 92,
+      "utf8Bytes": 92
+    },
+    "en-CA": {
+      "name": "Fasti: Class Schedule Planner",
+      "subtitle": "Import Your Class Timetable",
+      "keywords": "student,study,syllabus,grades,gpa,tracker,calculator,flashcards,homework,assignment,scanner,calendar",
+      "characters": 100,
+      "utf8Bytes": 100
+    },
+    "fr-FR": {
+      "name": "Fasti : Emploi du temps",
+      "subtitle": "Agenda étudiant intelligent",
+      "keywords": "horaire,notes,gpa,révisions,cartes mémoire,pomodoro,cours,travail,fiches,scolaire,scanner",
+      "characters": 89,
+      "utf8Bytes": 91
+    },
+    "de-DE": {
+      "name": "Fasti: Stundenplan & Planer",
+      "subtitle": "Studium, Noten und Kalender",
+      "keywords": "gpa,karteikarten,pomodoro,lehrplan,prüfung,schichten,organisation,uni,lernplan,scanner",
+      "characters": 86,
+      "utf8Bytes": 87
+    },
+    "es-ES": {
+      "name": "Fasti: Horario de clases",
+      "subtitle": "Planificador para estudiantes",
+      "keywords": "notas,gpa,tarjetas,estudio,pomodoro,temario,turnos,calendario,agenda,escolar,tareas,exámenes",
+      "characters": 92,
+      "utf8Bytes": 93
+    },
+    "pt-PT": {
+      "name": "Fasti: Horário de aulas",
+      "subtitle": "Agenda para estudantes",
+      "keywords": "notas,gpa,cartões,estudo,pomodoro,programa,turnos,calendário,escolar,flashcards",
+      "characters": 79,
+      "utf8Bytes": 81
+    }
+  }
+}

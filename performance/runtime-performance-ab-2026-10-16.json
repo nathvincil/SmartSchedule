@@ -1,0 +1,1907 @@
+{
+  "date": "2026-10-16",
+  "head": "4f74a58f4b526b705019737c317954ddc8067939",
+  "scope": "Local comparisons only. No native installation, backend deployment, native FPS or thermal validation.",
+  "sourceManifest": {
+    "src/lib/store.ts": "6346e51540071af4f2633199ffde60853cc01626b2e9a85a92c2f7283dbe1df9",
+    "src/lib/persistStorage.ts": "bd04ac2c0ab7156df8fc6c01cbf1d300eae3eeac838d1a169486e2e0937cb5fb"
+  },
+  "unchangedFiles": [
+    "src/App.tsx",
+    "src/screens/HomeScreen.tsx",
+    "src/screens/HubScreen.tsx",
+    "src/screens/CourseHubScreen.tsx",
+    "src/components/DayTimeRail.tsx",
+    "src/index.css",
+    "src/components/ui.tsx",
+    "src/components/ThemeVisuals.tsx",
+    "src/lib/i18n.ts"
+  ],
+  "browserMethodology": {
+    "browser": "Chrome/155.0.8059.40",
+    "viewport": "390x844",
+    "cpuThrottle": 4,
+    "warmups": 3,
+    "pairedRounds": 15,
+    "order": "Alternating before/after",
+    "bootstrapSamples": 5000,
+    "acceptance": "At least 15% lower median workload cost and positive lower endpoint of paired 95% improvement CI; equal behavior, edge cases, CSS and fixed-phase screenshots. Later expanded UI acceptance was incomplete, so all four UI candidates were reverted.",
+    "isolation": "Each sequential candidate compared with its immediate predecessor. Earlier candidates held constant on both sides. Synthetic records; external browser requests blocked; decorative animation phase pinned in fixtures only.",
+    "limitations": "Frame/clock/interaction-driven reruns intermittently timed out, including baseline controls. Some saved early measurements predate expanded acceptance checks. They are evidence of CPU measurements, not final UI acceptance."
+  },
+  "finalRetainedSet": {
+    "runtime": "v25.9.0",
+    "throttle": 1,
+    "referencePath": "/tmp/fasti-performance-ab/sources/baseline/src/lib/store.ts",
+    "currentStoreSha256": "6346e51540071af4f2633199ffde60853cc01626b2e9a85a92c2f7283dbe1df9",
+    "rounds": 15,
+    "methodology": "Three warmups, alternating paired actual implementations, 5,000 paired bootstrap resamples; independent in-memory localStorage backings",
+    "results": [
+      {
+        "mode": "persistence",
+        "rounds": 15,
+        "outputsEqual": true,
+        "writeCounts": [
+          60,
+          0
+        ],
+        "medianBeforeMs": 228.10691600000064,
+        "medianAfterMs": 6.440042000000176,
+        "improvementPct": 97.17674408433975,
+        "pairedMedianImprovement95CI": [
+          193.6584589999993,
+          259.63087600000017
+        ],
+        "conclusive": true,
+        "samples": [
+          [
+            284.86587499999996,
+            278.8702079999998,
+            239.1664169999999,
+            275.725375,
+            248.07387500000004,
+            256.10699999999997,
+            269.71529199999986,
+            226.1898329999999,
+            228.10691600000064,
+            206.5328330000002,
+            198.21658399999978,
+            196.23854200000005,
+            188.46970899999997,
+            194.53495900000053,
+            187.47266599999966
+          ],
+          [
+            10.932165999999597,
+            9.219750000000204,
+            9.918416999999863,
+            10.878208000000086,
+            12.839082999999846,
+            12.446542000000136,
+            10.084415999999692,
+            6.440042000000176,
+            5.739665999999488,
+            5.50616700000046,
+            4.558125000000473,
+            5.516042000000198,
+            4.558332999999948,
+            4.964540999999372,
+            4.5222499999999854
+          ]
+        ]
+      },
+      {
+        "mode": "duplicates",
+        "rounds": 15,
+        "outputsEqual": true,
+        "writeCounts": [
+          0,
+          0
+        ],
+        "medianBeforeMs": 622.7244580000006,
+        "medianAfterMs": 341.24570799999856,
+        "improvementPct": 45.201171462579964,
+        "pairedMedianImprovement95CI": [
+          248.33650000000125,
+          356.50924999999916
+        ],
+        "conclusive": true,
+        "samples": [
+          [
+            596.2008339999993,
+            580.1166250000006,
+            595.2350000000006,
+            635.5329170000005,
+            569.4737089999999,
+            622.7244580000006,
+            779.7050829999989,
+            603.3847500000011,
+            858.6609580000004,
+            691.6191250000011,
+            790.7510000000002,
+            683.4553749999977,
+            804.4464169999992,
+            619.8359999999993,
+            610.0146669999995
+          ],
+          [
+            334.9444999999996,
+            331.7801249999993,
+            347.75366699999904,
+            481.4939579999991,
+            301.63383299999987,
+            299.1800000000003,
+            399.1181250000009,
+            402.77100000000064,
+            330.5507910000015,
+            335.1098750000019,
+            467.23866700000144,
+            348.8590829999994,
+            339.90191699999923,
+            342.0835420000003,
+            341.24570799999856
+          ]
+        ]
+      },
+      {
+        "mode": "badges",
+        "rounds": 15,
+        "outputsEqual": true,
+        "writeCounts": [
+          0,
+          0
+        ],
+        "medianBeforeMs": 60.24054099999921,
+        "medianAfterMs": 1.4217910000006668,
+        "improvementPct": 97.6398103728838,
+        "pairedMedianImprovement95CI": [
+          52.46662500000093,
+          59.67216600000393
+        ],
+        "conclusive": true,
+        "samples": [
+          [
+            60.24054099999921,
+            61.73541699999987,
+            65.0712080000012,
+            61.44508300000234,
+            57.931666999997105,
+            60.30550000000221,
+            56.7199589999982,
+            69.55058300000019,
+            60.29908400000204,
+            53.46574999999939,
+            64.31425000000309,
+            53.55333299999984,
+            54.70441699999719,
+            51.34170899999663,
+            52.2543749999968
+          ],
+          [
+            1.8887090000025637,
+            1.4567080000015267,
+            1.8160840000018652,
+            1.7729169999984151,
+            1.329291000001831,
+            1.3152499999996508,
+            1.332749999997759,
+            1.4217910000006668,
+            1.5126669999990554,
+            1.4735840000030294,
+            1.1432920000006561,
+            1.0867079999989073,
+            1.5384590000030585,
+            1.0843329999988782,
+            1.3036250000004657
+          ]
+        ]
+      }
+    ]
+  },
+  "checks": [
+    "TypeScript --noEmit",
+    "git diff --check",
+    "Storage durability/recovery contract",
+    "500 baseline/current mixed duplicate/share/filter datasets",
+    "Hub attention invalidation contract",
+    "Share projection matrix (112 combinations)",
+    "Share store self-test",
+    "Account hydration self-test",
+    "Android performance self-test",
+    "Weekly review self-test",
+    "Exact animation/style declaration and shared-effects contract",
+    "Normal production web build: 126 assets, temporary output /tmp/fasti-performance-ab/production-check"
+  ],
+  "experiments": [
+    {
+      "id": 1,
+      "name": "Scroll overlay measurements",
+      "mode": "rail",
+      "kept": false,
+      "reason": "Earlier complete render measurements improved, but final frame-driven acceptance runs timed out, including baseline controls. Reverted because final acceptance was incomplete.",
+      "individualBrowserMeasurement": {
+        "before": "baseline",
+        "after": "candidate-1",
+        "mode": "rail",
+        "metric": "renderMs",
+        "rounds": 15,
+        "cpuThrottle": 4,
+        "completedAt": "2026-10-15T02:34:05.896Z",
+        "browser": "Chrome/155.0.8059.40",
+        "medianBeforeMs": 76.50000000745058,
+        "medianAfterMs": 20.399999976158142,
+        "improvementPct": 73.33333336709632,
+        "pairedMedianImprovement95CI": [
+          50.90000005066395,
+          82.80000001937151
+        ],
+        "behaviorEqual": true,
+        "cssEqual": true,
+        "edgeCasesEqual": true,
+        "screenshotEqual": true,
+        "conclusive": true
+      },
+      "browserTimingSamples": [
+        [
+          {
+            "elapsedMs": 662.8999999985099,
+            "renderMs": 46.09999996423721,
+            "commits": 50,
+            "railRects": 2550
+          },
+          {
+            "elapsedMs": 650.2000000029802,
+            "renderMs": 54.69999998807907,
+            "commits": 49,
+            "railRects": 2499
+          },
+          {
+            "elapsedMs": 667,
+            "renderMs": 67.7999999821186,
+            "commits": 50,
+            "railRects": 2550
+          },
+          {
+            "elapsedMs": 661.8000000044703,
+            "renderMs": 84.09999998658895,
+            "commits": 48,
+            "railRects": 2448
+          },
+          {
+            "elapsedMs": 692.5999999940395,
+            "renderMs": 131.7000000104308,
+            "commits": 45,
+            "railRects": 2295
+          },
+          {
+            "elapsedMs": 695.7000000029802,
+            "renderMs": 140.99999999254942,
+            "commits": 43,
+            "railRects": 2193
+          },
+          {
+            "elapsedMs": 663,
+            "renderMs": 118.59999998658895,
+            "commits": 46,
+            "railRects": 2346
+          },
+          {
+            "elapsedMs": 662.8999999985099,
+            "renderMs": 75.3999999910593,
+            "commits": 50,
+            "railRects": 2550
+          },
+          {
+            "elapsedMs": 664.3000000044703,
+            "renderMs": 71.30000002682209,
+            "commits": 50,
+            "railRects": 2550
+          },
+          {
+            "elapsedMs": 664.6999999955297,
+            "renderMs": 76.50000000745058,
+            "commits": 50,
+            "railRects": 2550
+          },
+          {
+            "elapsedMs": 666.1000000014901,
+            "renderMs": 73.90000002086163,
+            "commits": 50,
+            "railRects": 2550
+          },
+          {
+            "elapsedMs": 662.8999999985099,
+            "renderMs": 70.20000003278255,
+            "commits": 50,
+            "railRects": 2550
+          },
+          {
+            "elapsedMs": 660.6999999955297,
+            "renderMs": 132.7999999895692,
+            "commits": 48,
+            "railRects": 2448
+          },
+          {
+            "elapsedMs": 675.2000000029802,
+            "renderMs": 91.20000003278255,
+            "commits": 46,
+            "railRects": 2346
+          },
+          {
+            "elapsedMs": 664.1000000014901,
+            "renderMs": 77.5,
+            "commits": 50,
+            "railRects": 2550
+          }
+        ],
+        [
+          {
+            "elapsedMs": 667,
+            "renderMs": 12.300000004470348,
+            "commits": 22,
+            "railRects": 2040
+          },
+          {
+            "elapsedMs": 663.9000000059605,
+            "renderMs": 13.399999998509884,
+            "commits": 20,
+            "railRects": 2040
+          },
+          {
+            "elapsedMs": 658.2000000029802,
+            "renderMs": 19.600000008940697,
+            "commits": 22,
+            "railRects": 2040
+          },
+          {
+            "elapsedMs": 663,
+            "renderMs": 20.200000010430813,
+            "commits": 20,
+            "railRects": 2040
+          },
+          {
+            "elapsedMs": 657.1000000014901,
+            "renderMs": 48.8999999910593,
+            "commits": 22,
+            "railRects": 2040
+          },
+          {
+            "elapsedMs": 664.4000000059605,
+            "renderMs": 42.20000001043081,
+            "commits": 20,
+            "railRects": 2040
+          },
+          {
+            "elapsedMs": 658,
+            "renderMs": 24.99999999254942,
+            "commits": 22,
+            "railRects": 2040
+          },
+          {
+            "elapsedMs": 665,
+            "renderMs": 21.299999982118607,
+            "commits": 20,
+            "railRects": 2040
+          },
+          {
+            "elapsedMs": 657.7000000029802,
+            "renderMs": 20.399999976158142,
+            "commits": 22,
+            "railRects": 2040
+          },
+          {
+            "elapsedMs": 666.0999999940395,
+            "renderMs": 17.799999982118607,
+            "commits": 20,
+            "railRects": 2040
+          },
+          {
+            "elapsedMs": 657.3000000044703,
+            "renderMs": 17.799999997019768,
+            "commits": 22,
+            "railRects": 2040
+          },
+          {
+            "elapsedMs": 664.3000000044703,
+            "renderMs": 18.69999999552965,
+            "commits": 20,
+            "railRects": 2040
+          },
+          {
+            "elapsedMs": 651.5,
+            "renderMs": 37.70000000298023,
+            "commits": 21,
+            "railRects": 2040
+          },
+          {
+            "elapsedMs": 664.3000000044703,
+            "renderMs": 38.1000000089407,
+            "commits": 20,
+            "railRects": 2040
+          },
+          {
+            "elapsedMs": 659.0999999940395,
+            "renderMs": 21.400000005960464,
+            "commits": 22,
+            "railRects": 2040
+          }
+        ]
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Home date/range caches",
+      "mode": "home",
+      "kept": false,
+      "reason": "Earlier CPU measurements improved. A locale invalidation issue was corrected in the candidate, but the final clock/locale acceptance runs did not complete reliably. Reverted in full, preserving the existing user Home edits.",
+      "individualBrowserMeasurement": {
+        "before": "candidate-1",
+        "after": "candidate-2",
+        "mode": "home",
+        "metric": "elapsedMs",
+        "rounds": 15,
+        "cpuThrottle": 4,
+        "completedAt": "2026-10-15T19:31:53.966Z",
+        "browser": "Chrome/155.0.8059.40",
+        "medianBeforeMs": 441.3999999985099,
+        "medianAfterMs": 365.1000000014901,
+        "improvementPct": 17.285908472423504,
+        "pairedMedianImprovement95CI": [
+          72.40000000596046,
+          298.8999999985099
+        ],
+        "behaviorEqual": true,
+        "cssEqual": true,
+        "edgeCasesEqual": true,
+        "screenshotEqual": true,
+        "conclusive": true
+      },
+      "browserTimingSamples": [
+        [
+          {
+            "elapsedMs": 683.1000000014901,
+            "renderMs": 510.0000000298023,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1267,
+            "renderMs": 907.6000000014901,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1508.8999999985099,
+            "renderMs": 1075.9000000357628,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 587.5,
+            "renderMs": 475.69999998807907,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 361.70000000298023,
+            "renderMs": 273.4999999925494,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 357,
+            "renderMs": 268.09999999403954,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 354.6000000014901,
+            "renderMs": 261.20000000298023,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 347.5,
+            "renderMs": 261.20000004023314,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 351.19999999552965,
+            "renderMs": 266.0999999791384,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 441.3999999985099,
+            "renderMs": 329.19999998807907,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 490.90000000596046,
+            "renderMs": 365.20000003278255,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 852.8999999985099,
+            "renderMs": 630.900000013411,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 742.1000000014901,
+            "renderMs": 544.9000000357628,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 374.80000000447035,
+            "renderMs": 282.5000000074506,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 357.29999999701977,
+            "renderMs": 266.80000000447035,
+            "commits": 40,
+            "railRects": 0
+          }
+        ],
+        [
+          {
+            "elapsedMs": 676.9000000059605,
+            "renderMs": 448.700000025332,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 636.7999999970198,
+            "renderMs": 426.3000000268221,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 577.1000000014901,
+            "renderMs": 388.09999998658895,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 365.20000000298023,
+            "renderMs": 244.9000000283122,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 272.1000000014901,
+            "renderMs": 184.99999998509884,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 264.3999999985099,
+            "renderMs": 177.80000000447035,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 265,
+            "renderMs": 176.89999999850988,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 275.09999999403954,
+            "renderMs": 184.70000000298023,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 271.6000000014901,
+            "renderMs": 179.60000002384186,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 278.70000000298023,
+            "renderMs": 187.00000001490116,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 441.1000000014901,
+            "renderMs": 293.0000000372529,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 554,
+            "renderMs": 372.1999999731779,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 365.1000000014901,
+            "renderMs": 247.5000000372529,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 479.5,
+            "renderMs": 358.49999998509884,
+            "commits": 40,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 254.40000000596046,
+            "renderMs": 171.3000000268221,
+            "commits": 40,
+            "railRects": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Persisted-state writes",
+      "mode": "persistence",
+      "kept": true,
+      "reason": "Skip serialization/writes for unchanged immutable persisted projections. Durable changes still save immediately; backing-storage comparison preserves repair after direct cloud/rollback writes. Tests cover quota failures/retry, hydration, clearing, versions, streaming chat settlement and async completion races.",
+      "individualBrowserMeasurement": {
+        "before": "candidate-2",
+        "after": "candidate-3",
+        "mode": "persistence",
+        "metric": "elapsedMs",
+        "rounds": 15,
+        "cpuThrottle": 4,
+        "completedAt": "2026-10-15T17:20:51.585Z",
+        "browser": "Chrome/155.0.8059.40",
+        "medianBeforeMs": 327.1000000014901,
+        "medianAfterMs": 54.70000000298023,
+        "improvementPct": 83.27728523303851,
+        "pairedMedianImprovement95CI": [
+          267.29999999701977,
+          304.6000000014901
+        ],
+        "behaviorEqual": true,
+        "cssEqual": true,
+        "edgeCasesEqual": true,
+        "screenshotEqual": true,
+        "conclusive": true
+      },
+      "browserTimingSamples": [
+        [
+          {
+            "elapsedMs": 332.6000000014901,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          },
+          {
+            "elapsedMs": 322,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          },
+          {
+            "elapsedMs": 494.3999999985099,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          },
+          {
+            "elapsedMs": 319.69999999552965,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          },
+          {
+            "elapsedMs": 314.1000000014901,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          },
+          {
+            "elapsedMs": 320.80000000447035,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          },
+          {
+            "elapsedMs": 317.1000000014901,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          },
+          {
+            "elapsedMs": 339.79999999701977,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          },
+          {
+            "elapsedMs": 358.69999999552965,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          },
+          {
+            "elapsedMs": 326.29999999701977,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          },
+          {
+            "elapsedMs": 327.1000000014901,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          },
+          {
+            "elapsedMs": 324.1000000014901,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          },
+          {
+            "elapsedMs": 334.69999999552965,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          },
+          {
+            "elapsedMs": 378.09999999403954,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          },
+          {
+            "elapsedMs": 420.59999999403954,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 60
+          }
+        ],
+        [
+          {
+            "elapsedMs": 54.19999999552965,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          },
+          {
+            "elapsedMs": 54.70000000298023,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          },
+          {
+            "elapsedMs": 53.399999998509884,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          },
+          {
+            "elapsedMs": 54.20000000298023,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          },
+          {
+            "elapsedMs": 55.400000005960464,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          },
+          {
+            "elapsedMs": 53.30000000447035,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          },
+          {
+            "elapsedMs": 53.69999999552965,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          },
+          {
+            "elapsedMs": 51.79999999701977,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          },
+          {
+            "elapsedMs": 54.099999994039536,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          },
+          {
+            "elapsedMs": 55,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          },
+          {
+            "elapsedMs": 55.20000000298023,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          },
+          {
+            "elapsedMs": 55.80000000447035,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          },
+          {
+            "elapsedMs": 61.5,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          },
+          {
+            "elapsedMs": 63.79999999701977,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          },
+          {
+            "elapsedMs": 77.10000000149012,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0,
+            "storageWrites": 0
+          }
+        ]
+      ],
+      "finalRetainedSetMeasurement": {
+        "mode": "persistence",
+        "rounds": 15,
+        "outputsEqual": true,
+        "writeCounts": [
+          60,
+          0
+        ],
+        "medianBeforeMs": 228.10691600000064,
+        "medianAfterMs": 6.440042000000176,
+        "improvementPct": 97.17674408433975,
+        "pairedMedianImprovement95CI": [
+          193.6584589999993,
+          259.63087600000017
+        ],
+        "conclusive": true,
+        "samples": [
+          [
+            284.86587499999996,
+            278.8702079999998,
+            239.1664169999999,
+            275.725375,
+            248.07387500000004,
+            256.10699999999997,
+            269.71529199999986,
+            226.1898329999999,
+            228.10691600000064,
+            206.5328330000002,
+            198.21658399999978,
+            196.23854200000005,
+            188.46970899999997,
+            194.53495900000053,
+            187.47266599999966
+          ],
+          [
+            10.932165999999597,
+            9.219750000000204,
+            9.918416999999863,
+            10.878208000000086,
+            12.839082999999846,
+            12.446542000000136,
+            10.084415999999692,
+            6.440042000000176,
+            5.739665999999488,
+            5.50616700000046,
+            4.558125000000473,
+            5.516042000000198,
+            4.558332999999948,
+            4.964540999999372,
+            4.5222499999999854
+          ]
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "Visible-event duplicate filtering",
+      "mode": "duplicates",
+      "kept": true,
+      "reason": "Bucket candidate groups by the date/reminder fields already required by the duplicate predicate. Preserve full confidence rules, representative selection and output order. Exact differential comparisons passed across 500 mixed datasets.",
+      "individualBrowserMeasurement": {
+        "before": "candidate-3",
+        "after": "candidate-4",
+        "mode": "duplicates",
+        "metric": "elapsedMs",
+        "rounds": 15,
+        "cpuThrottle": 4,
+        "completedAt": "2026-10-15T17:30:42.844Z",
+        "browser": "Chrome/155.0.8059.40",
+        "medianBeforeMs": 2512.5,
+        "medianAfterMs": 1447.2999999970198,
+        "improvementPct": 42.396019900616125,
+        "pairedMedianImprovement95CI": [
+          389.29999999701977,
+          1184.7000000029802
+        ],
+        "behaviorEqual": true,
+        "cssEqual": true,
+        "edgeCasesEqual": true,
+        "screenshotEqual": true,
+        "conclusive": true
+      },
+      "browserTimingSamples": [
+        [
+          {
+            "elapsedMs": 1163.2000000029802,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 960.7999999970198,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 958.5,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1670.4000000059605,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 3351.7999999970198,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 2631.7000000029802,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 2677.5,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 2632,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 2512.5,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 2746.39999999851,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 2658.5,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 2816.6999999955297,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 2486.2999999970198,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1190.7999999970198,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 943.6000000014901,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          }
+        ],
+        [
+          {
+            "elapsedMs": 572.3999999985099,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 571.5,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 594.3999999985099,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 655.1000000014901,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1904,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1467.3000000044703,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1557.3999999985099,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1447.2999999970198,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1674.7000000029802,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1496.8000000044703,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1579.6000000014901,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1554.8999999985099,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1400.5,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1019.1000000014901,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 576.3000000044703,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          }
+        ]
+      ],
+      "finalRetainedSetMeasurement": {
+        "mode": "duplicates",
+        "rounds": 15,
+        "outputsEqual": true,
+        "writeCounts": [
+          0,
+          0
+        ],
+        "medianBeforeMs": 622.7244580000006,
+        "medianAfterMs": 341.24570799999856,
+        "improvementPct": 45.201171462579964,
+        "pairedMedianImprovement95CI": [
+          248.33650000000125,
+          356.50924999999916
+        ],
+        "conclusive": true,
+        "samples": [
+          [
+            596.2008339999993,
+            580.1166250000006,
+            595.2350000000006,
+            635.5329170000005,
+            569.4737089999999,
+            622.7244580000006,
+            779.7050829999989,
+            603.3847500000011,
+            858.6609580000004,
+            691.6191250000011,
+            790.7510000000002,
+            683.4553749999977,
+            804.4464169999992,
+            619.8359999999993,
+            610.0146669999995
+          ],
+          [
+            334.9444999999996,
+            331.7801249999993,
+            347.75366699999904,
+            481.4939579999991,
+            301.63383299999987,
+            299.1800000000003,
+            399.1181250000009,
+            402.77100000000064,
+            330.5507910000015,
+            335.1098750000019,
+            467.23866700000144,
+            348.8590829999994,
+            339.90191699999923,
+            342.0835420000003,
+            341.24570799999856
+          ]
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "Workspace list summaries",
+      "mode": "courses",
+      "kept": false,
+      "reason": "The initial gain was about 10%, below the 15% threshold. Later measurements varied and a fixed-phase screenshot comparison differed. Reverted.",
+      "individualBrowserMeasurement": {
+        "before": "candidate-4",
+        "after": "candidate-5",
+        "mode": "courses",
+        "metric": "renderMs",
+        "rounds": 15,
+        "cpuThrottle": 4,
+        "completedAt": "2026-10-15T17:31:20.232Z",
+        "browser": "Chrome/155.0.8059.40",
+        "medianBeforeMs": 364.90000001341105,
+        "medianAfterMs": 272.20000000298023,
+        "improvementPct": 25.404220336263045,
+        "pairedMedianImprovement95CI": [
+          26.299999997019768,
+          62.399999998509884
+        ],
+        "behaviorEqual": true,
+        "cssEqual": true,
+        "edgeCasesEqual": true,
+        "screenshotEqual": false,
+        "conclusive": false
+      },
+      "browserTimingSamples": [
+        [
+          {
+            "elapsedMs": 291.69999999552965,
+            "renderMs": 228.19999999552965,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 268.20000000298023,
+            "renderMs": 212.39999999850988,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 263.80000000447035,
+            "renderMs": 208.09999998658895,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 269.6000000014901,
+            "renderMs": 214.50000001490116,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 273.79999999701977,
+            "renderMs": 219.40000000596046,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 304.69999999552965,
+            "renderMs": 237.00000001490116,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 316,
+            "renderMs": 248.89999997615814,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 463,
+            "renderMs": 364.90000001341105,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 604.3999999985099,
+            "renderMs": 475.6000000014901,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1105.6000000014901,
+            "renderMs": 836.799999974668,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1031.8999999985099,
+            "renderMs": 781.7999999970198,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 644,
+            "renderMs": 510.59999995678663,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 586.6999999955297,
+            "renderMs": 458,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 618.1000000014901,
+            "renderMs": 488.1000000089407,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 618.7000000029802,
+            "renderMs": 491.40000000596046,
+            "commits": 20,
+            "railRects": 0
+          }
+        ],
+        [
+          {
+            "elapsedMs": 247.90000000596046,
+            "renderMs": 190.6000000089407,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 243.90000000596046,
+            "renderMs": 186.10000000149012,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 239.89999999850988,
+            "renderMs": 187.10000001639128,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 242.5,
+            "renderMs": 185.3999999910593,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 260,
+            "renderMs": 201.70000003278255,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 258.30000000447035,
+            "renderMs": 199.00000002235174,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 322.6000000014901,
+            "renderMs": 243.7000000178814,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 357.70000000298023,
+            "renderMs": 272.20000000298023,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 573,
+            "renderMs": 433.1999999806285,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 722.2000000029802,
+            "renderMs": 538.8999999985099,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 561,
+            "renderMs": 439.8999999836087,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 572.6000000014901,
+            "renderMs": 436.6000000089407,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 511,
+            "renderMs": 400.40000000596046,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 559.3999999985099,
+            "renderMs": 425.7000000104308,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 561.5999999940395,
+            "renderMs": 431.5000000298023,
+            "commits": 20,
+            "railRects": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": 6,
+      "name": "Hub badge calculations",
+      "mode": "badges",
+      "kept": true,
+      "reason": "Memoize counts by all source references and seen keys; preserve prefix semantics. Invalidation tests cover changed jobs, resolved matches, seen keys, zero counts, overlapping prefixes and interleaved states.",
+      "individualBrowserMeasurement": {
+        "before": "candidate-5",
+        "after": "candidate-6",
+        "mode": "badges",
+        "metric": "elapsedMs",
+        "rounds": 15,
+        "cpuThrottle": 4,
+        "completedAt": "2026-10-15T17:32:02.362Z",
+        "browser": "Chrome/155.0.8059.40",
+        "medianBeforeMs": 1127.3999999985099,
+        "medianAfterMs": 3.399999998509884,
+        "improvementPct": 99.69842114613142,
+        "pairedMedianImprovement95CI": [
+          996.7999999970198,
+          1146
+        ],
+        "behaviorEqual": true,
+        "cssEqual": true,
+        "edgeCasesEqual": true,
+        "screenshotEqual": true,
+        "conclusive": true
+      },
+      "browserTimingSamples": [
+        [
+          {
+            "elapsedMs": 1167,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1196.8999999985099,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1136.2999999970198,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1154.1000000014901,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1127.3999999985099,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1000.6000000014901,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 836.3999999985099,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 843,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 844.3000000044703,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 962.1000000014901,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1109.7999999970198,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1137.2000000029802,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1149.2999999970198,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1150.7000000029802,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 1127.0999999940395,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          }
+        ],
+        [
+          {
+            "elapsedMs": 4.9000000059604645,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 6.4000000059604645,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 4.0999999940395355,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 3.899999998509884,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 3.7999999970197678,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 3.8000000044703484,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 3.2000000029802322,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 2.1999999955296516,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 2.600000001490116,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 2.5,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 3.399999998509884,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 4,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 3.2999999970197678,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 3,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 3.3000000044703484,
+            "renderMs": 0,
+            "commits": 0,
+            "railRects": 0
+          }
+        ]
+      ],
+      "finalRetainedSetMeasurement": {
+        "mode": "badges",
+        "rounds": 15,
+        "outputsEqual": true,
+        "writeCounts": [
+          0,
+          0
+        ],
+        "medianBeforeMs": 60.24054099999921,
+        "medianAfterMs": 1.4217910000006668,
+        "improvementPct": 97.6398103728838,
+        "pairedMedianImprovement95CI": [
+          52.46662500000093,
+          59.67216600000393
+        ],
+        "conclusive": true,
+        "samples": [
+          [
+            60.24054099999921,
+            61.73541699999987,
+            65.0712080000012,
+            61.44508300000234,
+            57.931666999997105,
+            60.30550000000221,
+            56.7199589999982,
+            69.55058300000019,
+            60.29908400000204,
+            53.46574999999939,
+            64.31425000000309,
+            53.55333299999984,
+            54.70441699999719,
+            51.34170899999663,
+            52.2543749999968
+          ],
+          [
+            1.8887090000025637,
+            1.4567080000015267,
+            1.8160840000018652,
+            1.7729169999984151,
+            1.329291000001831,
+            1.3152499999996508,
+            1.332749999997759,
+            1.4217910000006668,
+            1.5126669999990554,
+            1.4735840000030294,
+            1.1432920000006561,
+            1.0867079999989073,
+            1.5384590000030585,
+            1.0843329999988782,
+            1.3036250000004657
+          ]
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "App-to-Hub render isolation",
+      "mode": "app",
+      "kept": false,
+      "reason": "Earlier render measurements improved, but expanded modal/navigation acceptance checks did not complete reliably. Reverted. Harness timeouts do not establish a product regression.",
+      "individualBrowserMeasurement": {
+        "before": "candidate-6",
+        "after": "candidate-7",
+        "mode": "app",
+        "metric": "renderMs",
+        "rounds": 15,
+        "cpuThrottle": 4,
+        "medianBeforeMs": 460.80000004172325,
+        "medianAfterMs": 239.29999999701977,
+        "improvementPct": 48.06857639423778,
+        "pairedMedianImprovement95CI": [
+          214.19999995827675,
+          227.80000004917383
+        ],
+        "behaviorEqual": true,
+        "cssEqual": true,
+        "conclusive": true
+      },
+      "browserTimingSamples": [
+        [
+          {
+            "elapsedMs": 807.2000000029802,
+            "renderMs": 497.40000000596046,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 739.7000000029802,
+            "renderMs": 455.4999999925494,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 734.0999999940395,
+            "renderMs": 458.40000000596046,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 749.1000000014901,
+            "renderMs": 454.5000000074506,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 742.7000000029802,
+            "renderMs": 460.8999999985099,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 759.1999999955297,
+            "renderMs": 464.20000000298023,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 727,
+            "renderMs": 446.80000000447035,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 734.5,
+            "renderMs": 449.80000003427267,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 733.2999999970198,
+            "renderMs": 444.4000000208616,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 757.8000000044703,
+            "renderMs": 461.90000001341105,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 750.3999999985099,
+            "renderMs": 461,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 761.3999999985099,
+            "renderMs": 469.3999999836087,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 747.6000000014901,
+            "renderMs": 458.50000002235174,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 747.6000000014901,
+            "renderMs": 460.80000004172325,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 774.1000000014901,
+            "renderMs": 479.19999998807907,
+            "commits": 20,
+            "railRects": 0
+          }
+        ],
+        [
+          {
+            "elapsedMs": 499.20000000298023,
+            "renderMs": 240.3999999910593,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 504.70000000298023,
+            "renderMs": 241.30000003427267,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 500.20000000298023,
+            "renderMs": 237.80000000447035,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 505.8999999985099,
+            "renderMs": 246.90000000596046,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 490.8999999985099,
+            "renderMs": 235.60000003129244,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 488.5,
+            "renderMs": 239.29999999701977,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 494.30000000447035,
+            "renderMs": 234.79999999701977,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 510.3999999985099,
+            "renderMs": 248.59999998658895,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 500.8999999985099,
+            "renderMs": 244.6999999731779,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 491.19999999552965,
+            "renderMs": 234.0999999642372,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 502.30000000447035,
+            "renderMs": 240.40000002086163,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 484.79999999701977,
+            "renderMs": 232.89999997615814,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 501.20000000298023,
+            "renderMs": 238.89999999850988,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 501.69999999552965,
+            "renderMs": 238.5999999716878,
+            "commits": 20,
+            "railRects": 0
+          },
+          {
+            "elapsedMs": 498.3999999985099,
+            "renderMs": 240.99999998509884,
+            "commits": 20,
+            "railRects": 0
+          }
+        ]
+      ]
+    }
+  ]
+}
