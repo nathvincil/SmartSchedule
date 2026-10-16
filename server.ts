@@ -7265,6 +7265,30 @@ export function accountDeletionIdentityHashes(uidRaw: unknown, emailRaw: unknown
   };
 }
 
+export async function deleteFirestoreDocumentsByIdentity(
+  fs: Firestore,
+  collectionName: string,
+  identities: Record<string, string>,
+): Promise<number> {
+  let deleted = 0;
+  for (const [field, value] of Object.entries(identities)) {
+    if (!value) continue;
+    // Query the account's indexed identity rather than downloading every
+    // user's history. Delete one bounded page at a time; overlapping identity
+    // matches disappear before the next query, so they are counted once.
+    while (true) {
+      const snap = await fs.collection(collectionName).where(field, "==", value).limit(ACCOUNT_DELETE_PAGE_SIZE).get();
+      if (snap.empty) break;
+      const batch = fs.batch();
+      for (const doc of snap.docs) batch.delete(doc.ref);
+      await batch.commit();
+      deleted += snap.size;
+      if (snap.size < ACCOUNT_DELETE_PAGE_SIZE) break;
+    }
+  }
+  return deleted;
+}
+
 async function deleteAccountDataFirestore(fs: Firestore, user: AppUser, installHash = "", now = isoNow()): Promise<AccountDeletionSummary> {
   const uid = user.uid;
   const summary: AccountDeletionSummary = {};
@@ -7389,8 +7413,8 @@ async function deleteAccountDataFirestore(fs: Firestore, user: AppUser, installH
   await fs.collection("social_profiles").doc(uid).delete();
 
   await fs.collection("xp_profiles").doc(uid).delete();
-  bumpDeletionSummary(summary, "xpGrants", await scanAndMutateFirestoreCollection(fs, "xp_grants", (_id, raw) => cleanUid(raw.uid) === uid ? { delete: true } : null));
-  bumpDeletionSummary(summary, "xpDaily", await scanAndMutateFirestoreCollection(fs, "xp_daily", (_id, raw) => cleanUid(raw.uid) === uid ? { delete: true } : null));
+  bumpDeletionSummary(summary, "xpGrants", await deleteFirestoreDocumentsByIdentity(fs, "xp_grants", { uid }));
+  bumpDeletionSummary(summary, "xpDaily", await deleteFirestoreDocumentsByIdentity(fs, "xp_daily", { uid }));
   bumpDeletionSummary(summary, "challenges", await scanAndMutateFirestoreCollection(fs, "challenges", (_id, raw) => (
     cleanUid(raw.fromUid) === uid
     || cleanUid(raw.toUid) === uid
@@ -7418,7 +7442,7 @@ async function deleteAccountDataFirestore(fs: Firestore, user: AppUser, installH
   bumpDeletionSummary(summary, "subscriptionOutcomes", await scanAndMutateFirestoreCollection(fs, "subscription_outcomes", (_id, raw) => uniqueCleanStrings(raw.userIds, 100, 160).some((id) => subscriptionAliases.has(id)) ? { delete: true } : null));
   for (const [id, record] of subscriptionOutcomeMemory) if (record.userIds.some((alias) => subscriptionAliases.has(alias))) subscriptionOutcomeMemory.delete(id);
   subscriptionOutcomeCache = undefined;
-  bumpDeletionSummary(summary, "analytics", await scanAndMutateFirestoreCollection(fs, "analytics_events", (_id, raw) => raw.subjectHash === hashes.subjectHash || raw.rcUserHash === hashes.rcUserHash || (!!hashes.emailHash && raw.emailHash === hashes.emailHash) ? { delete: true } : null));
+  bumpDeletionSummary(summary, "analytics", await deleteFirestoreDocumentsByIdentity(fs, "analytics_events", { subjectHash: hashes.subjectHash, rcUserHash: hashes.rcUserHash, emailHash: hashes.emailHash }));
   const identityKeys = new Set([`subject:${hashes.subjectHash}`, `revenuecat:${hashes.rcUserHash}`]);
   bumpDeletionSummary(summary, "analyticsTestIdentities", await scanAndMutateFirestoreCollection(fs, "analytics_test_identities", (_id, raw) => identityKeys.has(cleanPortalText(raw.identityKey, 120)) ? { delete: true } : null));
   bumpDeletionSummary(summary, "quota", await scanAndMutateFirestoreCollection(fs, "ai_usage", (id) => id.endsWith(`_${hashes.quotaSubjectHash}`) ? { delete: true } : null));

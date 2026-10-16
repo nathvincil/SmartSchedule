@@ -14,6 +14,7 @@ const {
   createShareMemoryState,
   createSocialMemoryState,
   accountDeletionIdentityHashes,
+  deleteFirestoreDocumentsByIdentity,
   upsertSocialProfileInMemory,
   validateAccountDeletionConfirmation,
 } = await import("../server.ts");
@@ -122,6 +123,45 @@ assert.equal(moderation.reports.has("unrelated-report"), true);
 const second = applyAccountDeletionInMemory(bundle, "delete-me", "2026-07-13T16:00:00.000Z");
 assert.deepEqual(second, {}, "repeating deletion is an idempotent no-op");
 assert.equal(chats.messages.get("theirs")?.text, "preserve their text");
+
+// Exercise bounded Firestore deletion with overlapping identities and enough
+// owned rows for several pages. Unrelated history must never be downloaded.
+const documents = new Map<string, Record<string, string>>();
+for (let i = 0; i < 401; i += 1) documents.set(`owned-${i}`, { subjectHash: "mine", rcUserHash: "also-mine" });
+documents.set("email-only", { emailHash: "my-email" });
+documents.set("revenuecat-only", { rcUserHash: "also-mine" });
+for (let i = 0; i < 2500; i += 1) documents.set(`other-${i}`, { subjectHash: "other", emailHash: "" });
+let downloaded = 0;
+const queriedFields: string[] = [];
+const fakeFirestore = {
+  collection(name: string) {
+    assert.equal(name, "analytics_events");
+    return {
+      where(field: string, operator: string, value: string) {
+        assert.equal(operator, "==");
+        assert.ok(value, "empty identities must never match anonymous history");
+        queriedFields.push(field);
+        return { limit(size: number) {
+          assert.ok(size <= 200, "deletion reads stay bounded");
+          return { async get() {
+            const docs = [...documents].filter(([, data]) => data[field] === value).slice(0, size).map(([id]) => ({ ref: id }));
+            downloaded += docs.length;
+            return { docs, size: docs.length, empty: !docs.length };
+          } };
+        } };
+      },
+    };
+  },
+  batch() {
+    const ids: string[] = [];
+    return { delete(id: string) { ids.push(id); }, async commit() { for (const id of ids) documents.delete(id); } };
+  },
+};
+assert.equal(await deleteFirestoreDocumentsByIdentity(fakeFirestore as any, "analytics_events", { subjectHash: "mine", rcUserHash: "also-mine", emailHash: "my-email", missingIdentity: "" }), 403);
+assert.equal(downloaded, 403, "only the deleted account's matching documents are read");
+assert.equal(documents.size, 2500, "other accounts and anonymous records survive");
+assert.ok(!queriedFields.includes("missingIdentity"));
+assert.equal(await deleteFirestoreDocumentsByIdentity(fakeFirestore as any, "analytics_events", { subjectHash: "mine", rcUserHash: "also-mine", emailHash: "my-email" }), 0, "Firestore deletion is idempotent");
 
 const source = fs.readFileSync(new URL("../server.ts", import.meta.url), "utf8");
 assert.match(source, /app\.post\("\/api\/account\/delete-data",\s*socialLimit,\s*requireAppUser/, "account deletion requires Firebase authentication");
