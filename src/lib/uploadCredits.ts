@@ -52,3 +52,14 @@ export async function fetchUploadAllowance(): Promise<UploadAllowance> {
     packPrice: typeof data?.packPrice === "string" && data.packPrice.trim() ? data.packPrice : UPLOAD_PACK_FALLBACK_PRICE,
   };
 }
+
+export async function claimGuestUploadCredits(revenueCatAppUserId: string): Promise<number> {
+  const response = await fetchWithTimeout(`${API_BASE}/api/billing/claim-guest-purchases`, {
+    method: "POST",
+    headers: await apiHeadersAsync({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ revenueCatAppUserId }),
+  }, 12_000);
+  const data = await response.json().catch(() => null) as any;
+  if (!response.ok) throw new Error(data?.error || "guest_purchase_claim_failed");
+  return Math.max(0, Number(data?.claimedCredits) || 0);
+}

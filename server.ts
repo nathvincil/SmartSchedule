@@ -53,6 +53,7 @@ import { LMS_PROVIDERS, isLmsProvider, lmsProviderDefinition, normalizeLmsBaseUr
 import { validatePlannerChanges } from "./src/lib/scheduleSafety";
 import { areCheckInSuggestedChangesAllowed } from "./src/lib/checkInPlan";
 import { STARTER_UPLOAD_CREDITS, UPLOAD_PACK_CREDITS, UPLOAD_PACK_FALLBACK_PRICE, UPLOAD_PACK_PRODUCT_ID } from "./src/lib/uploadCredits";
+import { addPurchasedCreditLot, consumePurchasedCredit, normalizePurchasedCreditLots, refundPurchasedCreditLot, refundUntrackedPurchasedCredits, restorePurchasedCredit, transferPurchasedCreditLots } from "./src/lib/uploadCreditLedger";
 import { expandEvents, type EventExpansionOptions } from "./src/lib/date";
 import type { Badge, Break, EventChange, LmsConnection, LmsProvider, PlannerAppChange, RotationCycle, SchedEvent, ShareAudience, ShareGrantSummary, ShareOfferPreview, ShareOfferPreviewEvent, SharePermissions, SharingConfig, SocialConnection, SocialProfile } from "./src/lib/types";
 
@@ -768,7 +769,7 @@ export type ServerTier = "free" | "plus" | "pro";
 type QuotaBucket = "uploads" | "planner" | "performanceInsights" | "auto";
 export type ServerTierFeature = "aiEdits" | "gamePlan" | "studyTools" | "syllabusAi";
 type QuotaRecord = { month: string; uploads: number; planner: number; performanceInsights: number; auto: number };
-type UploadCreditSource = "starter" | "purchased";
+type UploadCreditSource = { kind: "starter" } | { kind: "purchased"; purchaseId?: string };
 type QuotaChargeMeta = {
   key: string;
   bucket: QuotaBucket;
@@ -782,6 +783,7 @@ type QuotaChargeMeta = {
 type UploadCreditBalance = {
   starterRemaining: number;
   purchasedRemaining: number;
+  purchasedLots: { purchaseId: string; remaining: number }[];
   initializedAt: string;
   updatedAt: string;
 };
@@ -796,6 +798,7 @@ type UploadCreditPurchase = {
   store: string;
   environment: string;
   status: "granted" | "voided";
+  ownerUid?: string;
   voidedAt?: string;
   updatedAt: string;
 };
@@ -1954,9 +1957,11 @@ async function migrateAnonymousUploadCredits(req: Request, trusted: TrustedReque
 }
 
 function normalizeUploadCreditBalance(raw: any, now = isoNow()): UploadCreditBalance {
+  const purchasedRemaining = Math.max(0, Math.floor(Number(raw?.purchasedRemaining) || 0));
   return {
     starterRemaining: Math.max(0, Math.min(STARTER_UPLOAD_CREDITS, Math.floor(Number(raw?.starterRemaining ?? STARTER_UPLOAD_CREDITS) || 0))),
-    purchasedRemaining: Math.max(0, Math.floor(Number(raw?.purchasedRemaining) || 0)),
+    purchasedRemaining,
+    purchasedLots: normalizePurchasedCreditLots(raw?.purchasedLots, purchasedRemaining),
     initializedAt: timestampToIso(raw?.initializedAt) || now,
     updatedAt: timestampToIso(raw?.updatedAt) || now,
   };
@@ -1984,13 +1989,13 @@ async function consumeFreeUploadCredit(subject: string): Promise<UploadCreditChe
       current.starterRemaining -= 1;
       current.updatedAt = now;
       uploadCreditMemory.set(id, current);
-      return { ok: true, remaining: current.starterRemaining + current.purchasedRemaining, source: "starter" };
+      return { ok: true, remaining: current.starterRemaining + current.purchasedRemaining, source: { kind: "starter" } };
     }
-    if (current.purchasedRemaining > 0) {
-      current.purchasedRemaining -= 1;
+    const purchaseId = consumePurchasedCredit(current);
+    if (purchaseId !== null) {
       current.updatedAt = now;
       uploadCreditMemory.set(id, current);
-      return { ok: true, remaining: current.purchasedRemaining, source: "purchased" };
+      return { ok: true, remaining: current.purchasedRemaining, source: { kind: "purchased", ...(purchaseId ? { purchaseId } : {}) } };
     }
     return { ok: false, remaining: 0 };
   }
@@ -2003,10 +2008,10 @@ async function consumeFreeUploadCredit(subject: string): Promise<UploadCreditChe
     let source: UploadCreditSource | undefined;
     if (current.starterRemaining > 0) {
       current.starterRemaining -= 1;
-      source = "starter";
-    } else if (current.purchasedRemaining > 0) {
-      current.purchasedRemaining -= 1;
-      source = "purchased";
+      source = { kind: "starter" };
+    } else {
+      const purchaseId = consumePurchasedCredit(current);
+      if (purchaseId !== null) source = { kind: "purchased", ...(purchaseId ? { purchaseId } : {}) };
     }
     if (!source) return { ok: false, remaining: 0 };
     current.updatedAt = now;
@@ -2023,9 +2028,10 @@ async function refundFreeUploadCredit(subject: string, source: UploadCreditSourc
   const now = isoNow();
   if (!col) {
     if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) return;
+    if (source.kind === "purchased" && source.purchaseId && uploadCreditPurchaseMemory.get(source.purchaseId)?.status === "voided") return;
     const current = normalizeUploadCreditBalance(uploadCreditMemory.get(id), now);
-    if (source === "starter") current.starterRemaining = Math.min(STARTER_UPLOAD_CREDITS, current.starterRemaining + amount);
-    else current.purchasedRemaining += amount;
+    if (source.kind === "starter") current.starterRemaining = Math.min(STARTER_UPLOAD_CREDITS, current.starterRemaining + amount);
+    else for (let index = 0; index < amount; index += 1) restorePurchasedCredit(current, source.purchaseId);
     current.updatedAt = now;
     uploadCreditMemory.set(id, current);
     return;
@@ -2034,16 +2040,28 @@ async function refundFreeUploadCredit(subject: string, source: UploadCreditSourc
   if (!fs) throw new Error("firestore unavailable");
   await fs.runTransaction(async (tx) => {
     const ref = col.doc(id);
-    const snap = await tx.get(ref);
+    const purchaseRef = source.kind === "purchased" && source.purchaseId
+      ? uploadCreditPurchaseCollection()?.doc(source.purchaseId)
+      : null;
+    const [snap, purchaseSnap] = await Promise.all([
+      tx.get(ref),
+      purchaseRef ? tx.get(purchaseRef) : Promise.resolve(null),
+    ]);
+    if (purchaseSnap?.exists && (purchaseSnap.data() as any)?.status === "voided") return;
     const current = normalizeUploadCreditBalance(snap.exists ? snap.data() : undefined, now);
-    if (source === "starter") current.starterRemaining = Math.min(STARTER_UPLOAD_CREDITS, current.starterRemaining + amount);
-    else current.purchasedRemaining += amount;
+    if (source.kind === "starter") current.starterRemaining = Math.min(STARTER_UPLOAD_CREDITS, current.starterRemaining + amount);
+    else for (let index = 0; index < amount; index += 1) restorePurchasedCredit(current, source.purchaseId);
     current.updatedAt = now;
     tx.set(ref, current, { merge: true });
   });
 }
 
 function uploadCreditPurchaseId(event: any): string {
+  const transactionId = cleanPortalText(event?.transaction_id || event?.transaction_identifier || "", 160);
+  if (transactionId) {
+    const store = cleanPortalText(event?.store || "unknown", 80);
+    return `ucp_${hashId(`transaction:${store}:${transactionId}`)}`;
+  }
   return `ucp_${hashId(revenueCatEventId(event))}`;
 }
 
@@ -2074,10 +2092,10 @@ async function grantUploadPackFromRevenueCatEvent(event: any): Promise<"granted"
   const balances = uploadCreditCollection();
   if (!purchases || !balances) {
     if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) throw new Error("firestore unavailable");
-    if (uploadCreditPurchaseMemory.has(purchase.id)) return "ignored";
+    if (uploadCreditPurchaseMemory.has(purchase.id) || (purchase.transactionId && [...uploadCreditPurchaseMemory.values()].some((row) => row.transactionId === purchase.transactionId && row.store === purchase.store))) return "ignored";
     const balanceId = uploadCreditDocId(uploadCreditSubjectForRevenueCatUser(appUserId));
     const balance = normalizeUploadCreditBalance(uploadCreditMemory.get(balanceId));
-    balance.purchasedRemaining += UPLOAD_PACK_CREDITS;
+    addPurchasedCreditLot(balance, purchase.id, UPLOAD_PACK_CREDITS);
     balance.updatedAt = isoNow();
     uploadCreditMemory.set(balanceId, balance);
     uploadCreditPurchaseMemory.set(purchase.id, purchase);
@@ -2087,15 +2105,27 @@ async function grantUploadPackFromRevenueCatEvent(event: any): Promise<"granted"
   if (!fs) throw new Error("firestore unavailable");
   await fs.runTransaction(async (tx) => {
     const purchaseRef = purchases.doc(purchase.id);
-    const balanceRef = balances.doc(uploadCreditDocId(uploadCreditSubjectForRevenueCatUser(appUserId)));
-    const existingPurchase = await tx.get(purchaseRef);
-    if (existingPurchase.exists) return;
+    const claimRef = fs.collection("upload_credit_claims").doc(hashId(appUserId));
+    const transactionQuery = purchase.transactionId
+      ? purchases.where("transactionId", "==", purchase.transactionId).limit(100)
+      : null;
+    const [existingPurchase, transactionMatches] = await Promise.all([
+      tx.get(purchaseRef),
+      transactionQuery ? tx.get(transactionQuery) : Promise.resolve(null),
+    ]);
+    if (existingPurchase.exists || transactionMatches?.docs.some((doc) => {
+      const row = doc.data() as UploadCreditPurchase;
+      return row.store === purchase.store;
+    })) return;
+    const claimSnap = await tx.get(claimRef);
+    const claimedUid = claimSnap.exists ? String((claimSnap.data() as any)?.uid || "") : "";
+    const balanceRef = balances.doc(uploadCreditDocId(claimedUid ? `uid:${claimedUid}` : uploadCreditSubjectForRevenueCatUser(appUserId)));
     const existingBalance = await tx.get(balanceRef);
     const balance = normalizeUploadCreditBalance(existingBalance.exists ? existingBalance.data() : undefined);
-    balance.purchasedRemaining += UPLOAD_PACK_CREDITS;
+    addPurchasedCreditLot(balance, purchase.id, UPLOAD_PACK_CREDITS);
     balance.updatedAt = isoNow();
     tx.set(balanceRef, balance, { merge: true });
-    tx.create(purchaseRef, purchase);
+    tx.create(purchaseRef, claimedUid ? { ...purchase, ownerUid: claimedUid } : purchase);
   });
   return "granted";
 }
@@ -2103,43 +2133,64 @@ async function grantUploadPackFromRevenueCatEvent(event: any): Promise<"granted"
 async function voidUploadPackFromRevenueCatEvent(event: any): Promise<"cleared" | "ignored"> {
   const appUserId = revenueCatAppUserId(event);
   if (!appUserId || revenueCatProductId(event) !== UPLOAD_PACK_PRODUCT_ID) return "ignored";
+  const candidateAppUserIds = [...new Set([appUserId, ...revenueCatAliases(event)].filter(Boolean))].slice(0, 30);
+  const candidateHashes = new Set(candidateAppUserIds.map(appUserHash));
   const transactionId = cleanPortalText(event?.transaction_id || event?.transaction_identifier || "", 160);
   const originalTransactionId = cleanPortalText(event?.original_transaction_id || event?.original_transaction_identifier || "", 160);
+  const eventStore = cleanPortalText(event?.store || "", 80);
+  const eventEnvironment = cleanPortalText(event?.environment || "", 80);
   const purchases = uploadCreditPurchaseCollection();
   const balances = uploadCreditCollection();
   if (!purchases || !balances) {
     if (!ALLOW_IN_MEMORY_QUOTA_FALLBACK) throw new Error("firestore unavailable");
-    const matching = [...uploadCreditPurchaseMemory.values()].find((row) => row.appUserIdHash === appUserHash(appUserId)
+    const matching = [...uploadCreditPurchaseMemory.values()].find((row) => candidateHashes.has(row.appUserIdHash)
       && row.productId === UPLOAD_PACK_PRODUCT_ID
+      && (!eventStore || row.store === eventStore)
+      && (!eventEnvironment || row.environment === eventEnvironment)
       && [transactionId, originalTransactionId].filter(Boolean).some((id) => id === row.transactionId || id === row.originalTransactionId));
     if (!matching || matching.status === "voided") return "ignored";
     const balanceId = uploadCreditDocId(uploadCreditSubjectForRevenueCatUser(appUserId));
     const balance = normalizeUploadCreditBalance(uploadCreditMemory.get(balanceId));
-    balance.purchasedRemaining = Math.max(0, balance.purchasedRemaining - UPLOAD_PACK_CREDITS);
+    if (balance.purchasedLots.some((lot) => lot.purchaseId === matching.id)) refundPurchasedCreditLot(balance, matching.id, UPLOAD_PACK_CREDITS);
+    else refundUntrackedPurchasedCredits(balance, UPLOAD_PACK_CREDITS);
     balance.updatedAt = isoNow();
     uploadCreditMemory.set(balanceId, balance);
     uploadCreditPurchaseMemory.set(matching.id, { ...matching, status: "voided", voidedAt: isoNow(), updatedAt: isoNow() });
     return "cleared";
   }
-  const snap = await purchases
-    .where("appUserIdHash", "==", appUserHash(appUserId))
-    .limit(100)
-    .get();
-  const matching = snap.docs.find((doc) => {
+  const queries = candidateAppUserIds.map((id) => purchases.where("appUserIdHash", "==", appUserHash(id)).limit(100));
+  if (transactionId) queries.push(purchases.where("transactionId", "==", transactionId).limit(100));
+  if (originalTransactionId && originalTransactionId !== transactionId) queries.push(purchases.where("originalTransactionId", "==", originalTransactionId).limit(100));
+  const snaps = await Promise.all(queries.map((query) => query.get()));
+  const docsById = new Map(snaps.flatMap((snap) => snap.docs).map((doc) => [doc.id, doc]));
+  const matching = [...docsById.values()].find((doc) => {
     const row = doc.data() as UploadCreditPurchase;
-    return row.status !== "voided" && [transactionId, originalTransactionId].filter(Boolean).some((id) => id === row.transactionId || id === row.originalTransactionId);
+    return row.status !== "voided" && row.productId === UPLOAD_PACK_PRODUCT_ID
+      && (!eventStore || row.store === eventStore)
+      && (!eventEnvironment || row.environment === eventEnvironment)
+      && [transactionId, originalTransactionId].filter(Boolean).some((id) => id === row.transactionId || id === row.originalTransactionId);
   });
-  if (!matching) return "ignored";
+  if (!matching) {
+    console.warn("[billing] RevenueCat upload pack refund had no matching purchase", {
+      hasTransactionId: !!transactionId,
+      hasOriginalTransactionId: !!originalTransactionId,
+      aliasCount: candidateAppUserIds.length - 1,
+    });
+    return "ignored";
+  }
   const fs = quotaStore();
   if (!fs) throw new Error("firestore unavailable");
   await fs.runTransaction(async (tx) => {
     const purchaseRef = purchases.doc(matching.id);
-    const balanceRef = balances.doc(uploadCreditDocId(uploadCreditSubjectForRevenueCatUser(appUserId)));
     const purchaseSnap = await tx.get(purchaseRef);
     if (!purchaseSnap.exists || (purchaseSnap.data() as any)?.status === "voided") return;
+    const claimSnaps = await Promise.all(candidateAppUserIds.map((id) => tx.get(fs.collection("upload_credit_claims").doc(hashId(id)))));
+    const claimedUid = String((purchaseSnap.data() as any)?.ownerUid || claimSnaps.find((claim) => claim.exists)?.data()?.uid || "");
+    const balanceRef = balances.doc(uploadCreditDocId(claimedUid ? `uid:${claimedUid}` : uploadCreditSubjectForRevenueCatUser(appUserId)));
     const balanceSnap = await tx.get(balanceRef);
     const balance = normalizeUploadCreditBalance(balanceSnap.exists ? balanceSnap.data() : undefined);
-    balance.purchasedRemaining = Math.max(0, balance.purchasedRemaining - UPLOAD_PACK_CREDITS);
+    if (balance.purchasedLots.some((lot) => lot.purchaseId === matching.id)) refundPurchasedCreditLot(balance, matching.id, UPLOAD_PACK_CREDITS);
+    else refundUntrackedPurchasedCredits(balance, UPLOAD_PACK_CREDITS);
     balance.updatedAt = isoNow();
     tx.set(balanceRef, balance, { merge: true });
     tx.set(purchaseRef, { status: "voided", voidedAt: isoNow(), updatedAt: isoNow() }, { merge: true });
@@ -22772,6 +22823,52 @@ app.get("/api/billing/uploads", billingLimit, async (req, res) => {
   } catch (err: any) {
     console.error("[billing] upload allowance error:", err?.message || err);
     return res.status(503).json({ error: "upload_allowance_unavailable" });
+  }
+});
+
+// A guest RevenueCat ID is a high-entropy bearer identity. Once the user signs
+// in, bind its purchased upload balance to that Firebase account exactly once.
+// The claim record also lets delayed RevenueCat webhooks credit the account.
+app.post("/api/billing/claim-guest-purchases", billingLimit, async (req, res) => {
+  try {
+    const trusted = await trustedRequestContext(req);
+    if (trusted.source !== "firebase") return res.status(401).json({ error: "sign_in_required" });
+    const guestId = String(req.body?.revenueCatAppUserId || "").trim();
+    if (!/^\$RCAnonymousID:[A-Za-z0-9-]{24,160}$/.test(guestId)) return res.status(400).json({ error: "invalid_guest_purchase_identity" });
+    const fs = quotaStore();
+    const balances = uploadCreditCollection();
+    if (!fs || !balances) throw new Error("firestore unavailable");
+    const claims = fs.collection("upload_credit_claims");
+    const claimRef = claims.doc(hashId(guestId));
+    const guestRef = balances.doc(uploadCreditDocId(`rc:${guestId}`));
+    const accountRef = balances.doc(uploadCreditDocId(`uid:${trusted.subject.slice(4)}`));
+    const guestPurchasesQuery = fs.collection("upload_credit_purchases").where("appUserIdHash", "==", appUserHash(guestId));
+    const result = await fs.runTransaction(async (tx) => {
+      const claimSnap = await tx.get(claimRef);
+      if (claimSnap.exists) {
+        if ((claimSnap.data() as any)?.uid !== trusted.subject.slice(4)) return { conflict: true, claimed: 0 };
+      }
+      const [guestSnap, accountSnap, guestPurchaseSnap] = await Promise.all([tx.get(guestRef), tx.get(accountRef), tx.get(guestPurchasesQuery)]);
+      const guest = normalizeUploadCreditBalance(guestSnap.exists ? guestSnap.data() : undefined);
+      const account = normalizeUploadCreditBalance(accountSnap.exists ? accountSnap.data() : undefined);
+      const alreadyClaimed = claimSnap.exists;
+      const claimed = alreadyClaimed ? Math.max(0, Number((claimSnap.data() as any)?.claimedCredits) || 0) : transferPurchasedCreditLots(guest, account);
+      guest.updatedAt = account.updatedAt = isoNow();
+      if (!alreadyClaimed) {
+        tx.set(guestRef, guest, { merge: true });
+        tx.set(accountRef, account, { merge: true });
+        tx.create(claimRef, { uid: trusted.subject.slice(4), claimedCredits: claimed, createdAt: isoNow() });
+      }
+      for (const purchaseDoc of guestPurchaseSnap.docs) {
+        if ((purchaseDoc.data() as any)?.ownerUid !== trusted.subject.slice(4)) tx.set(purchaseDoc.ref, { ownerUid: trusted.subject.slice(4) }, { merge: true });
+      }
+      return { conflict: false, claimed };
+    });
+    if (result.conflict) return res.status(409).json({ error: "guest_purchase_already_linked" });
+    return res.json({ ok: true, claimedCredits: result.claimed });
+  } catch (err: any) {
+    console.error("[billing] guest purchase claim failed:", err?.message || err);
+    return res.status(503).json({ error: "guest_purchase_claim_unavailable" });
   }
 });
 

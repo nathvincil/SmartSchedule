@@ -273,8 +273,19 @@ export async function completeRedirectSignIn(): Promise<User | null> {
   return result?.user || auth.currentUser || null;
 }
 
+async function preserveGuestPurchaseIdentityBeforeSignIn(): Promise<void> {
+  try {
+    const billing = await import("./billing");
+    billing.rememberGuestPurchaseIdentityForRecovery(await billing.currentRevenueCatAppUserID());
+  } catch {
+    // Sign-in should still work when billing is unavailable; existing signed-in
+    // accounts can restore through RevenueCat later.
+  }
+}
+
 export async function signInWithGoogle(): Promise<User> {
   if (!firebaseReady || !auth) throw new Error("Firebase is not configured");
+  await preserveGuestPurchaseIdentityBeforeSignIn();
   const provider = googleProvider();
 
   if (Capacitor.isNativePlatform()) {
@@ -287,6 +298,7 @@ export async function signInWithGoogle(): Promise<User> {
 
 export async function signInWithApple(): Promise<User> {
   if (!firebaseReady || !auth) throw new Error("Firebase is not configured");
+  await preserveGuestPurchaseIdentityBeforeSignIn();
   const provider = appleProvider();
 
   if (Capacitor.isNativePlatform()) {

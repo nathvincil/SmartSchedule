@@ -58,6 +58,31 @@ const subscriptionPriceLabels: Record<Lang, Dict> = {
  pt: { "billing.showPrice": "Mostrar preço da renovação", "billing.hidePrice": "Ocultar preço da renovação" },
 };
 
+// English fallbacks keep billing recovery legible until each locale has a
+// reviewed translation; these strings are intentionally centralized so they
+// can be translated without changing the purchase flow.
+const purchaseRecoveryLabels: Partial<Record<Lang, Dict>> = {
+ en: {
+  "billing.recovery.title": "Save your purchase",
+  "billing.recovery.found": "We found a Fasti purchase on this device. Connect a Fasti account to recover it if you change devices or clear this browser.",
+  "billing.recovery.connect": "Connect this purchase to your Fasti account so it can be recovered on another device.",
+  "billing.recovery.connected": "Purchase recovery is connected to your Fasti account. You can sign in on another device to recover it.",
+  "billing.recovery.confirmTitle": "Confirm purchase recovery",
+  "billing.recovery.confirmBody": "Your Fasti account is signed in. Confirming the store purchase is the final step before we can say the subscription or theme is recoverable across devices.",
+  "billing.recovery.retry": "Retry purchase sync",
+  "billing.recovery.checking": "Checking…",
+  "billing.recovery.google": "Continue with Google",
+  "billing.recovery.apple": "Continue with Apple",
+  "billing.recovery.connecting": "Connecting…",
+  "billing.recovery.later": "Maybe later",
+  "billing.recovery.unconfirmed": "Your account is connected, but RevenueCat hasn’t confirmed the plan or theme on it yet. Retry purchase sync or sign in with the account used at checkout.",
+  "billing.recovery.retryUnconfirmed": "RevenueCat still hasn’t confirmed this plan or theme on the signed-in account. Check that this is the account used at checkout, then retry.",
+  "billing.recovery.confirmed": "Purchase recovery is confirmed on your Fasti account.",
+  "billing.recovery.conflictTitle": "Purchase linked to another account",
+  "billing.recovery.conflictBody": "This guest purchase was previously linked to a different Fasti account. Sign out and use the account you originally connected so the purchase stays with its owner.",
+ },
+};
+
 const en: Dict = {
  "workspace.studyTitle": "Study",
  "money.subtitle": "Pay, expenses, goals, and investing in one place.",
@@ -3640,7 +3665,7 @@ export function detectLang(region?: string | null): Lang {
 
 export function translate(lang: Lang, key: string, vars?: Record<string, string | number>): string {
  if (key.startsWith("are.")) key = `area.${key.slice(4)}`;
- let s = quarterlyBillingLabels[lang]?.[key] ?? subscriptionPriceLabels[lang]?.[key] ?? calendarReviewLabels[lang]?.[key] ?? DICTS[lang]?.[key] ?? onboardingStudyWorkspaceLabels[lang]?.[key] ?? shellAndSectionLabels[lang]?.[key] ?? hubAccessibilityLabels[lang]?.[key] ?? appUiLabels[lang]?.[key] ?? appUiExtraLabels[lang]?.[key] ?? clarificationLabels[lang]?.[key] ?? clarificationLabels.en?.[key] ?? freeTierPaywallLabels[lang]?.[key] ?? onboardingImportLabels[lang]?.[key] ?? paywallAvailabilityLabels[lang]?.[key] ?? en[key] ?? key;
+ let s = quarterlyBillingLabels[lang]?.[key] ?? subscriptionPriceLabels[lang]?.[key] ?? calendarReviewLabels[lang]?.[key] ?? purchaseRecoveryLabels[lang]?.[key] ?? purchaseRecoveryLabels.en?.[key] ?? DICTS[lang]?.[key] ?? onboardingStudyWorkspaceLabels[lang]?.[key] ?? shellAndSectionLabels[lang]?.[key] ?? hubAccessibilityLabels[lang]?.[key] ?? appUiLabels[lang]?.[key] ?? appUiExtraLabels[lang]?.[key] ?? clarificationLabels[lang]?.[key] ?? clarificationLabels.en?.[key] ?? freeTierPaywallLabels[lang]?.[key] ?? onboardingImportLabels[lang]?.[key] ?? paywallAvailabilityLabels[lang]?.[key] ?? en[key] ?? key;
  if (vars) for (const k of Object.keys(vars)) s = s.replace(new RegExp(`\\{${k}\\}`, "g"), String(vars[k]));
  return s;
 }

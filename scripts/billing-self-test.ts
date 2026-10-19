@@ -39,6 +39,42 @@ const {
   shouldPreserveLocalEntitlementWhileIdentityPending,
   shouldRetryAccountBillingSync,
 } = await import("../src/lib/accountBilling");
+const {
+  addPurchasedCreditLot,
+  consumePurchasedCredit,
+  normalizePurchasedCreditLots,
+  refundPurchasedCreditLot,
+  refundUntrackedPurchasedCredits,
+  restorePurchasedCredit,
+  transferPurchasedCreditLots,
+} = await import("../src/lib/uploadCreditLedger");
+
+const creditBalance = { purchasedRemaining: 0, purchasedLots: normalizePurchasedCreditLots([], 0) };
+addPurchasedCreditLot(creditBalance, "pack-a", 2);
+addPurchasedCreditLot(creditBalance, "pack-b", 2);
+assert.equal(consumePurchasedCredit(creditBalance), "pack-a", "purchased credits are consumed against a specific pack");
+assert.equal(refundPurchasedCreditLot(creditBalance, "pack-a", 2), 1, "refund removes only the unconsumed credit from its own pack");
+assert.equal(creditBalance.purchasedRemaining, 2, "refunding one pack preserves the other pack's balance");
+assert.equal(creditBalance.purchasedLots.find((lot) => lot.purchaseId === "pack-b")?.remaining, 2, "another pack remains fully refundable");
+restorePurchasedCredit(creditBalance, "pack-a");
+assert.equal(creditBalance.purchasedLots.find((lot) => lot.purchaseId === "pack-a")?.remaining, 1, "failed uploads restore credit to its originating pack");
+assert.equal(refundPurchasedCreditLot(creditBalance, "pack-a", 2), 1, "a later refund claws back the restored credit too");
+const fullyUsedPack = { purchasedRemaining: 0, purchasedLots: normalizePurchasedCreditLots([], 0) };
+addPurchasedCreditLot(fullyUsedPack, "fully-used-pack", 2);
+consumePurchasedCredit(fullyUsedPack);
+consumePurchasedCredit(fullyUsedPack);
+fullyUsedPack.purchasedRemaining = 2; // credits from a separate, older untracked pack
+assert.equal(fullyUsedPack.purchasedLots.find((lot) => lot.purchaseId === "fully-used-pack")?.remaining, 0, "fully consumed packs retain a zero-balance refund marker");
+assert.equal(refundPurchasedCreditLot(fullyUsedPack, "fully-used-pack", 2), 0, "a fully consumed pack has no credits left to claw back");
+assert.equal(fullyUsedPack.purchasedRemaining, 2, "refund of a consumed pack cannot take credits from another pack");
+creditBalance.purchasedRemaining += 2;
+assert.equal(refundUntrackedPurchasedCredits(creditBalance, 2), 2, "legacy untracked credits can be refunded without touching tracked packs");
+const destinationBalance = { purchasedRemaining: 0, purchasedLots: [] as { purchaseId: string; remaining: number }[] };
+const guestRemainingBeforeTransfer = creditBalance.purchasedRemaining;
+const guestLotsBeforeTransfer = structuredClone(creditBalance.purchasedLots);
+assert.equal(transferPurchasedCreditLots(creditBalance, destinationBalance), guestRemainingBeforeTransfer, "account recovery transfers the aggregate purchased balance");
+assert.deepEqual(destinationBalance.purchasedLots, guestLotsBeforeTransfer, "account recovery carries pack ownership for later refunds");
+assert.equal(creditBalance.purchasedRemaining, 0, "claiming a guest balance clears the source balance");
 
 assert.equal(revenueCatAccountMatches("firebase-user-A", "firebase-user-A"), true, "the exact Firebase UID is accepted as the RevenueCat account identity");
 assert.equal(revenueCatAccountMatches("firebase-user-A", "firebase-user-B"), false, "another Fasti account can never satisfy the purchase identity check");

@@ -685,6 +685,123 @@ async function rc(): Promise<{ Purchases: any } | null> {
 let _webPurchases: any | null = null;
 let _webAnonymousAppUserID = "";
 const WEB_ANONYMOUS_ID_KEY = "fasti-revenuecat-anonymous-id";
+const PURCHASE_RECOVERY_SOURCE_KEY = "fasti-purchase-recovery-source-v1";
+const PURCHASE_RECOVERY_ACCOUNT_KEY = "fasti-purchase-recovery-account-v1";
+const PURCHASE_RECOVERY_CONFLICT_ACCOUNT_KEY = "fasti-purchase-recovery-conflict-account-v1";
+const recoveryConflictNotified = new Set<string>();
+let pendingPurchaseRecoveryConflict = false;
+let inMemoryPurchaseRecovery: { guestId: string; targetAccountId: string; conflictAccountId: string } = {
+  guestId: "", targetAccountId: "", conflictAccountId: "",
+};
+
+function readRecoveryStorage(key: string): string {
+  try { const value = localStorage.getItem(key); if (value) return value; } catch { /* try tab-scoped storage */ }
+  try { return sessionStorage.getItem(key) || ""; } catch { return ""; }
+}
+
+function writeRecoveryStorage(key: string, value: string): void {
+  try { localStorage.setItem(key, value); } catch { /* try tab-scoped storage */ }
+  try { sessionStorage.setItem(key, value); } catch { /* in-memory fallback remains available */ }
+}
+
+function removeRecoveryStorage(key: string): void {
+  try { localStorage.removeItem(key); } catch { /* best effort */ }
+  try { sessionStorage.removeItem(key); } catch { /* best effort */ }
+}
+
+function notifyPurchaseRecoveryConflict(accountId: string, guestId: string): void {
+  const conflictKey = `${accountId}:${guestId}`;
+  if (recoveryConflictNotified.has(conflictKey)) return;
+  recoveryConflictNotified.add(conflictKey);
+  pendingPurchaseRecoveryConflict = true;
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("fasti-purchase-recovery-account-conflict"));
+}
+
+export function consumePendingPurchaseRecoveryConflict(): boolean {
+  const pending = pendingPurchaseRecoveryConflict;
+  pendingPurchaseRecoveryConflict = false;
+  return pending;
+}
+
+/** Preserve a guest customer before Firebase auth changes RevenueCat identity.
+ * The ID is a high-entropy RevenueCat bearer ID; only the server can claim its
+ * purchased balance, and browser storage lets redirect sign-in resume the claim. */
+export function rememberGuestPurchaseIdentityForRecovery(appUserID: string | null | undefined): void {
+  if (typeof appUserID !== "string" || !isAnonymousAppUserID(appUserID)) return;
+  if (inMemoryPurchaseRecovery.guestId !== appUserID) {
+    inMemoryPurchaseRecovery.targetAccountId = "";
+    inMemoryPurchaseRecovery.conflictAccountId = "";
+  }
+  inMemoryPurchaseRecovery.guestId = appUserID;
+  try {
+    const previous = readRecoveryStorage(PURCHASE_RECOVERY_SOURCE_KEY);
+    if (previous !== appUserID) {
+      removeRecoveryStorage(PURCHASE_RECOVERY_ACCOUNT_KEY);
+      removeRecoveryStorage(PURCHASE_RECOVERY_CONFLICT_ACCOUNT_KEY);
+    }
+    writeRecoveryStorage(PURCHASE_RECOVERY_SOURCE_KEY, appUserID);
+  } catch { /* best effort */ }
+}
+
+async function claimRememberedGuestPurchaseIdentity(accountId: string): Promise<void> {
+  let guestId = inMemoryPurchaseRecovery.guestId;
+  let targetAccountId = inMemoryPurchaseRecovery.targetAccountId;
+  let conflictAccountId = inMemoryPurchaseRecovery.conflictAccountId;
+  try {
+    const storedGuestId = readRecoveryStorage(PURCHASE_RECOVERY_SOURCE_KEY);
+    if (!guestId) guestId = storedGuestId;
+    if (!inMemoryPurchaseRecovery.guestId || storedGuestId === guestId) {
+      targetAccountId = targetAccountId || readRecoveryStorage(PURCHASE_RECOVERY_ACCOUNT_KEY);
+      conflictAccountId = conflictAccountId || readRecoveryStorage(PURCHASE_RECOVERY_CONFLICT_ACCOUNT_KEY);
+    }
+    if (conflictAccountId && conflictAccountId !== accountId) {
+      removeRecoveryStorage(PURCHASE_RECOVERY_CONFLICT_ACCOUNT_KEY);
+      removeRecoveryStorage(PURCHASE_RECOVERY_ACCOUNT_KEY);
+      targetAccountId = "";
+      inMemoryPurchaseRecovery.conflictAccountId = "";
+      inMemoryPurchaseRecovery.targetAccountId = "";
+    }
+    if (guestId && !targetAccountId) {
+      targetAccountId = accountId;
+      inMemoryPurchaseRecovery.targetAccountId = accountId;
+      writeRecoveryStorage(PURCHASE_RECOVERY_ACCOUNT_KEY, accountId);
+    }
+  } catch { /* unavailable storage */ }
+  if (!isAnonymousAppUserID(guestId)) return;
+  if (targetAccountId !== accountId) {
+    notifyPurchaseRecoveryConflict(accountId, guestId);
+    return;
+  }
+  if (conflictAccountId === accountId) {
+    notifyPurchaseRecoveryConflict(accountId, guestId);
+    return;
+  }
+  try {
+    const { claimGuestUploadCredits, notifyUploadAllowanceChanged } = await import("./uploadCredits");
+    await claimGuestUploadCredits(guestId);
+    notifyUploadAllowanceChanged();
+    inMemoryPurchaseRecovery = { guestId: "", targetAccountId: "", conflictAccountId: "" };
+    try {
+      removeRecoveryStorage(PURCHASE_RECOVERY_SOURCE_KEY);
+      removeRecoveryStorage(PURCHASE_RECOVERY_ACCOUNT_KEY);
+      removeRecoveryStorage(PURCHASE_RECOVERY_CONFLICT_ACCOUNT_KEY);
+    } catch { /* claim is server-idempotent */ }
+  } catch (error) {
+    // Keep the guest ID for a later auth/billing retry; never discard an
+    // unconfirmed claim during an offline or transient server failure.
+    const message = String((error as any)?.message || error);
+    if (message.includes("guest_purchase_already_linked")) {
+      inMemoryPurchaseRecovery.conflictAccountId = accountId;
+      inMemoryPurchaseRecovery.targetAccountId = "";
+      try {
+        removeRecoveryStorage(PURCHASE_RECOVERY_ACCOUNT_KEY);
+        writeRecoveryStorage(PURCHASE_RECOVERY_CONFLICT_ACCOUNT_KEY, accountId);
+      } catch { /* show in-session notice even if storage is unavailable */ }
+      notifyPurchaseRecoveryConflict(accountId, guestId);
+    }
+    console.warn("[billing] guest purchase recovery will retry:", message);
+  }
+}
 
 function anonymousWebAppUserID(): string {
   if (_webAnonymousAppUserID) return _webAnonymousAppUserID;
@@ -1033,9 +1150,15 @@ function purchaseFailureMessage(e: any): string {
 export async function syncRevenueCatIdentity(appUserID?: string | null): Promise<RevenueCatIdentitySyncResult> {
   const nextId = normalizedAppUserID(appUserID);
   if (!nextId) return "unavailable";
+  // Upload credits have their own trusted server ledger. Claim them even when
+  // RevenueCat is temporarily unconfigured or unavailable so billing outages
+  // cannot strand a previously captured guest balance.
+  await claimRememberedGuestPurchaseIdentity(nextId);
   if (!native) {
     if (!rcEnabled) return "unavailable";
     try {
+      let previousId = String(_webPurchases?.getAppUserId?.() || "").trim();
+      rememberGuestPurchaseIdentityForRecovery(previousId);
       const Purchases = (await webRcForUser(nextId))?.Purchases;
       const confirmedId = normalizedAppUserID(Purchases?.getAppUserId?.());
       if (!Purchases || !confirmedId || !revenueCatAccountMatches(nextId, confirmedId)) {
@@ -1043,6 +1166,7 @@ export async function syncRevenueCatIdentity(appUserID?: string | null): Promise
         return "failed";
       }
       _appUserIdCache = { value: confirmedId, expiresAt: Date.now() + 5 * 60_000 };
+      await claimRememberedGuestPurchaseIdentity(nextId);
       return "synced";
     } catch (e: any) {
       console.warn("[billing] web identity sync failed:", e?.message || e);
@@ -1060,6 +1184,7 @@ export async function syncRevenueCatIdentity(appUserID?: string | null): Promise
   try {
     const currentId = await readRevenueCatAppUserID(Purchases);
     if (currentId !== nextId) {
+      rememberGuestPurchaseIdentityForRecovery(await readRevenueCatCustomerID(Purchases));
       await withTimeout(Purchases.logIn({ appUserID: nextId }), 12000, "logIn");
     }
     // Never mark the identity synced from the requested value alone. The native
@@ -1071,6 +1196,7 @@ export async function syncRevenueCatIdentity(appUserID?: string | null): Promise
       return "failed";
     }
     _appUserIdCache = { value: confirmedId, expiresAt: Date.now() + 5 * 60_000 };
+    await claimRememberedGuestPurchaseIdentity(nextId);
     return "synced";
   } catch (e: any) {
     console.warn("[billing] identity sync failed:", e?.message || e);
@@ -1090,6 +1216,8 @@ export async function revenueCatLogOut(): Promise<StoreEntitlement> {
       _webPurchases?.close?.();
     } catch { /* local identity reset still wins */ }
     _webPurchases = null;
+    _webAnonymousAppUserID = "";
+    try { localStorage.removeItem(WEB_ANONYMOUS_ID_KEY); } catch { /* a new guest ID is best-effort */ }
     return { tier: "free", ownedThemes: [], identityReset: true };
   }
   const Purchases = (await rc())?.Purchases;

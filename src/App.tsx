@@ -82,6 +82,7 @@ import { ThemeBackdrop, ThemeBrandMark } from "./components/ThemeVisuals";
 import { useActivePriorityPanelKind, usePriorityPanel } from "./lib/panelPriority";
 import { isAndroidNative } from "./lib/platform";
 import { initRuntimeTelemetry, recordRuntimeSurface } from "./lib/runtimeTelemetry";
+import PurchaseRecoveryPrompt from "./components/PurchaseRecoveryPrompt";
 
 export type Tab = "home" | "calendar" | "assistant" | "hub" | "import" | "settings" | "courses" | "money" | "people";
 type ImportRunInput = ({ source: "file"; file: File } | { source: "text"; text: string } | { source: "server"; serverJobId: string }) & Omit<BackgroundImportInput, "source"> & { clientJobKey?: string };
@@ -1813,6 +1814,7 @@ export default function App() {
                 <GoalEditor open={goalOpen} onClose={() => setGoalOpen(false)} />
                 <Paywall key={`${paywallSource}:${paywallInitialInterval}:${paywallContext || "general"}`} open={paywallOpen} onClose={() => setPaywallOpen(false)} highlight="plus" source={paywallSource} context={paywallContext} initialInterval={paywallInitialInterval} />
               </Suspense>
+              <PurchaseRecoveryPrompt user={cloudUser} identityReady={cloudIdentityReady} />
               <WhatsNewCard
                 open={whatsNewOpen && visibleWhatsNewItems.length > 0}
                 items={visibleWhatsNewItems}

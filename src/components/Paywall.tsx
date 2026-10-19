@@ -312,6 +312,7 @@ export default function Paywall({
     try {
       const res = await purchaseTier(picked as "plus" | "pro", interval);
       if (res.tier && res.tier !== "free") {
+        window.dispatchEvent(new Event("fasti-anonymous-purchase-completed"));
         if (res.entitlement) applyStoreEntitlement(res.entitlement);
         else subscribe(res.tier as "plus" | "pro", interval); // fallback for non-store purchase providers
         haptics.success();
@@ -340,6 +341,7 @@ export default function Paywall({
     try {
       const result = await purchaseUploadPack({ pricingRegion });
       if (result.purchased) {
+        window.dispatchEvent(new Event("fasti-anonymous-purchase-completed"));
         notifyUploadAllowanceChanged();
         haptics.success();
         trackPaywall("paywall_purchase_success", "upload_pack", { price: result.price || uploadPackPrice, simulated: !!result.simulated });
