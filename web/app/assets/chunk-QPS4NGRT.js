@@ -1,1 +1,0 @@
-import{d as e}from"/app/assets/chunk-PL6RRPAI.js";import{e as p}from"/app/assets/chunk-44UYCNVY.js";p();p();var m=e("App",{web:()=>import("/app/assets/chunk-ZGNYPHSZ.js").then(r=>new r.AppWeb)});export{m as App};
