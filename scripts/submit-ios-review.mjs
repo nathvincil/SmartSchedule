@@ -30,12 +30,12 @@ const keyId = process.env.APP_STORE_CONNECT_API_KEY || "L6DVJ52H7T";
 const issuerId = process.env.APP_STORE_CONNECT_ISSUER_ID || "";
 const p8Path = process.env.APP_STORE_CONNECT_P8_PATH || path.join(root, ".secrets", "app-store-connect", `AuthKey_${keyId}.p8`);
 const bundleId = args.get("bundle-id") || process.env.IOS_BUNDLE_ID || "com.getfasti.app";
-const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.7.24";
-const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "85";
+const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.7.25";
+const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "86";
 const withdrawOnly = args.get("withdraw") === "true";
 const whatsNew = args.get("whats-new")
   || process.env.IOS_WHATS_NEW
-  || "Review a few focused questions after class, then revisit them when due. Fasti also brings clearer study prompts and more reliable schedule imports and Planner updates.";
+  || "Recover web purchases to an account after checkout, keep upload credits attached, and enjoy reliability improvements.";
 const pollMinutes = Number(args.get("poll-minutes") || 35);
 const pollMs = 30_000;
 
