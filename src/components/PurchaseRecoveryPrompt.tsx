@@ -11,6 +11,7 @@ import { useT } from "../lib/useT";
 
 const appleSignInEnabled = Capacitor.getPlatform() === "ios"
   && (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_ENABLE_APPLE_SIGN_IN !== "false";
+const webPlatformOnly = !Capacitor.isNativePlatform();
 
 export default function PurchaseRecoveryPrompt({ user, identityReady }: { user: User | null; identityReady: boolean }) {
   const t = useT();
@@ -30,7 +31,7 @@ export default function PurchaseRecoveryPrompt({ user, identityReady }: { user: 
   const promptedThisVisit = useRef(false);
 
   const inspect = useCallback(async (force = false) => {
-    if (!identityReady || user || typeof window === "undefined") return;
+    if (!webPlatformOnly || !identityReady || user || typeof window === "undefined") return;
     if (!force && promptedThisVisit.current) return;
     if (inspectionInFlight.current) {
       inspectionAgain.current = true;
@@ -67,8 +68,9 @@ export default function PurchaseRecoveryPrompt({ user, identityReady }: { user: 
     }
   }, [identityReady, user]);
 
-  useEffect(() => { void inspect(); }, [inspect]);
+  useEffect(() => { if (webPlatformOnly) void inspect(); }, [inspect]);
   useEffect(() => {
+    if (!webPlatformOnly) return;
     const onPurchase = () => {
       promptedThisVisit.current = false;
       void inspect(true);
@@ -167,6 +169,8 @@ export default function PurchaseRecoveryPrompt({ user, identityReady }: { user: 
       setBusy(false);
     }
   };
+
+  if (!webPlatformOnly) return null;
 
   return (
     <Sheet open={accountConflict || verificationPending || (open && !user)} onClose={() => {
