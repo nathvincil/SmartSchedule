@@ -54,15 +54,20 @@ async function refresh() {
   try {
     const response = await fetch(`${API}/api/tiktok/connection`, { credentials: 'include', cache: 'no-store' });
     const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error('Connection check failed.');
     if (data.connected) {
       statusEl.textContent = `Connected as @${data.username || 'creator'}. Loading the latest posting settings…`;
       connectPanel.classList.add('hidden');
       form.classList.remove('hidden');
       await loadCreatorInfo();
-    } else if (!params.get('error')) {
-      statusEl.textContent = 'Connect a TikTok account to begin.';
+    } else {
+      connectPanel.classList.remove('hidden');
+      form.classList.add('hidden');
+      if (!params.get('error')) statusEl.textContent = 'Connect a TikTok account to begin.';
     }
   } catch {
+    connectPanel.classList.remove('hidden');
+    form.classList.add('hidden');
     statusEl.className = 'status error';
     statusEl.textContent = 'The creator service is temporarily unavailable.';
   }
@@ -142,9 +147,12 @@ async function loadCreatorInfo() {
     directStatus.textContent = `Posting as ${accountLabel}.${duration}${creatorInfo.audited ? '' : ' Only me visibility is required until Fasti is approved.'}`;
     if (modeSelect.value === 'draft') statusEl.textContent = `Connected to ${accountLabel} (@${creatorInfo.username || 'creator'}). Review your video and choose how to share it.`;
   } catch (error) {
+    creatorInfo = null;
+    connectPanel.classList.remove('hidden');
+    form.classList.add('hidden');
     directStatus.textContent = error.message;
     statusEl.className = 'status error';
-    statusEl.textContent = `TikTok's current creator settings could not be loaded: ${error.message}`;
+    statusEl.textContent = `TikTok's current creator settings could not be loaded: ${error.message} Reconnect your account to try again.`;
     submitButton.disabled = true;
   }
 }
