@@ -115,6 +115,8 @@ const FLASHCARD_DECK_TIMEOUT_MS = Math.max(90_000, Math.min(240_000, Number(proc
 const FLASHCARD_STAGE_TIMEOUT_MS = Math.max(45_000, Math.min(120_000, Number(process.env.FLASHCARD_STAGE_TIMEOUT_MS || 80_000)));
 const GOOGLE_FETCH_TIMEOUT_MS = Math.max(3_000, Number(process.env.GOOGLE_FETCH_TIMEOUT_MS || 9_000));
 const TIKTOK_CLIENT_KEY = (process.env.FASTI_TIKTOK_CLIENT_KEY || "").trim();
+const TIKTOK_SANDBOX_ONLY = process.env.FASTI_TIKTOK_SANDBOX_ONLY === "true";
+const TIKTOK_COLLECTION_PREFIX = TIKTOK_SANDBOX_ONLY ? "tiktok_sandbox_" : "tiktok_";
 const TIKTOK_CLIENT_AUDITED = process.env.FASTI_TIKTOK_CLIENT_AUDITED === "true";
 const TIKTOK_CLIENT_SECRET = (process.env.FASTI_TIKTOK_CLIENT_SECRET || "").trim();
 const TIKTOK_REDIRECT_URI = (process.env.FASTI_TIKTOK_REDIRECT_URI || "https://getfasti.com/oauth/tiktok/callback").trim();
@@ -233,6 +235,15 @@ for (const migration of GEMINI_RUNTIME.migrations) {
 export const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", 1); // Cloud Run terminates TLS behind one trusted proxy hop.
+// The separate review service shares code, but never exposes application,
+// billing, admin, or AI routes. Its OAuth/session records are isolated below.
+if (TIKTOK_SANDBOX_ONLY) app.use((req, res, next) => {
+  if (req.path === "/api/health") {
+    res.json({ ok: true, environment: "tiktok-sandbox", revision: process.env.K_REVISION || "local" }); return;
+  }
+  if (!req.path.startsWith("/api/tiktok/")) { res.sendStatus(404); return; }
+  next();
+});
 // Covers admin AI and durable workers as well as the public AI routes. Use a
 // normalized path only: no query, document content, or job/user id in logs.
 app.use((req, _res, next) => withAiContext(
@@ -392,7 +403,7 @@ function decryptTikTokSecret(value: string): string {
 async function saveTikTokOAuthState(state: string, sessionId: string, expiresAt: number): Promise<void> {
   const fs = quotaStore();
   if (fs) {
-    await fs.collection("tiktok_oauth_states").doc(state).set({ sessionId, expiresAt, createdAt: isoNow() });
+    await fs.collection(`${TIKTOK_COLLECTION_PREFIX}oauth_states`).doc(state).set({ sessionId, expiresAt, createdAt: isoNow() });
     return;
   }
   tiktokOAuthMemory.set(state, { sessionId, expiresAt });
@@ -401,7 +412,7 @@ async function saveTikTokOAuthState(state: string, sessionId: string, expiresAt:
 async function takeTikTokOAuthState(state: string): Promise<string | null> {
   const fs = quotaStore();
   if (fs) {
-    const ref = fs.collection("tiktok_oauth_states").doc(state);
+    const ref = fs.collection(`${TIKTOK_COLLECTION_PREFIX}oauth_states`).doc(state);
     const snap = await ref.get();
     await ref.delete().catch(() => undefined);
     const expiresAt = Number(snap.data()?.expiresAt || 0);
@@ -415,7 +426,7 @@ async function takeTikTokOAuthState(state: string): Promise<string | null> {
 async function saveTikTokCreatorSession(sessionId: string, session: TikTokCreatorSession): Promise<void> {
   const fs = quotaStore();
   if (fs) {
-    await fs.collection("tiktok_creator_sessions").doc(sessionId).set({
+    await fs.collection(`${TIKTOK_COLLECTION_PREFIX}creator_sessions`).doc(sessionId).set({
       accessToken: encryptTikTokSecret(session.accessToken),
       refreshToken: session.refreshToken ? encryptTikTokSecret(session.refreshToken) : "",
       expiresAt: session.expiresAt,
@@ -432,7 +443,7 @@ async function loadTikTokCreatorSession(sessionId: string): Promise<TikTokCreato
   if (!sessionId) return null;
   const fs = quotaStore();
   if (!fs) return tiktokSessionMemory.get(sessionId) || null;
-  const snap = await fs.collection("tiktok_creator_sessions").doc(sessionId).get();
+  const snap = await fs.collection(`${TIKTOK_COLLECTION_PREFIX}creator_sessions`).doc(sessionId).get();
   if (!snap.exists) return null;
   const raw = snap.data() || {};
   try {
@@ -484,7 +495,9 @@ async function loadReadyTikTokCreatorSession(req: Request): Promise<{ sessionId:
 }
 
 function tiktokCreatorRedirect(query = ""): string {
-  return `https://getfasti.com/tiktok-connect.html${query ? `?${query}` : ""}`;
+  const params = new URLSearchParams(query);
+  if (TIKTOK_SANDBOX_ONLY) params.set("environment", "sandbox");
+  return `https://getfasti.com/tiktok-connect.html${params.size ? `?${params}` : ""}`;
 }
 
 async function handleTikTokCreatorStart(_req: Request, res: Response): Promise<void> {
@@ -493,7 +506,7 @@ async function handleTikTokCreatorStart(_req: Request, res: Response): Promise<v
     return;
   }
   const sessionId = randomBytes(32).toString("hex");
-  const state = randomBytes(32).toString("hex");
+  const state = `${TIKTOK_SANDBOX_ONLY ? "sb_" : ""}${randomBytes(32).toString("hex")}`;
   await saveTikTokOAuthState(state, sessionId, Date.now() + TIKTOK_OAUTH_TTL_MS);
   const authorize = new URL("https://www.tiktok.com/v2/auth/authorize/");
   authorize.search = new URLSearchParams({
@@ -533,6 +546,9 @@ async function handleTikTokCreatorCallback(req: Request, res: Response): Promise
     const accessToken = String(payload.access_token || "");
     if (!accessToken) throw new Error("TikTok did not return an access token.");
     const creator = await tiktokJson("https://open.tiktokapis.com/v2/post/publish/creator_info/query/", { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" }, body: "{}" });
+    if (TIKTOK_SANDBOX_ONLY && String(creator.data?.creator_username || "").replace(/^@/, "").toLowerCase() !== "getfasti") {
+      throw new Error("This sandbox demonstration is limited to @getfasti.");
+    }
     await saveTikTokCreatorSession(sessionId, {
       accessToken,
       refreshToken: String(payload.refresh_token || ""),
@@ -593,6 +609,9 @@ async function handleTikTokCreatorPublish(req: Request, res: Response): Promise<
   const direct = mode === "direct";
   if (mode === "draft" && req.body?.draftConsent !== true) { res.status(400).json({ ok: false, error: "draft_upload_consent_required" }); return; }
   const creatorInfo = await queryTikTokCreatorInfo(ready.session.accessToken);
+  if (TIKTOK_SANDBOX_ONLY && creatorInfo.username.toLowerCase() !== "getfasti") {
+    res.status(403).json({ ok: false, error: "sandbox_demo_account_required" }); return;
+  }
   if (!creatorInfo.canPost) { res.status(403).json({ ok: false, error: "TikTok says this account cannot post right now. Try again later." }); return; }
   if (direct && !TIKTOK_CLIENT_AUDITED && creatorInfo.privacyLevelOptions.includes("PUBLIC_TO_EVERYONE")) {
     res.status(403).json({ ok: false, error: "TikTok requires this account to be private while Fasti's Direct Post review is pending." }); return;
@@ -627,6 +646,22 @@ async function handleTikTokCreatorPublish(req: Request, res: Response): Promise<
   if (direct && !TIKTOK_CLIENT_AUDITED && String(req.body?.privacyLevel || "") !== "SELF_ONLY") {
     res.status(400).json({ ok: false, error: "TikTok requires unaudited Direct Posts to use Only me visibility." }); return;
   }
+  // Spend each authorized demo slot durably before contacting TikTok. An
+  // ambiguous response must be reconciled, never automatically re-uploaded.
+  let demoRef: FirebaseFirestore.DocumentReference | null = null;
+  if (TIKTOK_SANDBOX_ONLY) {
+    const store = quotaStore();
+    const runId = String(process.env.FASTI_TIKTOK_SANDBOX_RUN_ID || "");
+    if (!store || !/^[a-z0-9-]{1,80}$/.test(runId)) {
+      res.status(503).json({ ok: false, error: "sandbox_demo_guard_unavailable" }); return;
+    }
+    demoRef = store.collection("tiktok_sandbox_demo_requests").doc(`${runId}-${mode}`);
+    try { await demoRef.create({ mode, sessionId: ready.sessionId, claimedAt: isoNow(), status: "claimed" }); }
+    catch (error: any) {
+      if (error?.code !== 6) throw error;
+      res.status(409).json({ ok: false, error: "This sandbox demo request was already used. Reconcile its status before continuing." }); return;
+    }
+  }
   const init = await tiktokJson(endpoint, {
     method: "POST",
     headers: { Authorization: `Bearer ${ready.session.accessToken}`, "Content-Type": "application/json" },
@@ -634,6 +669,7 @@ async function handleTikTokCreatorPublish(req: Request, res: Response): Promise<
   });
   const publishId = String(init.data?.publish_id || "");
   if (!publishId) throw new Error("TikTok did not return a publish ID.");
+  if (demoRef) await demoRef.update({ publishId, status: "submitted", submittedAt: isoNow() });
   res.json({ ok: true, publishId, username: ready.session.username, mode, status: "submitted" });
 }
 

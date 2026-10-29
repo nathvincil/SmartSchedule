@@ -13,11 +13,12 @@
 <body>
 <main><article class="card">
   <p class="eyebrow">Fasti creator studio</p>
+  <p id="environment-label" class="status hidden">Sandbox demonstration — @getfasti only. Direct posts are restricted to Only me.</p>
   <p class="fine muted">Fasti website: <a href="https://getfasti.com/">https://getfasti.com/</a></p>
   <h1>Upload your approved Fasti video to TikTok.</h1>
   <p class="muted">Connect your own TikTok account, review the caption, and send the video to TikTok as a draft. Fasti never asks for your TikTok password.</p>
   <div id="status" class="status">Checking your connection…</div>
-  <div id="connect-panel" class="row"><a class="btn btn-primary" href="https://smartschedule-api-896231089376.us-central1.run.app/api/tiktok/oauth/start">Connect with TikTok</a></div>
+  <div id="connect-panel" class="row"><a id="connect-link" class="btn btn-primary" href="https://smartschedule-api-896231089376.us-central1.run.app/api/tiktok/oauth/start">Connect with TikTok</a></div>
   <form id="publish-form" class="hidden">
     <div class="field"><label for="video">Video</label><select id="video" name="sourceUrl"></select><video id="video-preview" controls playsinline preload="metadata"></video></div>
     <div class="field"><label for="publish-mode">How do you want to share?</label><select id="publish-mode" name="mode"><option value="draft">Send as a draft for editing in TikTok</option><option value="direct">Post directly to TikTok</option></select></div>
@@ -47,6 +48,6 @@
   </form>
   <p class="fine muted">TikTok may take a few minutes to process a video. Until TikTok audits the app, direct posts are private. Draft uploads arrive in TikTok for you to review and finish.</p>
 </article></main>
-<script src="/tiktok-connect.js?v=reconnect-2026-10-29" defer></script>
+<script src="/tiktok-connect.js?v=sandbox-2026-10-29" defer></script>
 </body>
 </html>

@@ -1,6 +1,12 @@
-const API = 'https://smartschedule-api-896231089376.us-central1.run.app';
+const params = new URLSearchParams(location.search);
+const sandbox = params.get('environment') === 'sandbox';
+const API = sandbox
+  ? 'https://fasti-tiktok-sandbox-896231089376.us-central1.run.app'
+  : 'https://smartschedule-api-896231089376.us-central1.run.app';
 const statusEl = document.querySelector('#status');
 const connectPanel = document.querySelector('#connect-panel');
+document.querySelector('#connect-link').href = `${API}/api/tiktok/oauth/start`;
+if (sandbox) document.querySelector('#environment-label').classList.remove('hidden');
 const form = document.querySelector('#publish-form');
 const modeSelect = document.querySelector('#publish-mode');
 const directSettings = document.querySelector('#direct-settings');
@@ -44,7 +50,6 @@ for (const [label, path] of videos) {
 videoSelect.addEventListener('change', () => { videoPreview.src = videoSelect.value; });
 videoPreview.src = videoSelect.value;
 
-const params = new URLSearchParams(location.search);
 if (params.get('error')) {
   statusEl.className = 'status error';
   statusEl.textContent = `TikTok connection failed: ${params.get('error')}`;

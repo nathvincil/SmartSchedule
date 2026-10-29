@@ -34,6 +34,7 @@
     "marketing:tiktok-auth": "node marketing/automation/tiktok-oauth.mjs",
     "marketing:test": "node --test marketing/automation/tests/*.test.mjs",
     "tiktok:direct-post:test": "node --import tsx scripts/tiktok-direct-post-self-test.ts",
+    "tiktok:sandbox:test": "node --import tsx scripts/tiktok-sandbox-self-test.ts",
     "marketing:install": "node marketing/automation/service.mjs install",
     "marketing:uninstall": "node marketing/automation/service.mjs uninstall",
     "api:deploy:raw": "node --import tsx scripts/deploy-api.ts",
