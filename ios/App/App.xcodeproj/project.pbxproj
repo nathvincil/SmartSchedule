@@ -281,7 +281,7 @@
 					};
 					5AC1F38AD71E444D5CA9D749 = {
 						CreatedOnToolsVersion = 26.0;
-						ProvisioningStyle = Automatic;
+						ProvisioningStyle = Manual;
 					};
 				};
 			};
@@ -469,7 +469,7 @@
 				CODE_SIGN_ENTITLEMENTS = FastiWidgets/FastiWidgets.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution";
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 87;
 				DEFINES_MODULE = YES;
 				DEVELOPMENT_TEAM = YFRGT73H75;
