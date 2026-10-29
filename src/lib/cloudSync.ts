@@ -70,6 +70,7 @@ interface AccountPreferences {
   languageAuto: boolean;
   temperatureUnit: "celsius" | "fahrenheit";
   conflictNeverAsk: string[];
+  discardedOverlapSuggestions?: string[];
   conflictReminders: Record<string, number>;
   language?: string;
   themeMode: "light" | "dark" | "system";
@@ -1222,6 +1223,7 @@ function accountPreferencesFromSource(source: Record<string, unknown>): AccountP
     },
     languageAuto,
     temperatureUnit: source.temperatureUnit === "fahrenheit" ? "fahrenheit" : "celsius",
+    discardedOverlapSuggestions: Array.isArray(retention.discardedOverlapSuggestions ?? source.discardedOverlapSuggestions) ? [...new Set(((retention.discardedOverlapSuggestions ?? source.discardedOverlapSuggestions) as unknown[]).filter((key): key is string => typeof key === "string"))].slice(-200) : [],
     conflictNeverAsk: Array.isArray(rawNeverAsk) ? [...new Set(rawNeverAsk.filter((key): key is string => typeof key === "string"))] : [],
     conflictReminders: Object.fromEntries(Object.entries(rawReminders)
       .filter(([, until]) => typeof until === "number" && Number.isFinite(until))) as Record<string, number>,
@@ -1299,6 +1301,7 @@ function accountPreferencesPatch(preferences: AccountPreferences, current: Recor
     temperatureUnit: preferences.temperatureUnit,
     retention: {
       ...currentRetention,
+      discardedOverlapSuggestions: [...new Set([...(currentRetention?.discardedOverlapSuggestions || []), ...(preferences.discardedOverlapSuggestions || [])])].slice(-200),
       conflictNeverAsk: [...new Set([...(currentRetention?.conflictNeverAsk || []), ...preferences.conflictNeverAsk])],
       conflictReminders: mergeConflictReminders(currentRetention?.conflictReminders, preferences.conflictReminders),
     },
@@ -1351,6 +1354,7 @@ function mergeAccountPreferences(remoteValue: unknown, localValue: unknown): Acc
   // Equal revisions occur when a newly installed device has only defaults. Keep
   // the remote copy in that tie so defaults never erase an existing account setup.
   return { ...(local.updatedAt > remote.updatedAt ? local : remote),
+    discardedOverlapSuggestions: [...new Set([...(remote.discardedOverlapSuggestions || []), ...(local.discardedOverlapSuggestions || [])])].slice(-200),
     conflictNeverAsk: [...new Set([...remote.conflictNeverAsk, ...local.conflictNeverAsk])],
     conflictReminders: mergeConflictReminders(remote.conflictReminders, local.conflictReminders),
   };

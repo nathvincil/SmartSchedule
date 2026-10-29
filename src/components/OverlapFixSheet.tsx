@@ -11,6 +11,7 @@ import { CATEGORY_META } from "../lib/theme";
 import { useT } from "../lib/useT";
 import { isSharedEvent } from "../lib/shareSync";
 import { conflictDismissalKeys } from "../lib/retention";
+import { areRelatedCourseEvents } from "../lib/relatedCourseEvents";
 
 /**
  * Resolve a time overlap between two consecutive events. Pre-fills a recommended
@@ -56,6 +57,7 @@ export default function OverlapFixSheet({
   const stillOverlaps = !!endA && !!startB && toMin(endA) > toMin(startB);
   const mA = CATEGORY_META[first.category] || CATEGORY_META.other;
   const mB = CATEGORY_META[second.category] || CATEGORY_META.other;
+  const related = areRelatedCourseEvents(first, second);
   const needsSourceEditor = !!(first.combinedSources?.length || second.combinedSources?.length || isSharedEvent(first) || isSharedEvent(second));
 
   const apply = (ea = endA, sb = startB) => {
@@ -86,12 +88,17 @@ export default function OverlapFixSheet({
 
   return (
     <>
-      <Sheet open={open} onClose={onClose} title={t("overlap.title")}>
+      <Sheet open={open} onClose={onClose} title={related ? t("calendar.mergeTitle") : t("overlap.title")}>
         <div className="space-y-4 pb-2">
-          <div className="flex items-start gap-2.5 rounded-2xl px-3.5 py-3" style={{ background: "rgba(255,180,84,0.12)", border: "1px solid rgba(255,180,84,0.3)" }}>
-            <AlertTriangle size={16} color="#ffb454" className="shrink-0 mt-0.5" />
-            <p className="text-[13px] leading-snug" style={{ color: "var(--text-dim)" }}>{t("overlap.sub")}</p>
+          <div className="flex items-start gap-2.5 rounded-2xl px-3.5 py-3" style={{ background: related ? "rgba(103,232,249,0.10)" : "rgba(255,180,84,0.12)", border: related ? "1px solid rgba(103,232,249,0.35)" : "1px solid rgba(255,180,84,0.3)" }}>
+            {related ? <GitMerge size={16} color="#67e8f9" className="shrink-0 mt-0.5" /> : <AlertTriangle size={16} color="#ffb454" className="shrink-0 mt-0.5" />}
+            <p className="text-[13px] leading-snug" style={{ color: "var(--text-dim)" }}>{related ? t("calendar.relatedHelp") : t("overlap.sub")}</p>
           </div>
+
+          {related && <div className="space-y-2">{[first, second].map((event, index) => <div key={index} className="glass rounded-2xl px-3.5 py-3">
+            <p className="text-sm font-semibold">{event.title}</p>
+            <p className="text-xs mt-1" style={{ color: "var(--text-dim)" }}>{fmtTime(event.start)} – {fmtTime(event.end)}</p>
+          </div>)}</div>}
 
           <div className="grid grid-cols-2 gap-2">
             <Tap haptic="light" onClick={() => { conflictDismissalKeys(first, second).forEach((key) => snoozeConflictAlert(key)); onClose(); }}
@@ -100,7 +107,7 @@ export default function OverlapFixSheet({
               className="glass py-3 px-2 rounded-2xl text-[12px] font-semibold text-center">{t("conflict.neverAsk")}</Tap>
           </div>
 
-          {!needsSourceEditor && <>
+          {!related && !needsSourceEditor && <>
           {/* first event — end time */}
           <div>
             <div className="flex items-center gap-2 mb-2">
@@ -130,15 +137,16 @@ export default function OverlapFixSheet({
           <PrimaryButton onClick={() => apply()} disabled={!endA || !startB}>{t("overlap.apply")}</PrimaryButton>
           </>}
 
-          <Tap haptic="medium" onClick={mergeEvents} className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl text-[13px] font-semibold"
+          {related ? <PrimaryButton onClick={mergeEvents}><GitMerge size={15} /> {t("calendar.merge")}</PrimaryButton>
+            : <Tap haptic="medium" onClick={mergeEvents} className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl text-[13px] font-semibold"
             style={{ background: "color-mix(in srgb, var(--accent) 14%, var(--fill))", border: "1px solid color-mix(in srgb, var(--accent) 28%, transparent)", color: "var(--accent-soft)" }}>
             <GitMerge size={15} /> {t("calendar.combine")}
-          </Tap>
+          </Tap>}
           <p className="text-xs" style={{ color: "var(--text-dim)" }}>{t("calendar.combineHelp")}</p>
           {([first, second].some((event) => event.recurrence && event.recurrence !== "none")) &&
             <label className="flex gap-2 items-center text-sm"><input type="checkbox" checked={allOccurrences} onChange={(e) => setAllOccurrences(e.target.checked)}/>{t("calendar.combineSeries")}</label>}
 
-          {!needsSourceEditor && <Tap haptic="light" onClick={aiFix} className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl text-[13px] font-semibold"
+          {!related && !needsSourceEditor && <Tap haptic="light" onClick={aiFix} className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl text-[13px] font-semibold"
             style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>
             <Check size={15} /> {t("overlap.aiFix")}{!limits.aiEdits && <span className="text-[10px] px-1.5 py-0.5 rounded-full" style={{ background: "var(--fill-2)" }}>{t("paywall.plus")}</span>}
           </Tap>}

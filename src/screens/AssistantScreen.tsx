@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { CalendarCheck2, CalendarPlus, Check, FileUp, GraduationCap, Paperclip, SendHorizontal, SquarePen, X } from "lucide-react";
 import { useStore } from "../lib/store";
 import { computeWeek } from "../lib/diagnostics";
-import { ApiError, askAssistant, askAssistantWithFiles, compactPlannerEventContext, generateGamePlan, isQuotaError, plannerSyncContext } from "../lib/ai";
+import { ApiError, askAssistant, askAssistantWithFiles, compactPlannerEventContext, generateGamePlan, isQuotaError, plannerSyncContext, presentPlannerReplyText } from "../lib/ai";
 import type { AppChangeSet, ChangeSet, ChatMessage, EventChange, PlannerAppChange, PlannerReply, PlannerLastApplyResult } from "../lib/types";
 import type { BackgroundImportInput } from "../lib/importJob";
 import { Tap, Spinner, spring } from "../components/ui";
@@ -818,7 +818,7 @@ function Bubble({ m, onRewind, onRestore, onAppRewind, onUpgrade, onSend, onConf
       <div className="max-w-[88%]">
         <div className="rounded-3xl px-4 py-3 text-[14.5px] leading-relaxed"
           style={isUser ? { background: "var(--grad)", color: "#fff", borderBottomRightRadius: 8 } : { background: "var(--card)", border: "1px solid var(--card-border)", borderBottomLeftRadius: 8 }}>
-          {m.pending ? <PendingPlannerText text={m.text} /> : <span style={{ whiteSpace: "pre-wrap" }}>{m.text}</span>}
+          {m.pending ? <PendingPlannerText text={m.text} /> : <span style={{ whiteSpace: "pre-wrap" }}>{presentPlannerReplyText(m.text, t("assist.changeLabel"))}</span>}
           {isUser && m.attachments?.length ? (
             <div className="mt-2 flex flex-wrap gap-1.5">
               {m.attachments.map((attachment) => (

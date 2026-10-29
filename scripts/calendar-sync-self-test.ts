@@ -31,7 +31,8 @@ const nextWeek = dayjs(today).add(7, "day").format("YYYY-MM-DD");
 const twoWeeks = dayjs(today).add(14, "day").format("YYYY-MM-DD");
 
 const overnight = timeBounds({ date: today, start: "22:00", end: "02:00", allDay: false });
-assert.equal(overnight.endMs - overnight.startMs, 4 * 60 * 60 * 1000, "overnight events keep their real cross-midnight duration");
+const overnightTomorrow = dayjs(today).add(1, "day").format("YYYY-MM-DD");
+assert.equal(overnight.endMs, dayjs(`${overnightTomorrow}T02:00`).valueOf(), "overnight events preserve their next-day wall-clock end across DST");
 const missingEnd = timeBounds({ date: today, start: "14:00", end: undefined, allDay: false });
 assert.equal(missingEnd.endMs - missingEnd.startMs, 60 * 60 * 1000, "events without an end keep the one-hour safety fallback");
 

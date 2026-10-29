@@ -1,6 +1,9 @@
 import EventRoom from "../components/EventRoom";
+import EventOverlapZone from "../components/EventOverlapZone";
+import EventOverlapStack from "../components/EventOverlapStack";
+import { eventOverlapAction, eventOverlapZones, eventDisplayStacks, eventStackIdentity, areRelatedCourseEvents, resolveOverlapPair } from "../lib/relatedCourseEvents";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
-import { AnimatePresence, motion, useDragControls, useMotionValue, animate as animateValue } from "motion/react";
+import { AnimatePresence, motion, useDragControls, useMotionValue, animate as animateValue, useReducedMotion, LayoutGroup } from "motion/react";
 import dayjs from "dayjs";
 import {
   Activity, AlertTriangle, Moon, BookOpen, DollarSign, Car, CloudRain, CheckCircle2, ClipboardCheck, RefreshCw, Plus, Lock, Sparkles,
@@ -19,14 +22,14 @@ import { diagnoseWeek, askAssistant, compactPlannerEventContext, isQuotaError, p
 import { suggestStops, type StopSuggestion } from "../lib/stops";
 import type { Diagnosis, DiagnosisInsight, SchedEvent, Expense, ExpenseCategory, Goal, Flashcard } from "../lib/types";
 import { CATEGORY_META, categoryMeta } from "../lib/theme";
-import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, overlapMinutes, overlapRatio, isTimedEvent, type EventExpansionOptions } from "../lib/date";
+import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, overlapMinutes, isTimedEvent, type EventExpansionOptions } from "../lib/date";
 import { compareEventTimes } from "../lib/eventSanitize";
 import { canEditShared, isSharedEvent, overlapInvolvesShared } from "../lib/shareSync";
 import { isReceivedSharedProjection } from "../lib/sharedEventIdentity";
 import { shareOwnerAccent } from "../lib/shareScope";
 import { proposeSharedEventEdit } from "../lib/proposals";
 import { TIERS } from "../lib/tiers";
-import { MAX_OVERLAP_TUCK, MotionStack, PrimaryButton, Sheet, Stat, Tap, Spinner, spring } from "../components/ui";
+import { MotionStack, PrimaryButton, Sheet, Stat, Tap, Spinner, spring } from "../components/ui";
 import TimeRing from "../components/TimeRing";
 import DayTimeRail from "../components/DayTimeRail";
 import EventEditor from "../components/EventEditor";
@@ -605,16 +608,20 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   }, [breaks, now, rotationCycles, viewEvents, retention]);
 
   const [diag, setDiag] = useState<Diagnosis | null>(null);
+  const reviewSignature = semanticScheduleSignature(viewEvents);
+  const latestReviewSignature = useRef(reviewSignature);
+  latestReviewSignature.current = reviewSignature;
+  const [diagSourceSignature, setDiagSourceSignature] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const liveDiag = useMemo(
     () => buildWeeklyReviewDiagnosis({ events: viewEvents, goals, metrics, anchor: weekAnchor, now, retention }),
     [goals, metrics, now, viewEvents, weekAnchor, retention]
   );
   const reviewHasIgnoredOverlap = useMemo(() => enumerateConflicts(expandEvents(viewEvents, weekAnchor.startOf("week"), weekAnchor.endOf("week")))
-    .some((pair) => isConflictAlertSuppressed(retention, pair.first, pair.second, now.valueOf())), [viewEvents, weekAnchor, retention, now]);
+    .some((pair) => areRelatedCourseEvents(pair.first, pair.second) || isConflictAlertSuppressed(retention, pair.first, pair.second, now.valueOf())), [viewEvents, weekAnchor, retention, now]);
   // A cached/generated prose review cannot reliably retract a specific warning.
   // Use the current, suppression-aware review for weeks with accepted overlaps.
-  const reviewDiag = reviewHasIgnoredOverlap ? liveDiag : diag || liveDiag;
+  const reviewDiag = reviewHasIgnoredOverlap || diagSourceSignature !== reviewSignature ? liveDiag : diag || liveDiag;
   const diagCacheKey = useMemo(
     () => aiCacheKey(
       "diagnosis",
@@ -639,6 +646,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       const cached = readAiCache<Diagnosis>(diagCacheKey);
       if (cached) {
         setDiag(cached);
+        setDiagSourceSignature(reviewSignature);
         lastRunKey.current = diagCacheKey;
         return;
       }
@@ -650,7 +658,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     haptics.impact("medium");
     try {
       const d = await diagnoseWeek(metrics, viewEvents, goals, language, calendarSync);
-      setDiag(d);
+      if (latestReviewSignature.current === reviewSignature) { setDiag(d); setDiagSourceSignature(reviewSignature); }
       writeAiCache(diagCacheKey, d);
       haptics.success();
     } catch {
@@ -673,6 +681,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     const cached = readAiCache<Diagnosis>(diagCacheKey);
     if (cached) {
       setDiag(cached);
+      setDiagSourceSignature(reviewSignature);
       lastRunKey.current = diagCacheKey;
       return;
     }
@@ -840,6 +849,23 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
     shiftPeriod(x < 0 ? 1 : -1);
   };
 
+  const resolveLaunchOverlap = useCallback((action: FirstWeekAction) => {
+    if (action.intent !== "fixConflict" || action.target?.eventIds?.length !== 2 || !action.target.date) return null;
+    const date = dayjs(action.target.date);
+    const occurrences = expandEvents(viewEvents, date.startOf("day"), date.endOf("day"), { rotationCycles, breaks });
+    return resolveOverlapPair(occurrences, action.target);
+  }, [viewEvents, rotationCycles, breaks]);
+  const discardLaunchAction = (id: string) => {
+    const action = firstWeekLoop.actions.find((candidate) => candidate.id === id);
+    const pair = action && resolveLaunchOverlap(action);
+    if (pair) useStore.getState().discardOverlapSuggestion(pair.first, pair.second);
+    else dismissRetentionAction(id);
+  };
+  const completeLaunchAction = (id: string) => {
+    const action = firstWeekLoop.actions.find((candidate) => candidate.id === id);
+    if (action?.intent === "fixConflict") discardLaunchAction(id);
+    else markRetentionAction(id);
+  };
   const runRetentionAction = useCallback((action: FirstWeekAction) => {
     haptics.impact(action.priority === "high" ? "heavy" : "medium");
     let completed = action.intent !== "reviewImport" && action.intent !== "fixConflict";
@@ -851,12 +877,14 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       setPeriodOffset(0);
       if (action.target?.date) setDayDetail(action.target.date);
     }
-    if (action.intent === "fixConflict" && action.target?.eventIds?.length === 2) {
-      const expanded = expandEvents(events, dayjs().startOf("day"), dayjs().add(7, "day").endOf("day"), { rotationCycles, breaks });
-      const first = expanded.find((e) => e.id === action.target?.eventIds?.[0]);
-      const second = expanded.find((e) => e.id === action.target?.eventIds?.[1]);
-      if (first && second) setFixPair({ first, second });
+    if (action.intent === "fixConflict") {
+      const pair = resolveLaunchOverlap(action);
+      if (pair) {
+        if (areRelatedCourseEvents(pair.first, pair.second)) useStore.getState().combineEvents([pair.first, pair.second]);
+        else setFixPair(pair);
+      }
     }
+
     if (action.intent === "studyBlock" && action.target?.event) {
       // Open the editor pre-filled with the suggested slot so the user can see
       // where it lands and pick their own time before it's added.
@@ -882,7 +910,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
       markRetentionAction(action.id);
       haptics.success();
     }
-  }, [breaks, events, markRetentionAction, onNavigate, rotationCycles, tryAdd]);
+  }, [breaks, events, markRetentionAction, onNavigate, rotationCycles, tryAdd, resolveLaunchOverlap]);
 
   const openStudyLesson = useCallback((request: StudyLessonOpenRequest) => {
     const { lesson, topics, generate, preview, count } = request;
@@ -995,7 +1023,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
   const renderTodayCard = (id: string) => {
     switch (id) {
       case "launch":
-        return <FirstWeekLoopCard loop={firstWeekLoop} streakXpGain={streakXpGain} conflicts={launchConflicts} onAction={runRetentionAction} onComplete={markRetentionAction} onDismiss={dismissRetentionAction} onDismissCard={() => dismissTodayCard("launch")} onSnoozeConflict={snoozeConflictAlert} onNeverAskConflict={neverAskConflictAgain} onLocate={locateRetentionAction} onEditConflict={setDetailEvent} compact />;
+        return <FirstWeekLoopCard loop={firstWeekLoop} streakXpGain={streakXpGain} conflicts={launchConflicts} onAction={runRetentionAction} onComplete={completeLaunchAction} onDismiss={discardLaunchAction} onDismissCard={() => dismissTodayCard("launch")} onSnoozeConflict={snoozeConflictAlert} onNeverAskConflict={neverAskConflictAgain} onLocate={locateRetentionAction} onEditConflict={setDetailEvent} compact />;
       case "ring":
         return <TimeRing events={todayEvents} />;
       case "upnext": {
@@ -1194,7 +1222,7 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                   })}
                   <div className="relative">
                     <DayTimeRail dateISO={focusISO} events={focusDayTimed} />
-                    <TodayList events={focusDayTimed} onEdit={setDetailEvent} onInsert={onInsert} isConflictSuppressed={(first, second) => isConflictAlertSuppressed(retention, first, second)} onFix={(first, second) => setFixPair({ first, second })} />
+                    <TodayList events={focusDayTimed} onEdit={setDetailEvent} onInsert={onInsert} onFix={(first, second) => setFixPair({ first, second })} />
                   </div>
                 </MotionStack>
               ) : (
@@ -1217,13 +1245,13 @@ export default function HomeScreen({ onNavigate, openDay, openWeeklyReview, open
                   <TimeRing dateISO={focusISO} events={todayEvents} />
                   <div className="relative">
                     <DayTimeRail dateISO={focusISO} events={focusDayTimed} />
-                    <TodayList events={focusDayTimed} onEdit={setDetailEvent} onInsert={onInsert} isConflictSuppressed={(first, second) => isConflictAlertSuppressed(retention, first, second)} onFix={(first, second) => setFixPair({ first, second })} />
+                    <TodayList events={focusDayTimed} onEdit={setDetailEvent} onInsert={onInsert} onFix={(first, second) => setFixPair({ first, second })} />
                   </div>
                 </MotionStack>
               )
             ) : (
               <MotionStack className="space-y-4">
-                {periodOffset === 0 && todayCards.includes("launch") && <FirstWeekLoopCard loop={firstWeekLoop} streakXpGain={streakXpGain} conflicts={launchConflicts} onAction={runRetentionAction} onComplete={markRetentionAction} onDismiss={dismissRetentionAction} onSnoozeConflict={snoozeConflictAlert} onNeverAskConflict={neverAskConflictAgain} onLocate={locateRetentionAction} onEditConflict={setDetailEvent} compact />}
+                {periodOffset === 0 && todayCards.includes("launch") && <FirstWeekLoopCard loop={firstWeekLoop} streakXpGain={streakXpGain} conflicts={launchConflicts} onAction={runRetentionAction} onComplete={completeLaunchAction} onDismiss={discardLaunchAction} onSnoozeConflict={snoozeConflictAlert} onNeverAskConflict={neverAskConflictAgain} onLocate={locateRetentionAction} onEditConflict={setDetailEvent} compact />}
                 {periodOffset === 0 && <MultiDaySpanBanner span={todaySpan} />}
                 <div className="glass rounded-3xl p-5 grid grid-cols-3 gap-2">
                   <Stat label={t("home.studyNeeded")} value={metrics.requiredStudy} suffix="h" color="var(--accent-soft)" />
@@ -1565,6 +1593,7 @@ export function FirstWeekLoopCard({
             <span className="relative z-10">{main.cta}</span>
             <ChevronRight className="relative z-10" size={15} />
           </Tap>
+          {main.intent === "fixConflict" && <Tap haptic="light" onClick={() => onDismiss(main.id)} className="mt-2 w-full min-h-11 text-[12px]" style={{ color: "var(--text-dim)" }}>{t("calendar.discard")}</Tap>}
           {main.intent === "fixConflict" && main.target?.eventIds?.length === 2 && (onSnoozeConflict || onNeverAskConflict) && (
             <div className="mt-2 grid grid-cols-2 gap-2" data-home-swipe-lock="true">
               {onSnoozeConflict && <Tap haptic="light" onClick={handleRemindTomorrow} data-home-swipe-lock="true" className="py-2 rounded-xl text-[11.5px] font-semibold" style={{ background: "transparent", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}>{t("conflict.remindLater")}</Tap>}
@@ -3339,85 +3368,84 @@ function EventMetaLine({ event, dayEvents }: { event: SchedEvent; dayEvents: Sch
   );
 }
 
-function TodayList({ events, onEdit, onInsert, onFix, isConflictSuppressed }: { events: SchedEvent[]; onEdit?: (e: SchedEvent) => void; onInsert?: (prev?: SchedEvent, next?: SchedEvent) => void; onFix?: (first: SchedEvent, second: SchedEvent) => void; isConflictSuppressed?: (first: SchedEvent, second: SchedEvent) => boolean }) {
+function TodayList({ events, onEdit, onInsert, onFix }: { events: SchedEvent[]; onEdit?: (e: SchedEvent) => void; onInsert?: (prev?: SchedEvent, next?: SchedEvent) => void; onFix?: (first: SchedEvent, second: SchedEvent) => void }) {
   const t = useT();
+  const reduceMotion = useReducedMotion();
+  const combineEvents = useStore((state) => state.combineEvents);
   if (events.length === 0) return <div className="glass rounded-3xl p-6 text-center text-[13px]" style={{ color: "var(--text-dim)" }}>{t("cal.nothing")}</div>;
   const rows: React.ReactNode[] = [];
-  events.forEach((e, i) => {
-    const m = categoryMeta(e.category);
-    const eventColor = homeEventColor(e);
-    const shared = isSharedEvent(e);
-    const prev = events[i - 1];
-    // Conflict actions are personal schedule actions. A shared card may sit
-    // between two of the user's own events, so never let it become the
-    // comparison anchor or hide the real own-vs-own overlap.
-    const previousOwn = shared ? undefined : [...events.slice(0, i)].reverse().find((event) => !isSharedEvent(event));
-    const prevOv = prev ? overlapMinutes(prev.start, prev.end, e.start, e.end) : 0; // overlap with card above
-    const ownPrevOv = previousOwn ? overlapMinutes(previousOwn.start, previousOwn.end, e.start, e.end) : 0;
-    const overlapping = prevOv > 0;
-    // Same split as the calendar day list: a shared event overlapping the user's own
-    // isn't something they can unilaterally fix, so it blends proportionally instead of
-    // getting the amber "conflict" treatment. Only own-vs-own is a real conflict.
-    const sharedOverlap = overlapping && !!prev && overlapInvolvesShared(prev, e);
-    const ownOverlap = !shared && ownPrevOv > 0;
-    const overlapRatioValue = prev ? overlapRatio(prev.start, prev.end, e.start, e.end) : 0;
-    rows.push(
-      <motion.div key={e.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: i * 0.04 }}
-        className="relative"
-        data-time-rail-key={`${e.id}:${e.date}:${e.start}`}
-        // Keep the row itself transparent. The old opaque backing made the overlap
-        // region look like an unfinished square behind an otherwise rounded card.
-        // We strengthen the card surface below instead, preserving both legibility
-        // and the card's own rounded silhouette.
-        style={{
-          marginTop: ownOverlap
-            ? -Math.min(MAX_OVERLAP_TUCK, Math.round(ownPrevOv * 0.7))
-            : sharedOverlap
-              ? -Math.round(overlapRatioValue * MAX_OVERLAP_TUCK)
-              : undefined,
-          zIndex: overlapping ? 20 + i : 1,
-          background: "transparent",
-        }}>
-        {ownOverlap && onFix && previousOwn && !isConflictSuppressed?.(previousOwn, e) && (
-          <Tap haptic="light" onClick={() => onFix(previousOwn!, e)}
-            className="absolute -top-2.5 right-3 z-30 flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold"
-            style={{ background: "#ffb454", color: "#1a1206", boxShadow: "0 4px 12px -3px rgba(0,0,0,0.5)" }}>
-            <AlertTriangle size={11} /> {fmtMins(ownPrevOv)} · {t("overlap.fix")}
-          </Tap>
-        )}
-        <Tap haptic="light" onClick={() => onEdit?.(e)} disabled={!onEdit}
-          className="w-full text-left glass rounded-2xl p-3.5 flex items-center gap-3"
+  const overlapZones = eventOverlapZones(events);
+  eventDisplayStacks(events).forEach((stack) => {
+    const stackRows: React.ReactNode[] = [];
+    stack.events.forEach((e, offset) => {
+      const i = stack.startIndex + offset;
+      const m = categoryMeta(e.category);
+      const eventColor = homeEventColor(e);
+      const shared = isSharedEvent(e);
+      const prev = events[i - 1];
+      const action = eventOverlapAction(e, events);
+      const prevOv = prev ? overlapMinutes(prev.start, prev.end, e.start, e.end) : 0; // overlap with card above
+      const overlapping = prevOv > 0;
+      // Same split as the calendar day list: a shared event overlapping the user's own
+      // isn't something they can unilaterally fix, so it blends proportionally instead of
+      // getting the amber "conflict" treatment. Only own-vs-own is a real conflict.
+      const sharedOverlap = overlapping && !!prev && overlapInvolvesShared(prev, e);
+      const ownOverlap = action?.kind === "conflict";
+      const relatedOverlap = action?.kind === "related";
+      if (onFix) for (const { event, action } of overlapZones.get(i) || []) stackRows.push(<EventOverlapZone key={`zone-${event.id}-${action.peer.id}`} event={event} action={action} onResolve={() => {
+        if (action.kind === "related") { combineEvents([event, action.peer]); return; }
+        const [first, second] = [event, action.peer].sort((a, b) => a.start.localeCompare(b.start));
+        onFix(first, second);
+      }} />);
+      stackRows.push(
+        <motion.div layout={!reduceMotion} key={e.id} exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94, y: -12 }} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: i * 0.04 }}
+          className="relative"
+          data-time-rail-key={`${e.id}:${e.date}:${e.start}`}
+          // Keep the row itself transparent. The old opaque backing made the overlap
+          // region look like an unfinished square behind an otherwise rounded card.
+          // We strengthen the card surface below instead, preserving both legibility
+          // and the card's own rounded silhouette.
           style={{
-            ...eventAppearanceStyle(e, eventColor),
-            ...(overlapping ? { backgroundColor: `color-mix(in srgb, ${eventColor} 26%, var(--bg-soft))` } : {}),
-            opacity: e.cancelled ? 0.5 : e.done ? 0.72 : 1,
-            ...(ownOverlap ? { boxShadow: "0 10px 28px -12px rgba(0,0,0,0.7)", borderLeft: "3px solid #ffb454" } : sharedOverlap ? { boxShadow: "0 6px 18px -10px rgba(0,0,0,0.45)" } : {}),
+            zIndex: overlapping ? 20 + i : 1,
+            background: "transparent",
           }}>
-          <div className="w-1 self-stretch rounded-full" style={{ background: eventColor }} />
-          <span className="text-base self-start mt-0.5">{shared ? <span className="inline-flex w-5 h-5 rounded-md items-center justify-center text-[9px] font-black text-white" style={{ background: eventColor }}>{sharedOwnerInitials(e)}</span> : m.emoji}</span>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-1.5">
-              {priorityMark(e) && <span className="text-[13px] shrink-0">{priorityMark(e)}</span>}
-              <span className="font-medium truncate text-[14px]" style={{ textDecoration: e.cancelled || e.done ? "line-through" : "none" }}>{e.title}</span>
+          <div className="glass rounded-2xl event-stack-surface"
+            style={{
+              ...eventAppearanceStyle(e, eventColor),
+              ...(overlapping ? { backgroundColor: `color-mix(in srgb, ${eventColor} 26%, var(--bg-soft))` } : {}),
+              opacity: e.cancelled ? 0.5 : e.done ? 0.72 : 1,
+              ...(ownOverlap ? { boxShadow: "0 10px 28px -12px rgba(0,0,0,0.7)", borderLeft: "3px solid #ffb454" } : relatedOverlap ? { boxShadow: "0 0 24px -6px rgba(103,232,249,0.45)", border: "1.5px solid #67e8f9" } : sharedOverlap ? { boxShadow: "0 6px 18px -10px rgba(0,0,0,0.45)" } : {}),
+            }}>
+          <Tap haptic="light" onClick={() => onEdit?.(e)} disabled={!onEdit}
+            className="w-full text-left rounded-2xl p-3.5 flex items-center gap-3">
+            <div className="w-1 self-stretch rounded-full" style={{ background: eventColor }} />
+            <span className="text-base self-start mt-0.5">{shared ? <span className="inline-flex w-5 h-5 rounded-md items-center justify-center text-[9px] font-black text-white" style={{ background: eventColor }}>{sharedOwnerInitials(e)}</span> : m.emoji}</span>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-1.5">
+                {priorityMark(e) && <span className="text-[13px] shrink-0">{priorityMark(e)}</span>}
+                <span className="font-medium truncate text-[14px]" style={{ textDecoration: e.cancelled || e.done ? "line-through" : "none" }}>{e.title}</span>
+              </div>
+              {shared && <div className="text-[11px] font-semibold mt-0.5 truncate" style={{ color: "var(--text-dim)" }}>{t("home.sharedBy", { name: e.shareOwnerName })}</div>}
+              {!shared && <SharedEventIndicator event={e} />}
+              <EventMetaLine event={e} dayEvents={events} />
+              <EventRoom room={e.room} />
             </div>
-            {shared && <div className="text-[11px] font-semibold mt-0.5 truncate" style={{ color: "var(--text-dim)" }}>{t("home.sharedBy", { name: e.shareOwnerName })}</div>}
-            {!shared && <SharedEventIndicator event={e} />}
-            <EventMetaLine event={e} dayEvents={events} />
-            <EventRoom room={e.room} />
+            <WeatherChip dateISO={e.date} time={e.start} location={e.location} eventTitle={e.title} variant="mini" interactive={false} />
+            <span className="text-[12px] tabular-nums shrink-0 self-start mt-0.5" style={{ color: "var(--text-dim)" }}>{fmtTime(e.start)}–{fmtTime(e.end)}</span>
+            {onEdit && <ChevronRight size={15} color="var(--text-dim)" className="shrink-0 self-start mt-0.5" />}
+          </Tap>
           </div>
-          <WeatherChip dateISO={e.date} time={e.start} location={e.location} eventTitle={e.title} variant="mini" interactive={false} />
-          <span className="text-[12px] tabular-nums shrink-0 self-start mt-0.5" style={{ color: "var(--text-dim)" }}>{fmtTime(e.start)}–{fmtTime(e.end)}</span>
-          {onEdit && <ChevronRight size={15} color="var(--text-dim)" className="shrink-0 self-start mt-0.5" />}
-        </Tap>
-      </motion.div>
-    );
-    // "+" slot after each event (covers between-events and after-last). Hidden where this
-    // event overlaps the next — that clash must be fixed before you can insert into the gap.
-    const next = events[i + 1];
-    const overlapsNext = !!next && overlapMinutes(e.start, e.end, next.start, next.end) > 0;
-    if (onInsert && !overlapsNext) rows.push(<InsertSlot key={`ins-${e.id}`} onClick={() => onInsert(e, next)} />);
+        </motion.div>
+      );
+    });
+    const last = stack.events[stack.events.length - 1];
+    const next = events[stack.startIndex + stack.events.length];
+    rows.push(<motion.div layout={!reduceMotion} key={eventStackIdentity(stack.events)} transition={{ layout: { type: "spring", stiffness: 190, damping: 28 } }}>
+      <EventOverlapStack events={stack.events}><AnimatePresence initial={false} mode="popLayout">{stackRows}</AnimatePresence></EventOverlapStack>
+      {onInsert && (!next || !stack.events.some((event) => overlapMinutes(event.start, event.end, next.start, next.end) > 0)) && <InsertSlot onClick={() => onInsert(last, next)} />}
+    </motion.div>);
   });
-  return <div className="space-y-2">{rows}</div>;
+  return <LayoutGroup><div className="space-y-2"><AnimatePresence initial={false} mode="popLayout">{rows}</AnimatePresence></div></LayoutGroup>;
 }
 
 /** Thin "add an event here" affordance between events / after the last. */

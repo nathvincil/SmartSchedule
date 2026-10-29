@@ -42,6 +42,9 @@ export default function LmsConnectionsSettings() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [pendingReview, setPendingReview] = useState<{ connection: LmsConnection; plans: LmsMergePlan[] } | null>(null);
+  const [localPreviewCourses, setLocalPreviewCourses] = useState<LmsMergePlan[]>([]);
+  const [demoRole, setDemoRole] = useState<"student" | "instructor" | "admin">("student");
+  const localPreviewEnabled = import.meta.env.DEV && import.meta.env.VITE_ENABLE_LMS_LOCAL_PREVIEW === "true";
 
   const definition = useMemo(() => lmsProviderDefinition(provider), [provider]);
 
@@ -67,7 +70,7 @@ export default function LmsConnectionsSettings() {
   // The connector UI stays intentionally unavailable until the institution and
   // provider authorization work is ready for production. Keep the existing
   // implementation below intact so it can be re-enabled without redesigning it.
-  const schoolIntegrationsComingSoon = true;
+  const schoolIntegrationsComingSoon = !localPreviewEnabled;
 
   if (schoolIntegrationsComingSoon) {
     return (
@@ -151,6 +154,24 @@ export default function LmsConnectionsSettings() {
     setPendingReview({ connection, plans: buildLmsMergePlan(normalized.courses, localCourses, connection) });
   };
 
+  const loadLocalBrightspacePreview = () => {
+    const connection: LmsConnection = {
+      id: "brightspace-local-demo",
+      provider: "brightspace",
+      baseUrl: "https://fasti.d2l-partners.brightspace.com",
+      label: "Fasti D2L Sandbox · local preview",
+      status: "needs_setup",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      importedCourseIds: [],
+    };
+    const normalized = normalizeLmsSyncPayload(buildLmsDemoSyncPayload(), connection);
+    const plans = buildLmsMergePlan(normalized.courses, localCourses, connection);
+    setLocalPreviewCourses(plans);
+    setMessage("Sample data only. No D2L account was contacted.");
+    setError("");
+  };
+
   const applyPlan = (plan: LmsMergePlan, targetCourseId?: string) => {
     if (!pendingReview) return;
     importLmsCourse(pendingReview.connection, plan.incoming, targetCourseId);
@@ -165,6 +186,110 @@ export default function LmsConnectionsSettings() {
     setConnections(next);
     setLmsConnections(next);
   }, "Connection removed.");
+
+  if (localPreviewEnabled && !user) {
+    const previewConnection: LmsConnection = {
+      id: "brightspace-local-demo",
+      provider: "brightspace",
+      baseUrl: "https://fasti.d2l-partners.brightspace.com",
+      label: "Fasti D2L Sandbox · local preview",
+      status: "needs_setup",
+      createdAt: 0,
+      updatedAt: 0,
+      importedCourseIds: [],
+    };
+    return (
+      <div className="glass rounded-3xl p-4 space-y-3">
+        <div className="flex items-start gap-3">
+          <span className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--accent) 16%, transparent)" }}>
+            <GraduationCap size={19} color="var(--accent-soft)" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-[14px] font-semibold">School connection demo</div>
+            <div className="text-[12px] mt-1 leading-snug" style={{ color: "var(--text-dim)" }}>
+              Switch between sample school roles. These are local demo profiles, not D2L accounts; no login or school data is used.
+            </div>
+          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-2" role="group" aria-label="Demo account">
+          {(["student", "instructor", "admin"] as const).map((role) => (
+            <Tap key={role} haptic="selection" ariaPressed={demoRole === role} onClick={() => setDemoRole(role)} className="rounded-xl py-2.5 text-[11px] font-semibold capitalize" style={{ background: demoRole === role ? "color-mix(in srgb, var(--accent) 16%, var(--card))" : "var(--fill)", border: "1px solid var(--card-border)" }}>
+              {role === "student" ? "Student · Sam" : role === "instructor" ? "Instructor · Lee" : "School admin · Alex"}
+            </Tap>
+          ))}
+        </div>
+        <div className="rounded-2xl p-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+          <div className="text-[13px] font-semibold">{demoRole === "student" ? "Sam Student · demo learner" : demoRole === "instructor" ? "Lee Instructor · demo faculty" : "Alex Admin · demo school administrator"}</div>
+          <div className="text-[11px] mt-1" style={{ color: "var(--text-dim)" }}>{demoRole === "student" ? "Connect a school account to bring your own courses into Fasti." : demoRole === "instructor" ? "A teacher can confirm course and assignment details; student data stays scoped to each student’s own authorization." : "A school administrator registers Fasti with the LMS, approves requested access, and sets the school’s connection policy."}</div>
+        </div>
+        {demoRole === "student" ? <>
+        <PrimaryButton onClick={loadLocalBrightspacePreview}>
+          <FlaskConical size={15} className="mr-2" /> Load sample Brightspace courses
+        </PrimaryButton>
+        {localPreviewCourses.map((plan) => {
+          const candidate = plan.candidates[0];
+          const alreadyConnected = !!candidate?.reasons.includes("already linked");
+          return (
+            <div key={plan.incoming.externalId} className="rounded-2xl p-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+              <div className="text-[13px] font-semibold">{plan.incoming.code ? `${plan.incoming.code} · ` : ""}{plan.incoming.name}</div>
+              <div className="text-[11px] mt-1" style={{ color: "var(--text-dim)" }}>
+                {plan.incoming.term} · {plan.incoming.items.length} assignments, exams, and grade items
+              </div>
+              {alreadyConnected && <div className="text-[11px] font-semibold mt-2 flex items-center gap-1.5" style={{ color: "var(--accent-soft)" }}><Check size={13} /> Already in Fasti and connected to Brightspace</div>}
+              <div className="mt-2 space-y-1">
+                {plan.incoming.items.map((item) => (
+                  <div key={item.externalId} className="text-[11px] flex justify-between gap-3">
+                    <span>{item.title}</span>
+                    <span className="shrink-0" style={{ color: "var(--text-dim)" }}>{item.date || item.score || item.weight || item.type}</span>
+                  </div>
+                ))}
+              </div>
+              {candidate && <div className="text-[10.5px] mt-2" style={{ color: "var(--accent-soft)" }}>Possible match: {candidate.courseCode ? `${candidate.courseCode} · ` : ""}{candidate.courseName} ({plan.confidence})</div>}
+              {!alreadyConnected && <div className="flex gap-2 mt-3">
+                <Tap
+                  haptic="light"
+                  onClick={() => {
+                    importLmsCourse(previewConnection, plan.incoming, plan.suggestedCourseId || undefined);
+                    setLocalPreviewCourses((current) => current.filter((entry) => entry.incoming.externalId !== plan.incoming.externalId));
+                    setMessage(`${plan.incoming.name} imported into this local browser profile.`);
+                  }}
+                  className="flex-1 py-2.5 rounded-xl text-[12px] font-semibold flex items-center justify-center gap-1.5"
+                  style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
+                >
+                  {candidate ? <><GitMerge size={14} /> Merge into suggested match</> : <><Plus size={14} /> Import locally</>}
+                </Tap>
+                {candidate && plan.suggestedCourseId && (
+                  <Tap
+                    haptic="light"
+                    onClick={() => {
+                      importLmsCourse(previewConnection, plan.incoming);
+                      setLocalPreviewCourses((current) => current.filter((entry) => entry.incoming.externalId !== plan.incoming.externalId));
+                      setMessage(`${plan.incoming.name} imported as a separate local course.`);
+                    }}
+                    className="px-3 rounded-xl text-[11px] font-semibold"
+                    style={{ background: "var(--card)", border: "1px solid var(--card-border)" }}
+                  >
+                    Import separately
+                  </Tap>
+                )}
+              </div>}
+            </div>
+          );
+        })}
+        </> : demoRole === "instructor" ? <div className="rounded-2xl p-3 space-y-2" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+          <div className="text-[12px] font-semibold">Instructor preview · MATH 204</div>
+          <div className="text-[11px]" style={{ color: "var(--text-dim)" }}>Problem Set 1 · Sep 10 · 20 points</div>
+          <div className="text-[11px]" style={{ color: "var(--text-dim)" }}>Integration worksheet · Sep 17 · 10% of course grade</div>
+          <div className="text-[10.5px] mt-1" style={{ color: "var(--text-dim)" }}>In a real connection, Fasti requests only the signed-in user’s authorized course data. This demo does not expose a class roster or student records.</div>
+        </div> : <div className="rounded-2xl p-3 space-y-2" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+          <div className="text-[12px] font-semibold">How a real school connects</div>
+          {["School confirms its LMS and tenant URL.", "An LMS administrator registers Fasti and approves the requested scopes and callback URL.", "Each learner signs in through the school and grants access.", "Fasti syncs only that learner’s permitted courses; the learner reviews matches before importing."].map((step, index) => <div key={step} className="text-[11px] flex gap-2"><span style={{ color: "var(--accent-soft)" }}>{index + 1}.</span><span style={{ color: "var(--text-dim)" }}>{step}</span></div>)}
+          <div className="text-[10.5px] mt-2" style={{ color: "var(--text-dim)" }}>For Brightspace, the school provisions an OAuth application in Manage Extensibility. Credentials stay on the server; Fasti never asks learners for their school password. This preview is not connected to the sandbox.</div>
+        </div>}
+        {message && <div className="rounded-2xl p-3 text-[12px]" style={{ background: "color-mix(in srgb, var(--accent) 10%, var(--card))" }}>{message}</div>}
+      </div>
+    );
+  }
 
   if (!user) {
     return (
@@ -326,12 +451,14 @@ export default function LmsConnectionsSettings() {
             {pendingReview.plans.map((plan) => {
               const candidate = plan.candidates[0];
               const hasSuggestion = !!plan.suggestedCourseId && !!candidate;
+              const alreadyConnected = !!candidate?.reasons.includes("already linked");
               return (
                 <div key={plan.incoming.externalId} className="rounded-2xl p-3" style={{ background: "var(--fill)", border: "1px solid var(--card-border)" }}>
                   <div className="text-[13px] font-semibold">{plan.incoming.code ? `${plan.incoming.code} · ` : ""}{plan.incoming.name}</div>
                   <div className="text-[11px] mt-1" style={{ color: "var(--text-dim)" }}>
                     {plan.incoming.items.length} normalized item{plan.incoming.items.length === 1 ? "" : "s"} including grades, assignments, and exams.
                   </div>
+                  {alreadyConnected && <div className="text-[11px] font-semibold mt-2 flex items-center gap-1.5" style={{ color: "var(--accent-soft)" }}><Check size={13} /> Already in Fasti and connected to {providerTitle(pendingReview.connection.provider)}</div>}
                   {hasSuggestion ? (
                     <>
                       <div className="text-[11.5px] mt-2">Suggested match: <strong>{candidate.courseCode ? `${candidate.courseCode} · ` : ""}{candidate.courseName}</strong></div>

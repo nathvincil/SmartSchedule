@@ -1,4 +1,5 @@
 import dayjs from "dayjs";
+import { areRelatedCourseEvents, eventOverlapZones, overlapSuggestionKey } from "./relatedCourseEvents";
 import type { Break, Category, CheckIn, Goals, Persona, RotationCycle, SchedEvent } from "./types";
 import type { ImportJob } from "./importJob";
 import type { WeekMetrics } from "./diagnostics";
@@ -28,6 +29,7 @@ export type RetentionPriority = "high" | "medium" | "low";
 export interface RetentionActionTarget {
   date?: string;
   eventIds?: string[];
+  shareIds?: string[];
   view?: "today" | "week" | "money" | "widgets";
   event?: Omit<SchedEvent, "id">;
 }
@@ -59,6 +61,8 @@ export interface RetentionProgress {
   conflictReminders?: Record<string, number>;
   /** Conflict keys the user explicitly chose never to be prompted about again. */
   conflictNeverAsk?: string[];
+  /** Local calendar suggestions explicitly discarded without deleting either source. */
+  discardedOverlapSuggestions?: string[];
   /** The Launch Week card was dismissed for this local calendar day. */
   launchWeekDismissedDate?: string;
 }
@@ -75,6 +79,7 @@ function normalizeRetentionProgress(progress?: RetentionProgress | null): Retent
     conflictReminders: base.conflictReminders && typeof base.conflictReminders === "object"
       ? Object.fromEntries(Object.entries(base.conflictReminders).filter(([, value]) => typeof value === "number" && Number.isFinite(value)).slice(0, 300))
       : {},
+    discardedOverlapSuggestions: Array.isArray(base.discardedOverlapSuggestions) ? base.discardedOverlapSuggestions.filter((x) => typeof x === "string").slice(-200) : [],
     conflictNeverAsk: Array.isArray(base.conflictNeverAsk) ? base.conflictNeverAsk.filter((x) => typeof x === "string") : [],
     ...(typeof base.launchWeekDismissedDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(base.launchWeekDismissedDate)
       ? { launchWeekDismissedDate: base.launchWeekDismissedDate }
@@ -110,8 +115,8 @@ export function conflictDismissalKeysForKey(key: string, events: SchedEvent[]): 
   return [key];
 }
 
-export function isConflictAlertSuppressed(progress: Pick<RetentionProgress, "conflictNeverAsk" | "conflictReminders">, first: SchedEvent, second: SchedEvent, nowMs = Date.now()): boolean {
-  return conflictDismissalKeys(first, second).some((key) => progress.conflictNeverAsk?.includes(key)
+export function isConflictAlertSuppressed(progress: Pick<RetentionProgress, "conflictNeverAsk" | "conflictReminders" | "discardedOverlapSuggestions">, first: SchedEvent, second: SchedEvent, nowMs = Date.now()): boolean {
+  return !!progress.discardedOverlapSuggestions?.includes(overlapSuggestionKey(first, second)) || conflictDismissalKeys(first, second).some((key) => progress.conflictNeverAsk?.includes(key)
     || Number(progress.conflictReminders?.[key] || 0) > nowMs);
 }
 
@@ -195,6 +200,7 @@ export function buildFirstWeekLoop(args: {
   const conflict = firstOverlap(expanded, progress, now.valueOf());
   const conflictKey = conflict?.key || "";
   if (conflict) {
+    const related = areRelatedCourseEvents(conflict.first, conflict.second);
     const whenLabel = dayjs(conflict.first.date).isSame(dayjs(todayISO), "day")
       ? `Today ${fmtTime(conflict.first.start)}`
       : `${dayjs(conflict.first.date).format("ddd, MMM D")} · ${fmtTime(conflict.first.start)}`;
@@ -203,15 +209,15 @@ export function buildFirstWeekLoop(args: {
       day,
       intent: "fixConflict",
       priority: "high",
-      title: "Two events collide",
+      title: related ? "Related course events" : "Two events collide",
       // Lead with WHEN so the card says exactly which slot is in trouble; tapping the card
       // jumps to it, and the "Fix conflict" button still opens the resolver.
       body: `${whenLabel} — ${conflict.first.title} overlaps ${conflict.second.title} by ${fmtMins(conflict.minutes)}.`,
-      cta: "Fix conflict",
-      icon: "alert",
-      accent: "#ff6b6b",
+      cta: related ? "Merge events" : "Fix conflict",
+      icon: related ? "calendar" : "alert",
+      accent: related ? "#a78bfa" : "#ff6b6b",
       notifyHour: 11,
-      target: { date: conflict.first.date, eventIds: [conflict.first.id, conflict.second.id] },
+      target: { date: conflict.first.date, eventIds: [conflict.first.id, conflict.second.id], shareIds: [String((conflict.first as SchedEvent & { shareId?: string }).shareId || ""), String((conflict.second as SchedEvent & { shareId?: string }).shareId || "")] },
     });
   }
 
@@ -458,13 +464,18 @@ export function enumerateConflicts(events: SchedEvent[]): ConflictPair[] {
 
 export function actionableConflicts(events: SchedEvent[], progress: RetentionProgress, nowMs = Date.now()): ConflictPair[] {
   const safeProgress = normalizeRetentionProgress(progress);
-  return enumerateConflicts(events).filter((pair) => !isConflictAlertSuppressed(safeProgress, pair.first, pair.second, nowMs));
+  return enumerateConflicts(events).filter((pair) => !areRelatedCourseEvents(pair.first, pair.second) && !isConflictAlertSuppressed(safeProgress, pair.first, pair.second, nowMs));
 }
 
 function firstOverlap(events: SchedEvent[], progress?: RetentionProgress, nowMs = Date.now()) {
-  const pairs = enumerateConflicts(events);
-  if (!progress) return pairs[0] || null;
-  return actionableConflicts(events, progress, nowMs)[0] || null;
+  const conflicts = actionableConflicts(events, progress || { completedActionIds: [], dismissedActionIds: [], streakDates: [] }, nowMs);
+  if (conflicts.length) return conflicts[0];
+  for (const zones of eventOverlapZones(events).values()) for (const { event, action } of zones) {
+    if (action.kind !== "related" || (progress && isConflictAlertSuppressed(progress, event, action.peer, nowMs))) continue;
+    const [first, second] = [event, action.peer].sort((a, b) => a.start.localeCompare(b.start));
+    return { first, second, minutes: overlapMinutes(first.start, first.end, second.start, second.end), key: conflictAlertKey(first, second) };
+  }
+  return null;
 }
 
 function bufferEventFor(

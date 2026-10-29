@@ -1,4 +1,5 @@
 import dayjs from "dayjs";
+import { areRelatedCourseEvents } from "./relatedCourseEvents";
 import type { Diagnosis, DiagnosisInsight, Goals, SchedEvent } from "./types";
 import type { WeekMetrics } from "./diagnostics";
 import { durationH, expandEvents, isTimedEvent, overlapMinutes, toMin } from "./date";
@@ -229,7 +230,7 @@ function countConflicts(events: SchedEvent[], retention?: RetentionProgress, now
         // themselves — only two of the user's own events colliding is a real
         // scheduling problem worth escalating in the weekly review.
         if (overlapInvolvesShared(sorted[i], sorted[j])) continue;
-        if (isDuplicateLikeEvent(sorted[i], sorted[j]) || (retention && isConflictAlertSuppressed(retention, sorted[i], sorted[j], nowMs))) continue;
+        if (areRelatedCourseEvents(sorted[i], sorted[j]) || isDuplicateLikeEvent(sorted[i], sorted[j]) || (retention && isConflictAlertSuppressed(retention, sorted[i], sorted[j], nowMs))) continue;
         if (overlapMinutes(sorted[i].start, sorted[i].end, sorted[j].start, sorted[j].end) > 0) count++;
       }
     }

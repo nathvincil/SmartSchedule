@@ -75,7 +75,9 @@ assert.match(settingsThemeSource, /onUpgradeToTier=\{openThemeUpgrade\}/, "both 
 assert.doesNotMatch(settingsThemeSource, /openThemeProUpgrade/, "theme upgrades are never hard-coded to Pro");
 assert.doesNotMatch(paywallSource, /Sign in in Settings before checkout/, "the paywall does not show the redundant sign-in notice");
 assert.match(settingsThemeSource, /purchaseTheme\(theme, \{ appUserID, pricingRegion \}\)/, "theme checkout carries the initiating Firebase UID and preview region into billing");
-assert.match(settingsThemeSource, /previewThemeRequiresAccount/, "theme previews explicitly gate native checkout on a Fasti account");
+assert.match(settingsThemeSource, /const previewThemeRequiresAccount = false/, "theme purchases can start without a Fasti account");
+assert.doesNotMatch(settingsThemeSource, /mode === "revenuecat" && !appUserID/, "guest theme checkout is not blocked by account sign-in");
+assert.match(settingsThemeSource, /window\.dispatchEvent\(new Event\("fasti-anonymous-purchase-completed"\)\)/, "successful guest theme purchases notify the recovery flow");
 assert.match(themePreviewSource, /canPurchase[\s\S]*?`Buy \$\{meta\.label\}/, "signed-out native theme checkout keeps the original Buy label on its one primary action");
 assert.match(themePreviewSource, /checkoutStep[\s\S]*?"buy"[\s\S]*?"sign-in"[\s\S]*?"providers"/, "the one checkout control advances from Buy to sign-in to provider choice");
 assert.match(themePreviewSource, /key="theme-auth-providers"[\s\S]*?grid-cols-2[\s\S]*?>\s*Apple[\s\S]*?>\s*Google/, "iOS offers Apple and Google as equal choices inside the checkout control footprint");
@@ -94,7 +96,9 @@ assert.match(settingsThemeSource, /hydrateSignedInAccount\(user\)/, "inline them
 assert.match(settingsThemeSource, /await buyTheme\(selectedTheme, user\.uid\)/, "the native purchase sheet opens immediately after inline sign-in");
 assert.match(settingsThemeSource, /appleSignInAvailable=\{APPLE_SIGN_IN_AVAILABLE\}/, "iOS exposes both supported sign-in choices in the inline checkout control");
 assert.match(settingsThemeSource, /onSignIn=\{\(provider\)[\s\S]*?signInForThemePurchase\(provider\)/, "either inline sign-in provider continues through the same purchase flow");
-assert.match(settingsThemeSource, /signInForThemePurchase\("google"\)/, "Android keeps its Google sign-in fallback inside checkout");
+assert.doesNotMatch(settingsThemeSource, /signInForThemePurchase\("google"\)/, "Android guest checkout does not interrupt purchase with a sign-in redirect");
+const recoveryPromptSource = readFileSync(new URL("../src/components/PurchaseRecoveryPrompt.tsx", import.meta.url), "utf8");
+assert.match(recoveryPromptSource, /addEventListener\("fasti-anonymous-purchase-completed", onPurchase\)/, "the recovery prompt rechecks ownership after a guest purchase");
 assert.doesNotMatch(settingsThemeSource, /pendingThemePurchase/, "theme checkout no longer relies on a redirect-era pending purchase effect");
 assert.match(paywallSource, /purchaseTier\(picked as "plus" \| "pro", interval\)/, "subscription checkout can proceed without a Fasti account sign-in");
 assert.match(paywallSource, /restorePurchases\(\)/, "restore purchases can proceed without a Fasti account sign-in");

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { compactPlannerEventContext, plannerEventSummary, plannerSyncContext, toEventChange } from "../src/lib/ai";
+import { compactPlannerEventContext, plannerEventSummary, plannerSyncContext, presentPlannerReplyText, toEventChange } from "../src/lib/ai";
 import { repairCalendarChangesFromMessage, resolvePlannerDateIntent, weekdayForIso } from "../src/lib/plannerDateGuard";
 
 const clearFields = toEventChange({
@@ -7,6 +7,18 @@ const clearFields = toEventChange({
   id: "event-1",
   patch: { location: "", notes: "", reminderLeadMinutes: null },
 });
+
+assert.equal(
+  presentPlannerReplyText('Calendar Edited At 1792439623767 → 1792439709329\nCalendar Identity History {"title":"ENGR 213 LEC","date":"2026-11-02"}', "Calendar update"),
+  "Calendar update ready. Open your calendar to review the event.",
+  "internal calendar diagnostics should be presented as a user-facing message",
+);
+assert.equal(
+  presentPlannerReplyText("I updated your ENGR 213 lecture.\nCalendar Identity History {\"title\":\"ENGR 213 LEC\"}", "Calendar update"),
+  "I updated your ENGR 213 lecture.",
+  "readable planner text before a diagnostic dump should be preserved",
+);
+assert.equal(presentPlannerReplyText("Your next class is at 11:45.", "Calendar update"), "Your next class is at 11:45.");
 
 assert.deepEqual(clearFields, {
   type: "edit",

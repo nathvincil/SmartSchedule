@@ -31,6 +31,33 @@ const calendarCombinationLabels: Record<Lang, Dict> = {
  de: { "calendar.combine": "Im Kalender kombinieren", "calendar.combineHelp": "Eine Karte, beide Originale bleiben erhalten. Jede Quelle behält ihre Details und Synchronisierung. Öffne eine Quelle zum Bearbeiten.", "calendar.combineSeries": "Alle passenden Tage dieser Serien kombinieren", "calendar.combinedSources": "Kombinierter Termin · Originalquellen", "calendar.separate": "Originale getrennt anzeigen" },
  pt: { "calendar.combine": "Combinar no calendário", "calendar.combineHelp": "Um cartão, ambos os originais mantidos. Cada fonte mantém os seus detalhes e a ligação de sincronização. Abra uma fonte para a editar.", "calendar.combineSeries": "Combinar todos os dias correspondentes destas séries", "calendar.combinedSources": "Evento combinado · fontes originais", "calendar.separate": "Mostrar originais separadamente" },
 };
+const relatedCourseLabels: Record<Lang, [string, string, string, string]> = {
+ en: ["Related", "Merge", "Merge related events", "These overlapping events belong to the same course. Merge them into one calendar card while keeping each event’s details and original times."],
+ fr: ["Liés", "Fusionner", "Fusionner les événements liés", "Ces événements qui se chevauchent appartiennent au même cours. Regroupez-les dans une fiche en conservant les détails et les horaires de chaque événement."],
+ es: ["Relacionados", "Fusionar", "Fusionar eventos relacionados", "Estos eventos superpuestos pertenecen al mismo curso. Únelos en una tarjeta conservando los detalles y horarios originales de cada evento."],
+ de: ["Zusammengehörig", "Zusammenführen", "Zusammengehörige Termine verbinden", "Diese überlappenden Termine gehören zum selben Kurs. Verbinde sie zu einer Kalenderkarte; Details und ursprüngliche Zeiten bleiben erhalten."],
+ pt: ["Relacionados", "Unir", "Unir eventos relacionados", "Estes eventos sobrepostos pertencem à mesma disciplina. Junta-os num cartão, mantendo os detalhes e horários originais de cada evento."],
+};
+const discardOverlapLabels: Record<Lang, [string, string]> = {
+ en: ["Discard", "Discard suggestion"], fr: ["Ignorer", "Ignorer la suggestion"],
+ es: ["Descartar", "Descartar sugerencia"], de: ["Verwerfen", "Vorschlag verwerfen"],
+ pt: ["Descartar", "Descartar sugestão"],
+};
+for (const language of LANGS) Object.assign(calendarCombinationLabels[language], { "calendar.discard": discardOverlapLabels[language][0], "calendar.discardSuggestion": discardOverlapLabels[language][1] });
+const timeOverlapLabels: Record<Lang, string> = { en: "Time overlap", fr: "Chevauchement", es: "Solapamiento", de: "Überschneidung", pt: "Sobreposição" };
+for (const language of LANGS) calendarCombinationLabels[language]["calendar.timeOverlap"] = timeOverlapLabels[language];
+const overlapZoneLabels: Record<Lang, [string, string]> = {
+ en: ["These events are connected", "These times overlap"],
+ fr: ["Ces événements sont liés", "Ces horaires se chevauchent"],
+ es: ["Estos eventos están relacionados", "Estos horarios se solapan"],
+ de: ["Diese Termine gehören zusammen", "Diese Zeiten überschneiden sich"],
+ pt: ["Estes eventos estão ligados", "Estes horários sobrepõem-se"],
+};
+for (const language of LANGS) {
+ Object.assign(calendarCombinationLabels[language], { "calendar.relatedZone": overlapZoneLabels[language][0], "calendar.conflictZone": overlapZoneLabels[language][1] });
+ const [related, merge, title, help] = relatedCourseLabels[language];
+ Object.assign(calendarCombinationLabels[language], { "calendar.related": related, "calendar.merge": merge, "calendar.mergeTitle": title, "calendar.relatedHelp": help });
+}
 for (const language of Object.keys(calendarCombinationLabels) as Lang[]) Object.assign(calendarReviewLabels[language], calendarCombinationLabels[language]);
 for (const language of Object.keys(growthCopy) as Lang[]) Object.assign(calendarReviewLabels[language], growthCopy[language]);
 const temperatureLabels: Record<Lang, string> = { en: "Temperature unit", fr: "Unité de température", es: "Unidad de temperatura", de: "Temperatureinheit", pt: "Unidade de temperatura" };

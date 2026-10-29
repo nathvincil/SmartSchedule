@@ -944,7 +944,6 @@ svg {
 }
 
 .app-sheet {
-  isolation: isolate;
   box-shadow: 0 -18px 70px -24px rgba(0, 0, 0, 0.72);
   /* The sheet SLIDES + scales on open. A live backdrop-filter would be
      re-rasterized every frame (the ~30fps feel). The sheet is already opaque,
@@ -1935,3 +1934,55 @@ input::-webkit-date-and-time-value {
   background-size: 200% 100%;
   animation: shimmer 1.4s infinite;
 }
+
+/* One composed surface for related or overlapping calendar rows. */
+.event-overlap-stack {
+  position: relative;
+  border-radius: 24px;
+  border: 1px solid color-mix(in srgb, var(--stack-top) 20%, var(--card-border));
+  background: linear-gradient(155deg,
+    color-mix(in srgb, var(--stack-top) 13%, var(--bg-soft)),
+    color-mix(in srgb, var(--stack-bottom) 9%, var(--bg-soft)));
+  box-shadow: 0 8px 28px -18px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.035);
+}
+.event-overlap-stack [data-event-card-id],
+.event-overlap-stack .event-stack-surface {
+  background-color: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+.event-overlap-stack [data-event-card-id]:first-child { border-radius: 24px !important; }
+.event-stack-joint {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+  margin: 0 18px 0 68px;
+}
+.event-stack-joint-label { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 500; white-space: nowrap; }
+.event-stack-joint-rule { height: 1px; flex: 1; background: var(--card-border); opacity: .65; }
+.event-stack-joint-action {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  gap: 4px; min-width: 44px; height: 28px; padding: 0 2px;
+  font-size: 11px; font-weight: 600; border-radius: 6px;
+}
+.event-stack-joint-action::after { content: ""; position: absolute; inset: -8px -4px; }
+.event-stack-joint-action:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 3px; }
+@media (max-width: 360px) { .event-stack-joint { margin-left: 58px; gap: 8px; } }
+
+[data-theme="light"] .event-stack-joint-action { color: var(--accent-readable-light) !important; }
+[data-theme="light"] .event-stack-joint-action[data-kind="conflict"] { color: #895218 !important; }
+
+.event-stack-joint-label { min-width: 0; }
+.event-stack-joint-label svg { flex-shrink: 0; }
+.event-stack-joint-label-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.event-stack-joint-action { flex-shrink: 0; }
+@media (max-width: 360px) {
+  .event-stack-joint-label { flex: 1; }
+  .event-stack-joint-rule { display: none; }
+}
+
+.event-stack-discard { color: var(--text-dim); font-weight: 400; }
+[data-theme="light"] .event-stack-joint-action.event-stack-discard { color: var(--text-dim) !important; }

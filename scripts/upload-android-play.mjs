@@ -52,7 +52,7 @@ const aabPath = path.resolve(args.get("aab") || process.env.ANDROID_AAB_PATH || 
 const keyFile = path.resolve(args.get("key-file") || process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_PATH || path.join(root, ".secrets", "google-play", "play-service-account.json"));
 const releaseNotes = args.get("release-notes")
   || process.env.GOOGLE_PLAY_RELEASE_NOTES
-  || "Recover purchases to an account after checkout, keep upload credits attached, and enjoy reliability improvements.";
+  || "See weather at a glance, keep overlapping classes organized, and enjoy smoother planning.";
 
 if (!fs.existsSync(keyFile)) throw new Error(`Google Play service account not found: ${keyFile}`);
 if (!skipUpload && !fs.existsSync(aabPath)) throw new Error(`Android App Bundle not found: ${aabPath}`);

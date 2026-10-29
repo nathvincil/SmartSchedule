@@ -141,7 +141,7 @@ function proposalErrorMessage(error: unknown, t: (key: string) => string): strin
 }
 
 /** Read-only summary card for an event. Edit opens the full editor. */
-export default function EventDetailSheet(props: { event: SchedEvent | null; onClose: () => void; onEdit: (event: SchedEvent) => void }) {
+export default function EventDetailSheet(props: { event: SchedEvent | null; onClose: () => void; onEdit: (event: SchedEvent) => void; readOnly?: boolean }) {
   const t = useT();
   const [selected, setSelected] = useState<SchedEvent | null>(null);
   const separate = useStore((s) => s.separateEvents);
@@ -165,17 +165,19 @@ export default function EventDetailSheet(props: { event: SchedEvent | null; onCl
       </div>
     </Sheet>;
   }
-  return <SingleEventDetailSheet event={selected || props.event} onClose={selected ? () => setSelected(null) : props.onClose} onEdit={props.onEdit}/>;
+  return <SingleEventDetailSheet event={selected || props.event} onClose={selected ? () => setSelected(null) : props.onClose} onEdit={props.onEdit} readOnly={props.readOnly}/>;
 }
 
 function SingleEventDetailSheet({
   event: initialEvent,
   onClose,
   onEdit,
+  readOnly,
 }: {
   event: SchedEvent | null;
   onClose: () => void;
   onEdit: (e: SchedEvent) => void;
+  readOnly?: boolean;
 }) {
   const t = useT();
   const mapsProvider = useStore((s) => s.mapsProvider);
@@ -195,6 +197,8 @@ function SingleEventDetailSheet({
   const event = initialEvent && storeEvent
     ? { ...storeEvent, date: initialEvent.date, start: initialEvent.start, end: initialEvent.end, tasks }
     : initialEvent ? { ...initialEvent, tasks } : null;
+  const [schoolNote, setSchoolNote] = useState("");
+  useEffect(() => setSchoolNote(event?.notes || ""), [event?.id, event?.notes]);
   const sharedLocalColor = useStore((s) => initialSharedKey ? s.sharedEventLocalOverrides[initialSharedKey]?.color : undefined);
   const hasLiveTraffic = TIERS[tier].limits.liveTraffic;
   const [geo, setGeo] = useState<GeoPoint | null>(null);
@@ -573,6 +577,13 @@ function SingleEventDetailSheet({
           )}
 
           {/* time */}
+          {readOnly && (
+            <div className="rounded-2xl px-3.5 py-3 text-[12px] leading-snug" style={{ color: "var(--text-dim)", background: "var(--fill)", border: "1px solid var(--card-border)" }}>
+              <strong style={{ color: "var(--text)" }}>School schedule item</strong><br />Date and time come from the connected school platform. Track completion or add a personal note in Fasti; edit the schedule in your school portal.
+              <textarea aria-label="Personal Fasti note" value={schoolNote} onChange={(e) => setSchoolNote(e.target.value)} placeholder="Add a personal note…" maxLength={2000} className="w-full mt-2 rounded-xl px-3 py-2 text-[12px] outline-none" style={{ color: "var(--text)", background: "var(--card)", border: "1px solid var(--card-border)" }} />
+              <Tap haptic="light" onClick={() => { if (event) updateEvent(event.id, { notes: schoolNote.trim() || undefined }); }} className="mt-2 rounded-xl px-3 py-2 text-[11px] font-semibold" style={{ color: "var(--accent-soft)", background: "var(--card)", border: "1px solid var(--card-border)" }}>Save personal note</Tap>
+            </div>
+          )}
           <div className="glass rounded-2xl p-3.5 flex items-center gap-3">
             <Clock size={18} color="var(--accent-soft)" className="shrink-0" />
             <div className="text-[14px]">
@@ -787,7 +798,7 @@ function SingleEventDetailSheet({
             </div>
           )}
 
-          {(!shared || sharedEditable) && (
+          {(!shared || sharedEditable) && !readOnly && (
             <div className="grid grid-cols-2 gap-2">
               {sharingConfig?.sharing.enabled && !shared && (
                 <Tap haptic="selection" onClick={() => { haptics.selection(); setShareFlowOpen(true); }} className="min-w-0 flex items-center justify-center gap-2 py-3 rounded-2xl text-[13px] font-semibold" style={{ background: "var(--fill)", border: "1px solid var(--card-border)", color: "var(--accent-soft)" }}>

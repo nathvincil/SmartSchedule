@@ -257,8 +257,13 @@ function numberValue(raw: unknown): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+function firstValue(raw: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) if (raw[key] !== undefined && raw[key] !== null && raw[key] !== "") return raw[key];
+  return undefined;
+}
+
 function externalId(raw: Record<string, unknown>, fallback: string): string {
-  return firstText(raw, ["externalId", "id", "courseId", "assignmentId", "assessmentId", "gradeId"], 160) || fallback;
+  return firstText(raw, ["externalId", "ExternalId", "id", "Id", "courseId", "CourseId", "assignmentId", "AssignmentId", "assessmentId", "AssessmentId", "gradeId", "GradeId", "GradeObjectIdentifier"], 160) || fallback;
 }
 
 function normalizeDate(raw: unknown): string | undefined {
@@ -285,15 +290,29 @@ function normalizeTime(raw: unknown): string | undefined {
 }
 
 function normalizeScore(raw: Record<string, unknown>): string | undefined {
-  const scoreObject = recordValue(raw.score ?? raw.result ?? raw.mark);
-  const earned = numberValue(scoreObject.earned ?? scoreObject.score ?? scoreObject.value);
-  const possible = numberValue(scoreObject.possible ?? scoreObject.max ?? scoreObject.outOf ?? raw.maxScore ?? raw.pointsPossible);
-  const score = earned != null ? earned : raw.score ?? raw.result ?? raw.mark;
-  if (score == null || textValue(score, 40) === "") return undefined;
+  const scoreObject = recordValue(firstValue(raw, ["score", "Score", "result", "Result", "mark", "Mark", "GradeValue", "gradeValue"]));
+  const source = Object.keys(scoreObject).length ? scoreObject : raw;
+  const numerator = numberValue(firstValue(source, ["PointsNumerator", "pointsNumerator", "points_numerator"]));
+  const denominator = numberValue(firstValue(source, ["PointsDenominator", "pointsDenominator", "points_denominator"]));
+  if (numerator != null && denominator != null && denominator > 0) return `${numerator}/${denominator}`;
+
+  const earned = numberValue(firstValue(scoreObject, ["earned", "Earned", "score", "Score", "value", "Value"]));
+  const possible = numberValue(firstValue(source, ["possible", "Possible", "max", "Max", "outOf", "out_of", "PointsDenominator", "pointsDenominator"]) ?? firstValue(raw, ["maxScore", "MaxScore", "pointsPossible", "PointsPossible", "MaxPoints", "maxPoints"]));
   if (earned != null && possible != null && possible > 0) return `${earned}/${possible}`;
+  const rawScore = numberValue(firstValue(raw, ["score", "Score", "result", "Result", "mark", "Mark"]));
+  if (rawScore != null && possible != null && possible > 0) return `${rawScore}/${possible}`;
+
+  // Brightspace's DisplayedGrade is the user-facing grade (for example "95%");
+  // bare PointsNumerator is a points score and must never be guessed to be percent.
+  const displayed = firstValue(source, ["DisplayedGrade", "displayedGrade", "displayed_grade"]);
+  const score = displayed ?? (earned != null ? earned : firstValue(raw, ["score", "Score", "result", "Result", "mark", "Mark"]));
+  if (score == null || textValue(score, 40) === "") return undefined;
   const normalized = textValue(score, 40);
-  const percent = parseScorePercent(normalized);
-  return percent == null ? normalized : /%|\//.test(normalized) ? normalized : `${percent}%`;
+  if (/%|\//.test(normalized)) return parseScorePercent(normalized) == null ? undefined : normalized;
+  // Numeric LMS grades without a denominator or explicit percent marker are points,
+  // not a reliable percentage. Preserve a letter/text grade only when it is parseable.
+  if (numberValue(score) != null) return undefined;
+  return parseScorePercent(normalized) == null ? undefined : normalized;
 }
 
 function normalizeWeight(raw: unknown): string | undefined {
@@ -302,7 +321,7 @@ function normalizeWeight(raw: unknown): string | undefined {
 }
 
 function normalizeItemType(raw: Record<string, unknown>, gradeOnly = false): CourseItemType {
-  const source = `${firstText(raw, ["kind", "itemType", "type", "category", "assessmentType", "title", "name"], 100)}`.toLowerCase();
+  const source = `${firstText(raw, ["kind", "Kind", "itemType", "ItemType", "type", "Type", "category", "Category", "assessmentType", "AssessmentType", "title", "Title", "name", "Name", "GradeObjectName"], 100)}`.toLowerCase();
   if (gradeOnly && !/(assignment|homework|project|paper|essay|exam|midterm|final|quiz|test|lab|lecture)/.test(source)) return "grading";
   if (/(mid[- ]?term|final|exam|test|parcial|examen)/.test(source)) return "exam";
   if (/(quiz|questionnaire)/.test(source)) return "quiz";
@@ -311,17 +330,17 @@ function normalizeItemType(raw: Record<string, unknown>, gradeOnly = false): Cou
   if (/(office|availability|help session)/.test(source)) return "officeHours";
   if (/(reading|chapter|book)/.test(source)) return "reading";
   if (/(assignment|homework|project|paper|essay|submission|task|deadline)/.test(source)) return "deadline";
-  if (raw.dueAt != null || raw.dueDate != null || raw.deadline != null) return "deadline";
+  if (firstValue(raw, ["dueAt", "DueAt", "dueDate", "DueDate", "deadline", "Deadline"]) != null) return "deadline";
   return gradeOnly ? "grading" : "topic";
 }
 
 function normalizeLmsItem(raw: unknown, fallbackId: string, gradeOnly = false): LmsNormalizedItem | null {
   const value = recordValue(raw);
-  const title = firstText(value, ["title", "name", "assignmentName", "assessmentName", "label", "description"], 140);
+  const title = firstText(value, ["title", "Title", "name", "Name", "assignmentName", "AssignmentName", "assessmentName", "AssessmentName", "GradeObjectName", "label", "Label", "description", "Description"], 140);
   if (!title) return null;
-  const due = value.dueAt ?? value.dueDate ?? value.deadline ?? value.date;
-  const starts = value.startAt ?? value.start ?? value.startsAt;
-  const ends = value.endAt ?? value.end ?? value.endsAt;
+  const due = firstValue(value, ["dueAt", "DueAt", "dueDate", "DueDate", "deadline", "Deadline", "date", "Date"]);
+  const starts = firstValue(value, ["startAt", "StartAt", "start", "Start", "startsAt", "StartsAt"]);
+  const ends = firstValue(value, ["endAt", "EndAt", "end", "End", "endsAt", "EndsAt"]);
   const date = normalizeDate(due) || normalizeDate(starts);
   const start = normalizeTime(starts);
   const end = normalizeTime(ends);
@@ -333,9 +352,9 @@ function normalizeLmsItem(raw: unknown, fallbackId: string, gradeOnly = false): 
     ...(date ? { date } : {}),
     ...(start ? { start } : {}),
     ...(end && (!start || end > start) ? { end } : {}),
-    ...(normalizeWeight(value.weight ?? value.percentage ?? value.gradeWeight) ? { weight: normalizeWeight(value.weight ?? value.percentage ?? value.gradeWeight) } : {}),
+    ...(normalizeWeight(firstValue(value, ["weight", "Weight", "percentage", "Percentage", "gradeWeight", "GradeWeight"])) ? { weight: normalizeWeight(firstValue(value, ["weight", "Weight", "percentage", "Percentage", "gradeWeight", "GradeWeight"])) } : {}),
     ...(normalizeScore(value) ? { score: normalizeScore(value) } : {}),
-    ...(firstText(value, ["notes", "comment", "feedback"], 1200) ? { notes: firstText(value, ["notes", "comment", "feedback"], 1200) } : {}),
+    ...(firstText(value, ["notes", "Notes", "comment", "Comment", "feedback", "Feedback"], 1200) ? { notes: firstText(value, ["notes", "Notes", "comment", "Comment", "feedback", "Feedback"], 1200) } : {}),
   };
 }
 
@@ -361,24 +380,24 @@ function normalizeCourseCode(raw: string): string {
 
 function normalizeLmsCourse(raw: unknown, fallbackId: string): LmsNormalizedCourse | null {
   const value = recordValue(raw);
-  const rawName = firstText(value, ["name", "courseName", "title", "courseTitle", "label"], 140);
+  const rawName = firstText(value, ["name", "Name", "courseName", "CourseName", "title", "Title", "courseTitle", "CourseTitle", "label", "Label"], 140);
   if (!rawName) return null;
   const parsed = parseCourseTitle(rawName);
-  const explicitCode = firstText(value, ["code", "courseCode", "shortName", "courseNumber"], 60);
+  const explicitCode = firstText(value, ["code", "Code", "courseCode", "CourseCode", "shortName", "ShortName", "courseNumber", "CourseNumber"], 60);
   const code = explicitCode ? normalizeCourseCode(explicitCode) : parsed.code || "";
-  const nested = ["items", "assignments", "assessments", "exams", "events", "gradebook"].flatMap((key) => Array.isArray(value[key]) ? value[key] : []);
+  const nested = ["items", "Items", "assignments", "Assignments", "assessments", "Assessments", "exams", "Exams", "events", "Events", "gradebook", "Gradebook", "gradeValues", "GradeValues"].flatMap((key) => Array.isArray(value[key]) ? value[key] : []);
   const items = nested.map((item, index) => normalizeLmsItem(item, `${fallbackId}:item:${index}`)).filter((item): item is LmsNormalizedItem => !!item);
-  const grades = Array.isArray(value.grades) ? value.grades : Array.isArray(value.gradebookItems) ? value.gradebookItems : [];
+  const grades = Array.isArray(value.grades) ? value.grades : Array.isArray(value.Grades) ? value.Grades : Array.isArray(value.gradebookItems) ? value.gradebookItems : Array.isArray(value.GradebookItems) ? value.GradebookItems : [];
   grades.forEach((item, index) => {
     const normalized = normalizeLmsItem(item, `${fallbackId}:grade:${index}`, true);
     if (normalized) items.push(normalized);
   });
   const dedupedItems = Array.from(new Map(items.map((item) => [`${item.externalId}|${item.type}|${item.title.toLowerCase()}|${item.date || ""}`, item])).values());
-  const term = firstText(value, ["term", "semester", "period", "academicTerm"], 64);
+  const term = firstText(value, ["term", "Term", "semester", "Semester", "period", "Period", "academicTerm", "AcademicTerm"], 64);
   const instructor = firstText(value, ["instructor", "teacher", "professor", "lecturer"], 120);
   const location = firstText(value, ["location", "building"], 180);
   const room = firstText(value, ["room", "classroom", "local"], 120);
-  const credits = numberValue(value.credits ?? value.creditHours ?? value.units);
+  const credits = numberValue(firstValue(value, ["credits", "Credits", "creditHours", "CreditHours", "units", "Units"]));
   return {
     externalId: externalId(value, fallbackId),
     code: code || parsed.code || "",
@@ -395,15 +414,18 @@ function normalizeLmsCourse(raw: unknown, fallbackId: string): LmsNormalizedCour
 
 export function normalizeLmsSyncPayload(raw: unknown, connection: Pick<LmsConnection, "id" | "provider">): LmsNormalizedSync {
   const value = recordValue(raw);
-  const courseRows = Array.isArray(value.courses) ? value.courses : [];
+  const courseRows = Array.isArray(value.courses) ? value.courses : Array.isArray(value.Courses) ? value.Courses : [];
   const courses = courseRows.map((course, index) => normalizeLmsCourse(course, `course:${index}`)).filter((course): course is LmsNormalizedCourse => !!course);
   const byExternalId = new Map(courses.map((course) => [course.externalId, course]));
   const byCode = new Map(courses.filter((course) => course.code).map((course) => [course.code.replace(/[^a-z0-9]/gi, "").toLowerCase(), course]));
   for (const group of ["assignments", "grades"]) {
-    const rows = Array.isArray(value[group]) ? value[group] : [];
+    const titleCaseGroup = group[0].toUpperCase() + group.slice(1);
+    const lowerRows = value[group];
+    const titleRows = value[titleCaseGroup];
+    const rows: unknown[] = Array.isArray(lowerRows) ? lowerRows : Array.isArray(titleRows) ? titleRows : [];
     rows.forEach((row, index) => {
       const item = recordValue(row);
-      const courseRef = firstText(item, ["courseExternalId", "courseId", "course_id", "courseCode", "courseCode"], 160);
+      const courseRef = firstText(item, ["courseExternalId", "CourseExternalId", "courseId", "CourseId", "course_id", "courseCode", "CourseCode"], 160);
       const target = byExternalId.get(courseRef) || byCode.get(courseRef.replace(/[^a-z0-9]/gi, "").toLowerCase());
       const normalized = normalizeLmsItem(row, `${group}:${index}`, group === "grades");
       if (target && normalized && !target.items.some((existing) => existing.externalId === normalized.externalId)) target.items.push(normalized);

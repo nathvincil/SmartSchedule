@@ -49,7 +49,7 @@ import { cancellationReasonLabelKey, submitCancellationFeedback, type Cancellati
 // Leave it unset for App Store / Play release builds.
 const META_ENV = (import.meta as unknown as { env?: Record<string, string | undefined> & { DEV?: boolean } }).env || {};
 const DEBUG_TIERS = !!META_ENV.DEV || META_ENV.VITE_DEBUG_TIERS === "true";
-const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.7.25";
+const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.7.26";
 const SHOW_BILLING_DIAGNOSTICS = DEBUG_TIERS || META_ENV.VITE_DEBUG_BILLING === "true";
 const APPLE_SIGN_IN_AVAILABLE = Capacitor.getPlatform() === "ios" && META_ENV.VITE_ENABLE_APPLE_SIGN_IN !== "false";
 const VISIBLE_ACCENT_COUNT = 6;
@@ -225,16 +225,12 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
 
   const buyTheme = async (theme: PurchasableTheme, appUserID = cloudUser?.uid) => {
     if (buyingTheme) return;
-    if (mode === "revenuecat" && !appUserID) {
-      setThemeAuthError("Sign in to keep this permanent theme linked to your Fasti account.");
-      haptics.warning();
-      return;
-    }
     setBuyingTheme(theme);
     setThemePurchaseMsg("");
     try {
     const result = await purchaseTheme(theme, { appUserID, pricingRegion });
       if (result.ownedThemes?.length) {
+        window.dispatchEvent(new Event("fasti-anonymous-purchase-completed"));
         setOwnedThemes(Array.from(new Set([...ownedThemes, ...result.ownedThemes])));
         setAccent(theme);
         setThemePreview(null);
@@ -326,7 +322,9 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
     && individualThemePurchaseAvailable
     && themeCanBePurchased()
     && (mode === "simulated" || !!themeStorePrice(themePreview as PurchasableTheme));
-  const previewThemeRequiresAccount = previewThemeCanPurchase && mode === "revenuecat" && !signedIn;
+  // Permanent theme purchases are allowed for guests. The app offers account
+  // linking after checkout so an account never blocks the initial purchase.
+  const previewThemeRequiresAccount = false;
   const previewThemePrice = themePreview && themePreview !== "default" && themePreview !== "cofounder"
     ? themeStorePrice(themePreview as PurchasableTheme)
     : undefined;
@@ -1036,10 +1034,6 @@ export default function SettingsScreen({ initialSection, initialFocus, initialTh
             setThemePurchaseMsg("The Founding Contributor theme is earned through implemented feedback.");
             setThemePreview(null);
             haptics.warning();
-            return;
-          }
-          if (previewThemeRequiresAccount) {
-            void signInForThemePurchase("google");
             return;
           }
           if (!previewThemeCanPurchase) {

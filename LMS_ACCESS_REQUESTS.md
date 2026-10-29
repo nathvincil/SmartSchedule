@@ -12,16 +12,45 @@ or a short-lived, restricted test credential issued by the institution.
 ## Current state
 
 The local fixture is ready for testing at `http://localhost:5173`. Live LMS sync
-is intentionally blocked until provider approval, credentials, and a public
-HTTPS OAuth callback are configured. The production API currently returns
-`provider_setup_required` for live sync.
+is intentionally blocked until provider approval, a Brightspace OAuth app, and
+a public HTTPS OAuth callback are configured. The production API currently
+returns `provider_setup_required` for live sync. The LMS API routes currently
+store connection metadata only; `/sync` returns `lms_adapter_not_available`
+even after provider configuration, so no live sync should be advertised yet.
+
+### D2L partner sandbox (provisioned 2026-10-08)
+
+D2L has provisioned a dedicated Fasti Brightspace test site at
+`https://fasti.d2l-partners.brightspace.com/`, scheduled for decommission on
+2027-04-08. D2L supplied test users for learner, instructor, and administrator
+roles. Their shared password is in the D2L email and must stay out of source
+control, app configuration, logs, and end-user builds. Do not use these shared
+test credentials as a production service account.
+
+The first attempted browser login was rejected as `Invalid Username/Password`.
+Verify the credential directly from the original D2L email before inspecting
+test courses; do not guess or repeatedly retry it.
+
+D2L's OAuth guide says an administrator must register an OAuth 2.0 app in
+Manage Extensibility, then users authorize the app before Fasti can call APIs.
+The app needs an exact HTTPS callback and the narrowest available API scopes.
+The public callback is not implemented yet, and no OAuth app credentials have
+been provisioned. Keep the connector disabled until those prerequisites are
+complete. See D2L's [OAuth 2.0 authentication guide](https://community.d2l.com/brightspace/kb/articles/1134-brightspace-api-authentication-guide-oauth-2-0)
+and [OAuth scope best practices](https://community.d2l.com/brightspace/kb/articles/1369-brightspace-api-authentication-guide-best-practices).
+
+Recommended first milestone: use a test learner's own consent to read their
+enrollments and course work, map it into the existing LMS preview/merge flow,
+and verify that every imported item is reviewable before it is saved. Do not
+use instructor/admin credentials for learner data or write to Brightspace.
 
 ## Requests submitted
 
 - Canvas: request sent to `partners@instructure.com`; awaiting the developer/partner
   response and any test-environment requirements.
-- Brightspace: D2L partnership enrollment form submitted on 2026-09-01; awaiting
-  the Non-Partner Integrator agreement and partner sandbox/test-site instructions.
+- Brightspace: D2L partnership enrollment form submitted on 2026-09-01;
+  agreement and sandbox instructions received, and the sandbox was provisioned
+  on 2026-10-08. OAuth app registration and callback implementation remain open.
 - StudiUM: official support ticket `SOUT-7738` submitted; confirmation and updates
   should arrive at `getfasti.support@gmail.com`.
 - Moodle: no generic Moodle-HQ permission request was sent. Moodle access is

@@ -68,6 +68,31 @@ assert.deepEqual(normalized.courses[0].items.map((item) => item.type), ["deadlin
 assert.equal(normalized.courses[0].items[0].score, "18/20");
 assert.equal(normalized.courses[0].items[1].weight, "25%");
 
+// Brightspace Valence grade values use PascalCase and nest the actual result in
+// GradeValue. Keep point ratios intact; never guess an unqualified number is a %.
+const brightspace = normalizeLmsSyncPayload({
+  Courses: [{
+    Id: "bs-course-1",
+    Name: "BIO 110 - Biology",
+    GradeValues: [
+      { GradeObjectIdentifier: "quiz-1", GradeObjectName: "Chapter Quiz", Weight: 20, GradeValue: { PointsNumerator: 18, PointsDenominator: 20, DisplayedGrade: "90%" } },
+      { GradeObjectIdentifier: "exam-1", GradeObjectName: "Midterm Exam", Weight: 30, GradeValue: { PointsNumerator: null, PointsDenominator: null, DisplayedGrade: null } },
+      { GradeObjectIdentifier: "assignment-1", GradeObjectName: "Lab Report", Weight: 10, GradeValue: { PointsNumerator: 8 } },
+    ],
+  }],
+}, { id: "brightspace-1", provider: "brightspace" });
+assert.equal(brightspace.courses[0].name, "Biology");
+assert.equal(brightspace.courses[0].items[0].externalId, "quiz-1");
+assert.equal(brightspace.courses[0].items[0].score, "18/20");
+assert.equal(brightspace.courses[0].items[0].weight, "20%");
+assert.equal(brightspace.courses[0].items[1].score, undefined, "ungraded Brightspace work must not count as zero or a grade");
+assert.equal(brightspace.courses[0].items[2].score, undefined, "a points numerator without denominator must not be guessed to be a percent");
+
+const explicitPoints = normalizeLmsSyncPayload({
+  courses: [{ id: "c2", name: "CHEM 101", grades: [{ id: "g2", name: "Lab", score: 18, maxScore: 20 }] }],
+}, { id: "canvas-1", provider: "canvas" });
+assert.equal(explicitPoints.courses[0].items[0].score, "18/20");
+
 const plans = buildLmsMergePlan(normalized.courses, [{
   id: "manual-1",
   code: "MATH 204",

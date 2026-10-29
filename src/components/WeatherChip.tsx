@@ -95,21 +95,22 @@ export default function WeatherChip({
   }
 
   const compactClass = variant === "mini"
-    ? "w-auto max-w-[58px] shrink-0 justify-center overflow-hidden px-1 py-0.5 text-[9px] leading-none"
-    : "px-2 py-1 text-[11.5px]";
+    ? "w-auto min-w-[58px] shrink-0 justify-center px-1.5 py-1 text-[11px] leading-none"
+    : "px-2 py-1 text-[12px]";
   const compactLabel = variant === "mini" ? compactTemp : temp;
+  const chipStyle = {
+    background: rainLikely ? "rgba(96,165,250,0.24)" : "color-mix(in srgb, var(--accent) 12%, var(--card))",
+    color: "var(--text)",
+    border: `1px solid ${rainLikely ? "rgba(37,99,235,0.42)" : "color-mix(in srgb, var(--accent) 28%, var(--card-border))"}`,
+  };
 
   const chip = (
     <span
       className={`${compactClass} inline-flex items-center gap-1 rounded-full font-bold ${className}`}
-      style={{
-        background: rainLikely ? "rgba(96,165,250,0.16)" : "var(--fill)",
-        color: rainLikely ? "#93c5fd" : "var(--text-dim)",
-        border: "1px solid var(--card-border)",
-      }}
+      style={chipStyle}
     >
-      {loading ? <Spinner size={variant === "mini" ? 10 : 12} /> : <Icon size={variant === "mini" ? 10 : 13} />}
-      <span className="tabular-nums truncate min-w-0">{compactLabel}</span>
+      {loading ? <Spinner size={variant === "mini" ? 11 : 13} /> : <Icon size={variant === "mini" ? 12 : 14} />}
+      <span className="tabular-nums whitespace-nowrap">{compactLabel}</span>
     </span>
   );
 
@@ -121,14 +122,10 @@ export default function WeatherChip({
         haptic="light"
         onClick={openWeather}
         className={`${compactClass} inline-flex items-center gap-1 rounded-full font-bold ${className}`}
-        style={{
-          background: rainLikely ? "rgba(96,165,250,0.16)" : "var(--fill)",
-          color: rainLikely ? "#93c5fd" : "var(--text-dim)",
-          border: "1px solid var(--card-border)",
-        }}
+        style={chipStyle}
       >
-        {loading ? <Spinner size={variant === "mini" ? 10 : 12} /> : <Icon size={variant === "mini" ? 10 : 13} />}
-        <span className="tabular-nums truncate min-w-0">{compactLabel}</span>
+        {loading ? <Spinner size={variant === "mini" ? 11 : 13} /> : <Icon size={variant === "mini" ? 12 : 14} />}
+        <span className="tabular-nums whitespace-nowrap">{compactLabel}</span>
       </Tap>
       <WeatherSheet open={open} onClose={() => setOpen(false)} day={day} advice={advice} exact={exactEventWeather} />
     </>

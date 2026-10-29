@@ -1,20 +1,23 @@
 import EventRoom from "../components/EventRoom";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MutableRefObject, PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent } from "react";
-import { AnimatePresence, motion, useMotionValue } from "motion/react";
+import { AnimatePresence, motion, useMotionValue, useReducedMotion, LayoutGroup } from "motion/react";
 import dayjs from "dayjs";
 import { ChevronLeft, ChevronRight, Check, ArrowLeftRight, Trash2, CheckSquare, Repeat, AlertTriangle, Tag, DollarSign, CalendarDays, CalendarClock, Pencil, Plus, Layers, Maximize2, Minimize2, Share2, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import ShareFilterDrawer from "../components/ShareFilterDrawer";
 import { selectVisibleEvents, useStore } from "../lib/store";
 import CalendarConnectionStatus from "../components/CalendarConnectionStatus";
 import { CATEGORY_META } from "../lib/theme";
-import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, overlapMinutes, overlapRatio, isTimedEvent } from "../lib/date";
+import { expandEvents, durationH, fmtTime, fmtMins, toMin, fromMin, overlapMinutes, isTimedEvent } from "../lib/date";
 import type { SchedEvent, Expense, Goal, Category, Recurrence, UserProfile } from "../lib/types";
 import { TIERS } from "../lib/tiers";
-import { MAX_OVERLAP_TUCK, PrimaryButton, Sheet, Tap, spring } from "../components/ui";
+import { PrimaryButton, Sheet, Tap, spring } from "../components/ui";
 import EventEditor from "../components/EventEditor";
 import EventDetailSheet from "../components/EventDetailSheet";
 import OverlapFixSheet from "../components/OverlapFixSheet";
+import { eventOverlapAction, eventOverlapZones, eventDisplayStacks, eventStackIdentity } from "../lib/relatedCourseEvents";
+import EventOverlapZone from "../components/EventOverlapZone";
+import EventOverlapStack from "../components/EventOverlapStack";
 import MoneyCalendar from "../components/MoneyCalendar";
 import ExpenseSheet from "../components/ExpenseSheet";
 import GoalEditor from "../components/GoalEditor";
@@ -62,6 +65,7 @@ const HOLD_CANCEL_PX = 20;
 export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDateChange?: (date: string) => void }) {
   const t = useT();
   const events = useStore((s) => selectVisibleEvents(s));
+  const courseItems = useStore((s) => s.courseItems);
   const rawEvents = useStore((s) => s.events);
   const rotationCycles = useStore((s) => s.rotationCycles);
   const breaks = useStore((s) => s.breaks);
@@ -562,7 +566,6 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
                 onDragMove={onDragMove}
                 onDragEnd={onDragEnd}
                 onInsert={selectMode ? undefined : onInsert}
-                isConflictSuppressed={(first, second) => isConflictAlertSuppressed(retention, first, second)}
                 onFix={selectMode ? undefined : (first, second) => setFixPair({ first, second })}
               />
             </div>
@@ -580,7 +583,7 @@ export default function CalendarScreen({ onSelectedDateChange }: { onSelectedDat
       </motion.div>)}
 
       <EventEditor open={!!editing} onClose={() => setEditing(null)} initial={editing} onSave={(e) => editing && routeUpdateEvent(editing, e)} onDelete={() => { if (editing) { routeDeleteEvent(editing); haptics.warning(); } }} />
-      <EventDetailSheet event={detailEvent} onClose={() => setDetailEvent(null)} onEdit={(e) => { setDetailEvent(null); setEditing(e); }} />
+      <EventDetailSheet event={detailEvent} onClose={() => setDetailEvent(null)} readOnly={!!detailEvent?.courseItemId && !!courseItems.find((item) => item.id === detailEvent.courseItemId)?.lmsRef} onEdit={(e) => { setDetailEvent(null); setEditing(e); }} />
       <OverlapFixSheet open={!!fixPair} first={fixPair?.first} second={fixPair?.second} onClose={() => setFixPair(null)} />
       <EventEditor open={!!insertSeed} initial={insertSeed || undefined} onClose={() => setInsertSeed(null)} onSave={(e) => {
         addEvent(e);
@@ -847,7 +850,6 @@ function DayEvents({
   onDragEnd,
   onInsert,
   onFix,
-  isConflictSuppressed,
 }: {
   dayEvents: SchedEvent[];
   selectMode: boolean;
@@ -861,9 +863,11 @@ function DayEvents({
   onDragEnd: (id: string) => void;
   onInsert?: (prev?: SchedEvent, next?: SchedEvent) => void;
   onFix?: (first: SchedEvent, second: SchedEvent) => void;
-  isConflictSuppressed?: (first: SchedEvent, second: SchedEvent) => boolean;
 }) {
   const t = useT();
+  const reduceMotion = useReducedMotion();
+  const combineEvents = useStore((state) => state.combineEvents);
+  const overlapZones = eventOverlapZones(dayEvents);
   if (dayEvents.length === 0) {
     return (
       <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="glass rounded-3xl p-8 text-center">
@@ -873,80 +877,42 @@ function DayEvents({
     );
   }
 
-  return (
-    <div className="space-y-3 relative">
-      {dayEvents.map((e, i) => {
-        const isHover = hoverId === e.id;
-        const isPicked = picked.has(e.id);
-        const isDragging = draggingId === e.id;
-        const next = dayEvents[i + 1];
-        const overlapsNext = !!next && overlapMinutes(e.start, e.end, next.start, next.end) > 0;
-        const prev = dayEvents[i - 1];
-        // Shared cards are still shown for coordination, but they must not be
-        // used as conflict anchors. Otherwise a shared card between two own
-        // events can hide the real overlap and produce a misleading Fix action.
-        const previousOwn = isSharedEvent(e) ? undefined : [...dayEvents.slice(0, i)].reverse().find((event) => !isSharedEvent(event));
-        const prevOv = prev ? overlapMinutes(prev.start, prev.end, e.start, e.end) : 0;
-        const ownPrevOv = previousOwn ? overlapMinutes(previousOwn.start, previousOwn.end, e.start, e.end) : 0;
-        const overlapping = prevOv > 0;
-        // A shared event can't be unilaterally "fixed" by the viewer, so it gets a
-        // graceful proportional blend instead of the amber warning treatment —
-        // only two of the user's own events colliding is a real conflict to fix.
-        const sharedOverlap = overlapping && !!prev && overlapInvolvesShared(prev, e);
-        const ownOverlap = !isSharedEvent(e) && ownPrevOv > 0;
-        const overlapRatioValue = prev ? overlapRatio(prev.start, prev.end, e.start, e.end) : 0;
-        // Capped so the tuck can never cover the title/time row of the card beneath —
-        // see MAX_OVERLAP_TUCK in HomeScreen for the measurement behind the budget.
-        const overlapOffset = ownOverlap
-          ? -Math.min(MAX_OVERLAP_TUCK, Math.round(ownPrevOv * 0.7))
-          : sharedOverlap
-            ? -Math.round(overlapRatioValue * MAX_OVERLAP_TUCK)
-            : undefined;
-        return (
-          <Fragment key={e.id + e.date}>
-          {/* Cards are translucent (var(--glass)). Once a stacked card is pulled up over
-              the one before it, that translucency composites the LOWER card's title and
-              time straight through the upper one and both become unreadable. Backing the
-              stacked card with the opaque page colour makes it composite exactly as a
-              normal, unstacked card does — so each card in the stack stays fully legible
-              while the offset still shows the two are concurrent. Done on this wrapper
-              rather than the card so custom per-event appearance colours survive. */}
-          <div
-            className="relative"
-            data-time-rail-key={`${e.id}:${e.date}:${e.start}`}
-            style={{
-              marginTop: overlapOffset,
-              zIndex: overlapping ? 20 + i : undefined,
-              ...(overlapping ? { background: "var(--bg-soft)", borderRadius: 24 } : {}),
-            }}
-          >
-            {ownOverlap && onFix && previousOwn && !isConflictSuppressed?.(previousOwn, e) && (
-              <button onClick={(ev) => { ev.stopPropagation(); haptics.impact("light"); onFix(previousOwn, e); }}
-                className="absolute -top-2.5 right-4 z-40 flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold"
-                style={{ background: "#ffb454", color: "#1a1206", boxShadow: "0 4px 12px -3px rgba(0,0,0,0.5)" }}>
-                <AlertTriangle size={11} /> {fmtMins(ownPrevOv)} · {t("overlap.fix")}
-              </button>
-            )}
-          <CalendarEventCard
-            event={e}
-            selectMode={selectMode}
-            isPicked={isPicked}
-            isHover={isHover}
-            isDragging={isDragging}
-            overlapKind={ownOverlap ? "own" : sharedOverlap ? "shared" : "none"}
-            cardRefs={cardRefs}
-            onCardClick={onCardClick}
-            onDragStart={onDragStart}
-            onDragMove={onDragMove}
-            onDragEnd={onDragEnd}
-          />
-          </div>
-          {onInsert && !overlapsNext && <CalInsertSlot onClick={() => onInsert(e, next)} />}
-          </Fragment>
-        );
-      })}
-    </div>
-  );
+  return <LayoutGroup><div className="space-y-4 relative"><AnimatePresence initial={false} mode="popLayout">
+    {(selectMode ? dayEvents.map((event, startIndex) => ({ events: [event], startIndex })) : eventDisplayStacks(dayEvents)).map((stack) => {
+      const last = stack.events[stack.events.length - 1];
+      const next = dayEvents[stack.startIndex + stack.events.length];
+      return <motion.div layout={!reduceMotion} key={eventStackIdentity(stack.events)}
+        initial={false} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+        transition={{ layout: { type: "spring", stiffness: 190, damping: 28 }, opacity: { duration: 0.18 } }}>
+        <EventOverlapStack events={selectMode ? [] : stack.events}>
+          <AnimatePresence initial={false} mode="popLayout">
+          {stack.events.map((e, offset) => {
+            const i = stack.startIndex + offset;
+            const action = eventOverlapAction(e, dayEvents);
+            return <motion.div layout={!reduceMotion} key={e.id + e.date} initial={false}
+              animate={{ opacity: 1, y: 0 }} exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -8 }}
+              transition={{ layout: { type: "spring", stiffness: 190, damping: 28 }, opacity: { duration: 0.18 } }}>
+              {!selectMode && onFix && overlapZones.get(i)?.map(({ event, action }) => <EventOverlapZone
+                key={event.id + action.peer.id} event={event} action={action} onResolve={() => {
+                  if (action.kind === "related") { combineEvents([event, action.peer]); return; }
+                  const [first, second] = [event, action.peer].sort((a, b) => a.start.localeCompare(b.start));
+                  onFix(first, second);
+                }} />)}
+              <div className="relative" data-time-rail-key={`${e.id}:${e.date}:${e.start}`}>
+                <CalendarEventCard event={e} selectMode={selectMode} isPicked={picked.has(e.id)}
+                  isHover={hoverId === e.id} isDragging={draggingId === e.id}
+                  overlapKind={stack.events.length > 1 ? "none" : action?.kind === "related" ? "related" : action?.kind === "conflict" ? "own" : "none"}
+                  cardRefs={cardRefs} onCardClick={onCardClick} onDragStart={onDragStart} onDragMove={onDragMove} onDragEnd={onDragEnd} />
+              </div>
+            </motion.div>;
+          })}
+          </AnimatePresence>
+        </EventOverlapStack>
+        {onInsert && (!next || !stack.events.some((event) => overlapMinutes(event.start, event.end, next.start, next.end) > 0)) && <CalInsertSlot onClick={() => onInsert(last, next)} />}
+      </motion.div>;
+    })}
+  </AnimatePresence></div></LayoutGroup>;
+
 }
 
 function CalendarEventCard({
@@ -967,7 +933,7 @@ function CalendarEventCard({
   isPicked: boolean;
   isHover: boolean;
   isDragging: boolean;
-  overlapKind: "none" | "own" | "shared";
+  overlapKind: "none" | "own" | "shared" | "related";
   cardRefs: MutableRefObject<Record<string, HTMLDivElement | null>>;
   onCardClick: (e: SchedEvent) => void;
   onDragStart: (id: string) => void;
@@ -975,6 +941,7 @@ function CalendarEventCard({
   onDragEnd: (id: string) => void;
 }) {
   const t = useT();
+  const reduceCardMotion = useReducedMotion();
   const updateEvent = useStore((s) => s.updateEvent);
   const updateCourseItem = useStore((s) => s.updateCourseItem);
   const courseItem = useStore((s) => event.courseItemId ? s.courseItems.find((item) => item.id === event.courseItemId) : undefined);
@@ -986,7 +953,8 @@ function CalendarEventCard({
   const m = CATEGORY_META[event.category];
   const shared = isSharedEvent(event);
   const sharedEditable = canEditShared(event);
-  const canEditThis = !event.combinedSources?.length && (!shared || sharedEditable);
+  const schoolManaged = !!courseItem?.lmsRef;
+  const canEditThis = !schoolManaged && !event.combinedSources?.length && (!shared || sharedEditable);
   const eventColor = eventAccentColor(event);
   const totalTasks = event.tasks?.length || 0;
   const doneTasks = event.tasks?.filter((task) => taskProgress(task) >= 100).length || 0;
@@ -1287,6 +1255,7 @@ function CalendarEventCard({
     <>
     <motion.div
       key={event.id + event.date}
+      layout={!reduceCardMotion}
       data-event-card-id={event.id}
       data-event-card-date={event.date}
       ref={(el) => { cardRefs.current[event.id] = el; cardEl.current = el; }}
@@ -1317,9 +1286,9 @@ function CalendarEventCard({
         y: dragY,
         zIndex: dragActive ? 90 : undefined,
         touchAction: dragActive ? "none" : "pan-y",
-        border: isHover ? "1.5px solid var(--accent)" : isPicked ? "1.5px solid var(--accent-soft)" : overlapKind === "own" ? "1.5px solid #ffb454" : event.done ? "1px solid rgba(52, 211, 153, 0.45)" : "1px solid var(--card-border)",
+        border: isHover ? "1.5px solid var(--accent)" : isPicked ? "1.5px solid var(--accent-soft)" : overlapKind === "related" ? "1.5px solid #67e8f9" : overlapKind === "own" ? "1.5px solid #ffb454" : event.done ? "1px solid rgba(52, 211, 153, 0.45)" : "1px solid var(--card-border)",
         borderLeft: shared ? `4px solid ${eventColor}` : undefined,
-        boxShadow: isDragging ? "0 18px 40px -12px rgba(0,0,0,0.6)" : overlapKind === "own" ? "0 10px 28px -12px rgba(0,0,0,0.7)" : overlapKind === "shared" ? "0 6px 18px -10px rgba(0,0,0,0.45)" : "none",
+        boxShadow: isDragging ? "0 18px 40px -12px rgba(0,0,0,0.6)" : overlapKind === "related" ? "0 0 24px -6px rgba(103,232,249,0.45)" : overlapKind === "own" ? "0 10px 28px -12px rgba(0,0,0,0.7)" : overlapKind === "shared" ? "0 6px 18px -10px rgba(0,0,0,0.45)" : "none",
         opacity: event.cancelled ? 0.55 : event.done ? 0.76 : 1,
       }}
     >

@@ -5,6 +5,7 @@ import dayjs from "dayjs";
 import { revisionFingerprint, revisionSourceFingerprint, scheduleFields, SCHEDULE_FIELDS, type ScheduleRevisionPlan } from "./scheduleRevision";
 import { sanitizeEventDraft, sanitizeEventEndDate, sanitizeEventTasks, repairEventCollection, type EventRepairResult } from "./eventSanitize";
 import { isReceivedSharedProjection, preferredSharedProjection, sharedProjectionSourceKey } from "./sharedEventIdentity";
+import { overlapSuggestionKey } from "./relatedCourseEvents";
 import { isHighConfidenceDuplicate } from "./eventIdentity";
 import { annotateCombinations, sanitizeEventCombinations, sourceKey } from "./eventCombinations";
 import type {
@@ -464,6 +465,7 @@ interface State {
   dismissRetentionAction: (id: string) => void;
   snoozeConflictAlert: (key: string, until?: number) => void;
   neverAskConflictAgain: (key: string) => void;
+  discardOverlapSuggestion: (first: SchedEvent, second: SchedEvent) => void;
   dismissLaunchWeekForToday: () => void;
   touchRetentionDay: () => void;
   setRetentionLaunchAction: (id: string | null) => void;
@@ -783,6 +785,7 @@ export function normalizeRetention(r?: Partial<RetentionProgress> | null): Reten
     conflictReminders: base.conflictReminders && typeof base.conflictReminders === "object"
       ? Object.fromEntries(Object.entries(base.conflictReminders).filter(([, until]) => typeof until === "number" && Number.isFinite(until)).slice(-300))
       : {},
+    discardedOverlapSuggestions: asArray<string>(base.discardedOverlapSuggestions).filter((key) => typeof key === "string").slice(-200),
     conflictNeverAsk: asArray<string>(base.conflictNeverAsk).filter((key) => typeof key === "string"),
     ...(typeof base.launchWeekDismissedDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(base.launchWeekDismissedDate)
       ? { launchWeekDismissedDate: base.launchWeekDismissedDate }
@@ -1688,8 +1691,10 @@ function mergeLmsCourseIntoState(
         ...(incomingItem.date ? { date: incomingItem.date } : {}),
         ...(incomingItem.start ? { start: incomingItem.start } : {}),
         ...(incomingItem.end ? { end: incomingItem.end } : {}),
-        ...(incomingItem.weight ? { weight: incomingItem.weight } : {}),
-        ...(incomingItem.score ? { score: incomingItem.score } : {}),
+        // LMS grade fields are authoritative snapshots. Clear an old source grade
+        // when the platform now reports it as ungraded or omits that weight.
+        weight: incomingItem.weight,
+        score: incomingItem.score,
         ...(incomingItem.notes ? { notes: incomingItem.notes } : {}),
         sourceId,
         lmsRef: itemRef,
@@ -3287,6 +3292,13 @@ export const useStore = create<State>()(
         set((s) => ({ courseItems: s.courseItems.map((item) => {
           if (item.id !== id) return item;
           const clean = courseItemPatch(patch as unknown as Record<string, unknown>, true);
+          // LMS-owned facts remain authoritative; only personal progress/planning
+          // metadata may be changed locally for a school-managed item.
+          if (item.lmsRef) {
+            for (const key of ["type", "title", "date", "start", "end", "weight", "score", "sourceId", "lmsRef"] as const) {
+              delete clean[key];
+            }
+          }
           const next = { ...item, ...clean, updatedAt: nextUpdatedAt(item.updatedAt) };
           if (next.start && next.end && next.end <= next.start) next.end = undefined;
           return next;
@@ -3611,7 +3623,14 @@ export const useStore = create<State>()(
         }),
       updateEvent: (id, patch) =>
         set((s) => {
-          const events = s.events.map((e) => (e.id === id ? applyEventPatch(e, patch) : e));
+          const events = s.events.map((e) => {
+            if (e.id !== id) return e;
+            const linkedItem = e.courseItemId ? s.courseItems.find((item) => item.id === e.courseItemId) : undefined;
+            if (!linkedItem?.lmsRef) return applyEventPatch(e, patch);
+            const safePatch = { ...patch };
+            for (const key of ["title", "date", "start", "end", "location", "room"] as const) delete safePatch[key];
+            return applyEventPatch(e, safePatch);
+          });
           return {
             events,
             notifPrefs: pruneImportReminderOverrides(s.notifPrefs, events, s.importJobs, s.courses, s.cancelledImportJobIds),
@@ -4287,6 +4306,11 @@ export const useStore = create<State>()(
             },
           };
         }),
+      discardOverlapSuggestion: (first, second) => set((s) => ({
+        accountPrefsUpdatedAt: nextAccountPrefsUpdatedAt(s),
+        retention: { ...normalizeRetention(s.retention), discardedOverlapSuggestions:
+          [...new Set([...(s.retention.discardedOverlapSuggestions || []), overlapSuggestionKey(first, second)])].slice(-200) },
+      })),
       dismissLaunchWeekForToday: () =>
         set((s) => ({
           retention: {

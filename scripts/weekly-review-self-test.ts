@@ -250,3 +250,12 @@ assert.equal(overlapRatio("09:00", "10:00", "11:00", "12:00"), 0, "non-overlappi
 assert.equal(overlapRatio("09:00", "11:00", "09:00", "11:00"), 1, "fully identical ranges are a complete overlap");
 
 console.log("Weekly review self-test passed");
+
+// Accepting a suggestion in Calendar is reflected by Launch Week and review.
+const { overlapSuggestionKey } = await import("../src/lib/relatedCourseEvents");
+const explicitDiscard = { completedActionIds: [], dismissedActionIds: [], streakDates: [], discardedOverlapSuggestions: [overlapSuggestionKey(overlapEvents[0], overlapEvents[1])] };
+const discardedSuggestionReview = buildWeeklyReviewDiagnosis({ events: overlapEvents, goals,
+  metrics: computeWeek(overlapEvents, goals, dayjs("2026-06-29")), anchor: dayjs("2026-06-29"), now: dayjs("2026-06-29T08:00:00"), retention: explicitDiscard });
+assert.equal(discardedSuggestionReview.insights.some((insight) => /overlaps? needs a look/.test(insight.text)), false, "explicit Discard cannot return as a weekly-review warning");
+const coursePair = [event({ id: "exam", title: "ENGR 233 midterm", start: "13:00", end: "14:00" }), event({ id: "lecture", title: "ENGR 233 LEC", start: "13:15", end: "14:30" })];
+assert.equal(actionableConflicts(coursePair, { completedActionIds: [], dismissedActionIds: [], streakDates: [] }).length, 0, "related course pairs use Merge consistently instead of a conflict penalty");

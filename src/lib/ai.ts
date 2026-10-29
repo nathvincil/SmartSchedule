@@ -358,6 +358,21 @@ export function plannerEventSummary(e: SchedEvent) {
   };
 }
 
+/** Keep internal calendar-reconciliation diagnostics out of the conversation UI.
+ * Older planner replies can remain in local chat history, so this is applied at
+ * render time as well as to newly received replies. */
+export function presentPlannerReplyText(text: string, calendarUpdateLabel: string): string {
+  const diagnostic = /\bcalendar\s+(?:edited\s+at|identity\s+history)\b|\{\s*["']title["']\s*:/i;
+  const match = diagnostic.exec(text);
+  if (!match) return text;
+
+  const readablePart = text.slice(0, match.index).trim();
+  if (readablePart && !/\{|\b(?:title|date|start|end|recordedAt)\s*:/i.test(readablePart)) {
+    return readablePart;
+  }
+  return `${calendarUpdateLabel} ready. Open your calendar to review the event.`;
+}
+
 export function plannerSyncContext(events: SchedEvent[], calendarSync?: CalendarSyncPrefs) {
   const linked = events.filter((event) => {
     const e = event as SchedEvent & { calendarLinked?: boolean };
