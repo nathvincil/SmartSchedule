@@ -17,15 +17,18 @@ try {
   for (const path of ['/api/ai', '/api/portal/me', '/api/sync', '/api/billing', '/api/internal/jobs']) {
     assert.equal((await fetch(base + path)).status, 404, `${path} must be inaccessible on the review service`);
   }
-  const start = await fetch(base + '/api/tiktok/oauth/start', { redirect: 'manual' });
+  const start = await fetch(base + '/api/tiktok-sandbox/oauth/start', { redirect: 'manual' });
   assert.equal(start.status, 302);
+  assert.match(start.headers.get('set-cookie')!, /^__session=/);
+  assert.match(start.headers.get('set-cookie')!, /Path=\/api\/tiktok-sandbox/);
+  assert.match(start.headers.get('set-cookie')!, /SameSite=Lax/);
   const authorize = new URL(start.headers.get('location')!);
   assert.equal(authorize.hostname, 'www.tiktok.com');
   assert.equal(authorize.searchParams.get('client_key'), 'sandbox-test-key');
   assert.match(authorize.searchParams.get('state')!, /^sb_[a-f0-9]{64}$/);
   const callback = await fetch(base + '/api/tiktok/oauth/callback?state=invalid', { redirect: 'manual' });
   assert.equal(new URL(callback.headers.get('location')!).searchParams.get('environment'), 'sandbox');
-  const connection = await fetch(base + '/api/tiktok/connection');
+  const connection = await fetch(base + '/api/tiktok-sandbox/connection');
   assert.equal((await connection.json()).connected, false);
   const publish = await fetch(base + '/api/tiktok/publish', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   assert.equal(publish.status, 401);

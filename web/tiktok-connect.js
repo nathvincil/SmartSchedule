@@ -1,11 +1,12 @@
 const params = new URLSearchParams(location.search);
 const sandbox = params.get('environment') === 'sandbox';
 const API = sandbox
-  ? 'https://fasti-tiktok-sandbox-896231089376.us-central1.run.app'
+  ? 'https://getfasti.com'
   : 'https://smartschedule-api-896231089376.us-central1.run.app';
+const TIKTOK_PATH = sandbox ? '/api/tiktok-sandbox' : '/api/tiktok';
 const statusEl = document.querySelector('#status');
 const connectPanel = document.querySelector('#connect-panel');
-document.querySelector('#connect-link').href = `${API}/api/tiktok/oauth/start`;
+document.querySelector('#connect-link').href = `${API}${TIKTOK_PATH}/oauth/start`;
 if (sandbox) document.querySelector('#environment-label').classList.remove('hidden');
 const form = document.querySelector('#publish-form');
 const modeSelect = document.querySelector('#publish-mode');
@@ -57,7 +58,7 @@ if (params.get('error')) {
 
 async function refresh() {
   try {
-    const response = await fetch(`${API}/api/tiktok/connection`, { credentials: 'include', cache: 'no-store' });
+    const response = await fetch(`${API}${TIKTOK_PATH}/connection`, { credentials: 'include', cache: 'no-store' });
     const data = await response.json();
     if (!response.ok || !data.ok) throw new Error('Connection check failed.');
     if (data.connected) {
@@ -112,7 +113,7 @@ async function loadCreatorInfo() {
   submitButton.disabled = true;
   directStatus.textContent = 'Loading the current visibility and interaction settings from TikTok…';
   try {
-    const response = await fetch(`${API}/api/tiktok/creator-info`, { credentials: 'include', cache: 'no-store' });
+    const response = await fetch(`${API}${TIKTOK_PATH}/creator-info`, { credentials: 'include', cache: 'no-store' });
     const data = await response.json();
     if (!response.ok || !data.ok || !data.creator?.privacyLevelOptions?.length) {
       throw new Error(data.error || 'TikTok did not return the settings required for a direct post.');
@@ -187,7 +188,7 @@ async function showPublishStatus(publishId, mode) {
   for (const wait of waits) {
     if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
     try {
-      const response = await fetch(`${API}/api/tiktok/publish/status?publishId=${encodeURIComponent(publishId)}`, {
+      const response = await fetch(`${API}${TIKTOK_PATH}/publish/status?publishId=${encodeURIComponent(publishId)}`, {
         credentials: 'include',
         cache: 'no-store',
       });
@@ -246,7 +247,7 @@ form.addEventListener('submit', async (event) => {
   statusEl.className = 'status';
   statusEl.textContent = mode === 'direct' ? 'Sending your authorized post to TikTok…' : 'Uploading your draft to TikTok…';
   try {
-    const response = await fetch(`${API}/api/tiktok/publish`, {
+    const response = await fetch(`${API}${TIKTOK_PATH}/publish`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },

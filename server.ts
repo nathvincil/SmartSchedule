@@ -238,6 +238,7 @@ app.set("trust proxy", 1); // Cloud Run terminates TLS behind one trusted proxy 
 // The separate review service shares code, but never exposes application,
 // billing, admin, or AI routes. Its OAuth/session records are isolated below.
 if (TIKTOK_SANDBOX_ONLY) app.use((req, res, next) => {
+  if (req.path.startsWith("/api/tiktok-sandbox/")) req.url = req.url.replace("/api/tiktok-sandbox/", "/api/tiktok/");
   if (req.path === "/api/health") {
     res.json({ ok: true, environment: "tiktok-sandbox", revision: process.env.K_REVISION || "local" }); return;
   }
@@ -371,13 +372,17 @@ function tiktokCookie(req: Request, name: string): string {
 }
 
 function tiktokSessionId(req: Request): string {
-  return tiktokCookie(req, "fasti_tiktok_session").replace(/[^a-f0-9]/gi, "").slice(0, 96);
+  return tiktokCookie(req, TIKTOK_SANDBOX_ONLY ? "__session" : "fasti_tiktok_session").replace(/[^a-f0-9]/gi, "").slice(0, 96);
 }
 
 function tiktokSetSessionCookie(res: Response, sessionId: string): void {
   // The creator page is hosted on getfasti.com while the API is on Cloud Run;
   // the session must be sent on credentialed cross-site fetches from that page.
-  res.setHeader("Set-Cookie", `fasti_tiktok_session=${encodeURIComponent(sessionId)}; Path=/; Max-Age=${Math.floor(TIKTOK_SESSION_TTL_MS / 1000)}; HttpOnly; Secure; SameSite=None`);
+  // Hosting forwards only __session cookies. Scope the sandbox cookie to its
+  // same-origin proxy so Safari need not allow third-party Cloud Run cookies.
+  const cookie = TIKTOK_SANDBOX_ONLY ? "__session" : "fasti_tiktok_session";
+  const path = TIKTOK_SANDBOX_ONLY ? "/api/tiktok-sandbox" : "/";
+  res.setHeader("Set-Cookie", `${cookie}=${encodeURIComponent(sessionId)}; Path=${path}; Max-Age=${Math.floor(TIKTOK_SESSION_TTL_MS / 1000)}; HttpOnly; Secure; SameSite=${TIKTOK_SANDBOX_ONLY ? "Lax" : "None"}`);
 }
 
 function tiktokEncryptionKey(): Buffer {
@@ -557,7 +562,7 @@ async function handleTikTokCreatorCallback(req: Request, res: Response): Promise
       username: String(creator.data?.creator_username || "").replace(/^@/, ""),
       updatedAt: isoNow(),
     });
-    res.setHeader("Set-Cookie", `fasti_tiktok_session=${encodeURIComponent(sessionId)}; Path=/; Max-Age=${Math.floor(TIKTOK_SESSION_TTL_MS / 1000)}; HttpOnly; Secure; SameSite=None`);
+    tiktokSetSessionCookie(res, sessionId);
     res.redirect(tiktokCreatorRedirect("connected=1"));
   } catch (caught: any) {
     res.redirect(tiktokCreatorRedirect(`error=${encodeURIComponent(String(caught?.message || "tiktok_authorization_failed").slice(0, 240))}`));

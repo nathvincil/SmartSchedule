@@ -10,7 +10,7 @@
     // Each API verifies its own one-time state in an isolated collection.
     const sandbox = /^sb_[a-f0-9]{64}$/.test(q.get('state') || '');
     const forward = new URL(sandbox
-      ? 'https://fasti-tiktok-sandbox-896231089376.us-central1.run.app/api/tiktok/oauth/callback'
+      ? 'https://getfasti.com/api/tiktok-sandbox/oauth/callback'
       : 'https://smartschedule-api-896231089376.us-central1.run.app/api/tiktok/oauth/callback');
     for (const [key, value] of q.entries()) forward.searchParams.set(key, value);
     window.location.replace(forward.toString());

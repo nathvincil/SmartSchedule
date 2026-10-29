@@ -53,14 +53,14 @@ test('failed connection checks keep reconnect available and report service failu
 
 test('sandbox creator page uses only the fixed sandbox service', async () => {
   const { elements, urls } = await openCreatorPage([{ ok: true, body: { ok: true, connected: false } }], '?environment=sandbox');
-  assert.equal(new URL(urls[0]).origin, 'https://fasti-tiktok-sandbox-896231089376.us-central1.run.app');
-  assert.equal(elements.get('#connect-link').href, 'https://fasti-tiktok-sandbox-896231089376.us-central1.run.app/api/tiktok/oauth/start');
+  assert.equal(urls[0], 'https://getfasti.com/api/tiktok-sandbox/connection');
+  assert.equal(elements.get('#connect-link').href, 'https://getfasti.com/api/tiktok-sandbox/oauth/start');
 });
 
 test('OAuth callback routes only valid sandbox states to the fixed sandbox host', () => {
   const callback = readFileSync(new URL('../../../web/tiktok-callback.js', import.meta.url), 'utf8');
   for (const [state, expected] of [
-    ['sb_' + 'a'.repeat(64), 'fasti-tiktok-sandbox-896231089376.us-central1.run.app'],
+    ['sb_' + 'a'.repeat(64), 'getfasti.com'],
     ['a'.repeat(64), 'smartschedule-api-896231089376.us-central1.run.app'],
     ['sb_https://attacker.example', 'smartschedule-api-896231089376.us-central1.run.app'],
   ]) {
