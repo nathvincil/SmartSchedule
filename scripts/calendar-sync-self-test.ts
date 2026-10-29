@@ -30,6 +30,8 @@ const today = dayjs().add(2, "day").format("YYYY-MM-DD");
 const nextWeek = dayjs(today).add(7, "day").format("YYYY-MM-DD");
 const twoWeeks = dayjs(today).add(14, "day").format("YYYY-MM-DD");
 
+// The basic example checks the next-day wall-clock end; its elapsed duration
+// can be five hours on a fall-back transition, which is covered separately.
 const overnight = timeBounds({ date: today, start: "22:00", end: "02:00", allDay: false });
 const overnightTomorrow = dayjs(today).add(1, "day").format("YYYY-MM-DD");
 assert.equal(overnight.endMs, dayjs(`${overnightTomorrow}T02:00`).valueOf(), "overnight events preserve their next-day wall-clock end across DST");
