@@ -138,8 +138,8 @@ async function buildOverlayTrack(hook, total, work, cta) {
   const list = path.join(work, "captions.txt");
   const target = path.join(work, "captions.mov");
   await fs.writeFile(list, `${lines.join("\n")}\n`);
-  await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", list,
-    "-vf", "format=argb", "-r", "30", "-c:v", "qtrle", target]);
+  await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-threads", "2", "-f", "concat", "-safe", "0", "-i", list,
+    "-filter_threads", "2", "-vf", "format=argb", "-r", "30", "-c:v", "qtrle", "-threads", "2", target]);
   return target;
 }
 
@@ -148,51 +148,58 @@ async function renderConcept(id, config, cta) {
   // their own capture — same app footage, different hook text to test.
   const app = path.join(APP_REELS, `${config.sourceId || id}.mp4`);
   const work = path.join(TMP, id);
-  const target = path.join(OUT, `${id}-reel.mp4`);
+  const target = path.join(work, `${id}-reel.mp4`);
 
   await fs.mkdir(work, { recursive: true });
-  // The raw recording IS the reel length — no voice to pace against, so no retiming.
-  const total = await mediaDuration(app);
-  const overlay = await buildOverlayTrack(config.hook, total, work, cta);
+  try {
+    // The raw recording IS the reel length — no voice to pace against, so no retiming.
+    const total = await mediaDuration(app);
+    const overlay = await buildOverlayTrack(config.hook, total, work, cta);
 
-  // 860x1864 scaled to 886 wide lands at exactly 1920 tall, so the whole screen —
-  // status bar, tab bar, home indicator — survives, with slim blurred pillars either
-  // side. That is what an un-zoomed phone recording actually looks like on a feed.
-  const filters = [
-    "[0:v]split=2[bgsrc][phonesrc]",
-    "[bgsrc]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=44:4,eq=brightness=-0.10:saturation=1.12[bg]",
-    "[phonesrc]scale=886:-2[phone]",
-    "[bg][phone]overlay=(W-w)/2:(H-h)/2[screen]",
-    "[screen][1:v]overlay=0:0:shortest=1[merged]",
-    // Puppeteer's JPEG screenshots decode as full-range (yuvj420p/bt470bg) — a container
-    // fingerprint that reads as "screen capture," not "camera video." Real phone/edited
-    // footage is limited-range bt709, so convert instead of just tagging it.
-    "[merged]colorspace=all=bt709:iall=bt470bg:range=tv:irange=pc,format=yuv420p[out]",
-  ].join(";");
+    // 860x1864 scaled to 886 wide lands at exactly 1920 tall, so the whole screen —
+    // status bar, tab bar, home indicator — survives, with slim blurred pillars either
+    // side. That is what an un-zoomed phone recording actually looks like on a feed.
+    const filters = [
+      "[0:v]split=2[bgsrc][phonesrc]",
+      "[bgsrc]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=44:4,eq=brightness=-0.10:saturation=1.12[bg]",
+      "[phonesrc]scale=886:-2[phone]",
+      "[bg][phone]overlay=(W-w)/2:(H-h)/2[screen]",
+      "[screen][1:v]overlay=0:0:shortest=1[merged]",
+      // Puppeteer's JPEG screenshots decode as full-range (yuvj420p/bt470bg) — a container
+      // fingerprint that reads as "screen capture," not "camera video." Real phone/edited
+      // footage is limited-range bt709, so convert instead of just tagging it.
+      "[merged]colorspace=all=bt709:iall=bt470bg:range=tv:irange=pc,format=yuv420p[out]",
+    ].join(";");
 
-  await run("ffmpeg", [
-    "-hide_banner", "-loglevel", "error", "-y",
-    "-i", app,
-    "-i", overlay,
-    // A bit-exact zero waveform for the whole duration is itself a synthetic-media
-    // fingerprint — no real recording is perfectly silent. A noise floor this quiet is
-    // inaudible but breaks that signature.
-    "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.0018:sample_rate=44100",
-    "-filter_complex", filters,
-    "-map", "[out]", "-map", "2:a",
-    "-t", total.toFixed(3), "-r", "30",
-    "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p",
-    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-    "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
-    // Strip ffmpeg's own "Lavf/Lavc" tool signature and generic isom brand — both read as
-    // "produced by a command-line encoder" rather than an exported/edited phone video.
-    "-map_metadata", "-1", "-fflags", "+bitexact",
-    "-metadata:s:v:0", "encoder=", "-metadata:s:a:0", "handler_name=",
-    "-brand", "mp42",
-    "-movflags", "+faststart", target,
-  ]);
-  await verifyOutput(id, target, total);
-  console.log(`Rendered ${path.relative(ROOT, target)} (${total.toFixed(1)}s)`);
+    await run("ffmpeg", [
+      "-hide_banner", "-loglevel", "error", "-y",
+      "-threads", "2",
+      "-i", app,
+      "-i", overlay,
+      // A bit-exact zero waveform for the whole duration is itself a synthetic-media
+      // fingerprint — no real recording is perfectly silent. A noise floor this quiet is
+      // inaudible but breaks that signature.
+      "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.0018:sample_rate=44100",
+      "-filter_complex_threads", "2", "-filter_complex", filters,
+      "-map", "[out]", "-map", "2:a",
+      "-t", total.toFixed(3), "-r", "30",
+      "-c:v", "libx264", "-threads", "2", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+      "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+      "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+      // Strip ffmpeg's own "Lavf/Lavc" tool signature and generic isom brand — both read as
+      // "produced by a command-line encoder" rather than an exported/edited phone video.
+      "-map_metadata", "-1", "-fflags", "+bitexact",
+      "-metadata:s:v:0", "encoder=", "-metadata:s:a:0", "handler_name=",
+      "-brand", "mp42",
+      "-movflags", "+faststart", target,
+    ]);
+    await verifyOutput(id, target, total);
+    const publishedTarget = path.join(OUT, `${id}-reel.mp4`);
+    await fs.rename(target, publishedTarget);
+    console.log(`Rendered ${path.relative(ROOT, publishedTarget)} (${total.toFixed(1)}s)`);
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
 }
 
 /** Nothing checked the old renders, so a truncated file with no moov atom sat in out/
@@ -207,7 +214,7 @@ async function verifyOutput(id, target, expected) {
   if (Math.abs(duration - expected) > 0.75) {
     throw new Error(`${id}: rendered ${duration.toFixed(2)}s but expected ~${expected.toFixed(2)}s`);
   }
-  const motion = await run("ffmpeg", ["-hide_banner", "-loglevel", "info", "-i", target,
+  const motion = await run("ffmpeg", ["-hide_banner", "-loglevel", "info", "-threads", "2", "-i", target, "-filter_threads", "2",
     "-vf", "tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-",
     "-f", "null", "-"], { capture: true });
   const scores = [...motion.matchAll(/lavfi\.signalstats\.YAVG=([0-9.]+)/g)].map((match) => Number(match[1]));

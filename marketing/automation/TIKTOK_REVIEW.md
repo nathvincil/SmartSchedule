@@ -1,6 +1,6 @@
 # TikTok Content Posting API review draft
 
-> **Current status (verified October 16, 2026): production revision rejected October 9.** The signed-in developer account is essoussena@gmail.com (confirmed by the account-verification email). The portal reviewer says the full website URL is not shown in the demo video. The production app is not approved; no owner-worker token should be added to bypass that state. The previous October 5 in-review status is historical.
+> **Current status (verified October 29, 2026): Production Not approved; latest rejection October 22 at 7:31 AM as displayed in the portal.** Reviewers say the complete website URL is not visible and the video is pixelated or has insufficient visual quality. Production publishing remains blocked. A local owner token cannot substitute for app approval.
 
 ## App description
 
@@ -14,14 +14,15 @@ Fasti provides a public creator connection page rather than assuming an owner-ma
 
 The existing `marketing/automation/data/tiktok-review-demo.mp4` is obsolete: it shows the local owner dashboard, not the public creator integration. Do not resubmit it or label that footage as https://getfasti.com/.
 
-Record one continuous real sandbox flow with the full browser address bar visible at a readable size throughout:
+Record one continuous real sandbox flow with the full browser address bar visible at a readable size throughout. Capture the actual browser window at native resolution, preferably 1920×1080 or higher, with an expanded address bar showing the full URL. Check the exported video at 100% scale before uploading: URL, creator settings, consent text, and API result must all remain readable. Keep the complete recording below the portal's 50 MB limit without reducing resolution until the text becomes blurred. Do not replace a real capture with a screenshot slideshow, simulated success, or an overlaid URL.
 
 1. Open https://getfasti.com/ and navigate to https://getfasti.com/tiktok-connect.
 2. Show the creator connection page and start TikTok Login Kit using an explicitly configured sandbox environment; keep production credentials separate.
 3. Show the creator's consent and return to the real public creator page, with the connected creator identity visible and tokens hidden.
 4. Select the actual video, preview it, and review its editable caption. Show the Direct Post settings and consent controls; while the client is unaudited, explain the private-account and `Only me` restriction.
 5. With the creator's explicit permission, send one sandbox draft and show TikTok's returned status. This demonstrates `video.upload`; it does not demonstrate a successful Direct Post API submission for `video.publish`. Do not claim otherwise. A successful local test, overlaid URL, or simulated connected state is not evidence of the live flow.
-6. Submit the corrected demo for review. TikTok may require an additional compliant Direct Post demonstration before it approves `video.publish`; production use remains blocked until approval.
+6. Since the review selects `video.publish`, separately demonstrate an actual authorized sandbox Direct Post, including current creator settings, manual privacy/interaction choices, consent, and TikTok's returned status. A draft upload cannot stand in for this result. Obtain explicit authorization before any new sandbox upload or post.
+7. Review the recording against both rejection comments, then submit only when submission is authorized. Production use remains blocked until approval. After approval, connect the intended owner account through the authorized OAuth flow; do not fabricate or reuse an unrelated token.
 
 The public UI implements both draft upload and Direct Post. The demo must show the Direct Post creator settings and controls, and a draft-only result must not be presented as exercising the Direct Post API.
 
@@ -31,4 +32,10 @@ Do not include passwords, access tokens, client secrets, private comments, or un
 
 The reviewer comment is confirmed in the signed-in portal: “The full Website URL is not shown in the demo video, please ensure that the complete Website URL is clearly visible in the video.” The production app is still Not approved. A 30-second screenshot-based preview now exists at `marketing/automation/data/repair-2026-10-16/tiktok-demo/fasti-tiktok-sandbox-review-2026-10-16.mp4`; it displays both `https://getfasti.com/` and the creator route. It is a visual preview only and does not satisfy the continuous browser-address-bar recording checklist above, so do not upload it as review evidence.
 
-One sandbox draft was authorized and submitted for @getfasti; TikTok accepted it with publish ID `v_inbox_file~v2.7697297727793596424`. No second sandbox upload or public post is authorized. The production review still selects Direct Post / `video.publish`, while the current creator page only demonstrates draft upload / `video.upload`; resolve that scope gap before resubmitting. Production remains blocked pending compliant evidence and approval.
+One sandbox draft was authorized and submitted for @getfasti; TikTok accepted it with publish ID `v_inbox_file~v2.7697297727793596424`. No second sandbox upload or public post was authorized by that run. That draft-only evidence does not demonstrate Direct Post / `video.publish`. The public creator page now implements both modes; a fresh continuous recording must exercise the selected scopes. Production remains blocked pending compliant evidence and approval.
+
+## October 29, 2026 repair
+
+The signed-in developer portal was read again and both rejection reasons were confirmed. Login Kit, Content Posting API, Direct Post, `user.info.basic`, `video.publish`, and `video.upload` remain selected. The production API has configured client-key, client-secret, and token-encryption settings; its anonymous connection endpoint responds successfully but does not establish whether a signed-in creator is connected. The local owner worker has no TikTok token or open ID.
+
+The remaining review work requires an unlocked browser window for a legible continuous recording and explicit authorization for any sandbox posting and external submission. No review file was uploaded or submitted during this repair, and no approval is claimed.

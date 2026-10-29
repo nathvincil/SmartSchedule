@@ -24,6 +24,7 @@ export class DirectSocialProvider {
     instagramApiMode = 'facebook',
     instagramGraphVersion = 'v25.0',
     fetchImpl = fetch,
+    retryDelayMs = 1000,
   }) {
     this.instagramAccessToken = instagramAccessToken;
     this.instagramUserId = instagramUserId;
@@ -33,23 +34,36 @@ export class DirectSocialProvider {
     this.instagramApiMode = instagramApiMode === 'instagram' ? 'instagram' : 'facebook';
     this.instagramGraphVersion = instagramGraphVersion;
     this.fetch = fetchImpl;
+    this.retryDelayMs = retryDelayMs;
     this.publicMediaHost = publicMediaHost || (instagramMediaBucket ? new FirebaseMediaHost({ bucket: instagramMediaBucket, fetchImpl }) : null);
   }
 
-  async json(url, { method = 'GET', headers = {}, body } = {}) {
-    let response;
-    try {
-      response = await this.fetch(url, { method, headers, body, signal: AbortSignal.timeout(120_000), redirect: 'error' });
-    } catch {
-      throw new ProviderError('Direct platform request interrupted. Check status before retrying.');
+  async json(url, { method = 'GET', headers = {}, body, readOnly = method === 'GET' } = {}) {
+    // Only reads may be retried. A failed publish request can already have
+    // succeeded remotely, even when no response reached this worker.
+    const attempts = readOnly ? 2 : 1;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      let response;
+      try {
+        response = await this.fetch(url, { method, headers, body, signal: AbortSignal.timeout(120_000), redirect: 'error' });
+      } catch (error) {
+        if (attempt < attempts) { await new Promise(resolve => setTimeout(resolve, this.retryDelayMs)); continue; }
+        const known = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
+        const code = known.has(error.cause?.code) ? error.cause.code : error.name === 'TimeoutError' ? 'TIMEOUT' : 'NETWORK';
+        throw new ProviderError(`Direct platform ${method} ${new URL(url).hostname} interrupted (${code}; ${attempts} attempt${attempts === 1 ? '' : 's'}). Check status before retrying.`);
+      }
+      if (readOnly && attempt < attempts && (response.status === 429 || response.status >= 500)) {
+        await response.body?.cancel();
+        await new Promise(resolve => setTimeout(resolve, this.retryDelayMs)); continue;
+      }
+      let result;
+      try { result = await response.json(); } catch { throw new ProviderError('Direct platform returned an unreadable response.', response.status); }
+      if (!response.ok || result.error?.code && result.error.code !== 'ok') {
+        const raw = result.error?.message || result.message || 'Request failed';
+        throw new ProviderError(`Direct platform ${response.status}: ${String(raw).slice(0, 300)}`, response.status);
+      }
+      return result;
     }
-    let result;
-    try { result = await response.json(); } catch { throw new ProviderError('Direct platform returned an unreadable response.', response.status); }
-    if (!response.ok || result.error?.code && result.error.code !== 'ok') {
-      const raw = result.error?.message || result.message || 'Request failed';
-      throw new ProviderError(`Direct platform ${response.status}: ${String(raw).slice(0, 300)}`, response.status);
-    }
-    return result;
   }
 
   async accounts(handles) {
@@ -74,6 +88,7 @@ export class DirectSocialProvider {
 
     if (this.tiktokAccessToken) {
       const info = await this.json('https://open.tiktokapis.com/v2/post/publish/creator_info/query/', {
+        readOnly: true,
         method: 'POST', headers: { Authorization: `Bearer ${this.tiktokAccessToken}`, 'Content-Type': 'application/json' }, body: '{}',
       });
       const handle = String(info.data?.creator_username || '').replace(/^@/, '').toLowerCase();
@@ -162,6 +177,7 @@ export class DirectSocialProvider {
   async status(requestId, post = null) {
     if (String(requestId).startsWith('v_pub_')) {
       const result = await this.json('https://open.tiktokapis.com/v2/post/publish/status/fetch/', {
+        readOnly: true,
         method: 'POST', headers: { Authorization: `Bearer ${this.tiktokAccessToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ publish_id: requestId }),
       });
       const status = result.data?.status;

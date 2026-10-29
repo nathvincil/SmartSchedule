@@ -3,6 +3,37 @@ import assert from 'node:assert/strict';
 import { DirectSocialProvider } from '../direct-provider.mjs';
 
 const json = data => new Response(JSON.stringify(data));
+test('transient read failures retry without leaking credentials into diagnostics', async () => {
+  let calls = 0;
+  const p = new DirectSocialProvider({ retryDelayMs: 0, fetchImpl: async () => {
+    calls++;
+    if (calls === 1) throw new TypeError('secret-token', { cause: { code: 'ECONNRESET' } });
+    return json({ id: '123' });
+  }});
+  assert.equal((await p.json('https://graph.instagram.com/me?access_token=secret-token')).id, '123');
+  assert.equal(calls, 2);
+  p.fetch = async () => { throw new TypeError('secret-token', { cause: { code: 'ENOTFOUND' } }); };
+  await assert.rejects(p.json('https://graph.instagram.com/me?access_token=secret-token'), error => {
+    assert.match(error.message, /GET graph.instagram.com interrupted \(ENOTFOUND; 2 attempts\)/);
+    assert.equal(error.message.includes('secret-token'), false);
+    return true;
+  });
+});
+test('publish requests never retry after an ambiguous network failure', async () => {
+  let calls = 0;
+  const p = new DirectSocialProvider({ retryDelayMs: 0, fetchImpl: async () => { calls++; throw new Error('lost'); } });
+  await assert.rejects(p.json('https://graph.instagram.com/media', { method: 'POST' }), /1 attempt/);
+  assert.equal(calls, 1);
+});
+test('only read-only requests retry transient HTTP failures', async () => {
+  let calls = 0;
+  const p = new DirectSocialProvider({ retryDelayMs: 0, fetchImpl: async () => ++calls === 1 ? new Response('{}', { status: 503 }) : json({ ok: true }) });
+  assert.equal((await p.json('https://open.tiktokapis.com/query', { method: 'POST', readOnly: true })).ok, true);
+  assert.equal(calls, 2);
+  calls = 0;
+  await assert.rejects(p.json('https://graph.instagram.com/media', { method: 'POST' }), /503/);
+  assert.equal(calls, 1);
+});
 test('Instagram saves remote container before an interrupted resumable upload', async () => {
   let durableId;
   const p = new DirectSocialProvider({ instagramAccessToken: 'test-token', instagramUserId: '123', fetchImpl: async (url) => {

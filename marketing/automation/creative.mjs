@@ -31,7 +31,17 @@ export async function createVariant(store, config, root, dataDir, now = new Date
   const jobFile = path.join(out,'render-job.json'); writeFileSync(jobFile,JSON.stringify(manifest));
   store.set('creativeStatus',`Rendering a new ${candidate.concept} hook.`);
   // Argument arrays, fixed renderer, no shell. Rendering stays on this machine.
-  await run(process.execPath,[path.join(root,'marketing/creator/render-reel.mjs'),'--manifest',jobFile,'--out-dir',out,'--id',candidate.variant],{timeout:300_000,maxBuffer:2*1024*1024,env:process.env});
+  try {
+    await run(process.execPath,[path.join(root,'marketing/creator/render-reel.mjs'),'--manifest',jobFile,'--out-dir',out,'--id',candidate.variant],{timeout:300_000,maxBuffer:2*1024*1024,env:process.env});
+  } catch (error) {
+    // execFile.message starts with a long command; the activity log truncates it
+    // before stderr. Retain the complete local diagnostic and surface its cause.
+    const diagnostic = [error.stderr, error.stdout, error.message].filter(Boolean).join('\n');
+    const logFile = path.join(out, 'last-render-error.log');
+    writeFileSync(logFile, diagnostic, { mode: 0o600 });
+    const detail = String(error.stderr || error.message).trim().slice(-220);
+    throw new Error(`Render ${candidate.variant} failed${error.killed ? ' (five-minute timeout)' : ''}: ${detail}. Full diagnostic: ${logFile}`);
+  }
   catalog.concepts[candidate.variant] = { ...manifest.concepts[candidate.variant], generatedAt:now.toISOString() };
   writeFileSync(`${catalogFile}.tmp`,JSON.stringify(catalog,null,2)); renameSync(`${catalogFile}.tmp`,catalogFile);
   await scanLibrary(store,root,dataDir);
