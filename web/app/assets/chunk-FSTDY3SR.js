@@ -1,1 +1,0 @@
-import{d as p}from"/app/assets/chunk-DDHRDME6.js";import{e}from"/app/assets/chunk-TMT2J6ER.js";e();e();var n=p("InAppReview",{web:()=>import("/app/assets/chunk-DWZQTLR5.js").then(r=>new r.InAppReviewWeb)});export{n as InAppReview};
