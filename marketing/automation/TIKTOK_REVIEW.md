@@ -1,3 +1,11 @@
+# Verified status — November 3, 2026
+
+The live developer portal still reports **Production: Not approved**. Its latest rejection is October 22: the full website URL was not visible in the demo and the recording was pixelated or otherwise insufficient for review. No newer approval was present. The deployed production API has no `FASTI_TIKTOK_CLIENT_AUDITED=true` setting; do not set it until TikTok actually approves the client. The live worker still has no dedicated TikTok access token or open ID.
+
+The October 29 sandbox draft was already used once (`v_inbox_url~v2.7702185387024680966`); do not repeat it. The separately authorized private sandbox Direct Post remains unused. TikTok previously prevented switching @getfasti to private while its Business Center sharing permission exists. Removing that permission requires the owner's specific approval; no such change has been made. TikTok's Music Usage Confirmation also requires separate action-time confirmation. The sandbox token must stay isolated from the live worker.
+
+The review needs a legible recording of the real sandbox flow with the complete website URL visible, followed by an accurate submission and TikTok's decision. Neither the local DNS repair nor a successful anonymous connection endpoint can supply platform approval. The dated repair notes below are historical and may describe states superseded by this section.
+
 # TikTok Content Posting API review draft
 
 > **Current status (verified October 29, 2026): Production Not approved; latest rejection October 22 at 7:31 AM as displayed in the portal.** Reviewers say the complete website URL is not visible and the video is pixelated or has insufficient visual quality. Production publishing remains blocked. A local owner token cannot substitute for app approval.

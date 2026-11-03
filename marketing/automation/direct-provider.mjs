@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { ProviderError } from './provider.mjs';
 import { FirebaseMediaHost } from './media-host.mjs';
+import { readFetch } from './read-fetch.mjs';
 
 /**
  * Free first-party publishing adapter.
@@ -23,7 +24,7 @@ export class DirectSocialProvider {
     publicMediaHost = null,
     instagramApiMode = 'facebook',
     instagramGraphVersion = 'v25.0',
-    fetchImpl = fetch,
+    fetchImpl = readFetch,
     retryDelayMs = 1000,
   }) {
     this.instagramAccessToken = instagramAccessToken;
@@ -45,7 +46,7 @@ export class DirectSocialProvider {
     for (let attempt = 1; attempt <= attempts; attempt++) {
       let response;
       try {
-        response = await this.fetch(url, { method, headers, body, signal: AbortSignal.timeout(120_000), redirect: 'error' });
+        response = await this.fetch(url, { method, headers, body, signal: AbortSignal.timeout(120_000), redirect: 'error', allowDnsFallback: readOnly });
       } catch (error) {
         if (attempt < attempts) { await new Promise(resolve => setTimeout(resolve, this.retryDelayMs)); continue; }
         const known = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);

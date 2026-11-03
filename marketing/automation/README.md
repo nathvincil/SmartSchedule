@@ -72,6 +72,8 @@ Settings are in `config.json`; restart the worker after changing them. The curre
 
 Logs for the background service are `~/Library/Logs/FastiGrowthStudio/service.log` and `~/Library/Logs/FastiGrowthStudio/service-error.log`. Check the dashboard's activity log and connection status first. Permission/authentication errors pause the worker. Rate-limit/read errors are logged and throttled; failures never count as successful posts or measurements. SQLite observations and logs are retained locally; manage retention/backups if running long term.
 
+For read-only Instagram/Facebook/TikTok API operations, an OS DNS lookup failure can fall back to a native HTTPS read using the network's configured DNS servers. The fallback preserves TLS hostname verification, rejects redirects, bounds response size, and respects the original request deadline. Publishing and other writes never use this retry path. It does not change the Mac's DNS settings or reuse stale IP addresses.
+
 The HTTP dashboard validates Host, rejects foreign-origin writes, uses an in-memory request token, forbids framing, and escapes displayed comments. It has no internet-facing login and must not be exposed directly to a network. A pause is respected before new public writes; it does not undo remote work already accepted.
 
 ## Verification and API references
