@@ -18,11 +18,14 @@ export async function createVariant(store, config, root, dataDir, now = new Date
   const stats = evidence(store, config, now).filter(e=>e.type==='concept'&&e.learned);
   const remaining = Math.min(...config.platforms.map(p => store.get('SELECT count(*) n FROM assets WHERE available=1 AND id NOT IN (SELECT asset_id FROM posts WHERE platform=?)', p).n));
   if (!force && remaining >= config.planningDays && !stats.length) return null;
+  // File-provider reads can fail before the renderer starts (for example an
+  // iCloud-evicted manifest). Persist the attempt before any filesystem reads
+  // so those failures respect the same daily limit as renderer failures.
+  store.set('lastCreativeAttempt',now.toISOString());
   const out = path.join(dataDir,'generated'); const catalogFile = path.join(out,'manifest.json');
   const catalog = existsSync(catalogFile) ? JSON.parse(readFileSync(catalogFile,'utf8')) : { concepts: {} };
   const hooks = JSON.parse(readFileSync(path.join(root,'marketing/automation/hooks.json'),'utf8'));
   const candidate = pickCreative(store,config,hooks,catalog.concepts,now);
-  store.set('lastCreativeAttempt',now.toISOString());
   if (!candidate) { store.set('creativeStatus','Hook bank exhausted. Add a fresh recording or new hooks to keep growing the library.'); return null; }
   mkdirSync(out,{recursive:true,mode:0o700});
   const source = path.join(root,'marketing/creator/assets/app-reels',`${candidate.concept}.mp4`);

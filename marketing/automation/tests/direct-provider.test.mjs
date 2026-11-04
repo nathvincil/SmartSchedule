@@ -25,6 +25,19 @@ test('publish requests never retry after an ambiguous network failure', async ()
   await assert.rejects(p.json('https://graph.instagram.com/media', { method: 'POST' }), /1 attempt/);
   assert.equal(calls, 1);
 });
+test('nested OS failures remain diagnosable without exposing fetch messages or credentials', async () => {
+  const secret = 'private-token';
+  for (const code of ['EAGAIN', 'EMFILE', 'ENETUNREACH']) {
+    const p = new DirectSocialProvider({ retryDelayMs: 0, fetchImpl: async () => {
+      throw new TypeError(secret, { cause: new AggregateError([{ code, message: secret }], secret) });
+    }});
+    await assert.rejects(p.json(`https://graph.instagram.com/me?access_token=${secret}`), error => {
+      assert.ok(error.message.includes(`(${code}; 2 attempts)`));
+      assert.equal(error.message.includes(secret), false);
+      return true;
+    });
+  }
+});
 test('only read-only requests retry transient HTTP failures', async () => {
   let calls = 0;
   const p = new DirectSocialProvider({ retryDelayMs: 0, fetchImpl: async () => ++calls === 1 ? new Response('{}', { status: 503 }) : json({ ok: true }) });

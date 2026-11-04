@@ -70,6 +70,15 @@ Settings are in `config.json`; restart the worker after changing them. The curre
 
 `data/credentials.json` is mode 0600; the data directory is mode 0700. `data/generated` contains new reels and their manifest; `data/thumbnails` contains previews. All runtime data is ignored by Git. Back up the data directory **while the service is stopped**, including the database and generated manifest. Losing the database loses publishing history and duplicate protection; do not reset it while live.
 
+Keep active runtime data outside iCloud Desktop/Documents, for example in
+`~/Library/Application Support/FastiGrowthStudio/data`, using `MARKETING_DATA_DIR`.
+Cloud file eviction can make an existing manifest temporarily unreadable. When
+migrating, stop the service, preserve the database and all media/credentials,
+verify copied hashes, and retain a backup. Preserve old asset paths with a local
+symlink or reconcile them before restarting. Creative attempts, including
+manifest-read failures, are limited to once per day; an explicit
+`marketing:create` remains available after the underlying problem is repaired.
+
 Logs for the background service are `~/Library/Logs/FastiGrowthStudio/service.log` and `~/Library/Logs/FastiGrowthStudio/service-error.log`. Check the dashboard's activity log and connection status first. Permission/authentication errors pause the worker. Rate-limit/read errors are logged and throttled; failures never count as successful posts or measurements. SQLite observations and logs are retained locally; manage retention/backups if running long term.
 
 For read-only Instagram/Facebook/TikTok API operations, an OS DNS lookup failure can fall back to a native HTTPS read using the network's configured DNS servers. The fallback preserves TLS hostname verification, rejects redirects, bounds response size, and respects the original request deadline. Publishing and other writes never use this retry path. It does not change the Mac's DNS settings or reuse stale IP addresses.

@@ -5,6 +5,22 @@ import { ProviderError } from './provider.mjs';
 import { FirebaseMediaHost } from './media-host.mjs';
 import { readFetch } from './read-fetch.mjs';
 
+// Never log fetch messages or URLs: both may contain access tokens. Walk nested
+// causes/AggregateErrors because Node can wrap the useful OS code more deeply.
+function transportCode(error) {
+  const known = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAGAIN', 'EMFILE', 'ENFILE', 'ENOMEM', 'ENOBUFS', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
+  const pending = [error]; const seen = new Set();
+  for (let count = 0; pending.length && count < 12; count++) {
+    const item = pending.shift();
+    if (!item || seen.has(item)) continue;
+    seen.add(item);
+    if (known.has(item.code)) return item.code;
+    if (item.name === 'TimeoutError') return 'TIMEOUT';
+    pending.push(item.cause, ...(Array.isArray(item.errors) ? item.errors : []));
+  }
+  return 'NETWORK';
+}
+
 /**
  * Free first-party publishing adapter.
  *
@@ -49,8 +65,7 @@ export class DirectSocialProvider {
         response = await this.fetch(url, { method, headers, body, signal: AbortSignal.timeout(120_000), redirect: 'error', allowDnsFallback: readOnly });
       } catch (error) {
         if (attempt < attempts) { await new Promise(resolve => setTimeout(resolve, this.retryDelayMs)); continue; }
-        const known = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
-        const code = known.has(error.cause?.code) ? error.cause.code : error.name === 'TimeoutError' ? 'TIMEOUT' : 'NETWORK';
+        const code = transportCode(error);
         throw new ProviderError(`Direct platform ${method} ${new URL(url).hostname} interrupted (${code}; ${attempts} attempt${attempts === 1 ? '' : 's'}). Check status before retrying.`);
       }
       if (readOnly && attempt < attempts && (response.status === 429 || response.status >= 500)) {
