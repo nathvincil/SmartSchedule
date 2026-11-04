@@ -1,3 +1,4 @@
-data/
+# Runtime may be a directory or a symlink to storage outside iCloud.
+data
 .env
 *.local
