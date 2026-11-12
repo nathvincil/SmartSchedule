@@ -622,7 +622,7 @@ export function storeEntitlementFromCustomerInfo(ci: any): StoreEntitlement {
     tier: ent.tier,
     ownedThemes: purchasedThemeIdsFromCustomerInfo(ci),
     renewsAt: Number.isFinite(renewsAt) ? renewsAt : null,
-    productIdentifier,
+    productIdentifier: productIdentifier ? canonicalBillingProductId(productIdentifier) : null,
     willRenew,
     transientEmpty,
     isSandbox,

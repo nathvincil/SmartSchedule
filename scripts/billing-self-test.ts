@@ -553,7 +553,9 @@ for (const catalog of Object.values(paddleCatalog)) {
       const tier = canonical.includes("_pro_") ? "pro" : "plus";
       const interval = canonical.endsWith("yearly") ? "yearly" : canonical.endsWith("quarterly") ? "quarterly" : "monthly";
       assert.equal(pickSubscriptionPackage(offerings, tier, interval), pkg);
-      assert.equal(storeEntitlementFromCustomerInfo({ activeSubscriptions: [priceId] }).tier, tier);
+      const restored = storeEntitlementFromCustomerInfo({ activeSubscriptions: [priceId] });
+      assert.equal(restored.tier, tier);
+      assert.equal(restored.productIdentifier, canonical, "stored entitlement keeps the correct billing interval for Paddle plans");
     }
     if (canonical.startsWith("fasti_theme_")) {
       const ent = storeEntitlementFromCustomerInfo({ nonSubscriptionTransactions: [{ productIdentifier: priceId }] });
