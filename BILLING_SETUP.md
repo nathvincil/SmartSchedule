@@ -166,6 +166,42 @@ app-download redirects to the paywall or Theme Shop.
 
 Theme products require additional web offering setup; see `THEME_BILLING_SETUP.md`.
 
+### Paddle web checkout
+
+The same `@revenuecat/purchases-js` purchase flow supports Paddle. Configure a separate
+Paddle provider in RevenueCat for sandbox and production. Attach its imported Paddle prices
+to the existing `Plus` / `Pro` entitlements and `default` / `themes` packages, preserving
+iOS, Google Play, and existing billing-provider associations. A Paddle price maps to a
+RevenueCat product; its opaque `pri_…` ID is not a Fasti SKU.
+
+`src/lib/paddleCatalog.json` records the independently verified price-to-SKU bindings for
+both environments. `billingProducts.ts` applies that mapping to package selection, restored
+themes, subscription lookup, server webhooks, credits, and refund handling. Unknown prices
+never gain a Fasti mapping. Pass the original SDK package to checkout.
+
+Use the RevenueCat Paddle provider's public SDK key (not its secret integration key):
+
+```ini
+VITE_REVENUECAT_WEB_KEY=pdl_your_public_sdk_key
+VITE_WEB_BILLING_ENVIRONMENT=production
+VITE_REVENUECAT_ALLOW_TEST_STORE=false
+```
+
+For isolated local testing, use the sandbox provider's public SDK key, set the environment
+to `sandbox`, and explicitly allow test stores. Never put that configuration in a production
+build. Paddle keys do not encode their environment; release gates additionally reject the
+known Fasti sandbox key. The provider's configured Paddle environment is authoritative.
+
+Before production cutover, verify Paddle seller/domain approval, a connected **live**
+RevenueCat Paddle provider, all 66 price mappings and package/entitlement associations,
+active provider webhooks, and the authenticated RevenueCat-to-Fasti webhook. Test a purchase
+through the actual Fasti paywall, verify the server and browser entitlement, reload/restore,
+and open subscription management. `npm run billing:test` covers mappings, key isolation,
+authenticated subscription/refund webhooks, and credit dispatch with unavailable storage.
+The Firebase CSP permits Paddle's CDN and live/sandbox checkout origins.
+
+A sandbox success is not proof that the seller or production checkout is approved.
+
 ## 5. Flip development billing → production billing
 
 In `.env` (and your CI/build env):

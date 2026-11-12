@@ -125,8 +125,9 @@ async function main() {
   }
 
   const webKey = envValue(env, "VITE_REVENUECAT_WEB_KEY");
-  if (checkWeb && !/^rcb_(?!sb_)[A-Za-z0-9]+$/.test(webKey)) {
-    errors.push("`VITE_REVENUECAT_WEB_KEY` must be a production RevenueCat Billing public key (`rcb_...`, not `rcb_sb_...`).");
+  const paddleProduction = /^pdl_[A-Za-z0-9]+$/.test(webKey) && webKey !== "pdl_LrXxkkufgVupRkDOAfmFXaVBEseD" && envValue(env, "VITE_WEB_BILLING_ENVIRONMENT") === "production";
+  if (checkWeb && !/^rcb_(?!sb_)[A-Za-z0-9]+$/.test(webKey) && !paddleProduction) {
+    errors.push("`VITE_REVENUECAT_WEB_KEY` must be a production RevenueCat Billing (`rcb_...`) or Paddle (`pdl_...`) public key. Paddle requires VITE_WEB_BILLING_ENVIRONMENT=production; sandbox keys cannot ship.");
   }
 
   const revenueCatSecret = envValue(env, "REVENUECAT_SECRET_API_KEY");
@@ -135,7 +136,7 @@ async function main() {
       errors.push("`REVENUECAT_SECRET_API_KEY` is required for production billing verification; without it paid accounts can fall back to Free API quotas.");
     }
   }
-  if (/^(appl_|goog_|test_|rcb_)/.test(revenueCatSecret)) {
+  if (/^(appl_|goog_|test_|rcb_|pdl_)/.test(revenueCatSecret)) {
     errors.push("`REVENUECAT_SECRET_API_KEY` must be a server secret key, not a public RevenueCat SDK key.");
   }
   if (checkIos || checkAndroid || checkWeb) {

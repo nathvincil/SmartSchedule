@@ -537,3 +537,34 @@ assert.equal(useStore.getState().subscription?.status, "cancelled", "changeInter
 assert.equal(useStore.getState().subscription?.interval, "yearly", "changeInterval is a no-op on a cancelled sub (interval unchanged)");
 
 console.log("billing self-test passed");
+
+// Opaque Paddle price IDs must behave like their canonical Fasti products on
+// checkout, restore, and one-time fulfillment without changing the SDK package.
+const { canonicalBillingProductId, validWebBillingKey, PADDLE_SANDBOX_PUBLIC_KEY } = await import("../src/lib/billingProducts");
+const { default: paddleCatalog } = await import("../src/lib/paddleCatalog.json");
+for (const catalog of Object.values(paddleCatalog)) {
+  for (const [priceId, canonical] of Object.entries(catalog)) {
+    assert.equal(canonicalBillingProductId(priceId), canonical);
+    const pkg = { identifier: "custom-package", webBillingProduct: { identifier: priceId, currentPrice: { formattedPrice: "CA$6.99" } } };
+    const offerings = { current: { availablePackages: [pkg] } };
+    assert.equal(packageForRevenueCatProduct(offerings, canonical), pkg, "purchase receives the original Paddle SDK package");
+    assert.equal(pkg.webBillingProduct.identifier, priceId, "normalizing presentation never mutates provider identifiers");
+    if (/^fasti_(plus|pro)_/.test(canonical)) {
+      const tier = canonical.includes("_pro_") ? "pro" : "plus";
+      const interval = canonical.endsWith("yearly") ? "yearly" : canonical.endsWith("quarterly") ? "quarterly" : "monthly";
+      assert.equal(pickSubscriptionPackage(offerings, tier, interval), pkg);
+      assert.equal(storeEntitlementFromCustomerInfo({ activeSubscriptions: [priceId] }).tier, tier);
+    }
+    if (canonical.startsWith("fasti_theme_")) {
+      const ent = storeEntitlementFromCustomerInfo({ nonSubscriptionTransactions: [{ productIdentifier: priceId }] });
+      assert.ok(ent.ownedThemes?.length === 1, "Paddle theme restores permanent ownership");
+    }
+  }
+}
+assert.equal(canonicalBillingProductId("pri_unknown"), "pri_unknown", "unknown prices never gain a Fasti mapping");
+assert.equal(validWebBillingKey(PADDLE_SANDBOX_PUBLIC_KEY, true, "sandbox"), true);
+assert.equal(validWebBillingKey(PADDLE_SANDBOX_PUBLIC_KEY, false, "production"), false, "known sandbox key cannot ship");
+assert.equal(validWebBillingKey("pdl_productionPublicKey", false, "production"), true);
+assert.equal(validWebBillingKey("pdl_productionPublicKey", false), false, "Paddle requires an explicit environment");
+assert.equal(validWebBillingKey("pdl_productionPublicKey", false, "sandbox"), false);
+console.log("Paddle mapping and environment checks passed (132 price mappings)");

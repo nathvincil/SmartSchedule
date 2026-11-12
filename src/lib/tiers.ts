@@ -1,3 +1,4 @@
+import { canonicalBillingProductId } from "./billingProducts";
 import {
   ACCENT_META,
   ALL_ACCENTS,
@@ -204,7 +205,7 @@ export function yearlySavingsPct(tier: Tier): number {
 }
 
 export function themeForProductIdentifier(productIdentifier?: string | null): PurchasableTheme | null {
-  const id = String(productIdentifier || "").trim().toLowerCase();
+  const id = canonicalBillingProductId(productIdentifier).toLowerCase();
   if (!id) return null;
   return (Object.entries(THEME_PRODUCT_IDS).find(([, productId]) => productId.toLowerCase() === id)?.[0] as PurchasableTheme | undefined) || null;
 }

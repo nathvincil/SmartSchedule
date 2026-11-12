@@ -1,3 +1,4 @@
+import { canonicalBillingProductId, validWebBillingKey } from "./billingProducts";
 import { Capacitor } from "@capacitor/core";
 import { THEME_PRODUCT_IDS, themeForProductIdentifier, type PurchasableTheme, type Tier } from "./tiers";
 import type { BillingInterval } from "./types";
@@ -35,7 +36,7 @@ const allowTestStore = isDevBuild || env.VITE_REVENUECAT_ALLOW_TEST_STORE === "t
 const isRevenueCatNativeKey = (k?: string): boolean =>
   !!k && (/^(appl_|goog_)/.test(k) || (allowTestStore && /^test_/.test(k)));
 const isRevenueCatWebKey = (k?: string): boolean =>
-  !!k && (/^rcb_(?!sb_)[A-Za-z0-9]+$/.test(k) || (allowTestStore && /^rcb_sb_[A-Za-z0-9]+$/.test(k)));
+  validWebBillingKey(k, allowTestStore, env.VITE_WEB_BILLING_ENVIRONMENT);
 const rcEnabled = native ? isRevenueCatNativeKey(NATIVE_RC_KEY) : isRevenueCatWebKey(WEB_RC_KEY);
 const debugBilling = env.VITE_DEBUG_BILLING === "true";
 
@@ -294,7 +295,10 @@ function introPriceFromProduct(product: any): StoreIntroPrice | null {
  * different product fields. Keep package selection and price rendering shared
  * so web cannot silently drift from the iOS/Android plan IDs. */
 export function productFromRevenueCatPackage(pkg: any): any | null {
-  return pkg?.product || pkg?.webBillingProduct || pkg?.rcBillingProduct || null;
+  const product = pkg?.product || pkg?.webBillingProduct || pkg?.rcBillingProduct || null;
+  if (!product) return null;
+  const identifier = canonicalBillingProductId(product.identifier);
+  return identifier === product.identifier ? product : { ...product, identifier };
 }
 
 function formattedProductPrice(product: any): string | null {
@@ -470,7 +474,7 @@ function parseDateMillis(value: any): number | null {
 }
 
 function tierFromProductIdentifier(productIdentifier?: string | null): Tier | null {
-  const id = String(productIdentifier || "").toLowerCase();
+  const id = canonicalBillingProductId(productIdentifier).toLowerCase();
   if (!id) return null;
   const tokens = id.split(/[^a-z0-9]+/).filter(Boolean);
   if (tokens.includes("pro")) return "pro";
@@ -1546,7 +1550,7 @@ export async function purchaseUploadPack(options: NativePurchaseAccountOptions =
       trackAnalyticsEvent({ name: "upload_pack_purchase_started", category: "growth", feature: "import", target: UPLOAD_PACK_PRODUCT_ID, meta: { productId: UPLOAD_PACK_PRODUCT_ID, platform: "web" } });
       await withTimeout<any>(
         identity.Purchases.purchase(webPurchaseParams(pkg, identity, { purchase_kind: "upload_pack", upload_credits: String(UPLOAD_PACK_CREDITS) })),
-        120_000,
+        30 * 60_000,
         "purchaseUploadPack",
       );
       const confirmed = await requireWebPurchaseIdentity(identity.appUserID);
@@ -1609,7 +1613,7 @@ export async function purchaseTheme(theme: PurchasableTheme, options: NativePurc
       trackAnalyticsEvent({ name: "theme_purchase_started", category: "growth", feature: "themes", target: theme, meta: { productId: productIdentifier, platform: "web" } });
       const { customerInfo } = await withTimeout<any>(
         identity.Purchases.purchase(webPurchaseParams(pkg, identity, { purchase_kind: "theme", theme })),
-        120_000,
+        30 * 60_000,
         "purchaseTheme"
       );
       const confirmed = await requireWebPurchaseIdentity(identity.appUserID);
@@ -1719,7 +1723,9 @@ export async function getBillingDiagnostics(): Promise<BillingDiagnostics> {
         ...base,
         appUserID,
         isAnonymous: Purchases.isAnonymous?.() ?? isAnonymousAppUserID(appUserID),
-        storefront: Purchases.isSandbox?.() ? "RevenueCat Billing sandbox" : "RevenueCat Billing production",
+        storefront: WEB_RC_KEY?.startsWith("pdl_")
+          ? `Paddle ${env.VITE_WEB_BILLING_ENVIRONMENT || "unconfigured"}`
+          : Purchases.isSandbox?.() ? "RevenueCat Billing sandbox" : "RevenueCat Billing production",
         offerings: Object.keys(offerings?.all || {}),
         products,
         directProducts: products.filter((entry: string) => entry.startsWith("fasti_theme_")),
@@ -1784,7 +1790,7 @@ export async function purchaseTier(tier: "plus" | "pro", interval: BillingInterv
       purchaseAttempted = true;
       const { customerInfo } = await withTimeout<any>(
         identity.Purchases.purchase(webPurchaseParams(pkg, identity, { purchase_kind: "subscription", tier, interval })),
-        120_000,
+        30 * 60_000,
         "purchaseTier"
       );
       const confirmed = await requireWebPurchaseIdentity(identity.appUserID);

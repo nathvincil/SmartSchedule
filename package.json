@@ -88,7 +88,7 @@
     "clipboard:test": "node --import tsx scripts/clipboard-self-test.ts",
     "portal:fixture": "tsx scripts/portal-mock-fixture.ts",
     "i18n:test": "node --import tsx scripts/i18n-self-test.ts",
-    "billing:test": "node --import tsx scripts/billing-self-test.ts",
+    "billing:test": "node --import tsx scripts/billing-self-test.ts && node --import tsx scripts/paddle-webhook-self-test.ts",
     "ppp-pricing:test": "node --import tsx scripts/ppp-pricing-self-test.ts",
     "theme-whats-new:test": "node --import tsx scripts/theme-and-whats-new-self-test.ts",
     "themes:storekit:sync": "node --import tsx scripts/sync-theme-storekit-products.ts --write",

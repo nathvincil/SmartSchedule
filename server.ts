@@ -1,3 +1,4 @@
+import { canonicalBillingProductId } from "./src/lib/billingProducts";
 /**
  * Fasti API server
  * ────────────────────────
@@ -3134,7 +3135,7 @@ function customerHashForAppUser(appUserId: string): string {
 }
 
 function productTier(productId: string): ServerTier {
-  const id = productId.toLowerCase();
+  const id = canonicalBillingProductId(productId).toLowerCase();
   const tokens = id.split(/[^a-z0-9]+/).filter(Boolean);
   if (tokens.includes("pro")) return "pro";
   if (tokens.includes("plus")) return "plus";
@@ -3142,7 +3143,7 @@ function productTier(productId: string): ServerTier {
 }
 
 function productInterval(productId: string): "monthly" | "quarterly" | "yearly" | "unknown" {
-  const id = productId.toLowerCase();
+  const id = canonicalBillingProductId(productId).toLowerCase();
   if (id.includes("year") || id.includes("annual")) return "yearly";
   if (id.includes("quarter") || id.includes("3month")) return "quarterly";
   if (id.includes("month")) return "monthly";
@@ -3673,7 +3674,7 @@ function revenueCatExpirationAt(event: any): string {
 }
 
 function revenueCatProductId(event: any): string {
-  return cleanPortalText(event?.product_id || event?.product_identifier || event?.new_product_id || "", 160);
+  return canonicalBillingProductId(cleanPortalText(event?.product_id || event?.product_identifier || event?.new_product_id || "", 160));
 }
 
 function revenueCatGrossRevenue(event: any): number {
@@ -22800,11 +22801,11 @@ app.post("/api/billing/revenuecat/webhook", billingLimit, async (req, res) => {
     }
 
     const appUserId = revenueCatAppUserId(event);
-    if (!appUserId) return res.json({ ok: true, action: "unattributed", reason: "missing_app_user_id" });
+    if (!appUserId) return res.json({ ok: true, action: "unattributed", entitlementAction, reason: "missing_app_user_id" });
     const attribution = await findAttributionForRevenueCatUser(appUserId, revenueCatAliases(event));
-    if (!attribution) return res.json({ ok: true, action: "unattributed", reason: "no_partner_attribution" });
+    if (!attribution) return res.json({ ok: true, action: "unattributed", entitlementAction, reason: "no_partner_attribution" });
     const partner = await getPortalRecord(attribution.partnerEmail);
-    if (!partner || partner.status !== "active") return res.json({ ok: true, action: "unattributed", reason: "partner_inactive" });
+    if (!partner || partner.status !== "active") return res.json({ ok: true, action: "unattributed", entitlementAction, reason: "partner_inactive" });
 
     const record = await savePartnerLedgerFromRevenueCatEvent(attribution, partner, event);
     return res.json({ ok: true, action: record.status === "ignored" ? "ignored" : "recorded", entitlementAction, ledgerId: record.id, shareAmount: record.shareAmount });
