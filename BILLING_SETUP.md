@@ -197,7 +197,7 @@ RevenueCat Paddle provider, all 66 price mappings and package/entitlement associ
 active provider webhooks, and the authenticated RevenueCat-to-Fasti webhook. Test a purchase
 through the actual Fasti paywall, verify the server and browser entitlement, reload/restore,
 and open subscription management. `npm run billing:test` covers mappings, key isolation,
-authenticated subscription/refund webhooks, and credit dispatch with unavailable storage.
+authenticated subscription/refund webhooks, and idempotent upload-credit grants/refunds in isolated in-memory storage.
 The Firebase CSP permits Paddle's CDN and live/sandbox checkout origins.
 
 A sandbox success is not proof that the seller or production checkout is approved.
