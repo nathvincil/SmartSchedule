@@ -30,12 +30,12 @@ const keyId = process.env.APP_STORE_CONNECT_API_KEY || "L6DVJ52H7T";
 const issuerId = process.env.APP_STORE_CONNECT_ISSUER_ID || "";
 const p8Path = process.env.APP_STORE_CONNECT_P8_PATH || path.join(root, ".secrets", "app-store-connect", `AuthKey_${keyId}.p8`);
 const bundleId = args.get("bundle-id") || process.env.IOS_BUNDLE_ID || "com.getfasti.app";
-const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.7.26";
-const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "87";
+const versionString = args.get("version") || process.env.IOS_VERSION_STRING || "1.7.27";
+const buildNumber = args.get("build") || process.env.IOS_BUILD_NUMBER || "88";
 const withdrawOnly = args.get("withdraw") === "true";
 const whatsNew = args.get("whats-new")
   || process.env.IOS_WHATS_NEW
-  || "See weather at a glance, keep overlapping classes organized, and enjoy smoother planning.";
+  || "Improved dock spacing when you rotate your device and a roomier setup on desktop.";
 const pollMinutes = Number(args.get("poll-minutes") || 35);
 const pollMs = 30_000;
 
