@@ -2215,7 +2215,10 @@ function BottomDock({
     <div
       className="app-bottom-dock fixed left-0 right-0 bottom-0 z-30 mx-auto"
       style={{
-        maxWidth: "var(--dock-max)",
+        left: "var(--safe-left)",
+        right: "var(--safe-right)",
+        width: "min(calc(100vw - var(--safe-left) - var(--safe-right)), var(--dock-max))",
+        maxWidth: "none",
         paddingBottom: "var(--dock-bottom-offset)",
         transform: hidden ? "translateY(140%)" : "none",
         opacity: hidden ? 0 : 1,

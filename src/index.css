@@ -22,10 +22,15 @@
   --accent-readable-dark: #8061ff;
   --accent-soft: #b9a7ff;
   --grad: linear-gradient(135deg, var(--accent-control), var(--accent-2-control));
-  --safe-top: env(safe-area-inset-top, 0px);
-  --safe-bottom: env(safe-area-inset-bottom, 0px);
-  --safe-left: env(safe-area-inset-left, 0px);
-  --safe-right: env(safe-area-inset-right, 0px);
+  /* Use the device's maximum safe insets as well as its live insets. On iPhone
+     the Dynamic Island / camera cutout can make the safe area asymmetric when
+     rotated; relying on the live value alone lets fixed controls drift into the
+     cutout while the WebView is changing orientation. Older WebKit versions
+     fall back to the live inset. */
+  --safe-top: max(env(safe-area-inset-top, 0px), env(safe-area-max-inset-top, 0px));
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), env(safe-area-max-inset-bottom, 0px));
+  --safe-left: max(env(safe-area-inset-left, 0px), env(safe-area-max-inset-left, 0px));
+  --safe-right: max(env(safe-area-inset-right, 0px), env(safe-area-max-inset-right, 0px));
   --app-shell-max: 540px;
   --app-page-inline: 20px;
   --app-content-max: 100%;
@@ -1397,10 +1402,13 @@ input::-webkit-date-and-time-value {
 }
 
 .app-bottom-dock {
-  width: 100%;
-  max-width: var(--dock-max);
-  padding-left: max(var(--dock-side-pad), var(--safe-left));
-  padding-right: max(var(--dock-side-pad), var(--safe-right));
+  /* The dock's fixed box itself must fit between safe edges. Padding alone is
+     insufficient on landscape iPhones, where the camera cutout can be on one
+     side and the usable viewport is no longer centered. */
+  width: min(calc(100vw - var(--safe-left) - var(--safe-right)), var(--dock-max));
+  max-width: none;
+  padding-left: var(--dock-side-pad);
+  padding-right: var(--dock-side-pad);
   box-sizing: border-box;
   will-change: transform, opacity;
   transition: transform var(--motion-keyboard) var(--motion-ease), opacity 120ms ease-out;
@@ -1923,6 +1931,109 @@ input::-webkit-date-and-time-value {
 @media (prefers-reduced-motion: reduce) {
   .onboarding-choice-card,
   .onboarding-import-option { transition: none !important; }
+}
+
+/* Desktop onboarding gets a real content lane instead of inheriting the
+ * phone-width Step component. Keep the mobile/tablet flow untouched; on wide
+ * web screens the import choices and upload actions sit side by side, while
+ * personalization grids use the extra room without stretching text lines. */
+@media (min-width: 900px) {
+  html[data-app-surface="web"] .onboarding-shell {
+    max-width: min(1180px, calc(100vw - 48px));
+    padding-inline: clamp(24px, 4vw, 76px) !important;
+    padding-top: clamp(22px, 4vh, 48px) !important;
+    padding-bottom: clamp(22px, 3vh, 40px) !important;
+  }
+
+  html[data-app-surface="web"] .onboarding-backdrop {
+    display: none;
+  }
+
+  html[data-app-surface="web"] .onboarding-progress {
+    width: min(100%, 64rem);
+    margin: 0 auto clamp(22px, 3vh, 36px) !important;
+  }
+
+  html[data-app-surface="web"] .onboarding-step-content > div {
+    width: min(100%, 64rem);
+    max-width: 64rem;
+  }
+
+  html[data-app-surface="web"] .onboarding-step-content h1 {
+    font-size: clamp(34px, 3vw, 46px) !important;
+    line-height: 1.08 !important;
+  }
+
+  html[data-app-surface="web"] .onboarding-shell[data-onboarding-step="import"] .onboarding-step-content > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(280px, 0.85fr);
+    align-content: center;
+    align-items: start;
+    column-gap: clamp(28px, 4vw, 56px);
+    row-gap: 18px;
+  }
+
+  html[data-app-surface="web"] .onboarding-shell[data-onboarding-step="import"] .onboarding-step-content > div > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  html[data-app-surface="web"] .onboarding-shell[data-onboarding-step="import"] .onboarding-import-selection {
+    grid-column: 1;
+    grid-row: 2 / span 3;
+    margin-top: 0 !important;
+  }
+
+  html[data-app-surface="web"] .onboarding-shell[data-onboarding-step="import"] .onboarding-import-options {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  html[data-app-surface="web"] .onboarding-shell[data-onboarding-step="import"] .onboarding-import-option {
+    min-height: 82px;
+    align-items: center !important;
+    padding: 14px !important;
+  }
+
+  html[data-app-surface="web"] .onboarding-shell[data-onboarding-step="import"] .onboarding-upload-panel,
+  html[data-app-surface="web"] .onboarding-shell[data-onboarding-step="import"] .onboarding-paste-section {
+    grid-column: 2;
+    margin-top: 0 !important;
+  }
+
+  html[data-app-surface="web"] .onboarding-shell[data-onboarding-step="import"] .onboarding-upload-panel {
+    grid-row: 2;
+    padding: 18px !important;
+  }
+
+  html[data-app-surface="web"] .onboarding-shell[data-onboarding-step="import"] .onboarding-paste-section {
+    grid-row: 3;
+  }
+
+  html[data-app-surface="web"] .onboarding-shell[data-onboarding-step="import"] .onboarding-paste-section + div {
+    grid-column: 2;
+    grid-row: 4;
+    margin-top: 0 !important;
+  }
+
+  html[data-app-surface="web"] .onboarding-shell[data-onboarding-step="personalize"] .onboarding-step-content > div {
+    width: min(100%, 68rem);
+    max-width: 68rem;
+  }
+
+  html[data-app-surface="web"] .onboarding-shell[data-onboarding-step="personalize"] .onboarding-personalize-grid {
+    gap: 12px;
+  }
+
+  html[data-app-surface="web"] .onboarding-shell[data-onboarding-step="personalize"] .onboarding-choice-card {
+    min-height: 86px;
+    gap: 14px !important;
+    padding: 16px !important;
+  }
+
+  html[data-app-surface="web"] .onboarding-shell[data-onboarding-step="personalize"] .onboarding-choice-card > span:nth-child(2) {
+    font-size: 16px !important;
+    line-height: 1.25 !important;
+  }
 }
 
 @keyframes shimmer {

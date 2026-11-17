@@ -1728,7 +1728,7 @@ function ScheduleBackdrop({ step, active }: { step: number; active: boolean }) {
     { text: t("onboard.visual.pulse"), x: "54%", y: "72%", delay: 1.1 },
   ];
   return (
-    <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+    <div aria-hidden className="onboarding-backdrop pointer-events-none absolute inset-0 overflow-hidden">
         <motion.div
           className="absolute left-1/2 top-24 h-[58vh] w-px"
           animate={isAndroidNative ? { opacity: active ? 0.2 : 0.12, scaleY: 1 } : { opacity: active ? [0.12, 0.34, 0.12] : [0.08, 0.2, 0.08], scaleY: [0.8, 1, 0.8] }}
