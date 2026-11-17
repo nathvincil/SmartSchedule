@@ -49,7 +49,7 @@ import { cancellationReasonLabelKey, submitCancellationFeedback, type Cancellati
 // Leave it unset for App Store / Play release builds.
 const META_ENV = (import.meta as unknown as { env?: Record<string, string | undefined> & { DEV?: boolean } }).env || {};
 const DEBUG_TIERS = !!META_ENV.DEV || META_ENV.VITE_DEBUG_TIERS === "true";
-const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.7.26";
+const APP_VERSION = (META_ENV.VITE_APP_VERSION as string) || "1.7.27";
 const SHOW_BILLING_DIAGNOSTICS = DEBUG_TIERS || META_ENV.VITE_DEBUG_BILLING === "true";
 const APPLE_SIGN_IN_AVAILABLE = Capacitor.getPlatform() === "ios" && META_ENV.VITE_ENABLE_APPLE_SIGN_IN !== "false";
 const VISIBLE_ACCENT_COUNT = 6;
